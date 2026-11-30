@@ -1,0 +1,86 @@
+"""StoryForge 音画分析框架入口。"""
+
+import argparse
+import sys
+from pathlib import Path
+
+from storyforge.config import load_config
+from storyforge.demo import build_demo
+from storyforge.output import write_results
+from storyforge.pipeline import analyze_video, extract_frames_only
+from storyforge.telemetry import run_session, stage
+
+
+def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+    project_dir = Path(__file__).resolve().parent
+    parser = argparse.ArgumentParser(description="StoryForge 音画分析框架")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--demo", action="store_true", help="用示例数据生成两份 JSON")
+    mode.add_argument("--check-env", action="store_true", help="检查运行环境，不调用付费 API")
+    mode.add_argument("--video", type=Path, help="输入视频路径")
+    mode.add_argument(
+        "--frames-only",
+        type=Path,
+        metavar="VIDEO",
+        help="只抽帧，不上传模型、不处理音频",
+    )
+    parser.add_argument("--output", type=Path, help="输出目录")
+    parser.add_argument("--config", type=Path, default=project_dir / "config.json")
+    args = parser.parse_args()
+
+    if args.check_env:
+        from storyforge.doctor import check_environment
+
+        try:
+            ready = check_environment(load_config(args.config))
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            parser.exit(1, f"配置读取失败：{error}\n")
+        parser.exit(0 if ready else 1)
+
+    if args.frames_only:
+        output_name = f"{args.frames_only.stem}_frames"
+    elif args.demo:
+        output_name = "demo"
+    else:
+        output_name = args.video.stem
+    output_dir = args.output or project_dir / "outputs" / output_name
+
+    if not args.demo:
+        source = (args.frames_only or args.video).expanduser().resolve()
+        if not source.is_file():
+            parser.error(f"找不到视频文件 {source}")
+
+    processing_mode = (
+        "frames_only" if args.frames_only else ("demo" if args.demo else "analysis")
+    )
+    try:
+        with run_session(output_dir, processing_mode):
+            with stage("config"):
+                config = load_config(args.config)
+            if args.demo:
+                with stage("demo"):
+                    result = build_demo()
+                with stage("write_results"):
+                    paths = write_results(result, output_dir, processing_mode, config)
+            elif args.frames_only:
+                paths = [extract_frames_only(source, output_dir, config)]
+            else:
+                result = analyze_video(source, output_dir, config)
+                with stage("write_results"):
+                    paths = write_results(result, output_dir, processing_mode, config)
+    except NotImplementedError as error:
+        parser.exit(2, f"待接入：{error}\n可运行 python main.py --demo 查看输出结构。\n")
+    except (RuntimeError, OSError, ValueError, TypeError, KeyError) as error:
+        parser.exit(1, f"处理失败：{error}\n")
+
+    for path in paths:
+        print(path.resolve())
+
+
+if __name__ == "__main__":
+    main()

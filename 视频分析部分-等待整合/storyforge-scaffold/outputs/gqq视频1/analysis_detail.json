@@ -1,0 +1,2495 @@
+{
+  "schema_version": "2.0",
+  "time_unit": "ms",
+  "meta": {
+    "source_video": "gqq视频1.mp4",
+    "processing_mode": "analysis",
+    "duration_ms": 40120,
+    "has_audio": true,
+    "status": "ok",
+    "analyzed_at_utc": "2026-11-29T12:09:42.666086+00:00",
+    "models": {
+      "visual": "qwen3.8-flash",
+      "vad": "silero-vad-onnx",
+      "asr": "mimo-v2.5-asr",
+      "aggregation": "qwen3.8-flash"
+    },
+    "time_basis": {
+      "visual": "sampled_frame",
+      "audio": "sed_window",
+      "speech": "vad_utterance"
+    },
+    "settings": {
+      "scan_interval_ms": 1000,
+      "frame_interval_ms": 2000,
+      "max_frames_per_segment": 16,
+      "change_min_span_ms": 1000,
+      "change_peak_min_gap_ms": 1500,
+      "vad_threshold": 0.5,
+      "vad_min_speech_ms": 250,
+      "asr_language": "auto",
+      "search_index_max_bytes": 8192
+    },
+    "warnings": []
+  },
+  "overall": {
+    "source": "model",
+    "title": "夜间户外自拍与食物展示记录",
+    "one_line_summary": "夜间三人自拍展示食物并合影，声画轻松日常。",
+    "summary": "视频为夜间户外手持自拍记录。开场戴眼镜女子与同伴从两人变三人，边报日期与刚从操场回来，边展示白色杯子、食物袋和橙色液体；脚步声与并排走路画面一致。中段镜头拉近，三名蓝色外套女生继续介绍阜阳卷馍、瘦肉丸和牛奶燕麦粥，捂脸、伸手等动作与短促语音形成轻松互动。后段先评价光线，再喊数挤近合影，最后以自嘲式语音收尾。低分动物、儿童、室内声未对应明确画面，更像环境底噪；无音乐证据，主要看点来自原声、食物展示和合影动作。",
+    "content_type": "生活记录/vlog",
+    "tone": [
+      "轻松",
+      "日常",
+      "随性",
+      "幽默"
+    ],
+    "narrative_structure": [
+      {
+        "name": "开场",
+        "span": {
+          "start_ms": 0,
+          "end_ms": 16000
+        },
+        "description": "报日期地点并展示食物，人物从两人变三人。"
+      },
+      {
+        "name": "发展",
+        "span": {
+          "start_ms": 16000,
+          "end_ms": 29000
+        },
+        "description": "镜头拉近介绍卷馍、瘦肉丸和粥。"
+      },
+      {
+        "name": "结尾",
+        "span": {
+          "start_ms": 29000,
+          "end_ms": 40120
+        },
+        "description": "评价光线、挤近合影并自嘲收尾。"
+      }
+    ],
+    "main_subjects": [
+      {
+        "name": "戴眼镜女子",
+        "description": "持机自拍并参与展示与合影",
+        "scene_ids": [
+          "scene_0001",
+          "scene_0002",
+          "scene_0003"
+        ]
+      },
+      {
+        "name": "同伴女生",
+        "description": "与自拍者并排展示食物、大笑和合影",
+        "scene_ids": [
+          "scene_0001",
+          "scene_0002",
+          "scene_0003"
+        ]
+      },
+      {
+        "name": "蓝帽衫女子",
+        "description": "正脸入镜，参与合影",
+        "scene_ids": [
+          "scene_0003"
+        ]
+      }
+    ],
+    "locations": [
+      {
+        "name": "夜间户外",
+        "description": "",
+        "scene_ids": [
+          "scene_0001",
+          "scene_0002",
+          "scene_0003"
+        ]
+      },
+      {
+        "name": "操场附近",
+        "description": "",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      },
+      {
+        "name": "亮灯入口",
+        "description": "",
+        "scene_ids": [
+          "scene_0003"
+        ]
+      }
+    ],
+    "keywords": [
+      "夜拍",
+      "自拍",
+      "食物展示",
+      "朋友合影",
+      "脚步声",
+      "阜阳卷馍",
+      "燕麦粥",
+      "运动模糊"
+    ],
+    "cross_modal_insights": [
+      "脚步声与并排走路、手持镜头运动一致，强化夜行记录感。",
+      "语音报日期、操场和食物名称与展示杯子/袋子同步，构成信息主线。",
+      "大笑、捂脸、挤近合影与短促语音形成轻松情绪节奏。",
+      "低分动物、儿童、室内声未对应明确画面，宜作环境底噪。",
+      "无明确音乐证据，看点主要依赖原声、动作和食物特写。"
+    ],
+    "evidence": {
+      "scene_ids": [
+        "scene_0001",
+        "scene_0002",
+        "scene_0003"
+      ],
+      "change_ids": [
+        "change_0001",
+        "change_0002",
+        "change_0003",
+        "change_0004",
+        "change_0005",
+        "change_0007",
+        "change_0009",
+        "change_0010"
+      ],
+      "audio_event_ids": [
+        "event_0004",
+        "event_0005",
+        "event_0006",
+        "event_0007",
+        "event_0008",
+        "event_0009",
+        "event_0010",
+        "event_0001"
+      ],
+      "utterance_ids": [
+        "uttr_0001",
+        "uttr_0002",
+        "uttr_0003",
+        "uttr_0005",
+        "uttr_0007",
+        "uttr_0008",
+        "uttr_0009",
+        "uttr_0011"
+      ]
+    },
+    "editing_suggestions": [
+      {
+        "span": {
+          "start_ms": 0,
+          "end_ms": 16000
+        },
+        "suggestion": "保留日期地点与展示战绩，压缩模糊过渡。",
+        "reason": "语音清晰且动作变化密集。"
+      },
+      {
+        "span": {
+          "start_ms": 10176,
+          "end_ms": 11680
+        },
+        "suggestion": "给举起食物袋画面加字幕“展示战绩”。",
+        "reason": "语音与动作同步，利于信息传达。"
+      },
+      {
+        "span": {
+          "start_ms": 16000,
+          "end_ms": 29000
+        },
+        "suggestion": "保留食物特写与“这啥粥”互动。",
+        "reason": "镜头拉近和语音共同构成内容重点。"
+      },
+      {
+        "span": {
+          "start_ms": 24832,
+          "end_ms": 28256
+        },
+        "suggestion": "保留牛奶燕麦粥讨论。",
+        "reason": "语音解释画面中的袋装食物。"
+      },
+      {
+        "span": {
+          "start_ms": 29472,
+          "end_ms": 31040
+        },
+        "suggestion": "保留“这个光好”与正脸入镜。",
+        "reason": "评价光线与亮灯入口/自拍动作呼应。"
+      },
+      {
+        "span": {
+          "start_ms": 33440,
+          "end_ms": 33792
+        },
+        "suggestion": "保留“三”与挤近合影作为节奏点。",
+        "reason": "短促语音强化合影动作。"
+      },
+      {
+        "span": {
+          "start_ms": 37056,
+          "end_ms": 39008
+        },
+        "suggestion": "保留自嘲式收尾。",
+        "reason": "语音与聚焦中央女子形成情绪落点。"
+      }
+    ]
+  },
+  "scenes": [
+    {
+      "scene_id": "scene_0001",
+      "status": "ok",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 16000
+      },
+      "summary": "夜间户外手持自拍，同伴从两人变三人，展示杯子与食物袋，语音报日期、操场和战绩，随后并排走路。",
+      "tags": [
+        "夜间自拍",
+        "三人并排",
+        "食物展示",
+        "脚步声",
+        "运动模糊"
+      ],
+      "narrative_role": "开场",
+      "cross_modal": [
+        "脚步声与并排走路一致",
+        "语音报日期与自拍画面同步",
+        "低分动物声无明确对应"
+      ],
+      "highlight": true,
+      "visual_change_ids": [
+        "change_0001",
+        "change_0002",
+        "change_0003",
+        "change_0004"
+      ],
+      "audio_event_ids": [
+        "event_0001",
+        "event_0002",
+        "event_0003",
+        "event_0004",
+        "event_0005",
+        "event_0006"
+      ],
+      "utterance_ids": [
+        "uttr_0001",
+        "uttr_0002",
+        "uttr_0003",
+        "uttr_0004",
+        "uttr_0005"
+      ],
+      "usable_ranges": [
+        {
+          "start_ms": 0,
+          "end_ms": 16000
+        }
+      ]
+    },
+    {
+      "scene_id": "scene_0002",
+      "status": "ok",
+      "span": {
+        "start_ms": 16000,
+        "end_ms": 29000
+      },
+      "summary": "夜晚户外三名蓝色外套女生展示食物袋，镜头拉近变换构图，语音连续介绍卷馍、瘦肉丸和燕麦粥，有人捂脸伸手。",
+      "tags": [
+        "食物特写",
+        "镜头拉近",
+        "女生互动",
+        "语音介绍",
+        "燕麦粥"
+      ],
+      "narrative_role": "发展",
+      "cross_modal": [
+        "语音介绍与食物袋展示同步",
+        "女性语音与镜头拉近呼应",
+        "脚步声延续行走场景"
+      ],
+      "highlight": true,
+      "visual_change_ids": [
+        "change_0005",
+        "change_0006",
+        "change_0007"
+      ],
+      "audio_event_ids": [
+        "event_0002",
+        "event_0003",
+        "event_0004",
+        "event_0005",
+        "event_0006",
+        "event_0007"
+      ],
+      "utterance_ids": [
+        "uttr_0005",
+        "uttr_0006",
+        "uttr_0007",
+        "uttr_0008"
+      ],
+      "usable_ranges": [
+        {
+          "start_ms": 16000,
+          "end_ms": 29000
+        }
+      ]
+    },
+    {
+      "scene_id": "scene_0003",
+      "status": "ok",
+      "span": {
+        "start_ms": 29000,
+        "end_ms": 40120
+      },
+      "summary": "夜间户外先评价光线并正脸自拍，随后三人挤近合影，背景亮灯入口，最后两人聚焦并出现自嘲语音。",
+      "tags": [
+        "光线评价",
+        "挤近合影",
+        "亮灯入口",
+        "自嘲收尾",
+        "运动模糊"
+      ],
+      "narrative_role": "结尾",
+      "cross_modal": [
+        "语音评价光线与亮灯入口呼应",
+        "喊数与挤近合影构成节奏点",
+        "室内/宠物低分声与户外画面有反差"
+      ],
+      "highlight": true,
+      "visual_change_ids": [
+        "change_0008",
+        "change_0009",
+        "change_0010"
+      ],
+      "audio_event_ids": [
+        "event_0004",
+        "event_0005",
+        "event_0007",
+        "event_0008",
+        "event_0009",
+        "event_0010"
+      ],
+      "utterance_ids": [
+        "uttr_0009",
+        "uttr_0010",
+        "uttr_0011"
+      ],
+      "usable_ranges": [
+        {
+          "start_ms": 29000,
+          "end_ms": 40120
+        }
+      ]
+    }
+  ],
+  "dimensions": {
+    "visual": {
+      "segments": [
+        {
+          "segment_id": "scene_0001",
+          "scene_id": "scene_0001",
+          "status": "ok",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 16000
+          },
+          "summary": "夜间户外，戴眼镜女子持机自拍，同伴从两人变为三人并排，展示食物饮品，画面多次模糊。",
+          "frames": [
+            {
+              "timestamp_ms": 0,
+              "file": "frames/scene_0001_00000000.jpg",
+              "description": "夜间昏暗场景中，一名戴眼镜、穿蓝白格子衬衫的女性伸手持机自拍，占据画面前景。她左后方站着一名穿浅色衣服的模糊人影，背景有零星灯光。",
+              "frame_id": "f00000000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 0,
+              "extracted_ms": 0,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 2000,
+              "file": "frames/scene_0001_00002000.jpg",
+              "description": "画面模糊，左侧可见两名并排站立的人，分别穿浅色上衣和蓝色连帽衫。右侧前景是一名戴眼镜女性的脸部近景，镜头似乎正在移动。",
+              "frame_id": "f00002000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 2000,
+              "extracted_ms": 2000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 3000,
+              "file": "frames/scene_0001_00003000.jpg",
+              "description": "夜间，两名人物并排站立，左侧穿浅色衣服，右侧穿蓝色连帽衫。右侧的人抬起一只手，五指张开，背景有灯光。",
+              "frame_id": "f00003000",
+              "reason": "change",
+              "change_signal_id": "signal_0002",
+              "requested_ms": 3000,
+              "extracted_ms": 3000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 4000,
+              "file": "frames/scene_0001_00004000.jpg",
+              "description": "夜间，两名人物面向镜头，左侧穿浅色衣服者举着一个装有物品的透明塑料袋，右侧穿蓝色连帽衫者抬起手。背景可见亮着灯的窗户。",
+              "frame_id": "f00004000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 4000,
+              "extracted_ms": 4000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 6000,
+              "file": "frames/scene_0001_00006000.jpg",
+              "description": "夜晚户外场景，画面昏暗，三名年轻女性并排站立。右侧穿蓝白格子睡衣的女性伸手持机自拍，左侧与中间女性身影模糊，背景有零星灯光。",
+              "frame_id": "f00006000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 6000,
+              "extracted_ms": 6000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 8000,
+              "file": "frames/scene_0001_00008000.jpg",
+              "description": "夜晚户外，三名女性面向镜头，左侧穿白色带蓝边及卡通图案睡衣，中间穿蓝色上衣，右侧穿蓝白格子睡衣。右侧女性手臂前伸持机自拍，画面仍偏暗。",
+              "frame_id": "f00008000",
+              "reason": "change",
+              "change_signal_id": "signal_0005",
+              "requested_ms": 8000,
+              "extracted_ms": 8000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 9000,
+              "file": "frames/scene_0001_00009000.jpg",
+              "description": "夜晚户外，右侧穿蓝白格子睡衣的女性张嘴大笑并将手臂伸向镜头自拍。左侧白色睡衣女性手持一个白色杯子，中间女性部分被遮挡。",
+              "frame_id": "f00009000",
+              "reason": "change",
+              "change_signal_id": "signal_0005",
+              "requested_ms": 9000,
+              "extracted_ms": 9000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 10000,
+              "file": "frames/scene_0001_00010000.jpg",
+              "description": "夜晚户外，光线较前几帧略亮，三名戴眼镜或微笑的女性面向镜头。右侧格子睡衣女性举机自拍并抬起一只手，左侧白色睡衣女性手持带吸管的白色杯子，中间女性穿蓝色上衣。",
+              "frame_id": "f00010000",
+              "reason": "change",
+              "change_signal_id": "signal_0006",
+              "requested_ms": 10000,
+              "extracted_ms": 10000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 11000,
+              "file": "frames/scene_0001_00011000.jpg",
+              "description": "夜晚户外，三名穿蓝色系家居服的年轻女子并排站立，右侧戴眼镜女子伸手持机自拍并微笑，中间女子举起一袋白色食物，左侧女子手持一杯饮品和一袋橙色液体。",
+              "frame_id": "f00011000",
+              "reason": "change",
+              "change_signal_id": "signal_0006",
+              "requested_ms": 11000,
+              "extracted_ms": 11000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 12000,
+              "file": "frames/scene_0001_00012000.jpg",
+              "description": "画面出现明显运动模糊，三名女子仍举着塑料袋装的食物与饮品，右侧戴眼镜女子咧嘴大笑，镜头朝向人物。",
+              "frame_id": "f00012000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 12000,
+              "extracted_ms": 12000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 13000,
+              "file": "frames/scene_0001_00013000.jpg",
+              "description": "画面恢复清晰，左侧穿带卡通图案睡衣的女子举着饮品和橙色袋装液体，中间戴眼镜女子用筷子提着一袋杯装食物，右侧女子微笑自拍。",
+              "frame_id": "f00013000",
+              "reason": "change",
+              "change_signal_id": "signal_0007",
+              "requested_ms": 13000,
+              "extracted_ms": 13000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 14000,
+              "file": "frames/scene_0001_00014000.jpg",
+              "description": "画面再次模糊，右侧戴眼镜女子凑近镜头，中间女子托举着一袋杯装食物，左侧女子身影模糊，三人仍手持食物与饮品。",
+              "frame_id": "f00014000",
+              "reason": "change",
+              "change_signal_id": "signal_0007",
+              "requested_ms": 14000,
+              "extracted_ms": 14000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 15500,
+              "file": "frames/scene_0001_00015500.jpg",
+              "description": "夜晚的户外场景中，三名年轻女性并排走在路上。左侧女性穿浅蓝色外套拿着白色杯子微笑，中间穿蓝色毛绒外套戴眼镜的女性拿着插有红色吸管的杯子，右侧戴眼镜的女性穿蓝白格子衬衫靠近镜头。",
+              "frame_id": "f00015500",
+              "reason": "change",
+              "change_signal_id": "signal_0008",
+              "requested_ms": 15500,
+              "extracted_ms": 15500,
+              "approximate": false
+            }
+          ],
+          "change_ids": [
+            "change_0001",
+            "change_0002",
+            "change_0003",
+            "change_0004"
+          ]
+        },
+        {
+          "segment_id": "scene_0002",
+          "scene_id": "scene_0002",
+          "status": "ok",
+          "span": {
+            "start_ms": 16000,
+            "end_ms": 29000
+          },
+          "summary": "夜晚户外，三名蓝色外套女生展示食物袋，镜头拉近变换构图，有人捧杯、捂脸、伸手。",
+          "frames": [
+            {
+              "timestamp_ms": 16000,
+              "file": "frames/scene_0002_00016000.jpg",
+              "description": "夜晚户外，三名穿蓝色系外套的年轻女性并排站立，右侧戴眼镜、穿蓝白格子绒毛外套的女子举着一个装有浅色食物的透明塑料袋。左侧女子穿蓝色外套，一手提着装有橙色食物的塑料袋，另一手拿着白色杯子，中间戴眼镜女子穿蓝色外套。",
+              "frame_id": "f00016000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 16000,
+              "extracted_ms": 16000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 16500,
+              "file": "frames/scene_0002_00016500.jpg",
+              "description": "同样的三名女性在夜晚户外，右侧格子外套戴眼镜女子高举白色塑料袋，左侧蓝衣女子手提装有橙色食物的透明袋，画面带有运动模糊。",
+              "frame_id": "f00016500",
+              "reason": "change",
+              "change_signal_id": "signal_0009",
+              "requested_ms": 16500,
+              "extracted_ms": 16500,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 18000,
+              "file": "frames/scene_0002_00018000.jpg",
+              "description": "镜头拉近，中间戴眼镜、穿蓝色绒毛外套的女子正对镜头，左右两侧各有一名女性部分入镜，背景是夜晚的道路与绿植。",
+              "frame_id": "f00018000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 18000,
+              "extracted_ms": 18000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 19000,
+              "file": "frames/scene_0002_00019000.jpg",
+              "description": "夜晚户外，左侧蓝衣女子手提装有橙色食物的透明塑料袋，中间戴眼镜蓝衣女子与右侧格子外套戴眼镜女子并排，画面模糊。",
+              "frame_id": "f00019000",
+              "reason": "change",
+              "change_signal_id": "signal_0010",
+              "requested_ms": 19000,
+              "extracted_ms": 19000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 20000,
+              "file": "frames/scene_0002_00020000.jpg",
+              "description": "夜晚户外，两名穿蓝色毛绒外套的短发女生面向镜头，左侧女生微笑并用右手提起一个装有橙色食物的透明塑料袋。中间女生用手捂住脸，身前也提着一个装有碗状食物的塑料袋，画面右边缘另有一名戴眼镜者部分入镜。",
+              "frame_id": "f00020000",
+              "reason": "change",
+              "change_signal_id": "signal_0010",
+              "requested_ms": 20000,
+              "extracted_ms": 20000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 21000,
+              "file": "frames/scene_0002_00021000.jpg",
+              "description": "夜晚户外，左侧穿蓝白毛绒外套的短发女生笑着，双手捧着一个用透明塑料袋包裹的带盖杯子。右侧戴眼镜的女生提着一个装有红橙色食物的塑料袋。",
+              "frame_id": "f00021000",
+              "reason": "change",
+              "change_signal_id": "signal_0011",
+              "requested_ms": 21000,
+              "extracted_ms": 21000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 22000,
+              "file": "frames/scene_0002_00022000.jpg",
+              "description": "夜晚户外，两名穿蓝色毛绒外套的女生并排站立，左侧女生手持用透明塑料袋包着的杯子，右侧戴眼镜女生提起一个装有橙色食物的透明塑料袋。背景可见树木与一个方形箱体。",
+              "frame_id": "f00022000",
+              "reason": "change",
+              "change_signal_id": "signal_0011",
+              "requested_ms": 22000,
+              "extracted_ms": 22000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 23000,
+              "file": "frames/scene_0002_00023000.jpg",
+              "description": "夜晚户外，左侧短发女生手捧塑料袋包裹的杯子，右侧戴眼镜女生用右手提起装有橙色食物的透明塑料袋。两人身后是夜色中的树木和路边设施。",
+              "frame_id": "f00023000",
+              "reason": "change",
+              "change_signal_id": "signal_0012",
+              "requested_ms": 23000,
+              "extracted_ms": 23000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 24000,
+              "file": "frames/scene_0002_00024000.jpg",
+              "description": "夜晚户外，三名短发女生身穿蓝色或蓝白毛绒外套。左侧女生胸前有红色字母标识，一手举起透明塑料袋，另一手提着装有橙色食物的袋子；中间戴眼镜女生穿蓝色外套，右侧戴眼镜女生靠近镜头微笑。",
+              "frame_id": "f00024000",
+              "reason": "change",
+              "change_signal_id": "signal_0012",
+              "requested_ms": 24000,
+              "extracted_ms": 24000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 26000,
+              "file": "frames/scene_0002_00026000.jpg",
+              "description": "夜晚户外道路，背景有亮灯的楼房。左侧穿蓝白外套女生举着透明袋并提着橙色食物袋，中间戴眼镜女生穿蓝色外套，右侧戴眼镜穿格子外套女生靠近镜头。",
+              "frame_id": "f00026000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 26000,
+              "extracted_ms": 26000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 28000,
+              "file": "frames/scene_0002_00028000.jpg",
+              "description": "夜晚户外，一名戴眼镜、穿蓝白格子毛绒外套的短发女生靠近镜头并向前伸出手，背景可见其他女生的模糊身影。",
+              "frame_id": "f00028000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 28000,
+              "extracted_ms": 28000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 28500,
+              "file": "frames/scene_0002_00028500.jpg",
+              "description": "夜晚户外道路，地面放置黄黑相间的路障。前景戴眼镜穿蓝白格子外套女生伸手向前并提着白色袋子，背景一名穿蓝白外套女生。",
+              "frame_id": "f00028500",
+              "reason": "change",
+              "change_signal_id": "signal_0014",
+              "requested_ms": 28500,
+              "extracted_ms": 28500,
+              "approximate": false
+            }
+          ],
+          "change_ids": [
+            "change_0005",
+            "change_0006",
+            "change_0007"
+          ]
+        },
+        {
+          "segment_id": "scene_0003",
+          "scene_id": "scene_0003",
+          "status": "ok",
+          "span": {
+            "start_ms": 29000,
+            "end_ms": 40120
+          },
+          "summary": "夜间户外，戴眼镜女子先独自举相机自拍，随后与两名女子挤在一起合影，画面有运动模糊。",
+          "frames": [
+            {
+              "timestamp_ms": 29000,
+              "file": "frames/scene_0003_00029000.jpg",
+              "description": "夜间户外，一名戴眼镜、穿蓝白格纹毛绒外套的短发女子举着相机自拍，右手抬至嘴边，画面带有运动模糊。她身后有一名穿蓝色上衣的人影，地面可见一道深色投影。",
+              "frame_id": "f00029000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 29000,
+              "extracted_ms": 29000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 29500,
+              "file": "frames/scene_0003_00029500.jpg",
+              "description": "该女子仍举机自拍并张嘴说话，右手向外伸出、手中提着一个浅色袋状物。背景右侧出现一名戴眼镜、穿蓝色连帽衫的人，整体画面模糊。",
+              "frame_id": "f00029500",
+              "reason": "change",
+              "change_signal_id": "signal_0015",
+              "requested_ms": 29500,
+              "extracted_ms": 29500,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 31000,
+              "file": "frames/scene_0003_00031000.jpg",
+              "description": "女子面带微笑面向镜头，双臂前伸持机，身后一名穿蓝色连帽衫、戴眼镜的女子正脸入镜。场景为昏暗的夜间户外，画面较为模糊。",
+              "frame_id": "f00031000",
+              "reason": "change",
+              "change_signal_id": "signal_0016",
+              "requested_ms": 31000,
+              "extracted_ms": 31000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 32000,
+              "file": "frames/scene_0003_00032000.jpg",
+              "description": "女子张嘴说话，双臂向镜头方向伸展持机，胸前可见一枚红色圆形饰物。身后穿蓝色连帽衫的女子同样张口，背景为夜色中的户外环境。",
+              "frame_id": "f00032000",
+              "reason": "change",
+              "change_signal_id": "signal_0016",
+              "requested_ms": 32000,
+              "extracted_ms": 32000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 33000,
+              "file": "frames/scene_0003_00033000.jpg",
+              "description": "夜晚的户外场景中，三名戴眼镜的年轻女性并排站立，中间穿蓝白格子毛绒睡衣的女子面向镜头、双臂前伸，左侧女子手持透明杯子微笑，右侧女子身着蓝色连帽衫。",
+              "frame_id": "f00033000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 33000,
+              "extracted_ms": 33000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 34000,
+              "file": "frames/scene_0003_00034000.jpg",
+              "description": "夜晚昏暗的室外，三名穿着毛绒睡衣的年轻女子挤在一起自拍，中间戴眼镜、穿蓝白格子毛绒衣的女子伸着手臂、张着嘴，左右两人分别露出微笑与平静表情看向镜头。背景左侧可见一处亮着灯的建筑物入口。",
+              "frame_id": "f00034000",
+              "reason": "change",
+              "change_signal_id": "signal_0017",
+              "requested_ms": 34000,
+              "extracted_ms": 34000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 35000,
+              "file": "frames/scene_0003_00035000.jpg",
+              "description": "夜晚的户外场景中，三名年轻女性紧挨在一起面对镜头自拍，中间穿蓝白格纹毛绒睡衣、戴透明框眼镜的女子伸出手臂持机，左侧女子手持透明塑料袋，右侧戴圆框眼镜、穿蓝色上衣的女子比出剪刀手。背景光线昏暗，左侧可见一处亮着灯的室内空间。",
+              "frame_id": "f00035000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 35000,
+              "extracted_ms": 35000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 36000,
+              "file": "frames/scene_0003_00036000.jpg",
+              "description": "夜晚的户外场景中，三位年轻女性紧挨着面对镜头，中间穿蓝白格纹毛绒睡衣、戴透明框眼镜的女子伸手自拍，左右两侧穿蓝色毛绒上衣的女子分别比出剪刀手、其中一人手持透明塑料袋。",
+              "frame_id": "f00036000",
+              "reason": "change",
+              "change_signal_id": "signal_0018",
+              "requested_ms": 36000,
+              "extracted_ms": 36000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 37000,
+              "file": "frames/scene_0003_00037000.jpg",
+              "description": "夜晚户外场景，画面中央一名戴眼镜、穿浅蓝色毛绒连帽外套的女子正对镜头露齿微笑，左侧后方一名穿蓝色上衣的短发女子同样面带笑容。画面存在运动模糊，背景为黑暗中的零散灯光光斑。",
+              "frame_id": "f00037000",
+              "reason": "change",
+              "change_signal_id": "signal_0018",
+              "requested_ms": 37000,
+              "extracted_ms": 37000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 38000,
+              "file": "frames/scene_0003_00038000.jpg",
+              "description": "夜晚场景中，戴眼镜的女子仰头大笑，露出牙齿，右上方有一盏明亮的路灯。左下方隐约可见另一名女子抬头，整体画面较模糊。",
+              "frame_id": "f00038000",
+              "reason": "change",
+              "change_signal_id": "signal_0019",
+              "requested_ms": 38000,
+              "extracted_ms": 38000,
+              "approximate": false
+            },
+            {
+              "timestamp_ms": 39000,
+              "file": "frames/scene_0003_00039000.jpg",
+              "description": "夜晚画面中，戴眼镜的女子面对镜头微笑，左侧有模糊的手部或物体在挥动，右上方可见一处灯光。画面带有明显的运动模糊。",
+              "frame_id": "f00039000",
+              "reason": "change",
+              "change_signal_id": "signal_0019",
+              "requested_ms": 39000,
+              "extracted_ms": 39000,
+              "approximate": false
+            }
+          ],
+          "change_ids": [
+            "change_0008",
+            "change_0009",
+            "change_0010"
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "change_id": "change_0001",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 4000,
+            "end_ms": 6000
+          },
+          "description": "人物由两人变为三人，右侧持机自拍。",
+          "frame_ids": [
+            "f00004000",
+            "f00006000"
+          ],
+          "confidence": 0.85,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004",
+            "event_0005"
+          ],
+          "utterance_ids": [
+            "uttr_0002"
+          ]
+        },
+        {
+          "change_id": "change_0002",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 8000,
+            "end_ms": 9000
+          },
+          "description": "右侧大笑伸臂，左侧持白色杯子。",
+          "frame_ids": [
+            "f00008000",
+            "f00009000"
+          ],
+          "confidence": 0.85,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004",
+            "event_0005"
+          ],
+          "utterance_ids": [
+            "uttr_0002"
+          ]
+        },
+        {
+          "change_id": "change_0003",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 11000
+          },
+          "description": "中间举起白色食物袋，左侧增加橙色袋装液体。",
+          "frame_ids": [
+            "f00010000",
+            "f00011000"
+          ],
+          "confidence": 0.85,
+          "audio_event_ids": [
+            "event_0002",
+            "event_0003",
+            "event_0004",
+            "event_0005",
+            "event_0006"
+          ],
+          "utterance_ids": [
+            "uttr_0003"
+          ]
+        },
+        {
+          "change_id": "change_0004",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 14000,
+            "end_ms": 15500
+          },
+          "description": "三人由站立展示变为并排走在路上。",
+          "frame_ids": [
+            "f00014000",
+            "f00015500"
+          ],
+          "confidence": 0.85,
+          "audio_event_ids": [
+            "event_0002",
+            "event_0003",
+            "event_0004",
+            "event_0005",
+            "event_0006"
+          ],
+          "utterance_ids": [
+            "uttr_0005"
+          ]
+        },
+        {
+          "change_id": "change_0005",
+          "scene_id": "scene_0002",
+          "span": {
+            "start_ms": 16000,
+            "end_ms": 18000
+          },
+          "description": "镜头由三人并排拉近至中间女子正对镜头。",
+          "frame_ids": [
+            "f00016000",
+            "f00018000"
+          ],
+          "confidence": 0.8,
+          "audio_event_ids": [
+            "event_0002",
+            "event_0003",
+            "event_0004",
+            "event_0005",
+            "event_0006"
+          ],
+          "utterance_ids": [
+            "uttr_0005"
+          ]
+        },
+        {
+          "change_id": "change_0006",
+          "scene_id": "scene_0002",
+          "span": {
+            "start_ms": 19000,
+            "end_ms": 20000
+          },
+          "description": "画面从模糊并排变为两名女生正面，中间女子捂脸。",
+          "frame_ids": [
+            "f00019000",
+            "f00020000"
+          ],
+          "confidence": 0.75,
+          "audio_event_ids": [
+            "event_0002",
+            "event_0003",
+            "event_0004",
+            "event_0005",
+            "event_0006"
+          ],
+          "utterance_ids": [
+            "uttr_0006"
+          ]
+        },
+        {
+          "change_id": "change_0007",
+          "scene_id": "scene_0002",
+          "span": {
+            "start_ms": 23000,
+            "end_ms": 24000
+          },
+          "description": "构图由两名女生变为三人，右侧戴眼镜女生靠近镜头。",
+          "frame_ids": [
+            "f00023000",
+            "f00024000"
+          ],
+          "confidence": 0.85,
+          "audio_event_ids": [
+            "event_0004",
+            "event_0005",
+            "event_0007"
+          ],
+          "utterance_ids": [
+            "uttr_0007"
+          ]
+        },
+        {
+          "change_id": "change_0008",
+          "scene_id": "scene_0003",
+          "span": {
+            "start_ms": 29000,
+            "end_ms": 32000
+          },
+          "description": "蓝帽衫女子正脸入镜，自拍女子由微笑转为说话。",
+          "frame_ids": [
+            "f00029000",
+            "f00029500",
+            "f00031000",
+            "f00032000"
+          ],
+          "confidence": 0.75,
+          "audio_event_ids": [
+            "event_0004",
+            "event_0005",
+            "event_0007",
+            "event_0008",
+            "event_0009",
+            "event_0010"
+          ],
+          "utterance_ids": [
+            "uttr_0009"
+          ]
+        },
+        {
+          "change_id": "change_0009",
+          "scene_id": "scene_0003",
+          "span": {
+            "start_ms": 33000,
+            "end_ms": 34000
+          },
+          "description": "三人由并排站立变为挤近自拍，背景出现亮灯入口。",
+          "frame_ids": [
+            "f00033000",
+            "f00034000"
+          ],
+          "confidence": 0.85,
+          "audio_event_ids": [
+            "event_0005",
+            "event_0008",
+            "event_0009",
+            "event_0010"
+          ],
+          "utterance_ids": [
+            "uttr_0010"
+          ]
+        },
+        {
+          "change_id": "change_0010",
+          "scene_id": "scene_0003",
+          "span": {
+            "start_ms": 36000,
+            "end_ms": 37000
+          },
+          "description": "画面由三人合影转为两人入镜，构图更聚焦中央女子。",
+          "frame_ids": [
+            "f00036000",
+            "f00037000"
+          ],
+          "confidence": 0.75,
+          "audio_event_ids": [
+            "event_0005",
+            "event_0008",
+            "event_0009",
+            "event_0010"
+          ],
+          "utterance_ids": []
+        }
+      ],
+      "change_signals": [
+        {
+          "signal_id": "signal_0001",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 1000,
+          "span": {
+            "start_ms": 0,
+            "end_ms": 1000
+          },
+          "strength": 18.524930555555557,
+          "before_ms": 0,
+          "after_ms": 1000,
+          "selected_frame_ids": [],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0002",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 3000,
+          "span": {
+            "start_ms": 2000,
+            "end_ms": 3000
+          },
+          "strength": 20.244930555555555,
+          "before_ms": 2000,
+          "after_ms": 3000,
+          "selected_frame_ids": [
+            "f00003000"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0003",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 5000,
+          "span": {
+            "start_ms": 4000,
+            "end_ms": 5000
+          },
+          "strength": 14.743194444444445,
+          "before_ms": 4000,
+          "after_ms": 5000,
+          "selected_frame_ids": [],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0004",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 7000,
+          "span": {
+            "start_ms": 6000,
+            "end_ms": 7000
+          },
+          "strength": 10.923333333333334,
+          "before_ms": 6000,
+          "after_ms": 7000,
+          "selected_frame_ids": [],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0005",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 9000,
+          "span": {
+            "start_ms": 8000,
+            "end_ms": 9000
+          },
+          "strength": 39.35465277777778,
+          "before_ms": 8000,
+          "after_ms": 9000,
+          "selected_frame_ids": [
+            "f00008000",
+            "f00009000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0006",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 11000,
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 11000
+          },
+          "strength": 47.59104166666667,
+          "before_ms": 10000,
+          "after_ms": 11000,
+          "selected_frame_ids": [
+            "f00010000",
+            "f00011000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0007",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 14000,
+          "span": {
+            "start_ms": 13000,
+            "end_ms": 14000
+          },
+          "strength": 53.65173611111111,
+          "before_ms": 13000,
+          "after_ms": 14000,
+          "selected_frame_ids": [
+            "f00013000",
+            "f00014000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0008",
+          "segment_id": "scene_0001",
+          "source": "scene_cut",
+          "peak_ms": 15999,
+          "span": {
+            "start_ms": 15500,
+            "end_ms": 16000
+          },
+          "strength": 75.82277777777777,
+          "before_ms": 15500,
+          "after_ms": null,
+          "selected_frame_ids": [
+            "f00015500"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0009",
+          "segment_id": "scene_0002",
+          "source": "scene_cut",
+          "peak_ms": 16000,
+          "span": {
+            "start_ms": 16000,
+            "end_ms": 16501
+          },
+          "strength": 75.82277777777777,
+          "before_ms": null,
+          "after_ms": 16500,
+          "selected_frame_ids": [
+            "f00016500"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0010",
+          "segment_id": "scene_0002",
+          "source": "diff_peak",
+          "peak_ms": 20000,
+          "span": {
+            "start_ms": 19000,
+            "end_ms": 20000
+          },
+          "strength": 60.91215277777778,
+          "before_ms": 19000,
+          "after_ms": 20000,
+          "selected_frame_ids": [
+            "f00019000",
+            "f00020000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0011",
+          "segment_id": "scene_0002",
+          "source": "diff_peak",
+          "peak_ms": 22000,
+          "span": {
+            "start_ms": 21000,
+            "end_ms": 22000
+          },
+          "strength": 48.10958333333333,
+          "before_ms": 21000,
+          "after_ms": 22000,
+          "selected_frame_ids": [
+            "f00021000",
+            "f00022000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0012",
+          "segment_id": "scene_0002",
+          "source": "diff_peak",
+          "peak_ms": 24000,
+          "span": {
+            "start_ms": 23000,
+            "end_ms": 24000
+          },
+          "strength": 42.426319444444445,
+          "before_ms": 23000,
+          "after_ms": 24000,
+          "selected_frame_ids": [
+            "f00023000",
+            "f00024000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0013",
+          "segment_id": "scene_0002",
+          "source": "diff_peak",
+          "peak_ms": 26000,
+          "span": {
+            "start_ms": 25000,
+            "end_ms": 26000
+          },
+          "strength": 37.49840277777778,
+          "before_ms": 25000,
+          "after_ms": 26000,
+          "selected_frame_ids": [],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0014",
+          "segment_id": "scene_0002",
+          "source": "scene_cut",
+          "peak_ms": 28999,
+          "span": {
+            "start_ms": 28500,
+            "end_ms": 29000
+          },
+          "strength": 52.481319444444445,
+          "before_ms": 28500,
+          "after_ms": null,
+          "selected_frame_ids": [
+            "f00028500"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0015",
+          "segment_id": "scene_0003",
+          "source": "scene_cut",
+          "peak_ms": 29000,
+          "span": {
+            "start_ms": 29000,
+            "end_ms": 29501
+          },
+          "strength": 52.481319444444445,
+          "before_ms": null,
+          "after_ms": 29500,
+          "selected_frame_ids": [
+            "f00029500"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0016",
+          "segment_id": "scene_0003",
+          "source": "diff_peak",
+          "peak_ms": 32000,
+          "span": {
+            "start_ms": 31000,
+            "end_ms": 32000
+          },
+          "strength": 49.40555555555556,
+          "before_ms": 31000,
+          "after_ms": 32000,
+          "selected_frame_ids": [
+            "f00031000",
+            "f00032000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0017",
+          "segment_id": "scene_0003",
+          "source": "diff_peak",
+          "peak_ms": 34000,
+          "span": {
+            "start_ms": 33000,
+            "end_ms": 34000
+          },
+          "strength": 17.604652777777776,
+          "before_ms": 33000,
+          "after_ms": 34000,
+          "selected_frame_ids": [
+            "f00034000"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0018",
+          "segment_id": "scene_0003",
+          "source": "diff_peak",
+          "peak_ms": 37000,
+          "span": {
+            "start_ms": 36000,
+            "end_ms": 37000
+          },
+          "strength": 57.44145833333334,
+          "before_ms": 36000,
+          "after_ms": 37000,
+          "selected_frame_ids": [
+            "f00036000",
+            "f00037000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0019",
+          "segment_id": "scene_0003",
+          "source": "diff_peak",
+          "peak_ms": 39000,
+          "span": {
+            "start_ms": 38000,
+            "end_ms": 39000
+          },
+          "strength": 33.83166666666666,
+          "before_ms": 38000,
+          "after_ms": 39000,
+          "selected_frame_ids": [
+            "f00038000",
+            "f00039000"
+          ],
+          "pair_complete": true
+        }
+      ],
+      "sampling": {
+        "frames_total": 36,
+        "frames_anchor": 12,
+        "frames_change": 24,
+        "frames_representative": 0,
+        "signals_total": 19,
+        "signals_pair_complete": 9,
+        "signals_single_frame": 6,
+        "signals_without_frames": 4
+      },
+      "excluded_ranges": []
+    },
+    "audio": {
+      "status": "ok",
+      "events": [
+        {
+          "event_id": "event_0001",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 10000
+          },
+          "label": "Crackle",
+          "score": 0.137,
+          "window_count": 1,
+          "alternatives": [],
+          "clip_id": "clip_0001",
+          "clip_file": "clips/clip_0001.wav"
+        },
+        {
+          "event_id": "event_0002",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 20000
+          },
+          "label": "Animal",
+          "score": 0.1506,
+          "window_count": 2,
+          "alternatives": [],
+          "clip_id": "clip_0002",
+          "clip_file": "clips/clip_0002.wav"
+        },
+        {
+          "event_id": "event_0003",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 20000
+          },
+          "label": "Dog",
+          "score": 0.1505,
+          "window_count": 2,
+          "alternatives": [],
+          "clip_id": "clip_0003",
+          "clip_file": "clips/clip_0003.wav"
+        },
+        {
+          "event_id": "event_0004",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 30000
+          },
+          "label": "Walk, footsteps",
+          "score": 0.4109,
+          "window_count": 3,
+          "alternatives": [],
+          "clip_id": "clip_0004",
+          "clip_file": "clips/clip_0004.wav"
+        },
+        {
+          "event_id": "event_0005",
+          "span": {
+            "start_ms": 832,
+            "end_ms": 39008
+          },
+          "label": "Speech",
+          "score": 0.9316,
+          "window_count": 4,
+          "alternatives": [],
+          "clip_id": "clip_0005",
+          "clip_file": "clips/clip_0005.wav"
+        },
+        {
+          "event_id": "event_0006",
+          "span": {
+            "start_ms": 10176,
+            "end_ms": 20000
+          },
+          "label": "Child speech, kid speaking",
+          "score": 0.1148,
+          "window_count": 1,
+          "alternatives": [],
+          "clip_id": "clip_0006",
+          "clip_file": "clips/clip_0006.wav"
+        },
+        {
+          "event_id": "event_0007",
+          "span": {
+            "start_ms": 20000,
+            "end_ms": 30000
+          },
+          "label": "Female speech, woman speaking",
+          "score": 0.1911,
+          "window_count": 1,
+          "alternatives": [
+            {
+              "label": "Conversation",
+              "score": 0.1719
+            }
+          ],
+          "clip_id": "clip_0007",
+          "clip_file": "clips/clip_0007.wav"
+        },
+        {
+          "event_id": "event_0008",
+          "span": {
+            "start_ms": 30000,
+            "end_ms": 40000
+          },
+          "label": "Animal",
+          "score": 0.1472,
+          "window_count": 1,
+          "alternatives": [],
+          "clip_id": "clip_0008",
+          "clip_file": "clips/clip_0008.wav"
+        },
+        {
+          "event_id": "event_0009",
+          "span": {
+            "start_ms": 30000,
+            "end_ms": 40000
+          },
+          "label": "Domestic animals, pets",
+          "score": 0.1148,
+          "window_count": 1,
+          "alternatives": [],
+          "clip_id": "clip_0009",
+          "clip_file": "clips/clip_0009.wav"
+        },
+        {
+          "event_id": "event_0010",
+          "span": {
+            "start_ms": 30000,
+            "end_ms": 40000
+          },
+          "label": "Inside, small room",
+          "score": 0.1096,
+          "window_count": 1,
+          "alternatives": [],
+          "clip_id": "clip_0010",
+          "clip_file": "clips/clip_0010.wav"
+        }
+      ],
+      "speech_ranges": [
+        {
+          "start_ms": 832,
+          "end_ms": 2592
+        },
+        {
+          "start_ms": 3968,
+          "end_ms": 4768
+        },
+        {
+          "start_ms": 5120,
+          "end_ms": 9376
+        },
+        {
+          "start_ms": 10176,
+          "end_ms": 11680
+        },
+        {
+          "start_ms": 12352,
+          "end_ms": 12960
+        },
+        {
+          "start_ms": 13600,
+          "end_ms": 18304
+        },
+        {
+          "start_ms": 19008,
+          "end_ms": 20800
+        },
+        {
+          "start_ms": 21344,
+          "end_ms": 23936
+        },
+        {
+          "start_ms": 24832,
+          "end_ms": 28256
+        },
+        {
+          "start_ms": 29472,
+          "end_ms": 31040
+        },
+        {
+          "start_ms": 33440,
+          "end_ms": 33792
+        },
+        {
+          "start_ms": 37056,
+          "end_ms": 39008
+        }
+      ],
+      "clips": [
+        {
+          "clip_id": "clip_0001",
+          "event_id": "event_0001",
+          "trim_span": {
+            "start_ms": 0,
+            "end_ms": 10005
+          },
+          "file": "clips/clip_0001.wav"
+        },
+        {
+          "clip_id": "clip_0002",
+          "event_id": "event_0002",
+          "trim_span": {
+            "start_ms": 0,
+            "end_ms": 20005
+          },
+          "file": "clips/clip_0002.wav"
+        },
+        {
+          "clip_id": "clip_0003",
+          "event_id": "event_0003",
+          "trim_span": {
+            "start_ms": 0,
+            "end_ms": 20005
+          },
+          "file": "clips/clip_0003.wav"
+        },
+        {
+          "clip_id": "clip_0004",
+          "event_id": "event_0004",
+          "trim_span": {
+            "start_ms": 0,
+            "end_ms": 30005
+          },
+          "file": "clips/clip_0004.wav"
+        },
+        {
+          "clip_id": "clip_0005",
+          "event_id": "event_0005",
+          "trim_span": {
+            "start_ms": 827,
+            "end_ms": 39013
+          },
+          "file": "clips/clip_0005.wav"
+        },
+        {
+          "clip_id": "clip_0006",
+          "event_id": "event_0006",
+          "trim_span": {
+            "start_ms": 10171,
+            "end_ms": 20205
+          },
+          "file": "clips/clip_0006.wav"
+        },
+        {
+          "clip_id": "clip_0007",
+          "event_id": "event_0007",
+          "trim_span": {
+            "start_ms": 19795,
+            "end_ms": 30205
+          },
+          "file": "clips/clip_0007.wav"
+        },
+        {
+          "clip_id": "clip_0008",
+          "event_id": "event_0008",
+          "trim_span": {
+            "start_ms": 29995,
+            "end_ms": 40005
+          },
+          "file": "clips/clip_0008.wav"
+        },
+        {
+          "clip_id": "clip_0009",
+          "event_id": "event_0009",
+          "trim_span": {
+            "start_ms": 29995,
+            "end_ms": 40005
+          },
+          "file": "clips/clip_0009.wav"
+        },
+        {
+          "clip_id": "clip_0010",
+          "event_id": "event_0010",
+          "trim_span": {
+            "start_ms": 29995,
+            "end_ms": 40005
+          },
+          "file": "clips/clip_0010.wav"
+        }
+      ],
+      "warnings": []
+    },
+    "speech": {
+      "status": "ok",
+      "language_requested": "auto",
+      "utterances": [
+        {
+          "utterance_id": "uttr_0001",
+          "span": {
+            "start_ms": 832,
+            "end_ms": 2592
+          },
+          "text": "今天是二零二五年。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 832,
+              "end_ms": 2592
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0001.wav",
+          "asr_span": {
+            "start_ms": 632,
+            "end_ms": 2792
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0002",
+          "span": {
+            "start_ms": 3968,
+            "end_ms": 9376
+          },
+          "text": "十一月二十，十一月二十，刚刚从操场回来。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 3968,
+              "end_ms": 4768
+            },
+            {
+              "start_ms": 5120,
+              "end_ms": 9376
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0002.wav",
+          "asr_span": {
+            "start_ms": 3768,
+            "end_ms": 9576
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0003",
+          "span": {
+            "start_ms": 10176,
+            "end_ms": 11680
+          },
+          "text": "买了点吃，展示战绩。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 10176,
+              "end_ms": 11680
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0003.wav",
+          "asr_span": {
+            "start_ms": 9976,
+            "end_ms": 11880
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0004",
+          "span": {
+            "start_ms": 12352,
+            "end_ms": 12960
+          },
+          "text": "Yeah.",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 12352,
+              "end_ms": 12960
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0004.wav",
+          "asr_span": {
+            "start_ms": 12152,
+            "end_ms": 13160
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0005",
+          "span": {
+            "start_ms": 13600,
+            "end_ms": 18304
+          },
+          "text": "加面嘞，蒸面，卷面。我这是阜阳卷馍，瘦肉丸。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 13600,
+              "end_ms": 18304
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0005.wav",
+          "asr_span": {
+            "start_ms": 13400,
+            "end_ms": 18504
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0006",
+          "span": {
+            "start_ms": 19008,
+            "end_ms": 20800
+          },
+          "text": "阜阳卷馍，瘦肉丸。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 19008,
+              "end_ms": 20800
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0006.wav",
+          "asr_span": {
+            "start_ms": 18808,
+            "end_ms": 21000
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0007",
+          "span": {
+            "start_ms": 21344,
+            "end_ms": 23936
+          },
+          "text": "还有这个什么粥，还有瘦肉丸，这啥粥？",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 21344,
+              "end_ms": 23936
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0007.wav",
+          "asr_span": {
+            "start_ms": 21144,
+            "end_ms": 24136
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0008",
+          "span": {
+            "start_ms": 24832,
+            "end_ms": 28256
+          },
+          "text": "为什么燕麦粥啊？牛奶燕麦，牛奶燕麦。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 24832,
+              "end_ms": 28256
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0008.wav",
+          "asr_span": {
+            "start_ms": 24632,
+            "end_ms": 28456
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0009",
+          "span": {
+            "start_ms": 29472,
+            "end_ms": 31040
+          },
+          "text": "哎，这个光好。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 29472,
+              "end_ms": 31040
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0009.wav",
+          "asr_span": {
+            "start_ms": 29272,
+            "end_ms": 31240
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0010",
+          "span": {
+            "start_ms": 33440,
+            "end_ms": 33792
+          },
+          "text": "三。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 33440,
+              "end_ms": 33792
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0010.wav",
+          "asr_span": {
+            "start_ms": 33240,
+            "end_ms": 33992
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0011",
+          "span": {
+            "start_ms": 37056,
+            "end_ms": 39008
+          },
+          "text": "像傻逼一样。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 37056,
+              "end_ms": 39008
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0011.wav",
+          "asr_span": {
+            "start_ms": 36856,
+            "end_ms": 39208
+          },
+          "error": null
+        }
+      ],
+      "transcript": {
+        "language": "auto",
+        "text": "今天是二零二五年。\n十一月二十，十一月二十，刚刚从操场回来。\n买了点吃，展示战绩。\nYeah.\n加面嘞，蒸面，卷面。我这是阜阳卷馍，瘦肉丸。\n阜阳卷馍，瘦肉丸。\n还有这个什么粥，还有瘦肉丸，这啥粥？\n为什么燕麦粥啊？牛奶燕麦，牛奶燕麦。\n哎，这个光好。\n三。\n像傻逼一样。",
+        "utterance_ids": [
+          "uttr_0001",
+          "uttr_0002",
+          "uttr_0003",
+          "uttr_0004",
+          "uttr_0005",
+          "uttr_0006",
+          "uttr_0007",
+          "uttr_0008",
+          "uttr_0009",
+          "uttr_0010",
+          "uttr_0011"
+        ]
+      },
+      "warnings": []
+    }
+  },
+  "key_moments": [
+    {
+      "moment_id": "moment_0001",
+      "span": {
+        "start_ms": 832,
+        "end_ms": 9376
+      },
+      "title": "报日期与操场归来",
+      "description": "语音报二零二五年十一月二十、刚从操场回来，画面人物从两人变三人。",
+      "reason": "信息开场，声画建立场景。",
+      "scene_id": "scene_0001",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/0"
+    },
+    {
+      "moment_id": "moment_0002",
+      "span": {
+        "start_ms": 10176,
+        "end_ms": 11680
+      },
+      "title": "展示战绩",
+      "description": "语音说买了点吃展示战绩，中间举起白色食物袋，左侧出现橙色袋装液体。",
+      "reason": "动作与语音同步形成看点。",
+      "scene_id": "scene_0001",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/1"
+    },
+    {
+      "moment_id": "moment_0003",
+      "span": {
+        "start_ms": 16000,
+        "end_ms": 18304
+      },
+      "title": "卷馍瘦肉丸特写",
+      "description": "镜头拉近中间女子，语音介绍加面、蒸面、卷面、阜阳卷馍和瘦肉丸。",
+      "reason": "食物名称与画面展示相互说明。",
+      "scene_id": "scene_0002",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/2"
+    },
+    {
+      "moment_id": "moment_0004",
+      "span": {
+        "start_ms": 19008,
+        "end_ms": 20800
+      },
+      "title": "捂脸与重复菜名",
+      "description": "画面变两名女生正面，中间女子捂脸，语音重复阜阳卷馍、瘦肉丸。",
+      "reason": "表情动作与短促语音增强趣味。",
+      "scene_id": "scene_0002",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/3"
+    },
+    {
+      "moment_id": "moment_0005",
+      "span": {
+        "start_ms": 24832,
+        "end_ms": 28256
+      },
+      "title": "燕麦粥互动",
+      "description": "语音询问并确认牛奶燕麦粥，右侧戴眼镜女生靠近镜头。",
+      "reason": "疑问语气和构图变化构成互动。",
+      "scene_id": "scene_0002",
+      "modalities": [
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/4"
+    },
+    {
+      "moment_id": "moment_0006",
+      "span": {
+        "start_ms": 29472,
+        "end_ms": 31040
+      },
+      "title": "光线好评",
+      "description": "语音说这个光好，蓝帽衫女子正脸入镜，自拍女子说话。",
+      "reason": "语音评价与画面光线/入镜呼应。",
+      "scene_id": "scene_0003",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/5"
+    },
+    {
+      "moment_id": "moment_0007",
+      "span": {
+        "start_ms": 33440,
+        "end_ms": 33792
+      },
+      "title": "喊三合影",
+      "description": "语音喊三，三人由并排变为挤近自拍，背景出现亮灯入口。",
+      "reason": "短促口令与合影动作形成节奏点。",
+      "scene_id": "scene_0003",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/6"
+    },
+    {
+      "moment_id": "moment_0008",
+      "span": {
+        "start_ms": 37056,
+        "end_ms": 39008
+      },
+      "title": "自嘲收尾",
+      "description": "语音说像傻逼一样，画面由三人合影转为两人聚焦中央女子。",
+      "reason": "自嘲语气与收尾构图形成情绪落点。",
+      "scene_id": "scene_0003",
+      "modalities": [
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/7"
+    }
+  ],
+  "timeline": [
+    {
+      "type": "audio_event",
+      "id": "event_0001",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 10000
+      },
+      "label": "Crackle"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0002",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 20000
+      },
+      "label": "Animal"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0003",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 20000
+      },
+      "label": "Dog"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0004",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 30000
+      },
+      "label": "Walk, footsteps"
+    },
+    {
+      "type": "scene",
+      "id": "scene_0001",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 16000
+      },
+      "summary": "夜间户外手持自拍，同伴从两人变三人，展示杯子与食物袋，语音报日期、操场和战绩，随后并排走路。"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0005",
+      "span": {
+        "start_ms": 832,
+        "end_ms": 39008
+      },
+      "label": "Speech"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0001",
+      "span": {
+        "start_ms": 832,
+        "end_ms": 9376
+      },
+      "title": "报日期与操场归来"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0001",
+      "span": {
+        "start_ms": 832,
+        "end_ms": 2592
+      },
+      "text": "今天是二零二五年。"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0002",
+      "span": {
+        "start_ms": 3968,
+        "end_ms": 9376
+      },
+      "text": "十一月二十，十一月二十，刚刚从操场回来。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0001",
+      "span": {
+        "start_ms": 4000,
+        "end_ms": 6000
+      },
+      "summary": "人物由两人变为三人，右侧持机自拍。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0002",
+      "span": {
+        "start_ms": 8000,
+        "end_ms": 9000
+      },
+      "summary": "右侧大笑伸臂，左侧持白色杯子。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0003",
+      "span": {
+        "start_ms": 10000,
+        "end_ms": 11000
+      },
+      "summary": "中间举起白色食物袋，左侧增加橙色袋装液体。"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0006",
+      "span": {
+        "start_ms": 10176,
+        "end_ms": 20000
+      },
+      "label": "Child speech, kid speaking"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0002",
+      "span": {
+        "start_ms": 10176,
+        "end_ms": 11680
+      },
+      "title": "展示战绩"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0003",
+      "span": {
+        "start_ms": 10176,
+        "end_ms": 11680
+      },
+      "text": "买了点吃，展示战绩。"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0004",
+      "span": {
+        "start_ms": 12352,
+        "end_ms": 12960
+      },
+      "text": "Yeah."
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0005",
+      "span": {
+        "start_ms": 13600,
+        "end_ms": 18304
+      },
+      "text": "加面嘞，蒸面，卷面。我这是阜阳卷馍，瘦肉丸。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0004",
+      "span": {
+        "start_ms": 14000,
+        "end_ms": 15500
+      },
+      "summary": "三人由站立展示变为并排走在路上。"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0003",
+      "span": {
+        "start_ms": 16000,
+        "end_ms": 18304
+      },
+      "title": "卷馍瘦肉丸特写"
+    },
+    {
+      "type": "scene",
+      "id": "scene_0002",
+      "span": {
+        "start_ms": 16000,
+        "end_ms": 29000
+      },
+      "summary": "夜晚户外三名蓝色外套女生展示食物袋，镜头拉近变换构图，语音连续介绍卷馍、瘦肉丸和燕麦粥，有人捂脸伸手。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0005",
+      "span": {
+        "start_ms": 16000,
+        "end_ms": 18000
+      },
+      "summary": "镜头由三人并排拉近至中间女子正对镜头。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0006",
+      "span": {
+        "start_ms": 19000,
+        "end_ms": 20000
+      },
+      "summary": "画面从模糊并排变为两名女生正面，中间女子捂脸。"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0004",
+      "span": {
+        "start_ms": 19008,
+        "end_ms": 20800
+      },
+      "title": "捂脸与重复菜名"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0006",
+      "span": {
+        "start_ms": 19008,
+        "end_ms": 20800
+      },
+      "text": "阜阳卷馍，瘦肉丸。"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0007",
+      "span": {
+        "start_ms": 20000,
+        "end_ms": 30000
+      },
+      "label": "Female speech, woman speaking"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0007",
+      "span": {
+        "start_ms": 21344,
+        "end_ms": 23936
+      },
+      "text": "还有这个什么粥，还有瘦肉丸，这啥粥？"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0007",
+      "span": {
+        "start_ms": 23000,
+        "end_ms": 24000
+      },
+      "summary": "构图由两名女生变为三人，右侧戴眼镜女生靠近镜头。"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0005",
+      "span": {
+        "start_ms": 24832,
+        "end_ms": 28256
+      },
+      "title": "燕麦粥互动"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0008",
+      "span": {
+        "start_ms": 24832,
+        "end_ms": 28256
+      },
+      "text": "为什么燕麦粥啊？牛奶燕麦，牛奶燕麦。"
+    },
+    {
+      "type": "scene",
+      "id": "scene_0003",
+      "span": {
+        "start_ms": 29000,
+        "end_ms": 40120
+      },
+      "summary": "夜间户外先评价光线并正脸自拍，随后三人挤近合影，背景亮灯入口，最后两人聚焦并出现自嘲语音。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0008",
+      "span": {
+        "start_ms": 29000,
+        "end_ms": 32000
+      },
+      "summary": "蓝帽衫女子正脸入镜，自拍女子由微笑转为说话。"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0006",
+      "span": {
+        "start_ms": 29472,
+        "end_ms": 31040
+      },
+      "title": "光线好评"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0009",
+      "span": {
+        "start_ms": 29472,
+        "end_ms": 31040
+      },
+      "text": "哎，这个光好。"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0008",
+      "span": {
+        "start_ms": 30000,
+        "end_ms": 40000
+      },
+      "label": "Animal"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0009",
+      "span": {
+        "start_ms": 30000,
+        "end_ms": 40000
+      },
+      "label": "Domestic animals, pets"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0010",
+      "span": {
+        "start_ms": 30000,
+        "end_ms": 40000
+      },
+      "label": "Inside, small room"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0009",
+      "span": {
+        "start_ms": 33000,
+        "end_ms": 34000
+      },
+      "summary": "三人由并排站立变为挤近自拍，背景出现亮灯入口。"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0007",
+      "span": {
+        "start_ms": 33440,
+        "end_ms": 33792
+      },
+      "title": "喊三合影"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0010",
+      "span": {
+        "start_ms": 33440,
+        "end_ms": 33792
+      },
+      "text": "三。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0010",
+      "span": {
+        "start_ms": 36000,
+        "end_ms": 37000
+      },
+      "summary": "画面由三人合影转为两人入镜，构图更聚焦中央女子。"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0008",
+      "span": {
+        "start_ms": 37056,
+        "end_ms": 39008
+      },
+      "title": "自嘲收尾"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0011",
+      "span": {
+        "start_ms": 37056,
+        "end_ms": 39008
+      },
+      "text": "像傻逼一样。"
+    }
+  ]
+}

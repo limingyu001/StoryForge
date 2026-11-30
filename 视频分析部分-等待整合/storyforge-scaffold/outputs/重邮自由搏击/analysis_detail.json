@@ -1,0 +1,1663 @@
+{
+  "schema_version": "2.0",
+  "time_unit": "ms",
+  "meta": {
+    "source_video": "重邮自由搏击.mp4",
+    "processing_mode": "analysis",
+    "duration_ms": 27376,
+    "has_audio": true,
+    "status": "ok",
+    "analyzed_at_utc": "2026-11-30T09:08:27.529433+00:00",
+    "models": {
+      "visual": "qwen3.8-flash",
+      "vad": "silero-vad-onnx",
+      "asr": "mimo-v2.5-asr",
+      "aggregation": "qwen3.8-flash"
+    },
+    "time_basis": {
+      "visual": "sampled_frame",
+      "audio": "sed_window",
+      "speech": "vad_utterance"
+    },
+    "settings": {
+      "scan_interval_ms": 1000,
+      "frame_interval_ms": 2000,
+      "max_frames_per_segment": 16,
+      "change_min_span_ms": 1000,
+      "change_peak_min_gap_ms": 1500,
+      "vad_threshold": 0.5,
+      "vad_min_speech_ms": 250,
+      "asr_language": "auto",
+      "search_index_max_bytes": 8192
+    },
+    "warnings": []
+  },
+  "overall": {
+    "source": "model",
+    "title": "教室质问与撞击声片段",
+    "one_line_summary": "教室交流配质问与撞击声，形成紧张声画反差。",
+    "summary": "视频主体是教室内围绕投影幕的多人交流，前景遮挡、保温杯和蓝色书形成窥视感；男声连续质问让日常课堂迅速转向冲突。10秒后slam/thump持续出现，但画面仍为教室与人物互动，声音比视觉更激烈，构成明显声画反差。中段短暂特写白衣躯干手臂并出现模糊、门声，像动作或冲突的暗示；后段投影文字与黑板树状图清晰，粉衣女子背对而坐，人声消失，只剩撞击与门声，使悬念从言语对峙转为环境压迫。标题暗示自由搏击，但输入画面未见搏击，主要看点是教室场景与打击声、质问语音之间的错位张力。",
+    "content_type": "课堂冲突/对峙片段",
+    "tone": [
+      "紧张",
+      "压迫",
+      "冲突",
+      "悬念"
+    ],
+    "narrative_structure": [
+      {
+        "name": "开场",
+        "span": {
+          "start_ms": 0,
+          "end_ms": 8672
+        },
+        "description": "教室多人交流，前景遮挡，男声质问出现。"
+      },
+      {
+        "name": "发展",
+        "span": {
+          "start_ms": 8672,
+          "end_ms": 20767
+        },
+        "description": "粉衣女子现身讲台前，撞击声介入，画面与声音形成反差。"
+      },
+      {
+        "name": "过渡",
+        "span": {
+          "start_ms": 20767,
+          "end_ms": 22067
+        },
+        "description": "躯干特写、画面模糊与门声/撞击声制造短暂断裂。"
+      },
+      {
+        "name": "结尾",
+        "span": {
+          "start_ms": 22067,
+          "end_ms": 27367
+        },
+        "description": "投影文字与黑板树状图清晰显现，无人声，环境撞击声延续悬念。"
+      }
+    ],
+    "main_subjects": [
+      {
+        "name": "多名男子",
+        "description": "在投影幕前交流",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      },
+      {
+        "name": "粉衣女子",
+        "description": "讲台前互动及后段坐桌前",
+        "scene_ids": [
+          "scene_0001",
+          "scene_0003",
+          "scene_0004"
+        ]
+      },
+      {
+        "name": "黑衣人",
+        "description": "与粉衣女子互动",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      },
+      {
+        "name": "白衣上衣者",
+        "description": "特写躯干手臂并抬臂",
+        "scene_ids": [
+          "scene_0002",
+          "scene_0003"
+        ]
+      },
+      {
+        "name": "浅色衫男子",
+        "description": "前景遮挡中时隐时现",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      },
+      {
+        "name": "坐桌前男子",
+        "description": "背景出现",
+        "scene_ids": [
+          "scene_0002",
+          "scene_0003"
+        ]
+      }
+    ],
+    "locations": [
+      {
+        "name": "教室",
+        "description": "",
+        "scene_ids": [
+          "scene_0001",
+          "scene_0002",
+          "scene_0003",
+          "scene_0004"
+        ]
+      },
+      {
+        "name": "投影幕布前",
+        "description": "",
+        "scene_ids": [
+          "scene_0001",
+          "scene_0004"
+        ]
+      },
+      {
+        "name": "讲台前",
+        "description": "",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      },
+      {
+        "name": "绿色墙面区域",
+        "description": "",
+        "scene_ids": [
+          "scene_0002"
+        ]
+      }
+    ],
+    "keywords": [
+      "教室",
+      "投影幕",
+      "粉衣女子",
+      "男声质问",
+      "撞击声",
+      "前景遮挡",
+      "黑板树状图",
+      "声画反差"
+    ],
+    "cross_modal_insights": [
+      "画面是教室交流，语音却带强烈质问，形成言语冲突。",
+      "10秒后slam/thump持续，与日常课堂视觉形成明显反差。",
+      "前景遮挡和白衣躯干特写使人物关系不清，环境声补足压迫感。",
+      "后段投影文字与黑板树状图提供课堂信息，但无人声，仅撞击/门声维持紧张。",
+      "标题暗示自由搏击，但输入画面未见搏击，声音撞击与标题形成错位联想。"
+    ],
+    "evidence": {
+      "scene_ids": [
+        "scene_0001",
+        "scene_0002",
+        "scene_0003",
+        "scene_0004"
+      ],
+      "change_ids": [
+        "change_0001",
+        "change_0002",
+        "change_0003",
+        "change_0004"
+      ],
+      "audio_event_ids": [
+        "event_0001",
+        "event_0002",
+        "event_0003",
+        "event_0004",
+        "event_0005",
+        "event_0006",
+        "event_0007",
+        "event_0008"
+      ],
+      "utterance_ids": [
+        "uttr_0001",
+        "uttr_0002",
+        "uttr_0003"
+      ]
+    },
+    "editing_suggestions": [
+      {
+        "span": {
+          "start_ms": 0,
+          "end_ms": 8672
+        },
+        "suggestion": "保留男声质问原声，压缩前景遮挡镜头，让投影幕交流更清晰。",
+        "reason": "语音是冲突核心，遮挡过多会削弱人物关系。"
+      },
+      {
+        "span": {
+          "start_ms": 8672,
+          "end_ms": 20767
+        },
+        "suggestion": "在slam/thump出现时切到粉衣女子与黑衣人互动，强化声画反差。",
+        "reason": "撞击声与教室画面错位，可制造悬念。"
+      },
+      {
+        "span": {
+          "start_ms": 20767,
+          "end_ms": 22067
+        },
+        "suggestion": "将特写与模糊转场缩短或加匹配切，避免断裂过长。",
+        "reason": "画面信息不足，仅靠环境声支撑易显突兀。"
+      },
+      {
+        "span": {
+          "start_ms": 22067,
+          "end_ms": 27367
+        },
+        "suggestion": "保留投影文字与黑板树状图，用撞击/门声做低强度收尾。",
+        "reason": "无人声时视觉文字提供信息，环境声维持张力。"
+      }
+    ]
+  },
+  "scenes": [
+    {
+      "scene_id": "scene_0001",
+      "status": "ok",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 20767
+      },
+      "summary": "教室投影幕前多名男子交流，前景出现保温杯和蓝色书并多次遮挡；后段粉衣女子现身讲台前与黑衣人互动。音频有男声质问、室内混响，10秒后出现slam/thump。",
+      "tags": [
+        "教室交流",
+        "前景遮挡",
+        "质问语音",
+        "声画反差",
+        "冲突铺垫"
+      ],
+      "narrative_role": "开场",
+      "cross_modal": [
+        "画面多人交流，语音出现质问，形成冲突感",
+        "前景遮挡与男声持续，增强窥视与压迫感",
+        "10秒后画面仍为教室但出现slam/thump，声音比画面更激烈",
+        "粉衣女子现身与门声/撞击声共同推进对峙"
+      ],
+      "highlight": true,
+      "visual_change_ids": [
+        "change_0001",
+        "change_0002",
+        "change_0003"
+      ],
+      "audio_event_ids": [
+        "event_0001",
+        "event_0002",
+        "event_0003",
+        "event_0004",
+        "event_0005",
+        "event_0006",
+        "event_0007",
+        "event_0008"
+      ],
+      "utterance_ids": [
+        "uttr_0001",
+        "uttr_0002",
+        "uttr_0003"
+      ],
+      "usable_ranges": [
+        {
+          "start_ms": 0,
+          "end_ms": 20767
+        }
+      ]
+    },
+    {
+      "scene_id": "scene_0002",
+      "status": "ok",
+      "span": {
+        "start_ms": 20767,
+        "end_ms": 21333
+      },
+      "summary": "镜头特写白衣上衣者躯干与手臂，背景有屏幕和桌椅；随后画面模糊，背景出现坐桌前的人与绿色墙面。无语音，但有slam/thump和门声。",
+      "tags": [
+        "躯干特写",
+        "画面模糊",
+        "撞击声",
+        "门声",
+        "过渡"
+      ],
+      "narrative_role": "过渡",
+      "cross_modal": [
+        "特写与门声/撞击声结合，暗示动作或冲突发生",
+        "画面模糊与持续撞击声造成不稳定感"
+      ],
+      "highlight": false,
+      "visual_change_ids": [],
+      "audio_event_ids": [
+        "event_0006",
+        "event_0007",
+        "event_0008"
+      ],
+      "utterance_ids": [],
+      "usable_ranges": [
+        {
+          "start_ms": 20767,
+          "end_ms": 21333
+        }
+      ]
+    },
+    {
+      "scene_id": "scene_0003",
+      "status": "ok",
+      "span": {
+        "start_ms": 21333,
+        "end_ms": 22067
+      },
+      "summary": "前景白衣人抬臂、男子坐桌前，随后转为粉衣女子坐桌前、投影幕显示文字、左前方有人站立的教室画面。无语音，但撞击声和门声延续。",
+      "tags": [
+        "抬臂动作",
+        "投影文字",
+        "粉衣女子",
+        "环境撞击",
+        "转场"
+      ],
+      "narrative_role": "过渡",
+      "cross_modal": [
+        "抬臂动作与撞击声形成短暂动作暗示",
+        "转回教室时门声/撞击声延续紧张"
+      ],
+      "highlight": false,
+      "visual_change_ids": [],
+      "audio_event_ids": [
+        "event_0006",
+        "event_0007",
+        "event_0008"
+      ],
+      "utterance_ids": [],
+      "usable_ranges": [
+        {
+          "start_ms": 21333,
+          "end_ms": 22067
+        }
+      ]
+    },
+    {
+      "scene_id": "scene_0004",
+      "status": "ok",
+      "span": {
+        "start_ms": 22067,
+        "end_ms": 27367
+      },
+      "summary": "教室内多人围绕投影幕活动，粉色连帽衫者背对镜头而坐，投影幕文字与黑板树状图显现。无语音，主要保留slam/thump和门声。",
+      "tags": [
+        "投影幕文字",
+        "黑板树状图",
+        "背对镜头",
+        "无声对峙",
+        "环境声压迫"
+      ],
+      "narrative_role": "结尾",
+      "cross_modal": [
+        "画面恢复清晰但无人声，slam/thump成为主要张力",
+        "投影文字与黑板树状图暗示课堂或会议，环境撞击声制造反差"
+      ],
+      "highlight": true,
+      "visual_change_ids": [
+        "change_0004"
+      ],
+      "audio_event_ids": [
+        "event_0006",
+        "event_0007",
+        "event_0008"
+      ],
+      "utterance_ids": [],
+      "usable_ranges": [
+        {
+          "start_ms": 22067,
+          "end_ms": 27367
+        }
+      ]
+    }
+  ],
+  "dimensions": {
+    "visual": {
+      "segments": [
+        {
+          "segment_id": "scene_0001",
+          "scene_id": "scene_0001",
+          "status": "ok",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 20767
+          },
+          "summary": "教室投影幕布前多名男子交流，前景有人遮挡并出现保温杯等物；后段粉衣女子现身讲台前与黑衣人互动。",
+          "frames": [
+            {
+              "timestamp_ms": 0,
+              "file": "frames/scene_0001_00000000.jpg",
+              "description": "教室场景中，前方投影幕布上显示“严谨 严肃 求真 求实”“唯实惟先 日新日进”等文字，天花板挂有投影仪，左侧墙上有监控摄像头和立式空调。幕布前站着三名男子，穿黑T恤戴眼镜者伸手搭向穿白衬衫者，穿黑色连帽衫者背对镜头，前景被穿黑衣和白衣的人背影部分遮挡。",
+              "frame_id": "f00000000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 0,
+              "extracted_ms": 0,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 2000,
+              "file": "frames/scene_0001_00002000.jpg",
+              "description": "同一教室，幕布上仍可见“严谨 严肃 求真 求实”“唯实惟先”等字样，三名男子继续站在幕布前，穿黑T恤者抬手朝向穿白衬衫者，穿黑色连帽衫者背对镜头站立。前景左右两侧分别有黑衣与白衣人物的背影遮挡画面。",
+              "frame_id": "f00002000",
+              "reason": "change",
+              "change_signal_id": "signal_0001",
+              "requested_ms": 2000,
+              "extracted_ms": 2000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 3000,
+              "file": "frames/scene_0001_00003000.jpg",
+              "description": "镜头视角略移，前景课桌上出现一个不锈钢保温杯和一本蓝色封面的书，下方挂着黑色背包。幕布前穿黑色连帽衫者位于左侧，穿黑T恤者伸手搭在穿白衬衫者手臂上，幕布文字“严谨 严肃 求真 求实”“唯实惟先 日新日进”仍可见。",
+              "frame_id": "f00003000",
+              "reason": "change",
+              "change_signal_id": "signal_0001",
+              "requested_ms": 3000,
+              "extracted_ms": 3000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 5000,
+              "file": "frames/scene_0001_00005000.jpg",
+              "description": "画面右侧被一名穿白衣者的背影大面积遮挡，左侧可见穿黑色连帽衫者与穿黑T恤戴眼镜者相对站立，穿黑T恤者双手置于身前。背景幕布上仅部分显示“严谨 严肃”“唯实”等文字，白衬衫男子已不在可见区域。",
+              "frame_id": "f00005000",
+              "reason": "change",
+              "change_signal_id": "signal_0002",
+              "requested_ms": 5000,
+              "extracted_ms": 5000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 6000,
+              "file": "frames/scene_0001_00006000.jpg",
+              "description": "教室前方投影幕布显示电脑桌面及“严谨 严肃 求真”“唯实惟先 日新日进”等标语，幕布前站着三名男子：左侧穿黑色连帽衫者侧身，中间穿黑衣戴眼镜者背对镜头，右侧穿浅色衫者立于讲台后。前景课桌上放着一个不锈钢保温杯，画面两侧被穿黑衣和白衣的人体局部遮挡。",
+              "frame_id": "f00006000",
+              "reason": "change",
+              "change_signal_id": "signal_0002",
+              "requested_ms": 6000,
+              "extracted_ms": 6000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 8000,
+              "file": "frames/scene_0001_00008000.jpg",
+              "description": "镜头视角略微右移，幕布标语清晰可见，左侧黑衣男子与中间背对的黑衣男子仍站立原位，右侧浅色衫男子身体部分被前景白衣人肩膀遮挡。保温杯位于画面中央前景，下方可见白色椅背与衣物。",
+              "frame_id": "f00008000",
+              "reason": "change",
+              "change_signal_id": "signal_0003",
+              "requested_ms": 8000,
+              "extracted_ms": 8000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 10384,
+              "file": "frames/scene_0001_00010384.jpg",
+              "description": "左侧穿黑色连帽衫的男子手臂微动似在转身，中间戴眼镜的黑衣男子背对镜头站立，右侧浅色衫男子几乎被前景白衣人完全遮挡。幕布上“严谨 严肃 求真”“唯实惟先”等字样可见，保温杯立于前景桌面。",
+              "frame_id": "f00010384",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 10384,
+              "extracted_ms": 10384,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 12980,
+              "file": "frames/scene_0001_00012980.jpg",
+              "description": "前景穿白衣的人体占据画面右侧大半，遮挡了讲台区域，仅左侧黑衣男子站立可见，中间黑衣男子只露出头部。幕布标语“严谨 严肃”“唯实惟”部分可见，左侧墙角有空调设备。",
+              "frame_id": "f00012980",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 12980,
+              "extracted_ms": 12980,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 15576,
+              "file": "frames/scene_0001_00015576.jpg",
+              "description": "教室场景中，前方投影幕布显示电脑桌面图标及文字“严谨 严肃 求真 求实”“人才培养质量文化”“唯实惟先 日新日进”。左侧一名黑衣男子站立，中间一名戴眼镜黑衣男子背对镜头，右侧一名浅色衬衫男子坐着；前景桌上立着银色保温杯，一只手搭在桌面纸巾旁。",
+              "frame_id": "f00015576",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 15576,
+              "extracted_ms": 15576,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 17000,
+              "file": "frames/scene_0001_00017000.jpg",
+              "description": "同一教室，投影幕布文字不变。左侧黑衣男子抬起手臂似在比划，中间戴眼镜男子背对，右侧浅色衬衫男子站立；前景银色保温杯与搭在桌上的手仍在原位。",
+              "frame_id": "f00017000",
+              "reason": "change",
+              "change_signal_id": "signal_0007",
+              "requested_ms": 17000,
+              "extracted_ms": 17000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 18000,
+              "file": "frames/scene_0001_00018000.jpg",
+              "description": "画面较模糊，一名穿粉色上衣的女子背着黑色包、手持白色手机站在讲台前，投影幕布上“严谨 严肃 求真”等文字部分可见。前景仍可见搭在桌上的手与保温杯局部。",
+              "frame_id": "f00018000",
+              "reason": "change",
+              "change_signal_id": "signal_0007",
+              "requested_ms": 18000,
+              "extracted_ms": 18000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 20267,
+              "file": "frames/scene_0001_00020267.jpg",
+              "description": "前景桌上银色保温杯和白色纸巾清晰，右侧为白衣人背影。讲台处穿黑衣者与穿粉色衣服者相互靠近互动，投影幕布显示“严谨 严肃 求真 求实”“唯实惟先 日新日进”等文字。",
+              "frame_id": "f00020267",
+              "reason": "change",
+              "change_signal_id": "signal_0008",
+              "requested_ms": 20267,
+              "extracted_ms": 20267,
+              "approximate": false,
+              "near_duplicate_of": null
+            }
+          ],
+          "change_ids": [
+            "change_0001",
+            "change_0002",
+            "change_0003"
+          ]
+        },
+        {
+          "segment_id": "scene_0002",
+          "scene_id": "scene_0002",
+          "status": "ok",
+          "span": {
+            "start_ms": 20767,
+            "end_ms": 21333
+          },
+          "summary": "镜头特写一名穿白色上衣、深色裤子者的躯干与手臂，背景有屏幕和桌椅；随后画面模糊，背景出现另一坐桌前的人与绿色墙面。",
+          "frames": [
+            {
+              "timestamp_ms": 20767,
+              "file": "frames/scene_0002_00020767.jpg",
+              "description": "画面为一名穿白色短袖上衣、深色裤子的人的躯干与手臂特写，其手臂自然下垂，手搭在大腿外侧。背景左侧可见一块显示淡紫色界面的屏幕以及白色的桌台和座椅。",
+              "frame_id": "f00020767",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 20767,
+              "extracted_ms": 20767,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 21267,
+              "file": "frames/scene_0002_00021267.jpg",
+              "description": "画面较模糊，主体为穿白色上衣、深色裤子的人的躯干部分。背景右侧有一名穿浅色衣服的人坐在桌前，旁边可见绿色墙面和白色椅背。",
+              "frame_id": "f00021267",
+              "reason": "change",
+              "change_signal_id": "signal_0009",
+              "requested_ms": 21267,
+              "extracted_ms": 21267,
+              "approximate": false,
+              "near_duplicate_of": null
+            }
+          ],
+          "change_ids": []
+        },
+        {
+          "segment_id": "scene_0003",
+          "scene_id": "scene_0003",
+          "status": "ok",
+          "span": {
+            "start_ms": 21333,
+            "end_ms": 22067
+          },
+          "summary": "前景白衣人抬臂、男子坐桌前的室内画面，转为粉衣女子坐桌前、投影幕布显示文字、左前方有人站立的教室画面。",
+          "frames": [
+            {
+              "timestamp_ms": 21333,
+              "file": "frames/scene_0003_00021333.jpg",
+              "description": "画面前景为一名穿白色上衣、深色裤子的人背对镜头，手臂横抬于画面上方，背景中一名穿深色上衣的男子坐在桌前。桌上可见白色保温杯与白色座椅，右侧有金属架状物体。",
+              "frame_id": "f00021333",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 21333,
+              "extracted_ms": 21333,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 21833,
+              "file": "frames/scene_0003_00021833.jpg",
+              "description": "教室内一名穿粉色连帽衫的女子背对镜头坐在桌前，桌上放有蓝色书本、手机、白色保温杯及橙色水果等物品。左前方有两名穿深色衣服的人站立，前方投影幕布上显示黄色文字，右侧为绿色黑板。",
+              "frame_id": "f00021833",
+              "reason": "change",
+              "change_signal_id": "signal_0011",
+              "requested_ms": 21833,
+              "extracted_ms": 21833,
+              "approximate": false,
+              "near_duplicate_of": null
+            }
+          ],
+          "change_ids": []
+        },
+        {
+          "segment_id": "scene_0004",
+          "scene_id": "scene_0004",
+          "status": "ok",
+          "span": {
+            "start_ms": 22067,
+            "end_ms": 27367
+          },
+          "summary": "教室内多人围绕投影幕活动，粉色连帽衫者背对镜头而坐，投影幕显示文字，黑板有树状图。",
+          "frames": [
+            {
+              "timestamp_ms": 22067,
+              "file": "frames/scene_0004_00022067.jpg",
+              "description": "画面模糊，教室场景中前景课桌上放着蓝色书本和透明水杯，右侧有绿色黑板。一名穿粉色连帽衫的人背对镜头坐着，前方投影幕前有几人站立活动。",
+              "frame_id": "f00022067",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 22067,
+              "extracted_ms": 22067,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 22567,
+              "file": "frames/scene_0004_00022567.jpg",
+              "description": "投影幕上显示黄色文字“严谨 严肃 求真 求实”“人才培养质量文化”“唯实惟先 日新日进”，右侧黑板画有树状图。前景课桌上有蓝色书本、笔、手机和透明水杯，穿粉色连帽衫者背对镜头而坐，前方一名穿黑衣者抬臂，旁有穿白衣者。",
+              "frame_id": "f00022567",
+              "reason": "change",
+              "change_signal_id": "signal_0013",
+              "requested_ms": 22567,
+              "extracted_ms": 22567,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 24000,
+              "file": "frames/scene_0004_00024000.jpg",
+              "description": "投影幕文字与黑板树状图依旧，前景课桌上可见保温杯和透明水杯。一名穿白T恤者背对镜头站立，穿黑衣者抬臂，右侧穿白衣者抬手，穿粉色连帽衫者仍坐着。",
+              "frame_id": "f00024000",
+              "reason": "change",
+              "change_signal_id": "signal_0014",
+              "requested_ms": 24000,
+              "extracted_ms": 24000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 25000,
+              "file": "frames/scene_0004_00025000.jpg",
+              "description": "投影幕显示“唯实惟先 日新日进”等文字，黑板上有树状图。前方多人站立，穿黑衣者抬臂，右侧穿白衣者举手，左侧另有人，穿粉色连帽衫者背对镜头坐在课桌后。",
+              "frame_id": "f00025000",
+              "reason": "change",
+              "change_signal_id": "signal_0015",
+              "requested_ms": 25000,
+              "extracted_ms": 25000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 26000,
+              "file": "frames/scene_0004_00026000.jpg",
+              "description": "教室场景中，前方投影幕布显示“严谨 严肃 求真 求实”“唯实惟先”“日进”及“人才培养质量文化”等文字，右侧黑板上有粉笔绘制的树状图。讲台附近有三名男性，其中穿白衣者抬手似在操作，穿浅色衬衫者背对镜头立于黑板前；中间一名穿粉色连帽衫的女性背对镜头而坐，前景课桌上放有透明水杯、保温杯、纸巾和包等物品。",
+              "frame_id": "f00026000",
+              "reason": "change",
+              "change_signal_id": "signal_0015",
+              "requested_ms": 26000,
+              "extracted_ms": 26000,
+              "approximate": false,
+              "near_duplicate_of": null
+            }
+          ],
+          "change_ids": [
+            "change_0004"
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "change_id": "change_0001",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 3000
+          },
+          "description": "前景课桌出现保温杯和蓝色书，构图略移。",
+          "frame_ids": [
+            "f00000000",
+            "f00002000",
+            "f00003000"
+          ],
+          "confidence": 0.85,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004"
+          ],
+          "utterance_ids": [
+            "uttr_0001"
+          ]
+        },
+        {
+          "change_id": "change_0002",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 5000,
+            "end_ms": 6000
+          },
+          "description": "右侧白衣遮挡减弱，浅色衫男子重新可见。",
+          "frame_ids": [
+            "f00005000",
+            "f00006000"
+          ],
+          "confidence": 0.75,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004"
+          ],
+          "utterance_ids": [
+            "uttr_0002"
+          ]
+        },
+        {
+          "change_id": "change_0003",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 8000,
+            "end_ms": 10384
+          },
+          "description": "前景白衣遮挡增强，右侧浅色衫几乎不可见。",
+          "frame_ids": [
+            "f00008000",
+            "f00010384"
+          ],
+          "confidence": 0.75,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004",
+            "event_0005",
+            "event_0006",
+            "event_0007"
+          ],
+          "utterance_ids": [
+            "uttr_0003"
+          ]
+        },
+        {
+          "change_id": "change_0004",
+          "scene_id": "scene_0004",
+          "span": {
+            "start_ms": 22067,
+            "end_ms": 24000
+          },
+          "description": "画面由模糊变清晰，投影幕文字与黑板树状图显现。",
+          "frame_ids": [
+            "f00022067",
+            "f00024000"
+          ],
+          "confidence": 0.75,
+          "audio_event_ids": [
+            "event_0006",
+            "event_0007",
+            "event_0008"
+          ],
+          "utterance_ids": []
+        }
+      ],
+      "change_signals": [
+        {
+          "signal_id": "signal_0001",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 3000,
+          "span": {
+            "start_ms": 2000,
+            "end_ms": 3000
+          },
+          "strength": 58.61828785211268,
+          "before_ms": 2000,
+          "after_ms": 3000,
+          "selected_frame_ids": [
+            "f00002000",
+            "f00003000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0002",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 6000,
+          "span": {
+            "start_ms": 5000,
+            "end_ms": 6000
+          },
+          "strength": 52.680039612676055,
+          "before_ms": 5000,
+          "after_ms": 6000,
+          "selected_frame_ids": [
+            "f00005000",
+            "f00006000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0003",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 8000,
+          "span": {
+            "start_ms": 7000,
+            "end_ms": 8000
+          },
+          "strength": 46.58125,
+          "before_ms": 7000,
+          "after_ms": 8000,
+          "selected_frame_ids": [
+            "f00008000"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0004",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 11000,
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 11000
+          },
+          "strength": 30.889678697183097,
+          "before_ms": 10000,
+          "after_ms": 11000,
+          "selected_frame_ids": [],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0005",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 13000,
+          "span": {
+            "start_ms": 12000,
+            "end_ms": 13000
+          },
+          "strength": 34.171897007042254,
+          "before_ms": 12000,
+          "after_ms": 13000,
+          "selected_frame_ids": [],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0006",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 15000,
+          "span": {
+            "start_ms": 14000,
+            "end_ms": 15000
+          },
+          "strength": 36.9306338028169,
+          "before_ms": 14000,
+          "after_ms": 15000,
+          "selected_frame_ids": [],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0007",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 18000,
+          "span": {
+            "start_ms": 17000,
+            "end_ms": 18000
+          },
+          "strength": 59.83864436619718,
+          "before_ms": 17000,
+          "after_ms": 18000,
+          "selected_frame_ids": [
+            "f00017000",
+            "f00018000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0008",
+          "segment_id": "scene_0001",
+          "source": "scene_cut",
+          "peak_ms": 20766,
+          "span": {
+            "start_ms": 20267,
+            "end_ms": 20767
+          },
+          "strength": 93.06789172535211,
+          "before_ms": 20267,
+          "after_ms": null,
+          "selected_frame_ids": [
+            "f00020267"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0009",
+          "segment_id": "scene_0002",
+          "source": "scene_cut",
+          "peak_ms": 20767,
+          "span": {
+            "start_ms": 20767,
+            "end_ms": 21268
+          },
+          "strength": 93.06789172535211,
+          "before_ms": null,
+          "after_ms": 21267,
+          "selected_frame_ids": [
+            "f00021267"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0010",
+          "segment_id": "scene_0002",
+          "source": "scene_cut",
+          "peak_ms": 21332,
+          "span": {
+            "start_ms": 20833,
+            "end_ms": 21333
+          },
+          "strength": 93.06789172535211,
+          "before_ms": 20833,
+          "after_ms": null,
+          "selected_frame_ids": [],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0011",
+          "segment_id": "scene_0003",
+          "source": "scene_cut",
+          "peak_ms": 21333,
+          "span": {
+            "start_ms": 21333,
+            "end_ms": 21834
+          },
+          "strength": 93.06789172535211,
+          "before_ms": null,
+          "after_ms": 21833,
+          "selected_frame_ids": [
+            "f00021833"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0012",
+          "segment_id": "scene_0003",
+          "source": "scene_cut",
+          "peak_ms": 22066,
+          "span": {
+            "start_ms": 21567,
+            "end_ms": 22067
+          },
+          "strength": 93.06789172535211,
+          "before_ms": 21567,
+          "after_ms": null,
+          "selected_frame_ids": [],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0013",
+          "segment_id": "scene_0004",
+          "source": "scene_cut",
+          "peak_ms": 22067,
+          "span": {
+            "start_ms": 22067,
+            "end_ms": 22568
+          },
+          "strength": 93.06789172535211,
+          "before_ms": null,
+          "after_ms": 22567,
+          "selected_frame_ids": [
+            "f00022567"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0014",
+          "segment_id": "scene_0004",
+          "source": "diff_peak",
+          "peak_ms": 24000,
+          "span": {
+            "start_ms": 23000,
+            "end_ms": 24000
+          },
+          "strength": 38.261883802816904,
+          "before_ms": 23000,
+          "after_ms": 24000,
+          "selected_frame_ids": [
+            "f00024000"
+          ],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0015",
+          "segment_id": "scene_0004",
+          "source": "diff_peak",
+          "peak_ms": 26000,
+          "span": {
+            "start_ms": 25000,
+            "end_ms": 26000
+          },
+          "strength": 25.17737676056338,
+          "before_ms": 25000,
+          "after_ms": 26000,
+          "selected_frame_ids": [
+            "f00025000",
+            "f00026000"
+          ],
+          "pair_complete": true
+        }
+      ],
+      "sampling": {
+        "frames_total": 21,
+        "frames_anchor": 7,
+        "frames_change": 14,
+        "frames_representative": 0,
+        "signals_total": 15,
+        "signals_pair_complete": 4,
+        "signals_single_frame": 6,
+        "signals_without_frames": 5
+      },
+      "excluded_ranges": []
+    },
+    "audio": {
+      "status": "ok",
+      "events": [
+        {
+          "event_id": "event_0001",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 10000
+          },
+          "label": "Narration, monologue",
+          "score": 0.3272,
+          "window_count": 1,
+          "alternatives": [],
+          "clip_id": "clip_0001",
+          "clip_file": "clips/clip_0001.wav"
+        },
+        {
+          "event_id": "event_0002",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 20000
+          },
+          "label": "Inside, large room or hall",
+          "score": 0.1281,
+          "window_count": 2,
+          "alternatives": [],
+          "clip_id": "clip_0002",
+          "clip_file": "clips/clip_0002.wav"
+        },
+        {
+          "event_id": "event_0003",
+          "span": {
+            "start_ms": 672,
+            "end_ms": 8672
+          },
+          "label": "Male speech, man speaking",
+          "score": 0.5924,
+          "window_count": 1,
+          "alternatives": [
+            {
+              "label": "Conversation",
+              "score": 0.1842
+            }
+          ],
+          "clip_id": "clip_0003",
+          "clip_file": "clips/clip_0003.wav"
+        },
+        {
+          "event_id": "event_0004",
+          "span": {
+            "start_ms": 672,
+            "end_ms": 8672
+          },
+          "label": "Speech",
+          "score": 0.9455,
+          "window_count": 3,
+          "alternatives": [],
+          "clip_id": "clip_0004",
+          "clip_file": "clips/clip_0004.wav"
+        },
+        {
+          "event_id": "event_0005",
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 20000
+          },
+          "label": "Ping",
+          "score": 0.1234,
+          "window_count": 1,
+          "alternatives": [],
+          "clip_id": "clip_0005",
+          "clip_file": "clips/clip_0005.wav"
+        },
+        {
+          "event_id": "event_0006",
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 27376
+          },
+          "label": "Slam",
+          "score": 0.4747,
+          "window_count": 2,
+          "alternatives": [],
+          "clip_id": "clip_0006",
+          "clip_file": "clips/clip_0006.wav"
+        },
+        {
+          "event_id": "event_0007",
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 27376
+          },
+          "label": "Thump, thud",
+          "score": 0.1999,
+          "window_count": 2,
+          "alternatives": [],
+          "clip_id": "clip_0007",
+          "clip_file": "clips/clip_0007.wav"
+        },
+        {
+          "event_id": "event_0008",
+          "span": {
+            "start_ms": 20000,
+            "end_ms": 27376
+          },
+          "label": "Door",
+          "score": 0.107,
+          "window_count": 1,
+          "alternatives": [],
+          "clip_id": "clip_0008",
+          "clip_file": "clips/clip_0008.wav"
+        }
+      ],
+      "speech_ranges": [
+        {
+          "start_ms": 672,
+          "end_ms": 1312
+        },
+        {
+          "start_ms": 4128,
+          "end_ms": 5184
+        },
+        {
+          "start_ms": 6848,
+          "end_ms": 8672
+        }
+      ],
+      "clips": [
+        {
+          "clip_id": "clip_0001",
+          "event_id": "event_0001",
+          "trim_span": {
+            "start_ms": 0,
+            "end_ms": 10005
+          },
+          "file": "clips/clip_0001.wav"
+        },
+        {
+          "clip_id": "clip_0002",
+          "event_id": "event_0002",
+          "trim_span": {
+            "start_ms": 0,
+            "end_ms": 20005
+          },
+          "file": "clips/clip_0002.wav"
+        },
+        {
+          "clip_id": "clip_0003",
+          "event_id": "event_0003",
+          "trim_span": {
+            "start_ms": 667,
+            "end_ms": 8677
+          },
+          "file": "clips/clip_0003.wav"
+        },
+        {
+          "clip_id": "clip_0004",
+          "event_id": "event_0004",
+          "trim_span": {
+            "start_ms": 667,
+            "end_ms": 8677
+          },
+          "file": "clips/clip_0004.wav"
+        },
+        {
+          "clip_id": "clip_0005",
+          "event_id": "event_0005",
+          "trim_span": {
+            "start_ms": 9995,
+            "end_ms": 20005
+          },
+          "file": "clips/clip_0005.wav"
+        },
+        {
+          "clip_id": "clip_0006",
+          "event_id": "event_0006",
+          "trim_span": {
+            "start_ms": 9995,
+            "end_ms": 27376
+          },
+          "file": "clips/clip_0006.wav"
+        },
+        {
+          "clip_id": "clip_0007",
+          "event_id": "event_0007",
+          "trim_span": {
+            "start_ms": 9995,
+            "end_ms": 27376
+          },
+          "file": "clips/clip_0007.wav"
+        },
+        {
+          "clip_id": "clip_0008",
+          "event_id": "event_0008",
+          "trim_span": {
+            "start_ms": 19995,
+            "end_ms": 27376
+          },
+          "file": "clips/clip_0008.wav"
+        }
+      ],
+      "warnings": []
+    },
+    "speech": {
+      "status": "ok",
+      "language_requested": "auto",
+      "utterances": [
+        {
+          "utterance_id": "uttr_0001",
+          "span": {
+            "start_ms": 672,
+            "end_ms": 1312
+          },
+          "text": "这些背景。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 672,
+              "end_ms": 1312
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0001.wav",
+          "asr_span": {
+            "start_ms": 472,
+            "end_ms": 1512
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0002",
+          "span": {
+            "start_ms": 4128,
+            "end_ms": 5184
+          },
+          "text": "这种东西不知道吗？",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 4128,
+              "end_ms": 5184
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0002.wav",
+          "asr_span": {
+            "start_ms": 3928,
+            "end_ms": 5384
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0003",
+          "span": {
+            "start_ms": 6848,
+            "end_ms": 8672
+          },
+          "text": "当这班的人全是废物吗？",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 6848,
+              "end_ms": 8672
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0003.wav",
+          "asr_span": {
+            "start_ms": 6648,
+            "end_ms": 8872
+          },
+          "error": null
+        }
+      ],
+      "transcript": {
+        "language": "auto",
+        "text": "这些背景。\n这种东西不知道吗？\n当这班的人全是废物吗？",
+        "utterance_ids": [
+          "uttr_0001",
+          "uttr_0002",
+          "uttr_0003"
+        ]
+      },
+      "warnings": []
+    }
+  },
+  "key_moments": [
+    {
+      "moment_id": "moment_0001",
+      "span": {
+        "start_ms": 672,
+        "end_ms": 8672
+      },
+      "title": "男声质问与教室交流",
+      "description": "画面多人交流并出现前景遮挡，语音连续质问，建立冲突语境。",
+      "reason": "语音直接点明对立情绪，画面遮挡增加窥视感。",
+      "scene_id": "scene_0001",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/0"
+    },
+    {
+      "moment_id": "moment_0002",
+      "span": {
+        "start_ms": 10000,
+        "end_ms": 20767
+      },
+      "title": "撞击声介入教室",
+      "description": "画面仍为教室交流与粉衣女子现身，但音频出现slam/thump，形成声画反差。",
+      "reason": "日常课堂视觉与打击声错位，制造潜在冲突。",
+      "scene_id": "scene_0001",
+      "modalities": [
+        "visual",
+        "audio"
+      ],
+      "detail_ref": "/key_moments/1"
+    },
+    {
+      "moment_id": "moment_0003",
+      "span": {
+        "start_ms": 20767,
+        "end_ms": 21333
+      },
+      "title": "躯干特写与门声",
+      "description": "白衣躯干手臂特写后画面模糊，伴随slam/thump和门声。",
+      "reason": "短暂视觉断裂强化动作暗示，提升紧张感。",
+      "scene_id": "scene_0002",
+      "modalities": [
+        "audio"
+      ],
+      "detail_ref": "/key_moments/2"
+    },
+    {
+      "moment_id": "moment_0004",
+      "span": {
+        "start_ms": 21333,
+        "end_ms": 22067
+      },
+      "title": "抬臂转回教室",
+      "description": "前景抬臂、男子坐桌前，转为粉衣女子与投影文字，环境撞击持续。",
+      "reason": "动作与转场形成节奏点，连接冲突与课堂信息。",
+      "scene_id": "scene_0003",
+      "modalities": [
+        "audio"
+      ],
+      "detail_ref": "/key_moments/3"
+    },
+    {
+      "moment_id": "moment_0005",
+      "span": {
+        "start_ms": 22067,
+        "end_ms": 27367
+      },
+      "title": "清晰投影与无声对峙",
+      "description": "投影文字与黑板树状图清晰显现，多人围绕但无人声，仅撞击/门声延续。",
+      "reason": "视觉信息增加而人声消失，悬念从言语转为环境压迫。",
+      "scene_id": "scene_0004",
+      "modalities": [
+        "visual",
+        "audio"
+      ],
+      "detail_ref": "/key_moments/4"
+    }
+  ],
+  "timeline": [
+    {
+      "type": "audio_event",
+      "id": "event_0001",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 10000
+      },
+      "label": "Narration, monologue"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0002",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 20000
+      },
+      "label": "Inside, large room or hall"
+    },
+    {
+      "type": "scene",
+      "id": "scene_0001",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 20767
+      },
+      "summary": "教室投影幕前多名男子交流，前景出现保温杯和蓝色书并多次遮挡；后段粉衣女子现身讲台前与黑衣人互动。音频有男声质问、室内混响，10秒后出现slam/thump。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0001",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 3000
+      },
+      "summary": "前景课桌出现保温杯和蓝色书，构图略移。"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0003",
+      "span": {
+        "start_ms": 672,
+        "end_ms": 8672
+      },
+      "label": "Male speech, man speaking"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0004",
+      "span": {
+        "start_ms": 672,
+        "end_ms": 8672
+      },
+      "label": "Speech"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0001",
+      "span": {
+        "start_ms": 672,
+        "end_ms": 8672
+      },
+      "title": "男声质问与教室交流"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0001",
+      "span": {
+        "start_ms": 672,
+        "end_ms": 1312
+      },
+      "text": "这些背景。"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0002",
+      "span": {
+        "start_ms": 4128,
+        "end_ms": 5184
+      },
+      "text": "这种东西不知道吗？"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0002",
+      "span": {
+        "start_ms": 5000,
+        "end_ms": 6000
+      },
+      "summary": "右侧白衣遮挡减弱，浅色衫男子重新可见。"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0003",
+      "span": {
+        "start_ms": 6848,
+        "end_ms": 8672
+      },
+      "text": "当这班的人全是废物吗？"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0003",
+      "span": {
+        "start_ms": 8000,
+        "end_ms": 10384
+      },
+      "summary": "前景白衣遮挡增强，右侧浅色衫几乎不可见。"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0005",
+      "span": {
+        "start_ms": 10000,
+        "end_ms": 20000
+      },
+      "label": "Ping"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0006",
+      "span": {
+        "start_ms": 10000,
+        "end_ms": 27376
+      },
+      "label": "Slam"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0007",
+      "span": {
+        "start_ms": 10000,
+        "end_ms": 27376
+      },
+      "label": "Thump, thud"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0002",
+      "span": {
+        "start_ms": 10000,
+        "end_ms": 20767
+      },
+      "title": "撞击声介入教室"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0008",
+      "span": {
+        "start_ms": 20000,
+        "end_ms": 27376
+      },
+      "label": "Door"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0003",
+      "span": {
+        "start_ms": 20767,
+        "end_ms": 21333
+      },
+      "title": "躯干特写与门声"
+    },
+    {
+      "type": "scene",
+      "id": "scene_0002",
+      "span": {
+        "start_ms": 20767,
+        "end_ms": 21333
+      },
+      "summary": "镜头特写白衣上衣者躯干与手臂，背景有屏幕和桌椅；随后画面模糊，背景出现坐桌前的人与绿色墙面。无语音，但有slam/thump和门声。"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0004",
+      "span": {
+        "start_ms": 21333,
+        "end_ms": 22067
+      },
+      "title": "抬臂转回教室"
+    },
+    {
+      "type": "scene",
+      "id": "scene_0003",
+      "span": {
+        "start_ms": 21333,
+        "end_ms": 22067
+      },
+      "summary": "前景白衣人抬臂、男子坐桌前，随后转为粉衣女子坐桌前、投影幕显示文字、左前方有人站立的教室画面。无语音，但撞击声和门声延续。"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0005",
+      "span": {
+        "start_ms": 22067,
+        "end_ms": 27367
+      },
+      "title": "清晰投影与无声对峙"
+    },
+    {
+      "type": "scene",
+      "id": "scene_0004",
+      "span": {
+        "start_ms": 22067,
+        "end_ms": 27367
+      },
+      "summary": "教室内多人围绕投影幕活动，粉色连帽衫者背对镜头而坐，投影幕文字与黑板树状图显现。无语音，主要保留slam/thump和门声。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0004",
+      "span": {
+        "start_ms": 22067,
+        "end_ms": 24000
+      },
+      "summary": "画面由模糊变清晰，投影幕文字与黑板树状图显现。"
+    }
+  ]
+}

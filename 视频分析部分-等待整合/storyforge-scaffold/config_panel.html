@@ -1,0 +1,936 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StoryForge 配置面板</title>
+<style>
+  :root {
+    --bg: #f3f6f9;
+    --card: #ffffff;
+    --ink: #17212b;
+    --muted: #64748b;
+    --line: #dbe4ec;
+    --accent: #0f766e;
+    --accent-soft: #e6f4f1;
+    --amber: #9a6700;
+    --amber-soft: #fff4d6;
+    --danger: #b42318;
+    --danger-soft: #fef0ef;
+    --shadow: 0 10px 30px rgba(20, 42, 60, .06);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: radial-gradient(1200px 600px at 10% -10%, #e9f3f5 0, transparent 55%), var(--bg);
+    color: var(--ink);
+    font: 14px/1.55 "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  }
+  button, input, select, textarea { font: inherit; }
+  button { cursor: pointer; }
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; gap: 18px; align-items: center; justify-content: space-between;
+    padding: 14px 22px;
+    background: rgba(255,255,255,.92);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(10px);
+  }
+  .brand h1 { margin: 0; font-size: 18px; letter-spacing: .2px; }
+  .brand p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+  .file-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; }
+  .file-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px;
+    color: var(--muted); background: #fbfdfe; font-size: 12px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #b8c4cf; }
+  .dot.on { background: #12a36d; box-shadow: 0 0 0 3px #d9f5e8; }
+  .btn {
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+    padding: 8px 12px; border-radius: 9px; font-weight: 600; font-size: 13px;
+  }
+  .btn:hover { border-color: #b9c8d4; background: #f8fbfd; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { background: #0b5f59; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.ghost { background: transparent; }
+  .mini {
+    font-size: 12px; color: var(--accent); border: 1px dashed #9fcfc8;
+    background: #f5fbfa; border-radius: 8px; padding: 6px 9px; cursor: pointer;
+  }
+  .mini input { display: none; }
+  .layout {
+    display: grid; grid-template-columns: 236px minmax(0, 1fr);
+    gap: 22px; padding: 22px; max-width: 1500px; margin: 0 auto;
+  }
+  .sidebar {
+    position: sticky; top: 86px; align-self: start;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .search {
+    width: 100%; padding: 9px 11px; border: 1px solid var(--line);
+    border-radius: 9px; background: #fff; outline: none;
+  }
+  .search:focus, input:focus, select:focus, textarea:focus {
+    border-color: #6bb7ad; box-shadow: 0 0 0 3px rgba(15,118,110,.12);
+  }
+  .nav { display: flex; flex-direction: column; gap: 3px; }
+  .nav a {
+    text-decoration: none; color: var(--muted); padding: 7px 10px; border-radius: 8px;
+    font-size: 13px;
+  }
+  .nav a:hover { background: #eef5f5; color: var(--accent); }
+  .nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+  .sidebar-note {
+    color: var(--muted); font-size: 12px; background: #fff; border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px; line-height: 1.6;
+  }
+  .content { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: var(--shadow); overflow: hidden;
+  }
+  .card > summary {
+    list-style: none; cursor: pointer; padding: 15px 18px;
+    display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: baseline;
+    border-bottom: 1px solid transparent;
+  }
+  .card[open] > summary { border-bottom-color: var(--line); }
+  .card > summary::-webkit-details-marker { display: none; }
+  .card > summary h2 { margin: 0; font-size: 15px; }
+  .card > summary .section-desc { color: var(--muted); font-size: 12px; }
+  .card > summary::after { content: "▾"; margin-left: auto; color: var(--muted); }
+  .card[open] > summary::after { content: "▴"; }
+  .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; padding: 18px; }
+  .field { min-width: 0; }
+  .field.full { grid-column: 1 / -1; }
+  .field.hidden { display: none; }
+  .field-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 5px; }
+  .field-head label { font-weight: 700; font-size: 13px; }
+  .field-key { color: #93a3b1; font-size: 11px; font-family: Consolas, monospace; }
+  .impact {
+    display: inline-block; font-size: 11px; font-weight: 700; color: var(--amber);
+    background: var(--amber-soft); padding: 2px 7px; border-radius: 999px;
+  }
+  .field input[type=text], .field input[type=password], .field input[type=number], .field select, .field textarea {
+    width: 100%; border: 1px solid var(--line); border-radius: 8px; background: #fbfdfe;
+    padding: 8px 10px; outline: none; color: var(--ink);
+  }
+  .field textarea { min-height: 76px; resize: vertical; font-family: Consolas, "Courier New", monospace; font-size: 12px; }
+  .field input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+  .check-row { display: flex; align-items: center; gap: 9px; padding-top: 5px; }
+  .desc { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+  .field.invalid input, .field.invalid select, .field.invalid textarea {
+    border-color: #e07a70; background: #fffafa;
+  }
+  .field-error { color: var(--danger); font-size: 12px; margin-top: 5px; }
+  .actions {
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    padding: 14px 18px; border-top: 1px solid var(--line); background: #fbfdfe;
+  }
+  .actions .hint { color: var(--muted); font-size: 12px; margin-right: auto; }
+  .error-box {
+    display: none; border: 1px solid #f2b8b5; background: var(--danger-soft);
+    color: var(--danger); border-radius: 12px; padding: 12px 15px; font-size: 13px;
+  }
+  .error-box.show { display: block; }
+  .error-box ul { margin: 6px 0 0; padding-left: 18px; }
+  .keys-card { border-color: #cfe6e1; }
+  .key-row { display: flex; gap: 8px; align-items: center; }
+  .key-row input { flex: 1; }
+  .eye { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 7px 9px; font-size: 12px; }
+  .toast {
+    position: fixed; right: 22px; bottom: 22px; z-index: 50;
+    max-width: 420px; padding: 11px 15px; border-radius: 10px;
+    background: #17212b; color: #fff; box-shadow: 0 12px 30px rgba(0,0,0,.18);
+    opacity: 0; transform: translateY(8px); transition: .2s ease; pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.error { background: #8f1d16; }
+  .empty {
+    padding: 48px 20px; text-align: center; color: var(--muted);
+    border: 1px dashed #c9d6e1; background: #fbfdfe; border-radius: 14px;
+  }
+  .unsaved { color: var(--amber); font-weight: 700; }
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: 1fr; padding: 14px; }
+    .sidebar { position: static; }
+    .nav { flex-direction: row; flex-wrap: wrap; }
+    .fields { grid-template-columns: 1fr; }
+    .topbar { align-items: flex-start; flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>StoryForge 配置面板</h1>
+    <p>config.json + api_keys.json · 纯本地 HTML，不发起网络请求</p>
+  </div>
+  <div class="file-actions">
+    <button class="btn" id="openConfig">打开 config.json</button>
+    <label class="mini">兼容选择<input id="configFallback" type="file" accept=".json,application/json"></label>
+    <span class="file-pill"><span class="dot" id="configDot"></span><span id="configName">config.json 未打开</span></span>
+    <button class="btn primary" id="saveConfig" disabled>保存 config.json</button>
+    <button class="btn" id="openKeys">打开 api_keys.json</button>
+    <label class="mini">兼容选择<input id="keysFallback" type="file" accept=".json,application/json"></label>
+    <span class="file-pill"><span class="dot" id="keysDot"></span><span id="keysName">api_keys.json 未打开</span></span>
+    <button class="btn primary" id="saveKeys" disabled>保存 api_keys.json</button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <input class="search" id="search" placeholder="搜索配置项 / key…" autocomplete="off">
+    <nav class="nav" id="nav"></nav>
+    <div class="sidebar-note">
+      <strong>说明</strong><br>
+      config.json 与 api_keys.json 是两个文件，分别打开、分别保存。key 字段只在本地内存中显示，不会上传。<br>
+      浏览器不支持 File System Access 时，保存会降级为下载新文件。
+    </div>
+  </aside>
+
+  <section class="content">
+    <div class="error-box" id="errorBox"></div>
+    <div id="configSections">
+      <div class="empty">先打开 config.json，或使用“兼容选择”选择项目根目录的 config.json。</div>
+    </div>
+
+    <details class="card keys-card" id="keysCard" open>
+      <summary>
+        <h2>API Keys（api_keys.json）</h2>
+        <span class="section-desc">独立文件；这里只写 api_keys.json，不写入 config.json</span>
+      </summary>
+      <div class="fields">
+        <div class="field full">
+          <div class="field-head"><label for="keyDashscope">DashScope API Key</label><span class="field-key">dashscope.api_key</span></div>
+          <div class="key-row">
+            <input type="password" id="keyDashscope" data-keys-path="dashscope.api_key" autocomplete="off" spellcheck="false" disabled>
+            <button class="eye" type="button" data-toggle="keyDashscope">显示</button>
+          </div>
+          <p class="desc">用于画面理解和跨模态汇总。保存到 api_keys.json。</p>
+        </div>
+        <div class="field full">
+          <div class="field-head"><label for="keyMimo">MiMo API Key</label><span class="field-key">mimo.api_key</span></div>
+          <div class="key-row">
+            <input type="password" id="keyMimo" data-keys-path="mimo.api_key" autocomplete="off" spellcheck="false" disabled>
+            <button class="eye" type="button" data-toggle="keyMimo">显示</button>
+          </div>
+          <p class="desc">用于 MiMo-V2.5-ASR。保存到 api_keys.json。</p>
+        </div>
+        <div class="field full">
+          <div class="field-head"><label for="keyMimoBase">MiMo Base URL</label><span class="field-key">mimo.base_url</span></div>
+          <input type="text" id="keyMimoBase" data-keys-path="mimo.base_url" autocomplete="off" spellcheck="false" disabled>
+          <p class="desc">默认 https://api.xiaomimimo.com/v1；一般不需要改。</p>
+        </div>
+      </div>
+      <div class="actions">
+        <span class="hint" id="keysHint">打开 api_keys.json 后可编辑；保存只影响这个文件。</span>
+        <button class="btn primary" id="saveKeysBottom" disabled>保存 api_keys.json</button>
+      </div>
+    </details>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const JSON_TYPES = [{
+  description: "JSON",
+  accept: { "application/json": [".json"] }
+}];
+
+const F = (key, label, type, extra = {}) => ({ key, label, type, ...extra });
+
+const SECTIONS = [
+  {
+    key: "root", title: "基础", desc: "配置文件与外部资源路径",
+    fields: [
+      F("api_keys_file", "API Key 文件", "text", {
+        desc: "指向 api_keys.json；面板会单独打开/保存这个文件。",
+        impact: "不要把 api_keys_file 指向运行目录之外，除非你明确知道路径。"
+      })
+    ]
+  },
+  {
+    key: "media", title: "媒体工具", desc: "FFmpeg / FFprobe",
+    fields: [
+      F("ffmpeg", "FFmpeg", "text", { desc: "可执行文件名（PATH）或绝对路径。", impact: "抽帧、黑屏检测、音频分离都依赖它。" }),
+      F("ffprobe", "FFprobe", "text", { desc: "可执行文件名（PATH）或绝对路径。", impact: "用于读取视频时长和流信息。" })
+    ]
+  },
+  {
+    key: "visual", title: "画面分析", desc: "分段、抽帧、帧预算、压缩、VLM 并发",
+    fields: [
+      F("frame_interval_ms", "锚点/采样间隔 (ms)", "number", { min: 200, max: 20000, step: 100, desc: "锚点与变化窗口加密取样的基本粒度。", impact: "调大→帧更少、更快；调小→覆盖更密、模型调用更多。" }),
+      F("adaptive_threshold", "AdaptiveDetector 阈值", "number", { min: 0, max: 100, step: 0.1, desc: "PySceneDetect 自适应切镜头的敏感度。", impact: "调低更容易切分；调高更保守，长镜头更多。" }),
+      F("min_scene_len_frames", "最短镜头（帧）", "number", { min: 1, max: 1000, step: 1, desc: "镜头切分的最小长度。", impact: "调大可抑制碎镜头。" }),
+      F("adaptive_window_width", "AdaptiveDetector 窗口", "number", { min: 1, max: 20, step: 1, desc: "自适应帧差窗口宽度。", impact: "影响切点稳定性，通常保持 2。" }),
+      F("frame_dedup_gap_ms", "采样去重间隔 (ms)", "number", { min: 0, max: 5000, step: 10, desc: "距离过近的采样点只保留一个。", impact: "调大可减少重复帧，但可能丢掉快速动作。" }),
+      F("enable_black_detection", "启用黑屏检测", "checkbox", { desc: "用 FFmpeg blackdetect 标记黑屏区间。" }),
+      F("black_min_duration_ms", "黑屏最短时长 (ms)", "number", { min: 0, max: 60000, step: 10, desc: "短于该时长的黑屏不记录。" }),
+      F("black_pixel_threshold", "黑屏像素阈值", "number", { min: 0, max: 1, step: 0.01, desc: "单像素亮度低于该值视为黑。" }),
+      F("black_pic_threshold", "黑屏画面占比", "number", { min: 0, max: 1, step: 0.01, desc: "黑像素占比超过该值判定为黑屏。" }),
+      F("scan_interval_ms", "帧差扫描间隔 (ms)", "number", { min: 200, max: 10000, step: 100, desc: "缩略图扫描频率；同时用于变化检测和无效片段。", impact: "调大→扫描更快，但变化定位更粗。" }),
+      F("max_segment_ms", "单段最长时长 (ms)", "number", { min: 1000, max: 300000, step: 1000, desc: "超过该时长的镜头做二次切分。", impact: "调小→段更多、模型汇总更多但每段更聚焦。" }),
+      F("target_segment_ms", "二次切分目标时长 (ms)", "number", { min: 1000, max: 300000, step: 1000, desc: "长镜头按该目标均分。" }),
+      F("split_snap_window_ms", "切点吸附半径 (ms)", "number", { min: 0, max: 20000, step: 100, desc: "切点吸附到附近最大帧差采样点的搜索半径。" }),
+      F("min_segment_ms", "最短子段 (ms)", "number", { min: 0, max: 60000, step: 100, desc: "二次切分后过短的子段会取消切点。" }),
+      F("motion_threshold", "运动/帧差阈值", "number", { min: 0, max: 255, step: 0.1, desc: "灰度平均绝对差超过该值视为变化候选。", impact: "调低→变化信号更多、帧更多；调高→更保守。" }),
+      F("max_frames_per_segment", "每段总帧上限", "number", { min: 1, max: 64, step: 1, desc: "每个 segment 最多采样帧数。", impact: "最直接的耗时旋钮：越低越快，细节覆盖越少。当前建议 16。" }),
+      F("motion_sample_width", "扫描缩略图宽度", "number", { min: 80, max: 640, step: 10, desc: "仅用于帧差/清晰度统计，不发给模型。" }),
+      F("enable_unusable_detection", "启用无用片段检测", "checkbox", { desc: "纯色、严重失焦、冻结画面。" }),
+      F("unusable_flat_std", "纯色标准差阈值", "number", { min: 0, max: 100, step: 0.1, desc: "灰度标准差低于该值视为纯色。" }),
+      F("unusable_blur_threshold", "失焦阈值", "number", { min: 0, max: 1000, step: 1, desc: "拉普拉斯方差低于该值视为失焦。" }),
+      F("unusable_frozen_diff", "冻结帧差阈值", "number", { min: 0, max: 255, step: 0.1, desc: "相邻缩略图差低于该值视为冻结候选。" }),
+      F("unusable_min_duration_ms", "无用片段最短时长 (ms)", "number", { min: 0, max: 60000, step: 100, desc: "短于该时长的纯色/失焦不排除。" }),
+      F("unusable_frozen_min_duration_ms", "冻结最短时长 (ms)", "number", { min: 0, max: 300000, step: 100, desc: "冻结画面至少持续该时长才排除。" }),
+      F("describe_concurrency", "帧描述并发", "number", { min: 1, max: 32, step: 1, desc: "同时进行的帧描述请求数（批大小>1 时按批计）。", impact: "调高→更快，但更容易 429/抢 CPU。" }),
+      F("segment_concurrency", "段汇总并发", "number", { min: 1, max: 16, step: 1, desc: "同时处理的 segment 数。", impact: "与 describe_concurrency 相乘会放大同时在途请求。" }),
+      F("model_max_retries", "模型重试次数", "number", { min: 1, max: 10, step: 1, desc: "429/5xx/网络错误的重试上限。" }),
+      F("model_retry_backoff_ms", "重试退避基数 (ms)", "number", { min: 0, max: 60000, step: 100, desc: "指数退避的基数。" }),
+      F("dashscope_model", "画面/汇总模型", "text", { desc: "DashScope 模型名；画面和 text-only 汇总都走 MultiModalConversation。", impact: "换模型会改变质量和延迟。" }),
+      F("change_min_confidence", "变化置信度门槛", "number", { min: 0, max: 1, step: 0.01, desc: "模型变化候选的最低自评分。", impact: "调高→变化更少更保守；调低→更多变化和更多证据帧。" }),
+      F("change_min_span_ms", "变化最小证据跨度 (ms)", "number", { min: 1, max: 60000, step: 100, desc: "变化前后证据帧的最小时间差。", impact: "当前 1000ms；调高会拒绝更短的变化。" }),
+      F("change_max_frame_gap_ms", "证据帧最大间隔 (ms)", "number", { min: 1, max: 120000, step: 100, desc: "引用证据帧之间的最大间隔。" }),
+      F("enable_summary_cache", "启用摘要缓存", "checkbox", { desc: "命中缓存时跳过段摘要模型调用。" }),
+      F("model_temperature", "模型温度", "number", { min: 0, max: 2, step: 0.01, desc: "画面/汇总采样温度；0 更稳定。" }),
+      F("cache_namespace", "缓存命名空间", "text", { desc: "不同命名空间的缓存不混用；离线测试可用独立值。" }),
+      F("change_peak_min_gap_ms", "变化峰值最小间隔 (ms)", "number", { min: 0, max: 20000, step: 100, desc: "帧差峰值非极大值抑制的间隔。", impact: "调大→信号更少，变化更稀疏。" }),
+      F("max_change_signals_per_segment", "每段变化信号上限", "number", { min: 1, max: 64, step: 1, desc: "每段最多保留的变化信号数。", impact: "降低可显著减少变化帧和模型调用。当前建议 8。" }),
+      F("max_change_frames_per_segment", "每段 change 帧上限", "number", { min: 1, max: 64, step: 1, desc: "每段 reason=change 的帧上限；超过按信号强度保留最强帧。", impact: "新增强限制；当前 8。" }),
+      F("change_before_offset_ms", "变化前偏移 (ms)", "number", { min: 0, max: 30000, step: 100, desc: "差分信号向前取证据帧的偏移。" }),
+      F("change_after_offset_ms", "变化后偏移 (ms)", "number", { min: 0, max: 30000, step: 100, desc: "差分信号向后取证据帧的偏移；0 表示峰值本身。" }),
+      F("scene_cut_guard_ms", "镜头切点保护半径 (ms)", "number", { min: 0, max: 10000, step: 50, desc: "切点前后单帧信号的保护范围。" }),
+      F("change_relocate_search_ms", "排除区间 relocate 半径 (ms)", "number", { min: 0, max: 30000, step: 100, desc: "端点落入排除区间时寻找最近有效点的搜索半径。" }),
+      F("frame_fallback_tolerance_ms", "抽帧回退容差 (ms)", "number", { min: 0, max: 10000, step: 50, desc: "低帧率回退超过该值时标记 approximate；change 帧会被丢弃。" }),
+      F("describe_batch_size", "帧描述批大小", "number", { min: 1, max: 16, step: 1, desc: "separate 模式下每批发送的图片数；1 表示逐帧。", impact: "当前 4；越大请求越少，但单次输出更长、缺项风险更高。grid 模式固定 2×2，本项不生效。" }),
+      F("describe_layout", "帧描述布局", "select", { options: ["separate", "grid"], desc: "separate：每批最多 4 张独立图片；grid：固定 2×2 拼图，总图 1920×1080、每格 960×540，每格标注 frame_id 和时间。", impact: "grid 请求数更少，但每格细节下降；单帧仍单独发送。当前 separate。" }),
+      F("enable_near_duplicate_filter", "启用近重复帧过滤", "checkbox", { desc: "请求/拼图前用 32×32 灰度缩略图比较，近重复帧不重复发送，复用代表帧描述。", impact: "默认开启；可减少同一段静止画面里的重复图片。" }),
+      F("near_duplicate_max_diff", "近重复阈值", "number", { min: 0, max: 1, step: 0.005, desc: "灰度缩略图平均绝对差（0–1）不超过该值视为近重复。", impact: "当前 0.02；调高→过滤更激进，可能误合并轻微运动帧；调低→更保守。" }),
+      F("enable_model_frame_compression", "启用模型帧压缩", "checkbox", { desc: "原图保留在 frames/；另存压缩副本到 frames_model/ 供模型读取。" }),
+      F("model_frame_max_width", "模型帧最大宽度", "number", { min: 0, max: 4096, step: 16, desc: "送模型副本的最大宽度；0 表示不缩放。", impact: "当前 960；越小上传越少，文字/人脸细节损失越明显。" }),
+      F("model_frame_jpeg_quality", "模型帧 JPEG 质量", "number", { min: 2, max: 31, step: 1, desc: "FFmpeg q 值，越小质量越高。", impact: "当前 4；越大压缩越强、文件越小。" })
+    ]
+  },
+  {
+    key: "audio", title: "声音识别（CED SED）", desc: "声音事件、标签归并、边界精修与裁剪",
+    fields: [
+      F("ced_cli", "CED 可执行文件", "text", { desc: "ced-cli.exe 路径；相对路径基于 config.json 目录。" }),
+      F("ced_model", "CED 模型", "text", { desc: "GGUF 模型路径。" }),
+      F("window_ms", "SED 窗口 (ms)", "number", { min: 1000, max: 60000, step: 1000, desc: "每个分类窗口长度。" }),
+      F("hop_ms", "SED 步长 (ms)", "number", { min: 1000, max: 60000, step: 1000, desc: "窗口滑动步长。" }),
+      F("top_k", "每窗标签数", "number", { min: 1, max: 30, step: 1, desc: "CED 每个窗口返回的候选标签数。" }),
+      F("ced_threads", "CED 线程", "number", { min: 1, max: 64, step: 1, desc: "CED 单次分类内部线程数。" }),
+      F("min_rms", "静音 RMS 阈值", "number", { min: 0, max: 1, step: 0.0001, desc: "低于该 RMS 的窗口跳过 CED。" }),
+      F("min_score", "标签最低分", "number", { min: 0, max: 1, step: 0.01, desc: "低于该分数的标签丢弃。" }),
+      F("primary_overlap_ratio", "同类标签重叠比例", "number", { min: 0, max: 1, step: 0.01, desc: "同类标签与主事件的重叠阈值。" }),
+      F("max_alternatives", "备选标签上限", "number", { min: 0, max: 20, step: 1, desc: "每个主事件保留的 alternatives 数。" }),
+      F("boundary_padding_ms", "音频裁剪留边 (ms)", "number", { min: 0, max: 1000, step: 1, desc: "事件裁剪两端留边。" }),
+      F("enable_boundary_refinement", "启用边界精修", "checkbox", { desc: "用 VAD/能量证据收紧声音事件边界。" }),
+      F("refine_hop_ms", "精修分析粒度 (ms)", "number", { min: 1, max: 100, step: 1, desc: "能量边界分析的 hop。" }),
+      F("refine_min_active_ms", "最短可靠活动 (ms)", "number", { min: 0, max: 5000, step: 10, desc: "能量活动段最短长度。" }),
+      F("refine_min_silence_ms", "最短静段 (ms)", "number", { min: 0, max: 5000, step: 10, desc: "收紧边缘所需的最短静音。" }),
+      F("refine_min_rms", "精修最小 RMS", "number", { min: 0, max: 1, step: 0.0001, desc: "能量阈值下限。" }),
+      F("refine_noise_ratio", "噪声倍数", "number", { min: 1, max: 100, step: 0.1, desc: "高于噪声底多少倍算活动。" }),
+      F("speech_clip_max_extension_ms", "人声裁剪最大延伸 (ms)", "number", { min: 0, max: 5000, step: 10, desc: "人声事件在留边基础上最多额外延伸。" }),
+      F("sed_failure_policy", "SED 失败策略", "select", { options: ["hard", "soft"], desc: "CED 失败时整体失败（hard）或降级为空声音（soft）。", impact: "默认 hard；soft 会掩盖 CED 配置错误。" }),
+      F("primary_label_groups", "同类标签分组 (JSON)", "json", { full: true, desc: "同类标签组；每组至少两个字符串；[] 可关闭不同标签归并。" }),
+      F("refine_speech_labels", "人声标签 (JSON)", "json", { full: true, desc: "哪些 CED 标签按人声处理。" })
+    ]
+  },
+  {
+    key: "vad", title: "VAD（Silero ONNX）", desc: "语音区间、阈值、静音与留边",
+    fields: [
+      F("model_path", "模型路径", "text", { desc: "silero_vad.onnx 路径。" }),
+      F("threshold", "进入语音阈值", "number", { min: 0, max: 1, step: 0.01, desc: "概率高于该值进入语音。", impact: "调高→更保守，可能漏短句。" }),
+      F("neg_threshold", "退出语音阈值", "number", { min: 0, max: 1, step: 0.01, desc: "概率低于该值退出语音，必须 <= threshold。" }),
+      F("min_speech_ms", "最短语音 (ms)", "number", { min: 0, max: 5000, step: 10, desc: "短于该时长的 VAD 段丢弃。", impact: "调低可保留短句，但可能多出噪声段。" }),
+      F("min_silence_ms", "最短静音 (ms)", "number", { min: 0, max: 5000, step: 10, desc: "持续静音达到该值才关闭语音段。", impact: "调大→语音段更长、ASR 片段更少。" }),
+      F("speech_pad_ms", "VAD 留边 (ms)", "number", { min: 0, max: 2000, step: 10, desc: "VAD 区间本身向两端扩展；ASR 还有独立 padding。" }),
+      F("chunk_ms", "分块时长 (ms)", "select", { options: [32], desc: "16 kHz Silero 模型固定 32ms（512 samples）。" }),
+      F("threads", "ONNX 线程", "number", { min: 1, max: 32, step: 1, desc: "VAD 推理线程数。" }),
+      F("model_sha256", "模型 SHA256", "text", { required: false, desc: "可选；非空时 doctor 会校验。" })
+    ]
+  },
+  {
+    key: "speech", title: "语音识别（MiMo ASR）", desc: "句段构建、留边、并发、成本上限",
+    fields: [
+      F("endpoint", "接口地址", "text", { desc: "MiMo OpenAI 兼容 chat/completions 地址。" }),
+      F("model", "ASR 模型", "text", { desc: "当前 mimo-v2.5-asr。" }),
+      F("language", "识别语言", "select", { options: ["auto", "zh", "en"], desc: "auto 自动检测；也可强制 zh/en。" }),
+      F("merge_gap_ms", "VAD 段合并间隔 (ms)", "number", { min: 0, max: 5000, step: 10, desc: "间隔小于该值的相邻 VAD 段合并成一句。" }),
+      F("max_utterance_ms", "单句最长时长 (ms)", "number", { min: 1000, max: 120000, step: 1000, desc: "超过该时长的连续语音会切分。" }),
+      F("min_utterance_ms", "单句最短时长 (ms)", "number", { min: 0, max: 5000, step: 10, desc: "短于该时长的句段丢弃。" }),
+      F("padding_ms", "ASR 留边 (ms)", "number", { min: 0, max: 2000, step: 10, desc: "上传前每侧扩展，防止识别不全。", impact: "调大更稳，但可能包含更多邻居语音。" }),
+      F("concurrency", "ASR 并发", "number", { min: 1, max: 32, step: 1, desc: "同时进行的 ASR 请求数。", impact: "调高更快，但可能触发 MiMo 限流。" }),
+      F("max_retries", "ASR 重试次数", "number", { min: 1, max: 10, step: 1, desc: "限流/网络错误重试上限。" }),
+      F("max_requests", "ASR 请求上限", "number", { min: 0, max: 10000, step: 1, desc: "单视频最多请求数；0 表示不限制。", impact: "长口播视频的成本闸门。" }),
+      F("max_base64_bytes", "请求体上限 (bytes)", "number", { min: 100000, max: 10000000, step: 10000, desc: "整个 JSON 请求体的最大字节数。" }),
+      F("payload_style", "音频载荷格式", "select", { options: ["data_uri", "raw_base64"], desc: "data URI 或纯 Base64 + format。" }),
+      F("timeout_s", "请求超时 (s)", "number", { min: 5, max: 600, step: 1, desc: "单次 ASR 读取超时。" }),
+      F("enable_cache", "启用 ASR 缓存", "checkbox", { desc: "按音频内容/模型/语言缓存成功和空文本。" })
+    ]
+  },
+  {
+    key: "aggregation", title: "跨模态汇总", desc: "DashScope 分层汇总、校验与降级",
+    fields: [
+      F("model", "汇总模型", "text", { desc: "DashScope 模型名；text-only MultiModalConversation。", impact: "换更快的文本模型可降低汇总耗时。" }),
+      F("output_language", "输出语言", "text", { desc: "汇总输出语言，默认 zh。" }),
+      F("temperature", "温度", "number", { min: 0, max: 2, step: 0.01, desc: "汇总采样温度。" }),
+      F("max_tokens", "最大输出 tokens", "number", { min: 512, max: 32768, step: 128, desc: "汇总输出上限。", impact: "太小会把 JSON 截断并触发 fallback；当前 8192 已验证。" }),
+      F("single_max_ms", "单次汇总最长视频 (ms)", "number", { min: 1000, max: 3600000, step: 1000, desc: "短于该时长且字符数达标时单次汇总。" }),
+      F("single_max_chars", "单次汇总最大字符", "number", { min: 1000, max: 200000, step: 500, desc: "单次汇总输入字符上限。" }),
+      F("chunk_max_ms", "长视频分块时长 (ms)", "number", { min: 1000, max: 3600000, step: 1000, desc: "长视频局部汇总的时间块大小。" }),
+      F("chunk_max_chars", "长视频分块字符", "number", { min: 1000, max: 200000, step: 500, desc: "长视频局部汇总的字符预算。" }),
+      F("concurrency", "局部汇总并发", "number", { min: 1, max: 16, step: 1, desc: "长视频局部汇总并发数。" }),
+      F("max_retries", "汇总重试次数", "number", { min: 1, max: 10, step: 1, desc: "模型错误重试上限。" }),
+      F("repair_attempts", "JSON 修复次数", "number", { min: 0, max: 5, step: 1, desc: "非法 JSON 的修复请求次数。" }),
+      F("enable_cache", "启用汇总缓存", "checkbox", { desc: "按输入/模型/提示词指纹缓存。" }),
+      F("max_scene_summary_chars", "场景摘要上限 (字)", "number", { min: 20, max: 1000, step: 10, desc: "每个场景摘要的字符上限。" }),
+      F("max_overall_chars", "整体摘要上限 (字)", "number", { min: 100, max: 5000, step: 50, desc: "overall.summary 字符上限。" }),
+      F("max_key_moments", "关键瞬间上限", "number", { min: 0, max: 50, step: 1, desc: "最多保留的关键瞬间数。" })
+    ]
+  },
+  {
+    key: "output", title: "索引输出", desc: "search_index.json 的 8KB 预算与裁剪",
+    fields: [
+      F("search_index_max_bytes", "索引字节预算", "number", { min: 1024, max: 102400, step: 256, desc: "search_index.json 的硬预算；超限会确定性裁剪。", impact: "调大→保留更多场景/转写；调小→更多裁剪。" }),
+      F("index_max_scenes", "索引最多场景", "number", { min: 1, max: 1000, step: 1, desc: "超预算时保留的场景子集上限。" }),
+      F("index_max_key_moments", "索引最多关键瞬间", "number", { min: 0, max: 100, step: 1, desc: "索引中关键瞬间上限。" }),
+      F("index_max_utterances", "索引最多句段", "number", { min: 0, max: 1000, step: 1, desc: "索引中转写提纲句段上限。" }),
+      F("index_scene_summary_chars", "索引场景摘要上限 (字)", "number", { min: 10, max: 500, step: 10, desc: "索引场景摘要字符上限。" }),
+      F("index_utterance_chars", "索引句段字符上限", "number", { min: 10, max: 500, step: 10, desc: "索引转写 gist 字符上限。" })
+    ]
+  }
+];
+
+const byId = (id) => document.getElementById(id);
+const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const getPath = (obj, path) => path.split(".").reduce((acc, key) => (acc == null ? undefined : acc[key]), obj);
+const setPath = (obj, path, value) => {
+  const parts = path.split(".");
+  let cursor = obj;
+  parts.slice(0, -1).forEach((key) => {
+    if (!cursor[key] || typeof cursor[key] !== "object") cursor[key] = {};
+    cursor = cursor[key];
+  });
+  cursor[parts[parts.length - 1]] = value;
+};
+const fieldPath = (sectionKey, field) => sectionKey === "root" ? field.key : `${sectionKey}.${field.key}`;
+const fieldValue = (sectionKey, field) => getPath(configData, fieldPath(sectionKey, field));
+
+let configData = null;
+let keysData = null;
+let configHandle = null;
+let keysHandle = null;
+let configDirty = false;
+let keysDirty = false;
+let jsonDrafts = new Map();
+
+function toast(message, error = false) {
+  const el = byId("toast");
+  el.textContent = message;
+  el.classList.toggle("error", error);
+  el.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+function markDirty(kind) {
+  if (kind === "config") configDirty = true;
+  if (kind === "keys") keysDirty = true;
+  updateFileBadges();
+}
+
+function updateFileBadges() {
+  byId("configDot").classList.toggle("on", !!configData);
+  byId("configName").textContent = configData
+    ? `${configHandle?.name || "config.json"}${configDirty ? " · 未保存" : ""}`
+    : "config.json 未打开";
+  byId("keysDot").classList.toggle("on", !!keysData);
+  byId("keysName").textContent = keysData
+    ? `${keysHandle?.name || "api_keys.json"}${keysDirty ? " · 未保存" : ""}`
+    : "api_keys.json 未打开";
+  byId("saveConfig").disabled = !configData;
+  byId("saveKeys").disabled = !keysData;
+  byId("saveKeysBottom").disabled = !keysData;
+  byId("keyDashscope").disabled = !keysData;
+  byId("keyMimo").disabled = !keysData;
+  byId("keyMimoBase").disabled = !keysData;
+}
+
+async function pickJsonFile(fallbackInput) {
+  if ("showOpenFilePicker" in window) {
+    try {
+      const [handle] = await window.showOpenFilePicker({ types: JSON_TYPES, multiple: false });
+      const file = await handle.getFile();
+      return { handle, name: file.name, text: await file.text() };
+    } catch (error) {
+      if (error && error.name === "AbortError") return null;
+      // Fall through to the compatibility input for file:// or blocked contexts.
+    }
+  }
+  fallbackInput.value = "";
+  fallbackInput.click();
+  return null;
+}
+
+function readFallback(input, resolve) {
+  const file = input.files && input.files[0];
+  if (!file) return resolve(null);
+  file.text().then((text) => resolve({ handle: null, name: file.name, text }));
+}
+
+function download(filename, text) {
+  const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function writeText(handle, filename, text) {
+  if (handle && handle.createWritable) {
+    const writable = await handle.createWritable();
+    await writable.write(text);
+    await writable.close();
+    return { handle, mode: "saved" };
+  }
+  if ("showSaveFilePicker" in window) {
+    try {
+      const nextHandle = await window.showSaveFilePicker({ suggestedName: filename, types: JSON_TYPES });
+      const writable = await nextHandle.createWritable();
+      await writable.write(text);
+      await writable.close();
+      return { handle: nextHandle, mode: "saved" };
+    } catch (error) {
+      if (error && error.name === "AbortError") return { mode: "cancelled" };
+    }
+  }
+  download(filename, text);
+  return { mode: "downloaded" };
+}
+
+async function openConfig() {
+  const picked = await pickJsonFile(byId("configFallback"));
+  if (!picked) return;
+  try {
+    const parsed = JSON.parse(picked.text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("根节点不是对象");
+    configData = parsed;
+    configHandle = picked.handle;
+    jsonDrafts.clear();
+    configDirty = false;
+    renderConfig();
+    updateFileBadges();
+    byId("errorBox").classList.remove("show");
+    toast(`已打开 ${picked.name}${picked.handle ? "" : "（下载模式）"}`);
+  } catch (error) {
+    toast(`config.json 解析失败：${error.message}`, true);
+  }
+}
+
+async function openKeys() {
+  const picked = await pickJsonFile(byId("keysFallback"));
+  if (!picked) return;
+  try {
+    const parsed = JSON.parse(picked.text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("根节点不是对象");
+    keysData = parsed;
+    keysHandle = picked.handle;
+    keysDirty = false;
+    renderKeys();
+    updateFileBadges();
+    toast(`已打开 ${picked.name}${picked.handle ? "" : "（下载模式）"}`);
+  } catch (error) {
+    toast(`api_keys.json 解析失败：${error.message}`, true);
+  }
+}
+
+function createInput(sectionKey, field) {
+  const path = fieldPath(sectionKey, field);
+  let input;
+  if (field.type === "checkbox") {
+    input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = !!fieldValue(sectionKey, field);
+    input.addEventListener("change", () => {
+      setPath(configData, path, input.checked);
+      markDirty("config");
+    });
+    return input;
+  }
+  if (field.type === "select") {
+    input = document.createElement("select");
+    (field.options || []).forEach((option) => {
+      const value = typeof option === "object" ? option.value : option;
+      const label = typeof option === "object" ? option.label : option;
+      const node = document.createElement("option");
+      node.value = String(value);
+      node.textContent = String(label);
+      input.appendChild(node);
+    });
+    input.value = String(fieldValue(sectionKey, field) ?? "");
+    const numericOptions = (field.options || []).every((option) => {
+      const value = typeof option === "object" ? option.value : option;
+      return typeof value === "number" || /^-?\d+(\.\d+)?$/.test(String(value));
+    });
+    input.addEventListener("change", () => {
+      setPath(configData, path, numericOptions ? Number(input.value) : input.value);
+      markDirty("config");
+    });
+    return input;
+  }
+  if (field.type === "json") {
+    input = document.createElement("textarea");
+    input.value = jsonDrafts.has(path)
+      ? jsonDrafts.get(path)
+      : JSON.stringify(fieldValue(sectionKey, field) ?? null, null, 2);
+    input.addEventListener("input", () => {
+      jsonDrafts.set(path, input.value);
+      try {
+        const parsed = JSON.parse(input.value);
+        setPath(configData, path, parsed);
+        input.closest(".field").classList.remove("invalid");
+      } catch (error) {
+        input.closest(".field").classList.add("invalid");
+      }
+      markDirty("config");
+    });
+    return input;
+  }
+  input = document.createElement("input");
+  input.type = field.type === "number" ? "number" : "text";
+  if (field.type === "number") {
+    if (field.min != null) input.min = String(field.min);
+    if (field.max != null) input.max = String(field.max);
+    input.step = String(field.step ?? "any");
+  }
+  input.value = fieldValue(sectionKey, field) ?? "";
+  input.addEventListener("input", () => {
+    let value = input.value;
+    if (field.type === "number") {
+      value = value === "" ? null : Number(value);
+    }
+    setPath(configData, path, value);
+    markDirty("config");
+  });
+  return input;
+}
+
+function createField(sectionKey, field) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "field" + (field.full ? " full" : "");
+  wrapper.dataset.path = fieldPath(sectionKey, field);
+  wrapper.dataset.search = `${field.key} ${field.label} ${field.desc || ""} ${field.impact || ""}`.toLowerCase();
+
+  const head = document.createElement("div");
+  head.className = "field-head";
+  const label = document.createElement("label");
+  label.textContent = field.label;
+  label.htmlFor = `f-${sectionKey}-${field.key}`;
+  head.appendChild(label);
+  const key = document.createElement("span");
+  key.className = "field-key";
+  key.textContent = field.key;
+  head.appendChild(key);
+  if (field.impact) {
+    const impact = document.createElement("span");
+    impact.className = "impact";
+    impact.textContent = "影响";
+    impact.title = field.impact;
+    head.appendChild(impact);
+  }
+  wrapper.appendChild(head);
+
+  const input = createInput(sectionKey, field);
+  input.id = `f-${sectionKey}-${field.key}`;
+  if (field.type === "checkbox") {
+    const row = document.createElement("div");
+    row.className = "check-row";
+    row.appendChild(input);
+    const hint = document.createElement("span");
+    hint.className = "desc";
+    hint.textContent = input.checked ? "已启用" : "未启用";
+    input.addEventListener("change", () => { hint.textContent = input.checked ? "已启用" : "未启用"; });
+    row.appendChild(hint);
+    wrapper.appendChild(row);
+  } else {
+    wrapper.appendChild(input);
+  }
+
+  if (field.desc || field.impact) {
+    const desc = document.createElement("p");
+    desc.className = "desc";
+    desc.textContent = [field.desc, field.impact ? `影响：${field.impact}` : ""].filter(Boolean).join(" ");
+    wrapper.appendChild(desc);
+  }
+  return wrapper;
+}
+
+function renderConfig() {
+  const container = byId("configSections");
+  container.innerHTML = "";
+  const nav = byId("nav");
+  nav.innerHTML = "";
+  SECTIONS.forEach((section) => {
+    const details = document.createElement("details");
+    details.className = "card";
+    details.open = true;
+    details.id = `section-${section.key}`;
+    const summary = document.createElement("summary");
+    summary.innerHTML = `<h2>${esc(section.title)}</h2><span class="section-desc">${esc(section.desc || "")}</span>`;
+    details.appendChild(summary);
+    const fields = document.createElement("div");
+    fields.className = "fields";
+    section.fields.forEach((field) => fields.appendChild(createField(section.key, field)));
+    details.appendChild(fields);
+    container.appendChild(details);
+
+    const link = document.createElement("a");
+    link.href = `#section-${section.key}`;
+    link.textContent = section.title;
+    link.addEventListener("click", () => {
+      nav.querySelectorAll("a").forEach((item) => item.classList.remove("active"));
+      link.classList.add("active");
+      details.open = true;
+    });
+    nav.appendChild(link);
+  });
+  updateFileBadges();
+  filterFields();
+}
+
+function renderKeys() {
+  byId("keyDashscope").value = keysData?.dashscope?.api_key ?? "";
+  byId("keyMimo").value = keysData?.mimo?.api_key ?? "";
+  byId("keyMimoBase").value = keysData?.mimo?.base_url ?? "https://api.xiaomimimo.com/v1";
+  updateFileBadges();
+}
+
+function bindKeys() {
+  ["dashscope.api_key", "mimo.api_key", "mimo.base_url"].forEach((path) => {
+    const input = document.querySelector(`[data-keys-path="${path}"]`);
+    input.addEventListener("input", () => {
+      if (!keysData) return;
+      if (path === "dashscope.api_key") {
+        keysData.dashscope = keysData.dashscope || {};
+        keysData.dashscope.api_key = input.value;
+      } else {
+        keysData.mimo = keysData.mimo || {};
+        keysData.mimo[path.split(".")[1]] = input.value;
+      }
+      markDirty("keys");
+    });
+  });
+  document.querySelectorAll("[data-toggle]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const input = byId(button.dataset.toggle);
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      button.textContent = show ? "隐藏" : "显示";
+    });
+  });
+}
+
+function filterFields() {
+  const query = byId("search").value.trim().toLowerCase();
+  document.querySelectorAll(".field").forEach((field) => {
+    field.classList.toggle("hidden", !!query && !field.dataset.search.includes(query));
+  });
+}
+
+function collectErrors() {
+  const errors = [];
+  if (!configData) return errors;
+  SECTIONS.forEach((section) => {
+    section.fields.forEach((field) => {
+      const path = fieldPath(section.key, field);
+      const value = getPath(configData, path);
+      const label = `${section.title} · ${field.label}`;
+      if (jsonDrafts.has(path)) {
+        try {
+          JSON.parse(jsonDrafts.get(path));
+        } catch (error) {
+          errors.push({ path, label, message: "JSON 格式不合法" });
+          return;
+        }
+      }
+      if (field.type === "checkbox") {
+        if (typeof value !== "boolean") errors.push({ path, label, message: "必须是布尔值" });
+        return;
+      }
+      if (field.type === "select") {
+        const allowed = (field.options || []).map((option) => String(typeof option === "object" ? option.value : option));
+        if (!allowed.includes(String(value))) errors.push({ path, label, message: "不在可选值内" });
+        return;
+      }
+      if (field.type === "json") {
+        if (!Array.isArray(value)) {
+          errors.push({ path, label, message: "必须是 JSON 数组" });
+          return;
+        }
+        if (path === "audio.primary_label_groups") {
+          for (const group of value) {
+            if (!Array.isArray(group) || group.length < 2 || group.some((item) => typeof item !== "string" || !item.trim())) {
+              errors.push({ path, label, message: "每组至少包含两个非空字符串" });
+              break;
+            }
+          }
+        }
+        if (path === "audio.refine_speech_labels" && value.some((item) => typeof item !== "string")) {
+          errors.push({ path, label, message: "必须是字符串数组" });
+        }
+        return;
+      }
+      if (field.type === "number") {
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          errors.push({ path, label, message: "必须是数字" });
+          return;
+        }
+        if (field.min != null && value < field.min) errors.push({ path, label, message: `不能小于 ${field.min}` });
+        if (field.max != null && value > field.max) errors.push({ path, label, message: `不能大于 ${field.max}` });
+        return;
+      }
+      if (field.required === false && (value == null || value === "")) return;
+      if (typeof value !== "string" || (field.required !== false && !value.trim())) {
+        errors.push({ path, label, message: "不能为空" });
+      }
+    });
+  });
+  const maxFrames = getPath(configData, "visual.max_frames_per_segment");
+  const changeFrames = getPath(configData, "visual.max_change_frames_per_segment");
+  const changeSignals = getPath(configData, "visual.max_change_signals_per_segment");
+  if (Number.isFinite(maxFrames) && Number.isFinite(changeFrames) && changeFrames > maxFrames) {
+    errors.push({ path: "visual.max_change_frames_per_segment", label: "画面分析 · change 帧上限", message: "不能超过每段总帧上限" });
+  }
+  if (Number.isFinite(maxFrames) && Number.isFinite(changeSignals) && changeSignals > maxFrames) {
+    errors.push({ path: "visual.max_change_signals_per_segment", label: "画面分析 · 变化信号上限", message: "不能超过每段总帧上限" });
+  }
+  const vadThreshold = getPath(configData, "vad.threshold");
+  const vadNeg = getPath(configData, "vad.neg_threshold");
+  if (Number.isFinite(vadThreshold) && Number.isFinite(vadNeg) && vadNeg > vadThreshold) {
+    errors.push({ path: "vad.neg_threshold", label: "VAD · 退出语音阈值", message: "不能超过进入语音阈值" });
+  }
+  if (!getPath(configData, "api_keys_file")?.trim()) {
+    errors.push({ path: "api_keys_file", label: "基础 · API Key 文件", message: "不能为空" });
+  }
+  return errors;
+}
+
+function showErrors(errors) {
+  const box = byId("errorBox");
+  document.querySelectorAll(".field.invalid").forEach((field) => field.classList.remove("invalid"));
+  if (!errors.length) {
+    box.classList.remove("show");
+    box.innerHTML = "";
+    return true;
+  }
+  errors.forEach((error) => {
+    const field = document.querySelector(`.field[data-path="${CSS.escape(error.path)}"]`);
+    if (field) field.classList.add("invalid");
+  });
+  box.innerHTML = `<strong>发现 ${errors.length} 个配置问题，已阻止保存：</strong><ul>${errors
+    .map((error) => `<li>${esc(error.label)}：${esc(error.message)}</li>`)
+    .join("")}</ul>`;
+  box.classList.add("show");
+  return false;
+}
+
+async function saveConfig() {
+  if (!configData) return;
+  if (!showErrors(collectErrors())) {
+    toast("配置有误，未保存", true);
+    return;
+  }
+  const text = JSON.stringify(configData, null, 2) + "\n";
+  try {
+    const result = await writeText(configHandle, "config.json", text);
+    if (result.mode === "cancelled") return;
+    if (result.handle) configHandle = result.handle;
+    configDirty = false;
+    updateFileBadges();
+    toast(result.mode === "saved" ? "config.json 已保存" : "已下载 config.json；请覆盖原文件");
+  } catch (error) {
+    toast(`保存失败：${error.message}`, true);
+  }
+}
+
+async function saveKeys() {
+  if (!keysData) return;
+  if (typeof getPath(keysData, "dashscope.api_key") !== "string" || typeof getPath(keysData, "mimo.api_key") !== "string") {
+    toast("api_keys.json 结构不正确", true);
+    return;
+  }
+  const text = JSON.stringify(keysData, null, 2) + "\n";
+  try {
+    const result = await writeText(keysHandle, "api_keys.json", text);
+    if (result.mode === "cancelled") return;
+    if (result.handle) keysHandle = result.handle;
+    keysDirty = false;
+    updateFileBadges();
+    toast(result.mode === "saved" ? "api_keys.json 已保存" : "已下载 api_keys.json；请覆盖原文件");
+  } catch (error) {
+    toast(`保存失败：${error.message}`, true);
+  }
+}
+
+byId("openConfig").addEventListener("click", openConfig);
+byId("openKeys").addEventListener("click", openKeys);
+byId("saveConfig").addEventListener("click", saveConfig);
+byId("saveKeys").addEventListener("click", saveKeys);
+byId("saveKeysBottom").addEventListener("click", saveKeys);
+byId("search").addEventListener("input", filterFields);
+byId("configFallback").addEventListener("change", async () => {
+  const input = byId("configFallback");
+  const picked = await new Promise((resolve) => readFallback(input, resolve));
+  if (!picked) return;
+  try {
+    const parsed = JSON.parse(picked.text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("根节点不是对象");
+    configData = parsed;
+    configHandle = null;
+    jsonDrafts.clear();
+    configDirty = false;
+    renderConfig();
+    updateFileBadges();
+    toast("已打开 config.json（兼容模式）");
+  } catch (error) {
+    toast(`config.json 解析失败：${error.message}`, true);
+  }
+});
+byId("keysFallback").addEventListener("change", async () => {
+  const input = byId("keysFallback");
+  const picked = await new Promise((resolve) => readFallback(input, resolve));
+  if (!picked) return;
+  try {
+    const parsed = JSON.parse(picked.text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("根节点不是对象");
+    keysData = parsed;
+    keysHandle = null;
+    keysDirty = false;
+    renderKeys();
+    updateFileBadges();
+    toast("已打开 api_keys.json（兼容模式）");
+  } catch (error) {
+    toast(`api_keys.json 解析失败：${error.message}`, true);
+  }
+});
+
+bindKeys();
+updateFileBadges();
+window.addEventListener("beforeunload", (event) => {
+  if (!configDirty && !keysDirty) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+</script>
+</body>
+</html>

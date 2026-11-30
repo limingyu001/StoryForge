@@ -1,0 +1,532 @@
+{
+  "d9337d38b0a44c8b737e0d445ffd523c15ab9803bba04e0b556426d6c7c144db": {
+    "result": {
+      "overall": {
+        "title": "教室质问与撞击声片段",
+        "one_line_summary": "教室交流配质问与撞击声，形成紧张声画反差。",
+        "summary": "视频主体是教室内围绕投影幕的多人交流，前景遮挡、保温杯和蓝色书形成窥视感；男声连续质问让日常课堂迅速转向冲突。10秒后slam/thump持续出现，但画面仍为教室与人物互动，声音比视觉更激烈，构成明显声画反差。中段短暂特写白衣躯干手臂并出现模糊、门声，像动作或冲突的暗示；后段投影文字与黑板树状图清晰，粉衣女子背对而坐，人声消失，只剩撞击与门声，使悬念从言语对峙转为环境压迫。标题暗示自由搏击，但输入画面未见搏击，主要看点是教室场景与打击声、质问语音之间的错位张力。",
+        "content_type": "课堂冲突/对峙片段",
+        "tone": [
+          "紧张",
+          "压迫",
+          "冲突",
+          "悬念"
+        ],
+        "narrative_structure": [
+          {
+            "name": "开场",
+            "start_ms": 0,
+            "end_ms": 8672,
+            "description": "教室多人交流，前景遮挡，男声质问出现。"
+          },
+          {
+            "name": "发展",
+            "start_ms": 8672,
+            "end_ms": 20767,
+            "description": "粉衣女子现身讲台前，撞击声介入，画面与声音形成反差。"
+          },
+          {
+            "name": "过渡",
+            "start_ms": 20767,
+            "end_ms": 22067,
+            "description": "躯干特写、画面模糊与门声/撞击声制造短暂断裂。"
+          },
+          {
+            "name": "结尾",
+            "start_ms": 22067,
+            "end_ms": 27367,
+            "description": "投影文字与黑板树状图清晰显现，无人声，环境撞击声延续悬念。"
+          }
+        ],
+        "main_subjects": [
+          {
+            "name": "多名男子",
+            "description": "在投影幕前交流",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "粉衣女子",
+            "description": "讲台前互动及后段坐桌前",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0003",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "黑衣人",
+            "description": "与粉衣女子互动",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "白衣上衣者",
+            "description": "特写躯干手臂并抬臂",
+            "scene_ids": [
+              "scene_0002",
+              "scene_0003"
+            ]
+          },
+          {
+            "name": "浅色衫男子",
+            "description": "前景遮挡中时隐时现",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "坐桌前男子",
+            "description": "背景出现",
+            "scene_ids": [
+              "scene_0002",
+              "scene_0003"
+            ]
+          }
+        ],
+        "locations": [
+          {
+            "name": "教室",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0002",
+              "scene_0003",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "投影幕布前",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "讲台前",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "绿色墙面区域",
+            "scene_ids": [
+              "scene_0002"
+            ]
+          }
+        ],
+        "keywords": [
+          "教室",
+          "投影幕",
+          "粉衣女子",
+          "男声质问",
+          "撞击声",
+          "前景遮挡",
+          "黑板树状图",
+          "声画反差"
+        ],
+        "cross_modal_insights": [
+          "画面是教室交流，语音却带强烈质问，形成言语冲突。",
+          "10秒后slam/thump持续，与日常课堂视觉形成明显反差。",
+          "前景遮挡和白衣躯干特写使人物关系不清，环境声补足压迫感。",
+          "后段投影文字与黑板树状图提供课堂信息，但无人声，仅撞击/门声维持紧张。",
+          "标题暗示自由搏击，但输入画面未见搏击，声音撞击与标题形成错位联想。"
+        ],
+        "evidence": {
+          "scene_ids": [
+            "scene_0001",
+            "scene_0002",
+            "scene_0003",
+            "scene_0004"
+          ],
+          "change_ids": [
+            "change_0001",
+            "change_0002",
+            "change_0003",
+            "change_0004"
+          ],
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004",
+            "event_0005",
+            "event_0006",
+            "event_0007",
+            "event_0008"
+          ],
+          "utterance_ids": [
+            "uttr_0001",
+            "uttr_0002",
+            "uttr_0003"
+          ]
+        },
+        "editing_suggestions": [
+          {
+            "start_ms": 0,
+            "end_ms": 8672,
+            "suggestion": "保留男声质问原声，压缩前景遮挡镜头，让投影幕交流更清晰。",
+            "reason": "语音是冲突核心，遮挡过多会削弱人物关系。"
+          },
+          {
+            "start_ms": 8672,
+            "end_ms": 20767,
+            "suggestion": "在slam/thump出现时切到粉衣女子与黑衣人互动，强化声画反差。",
+            "reason": "撞击声与教室画面错位，可制造悬念。"
+          },
+          {
+            "start_ms": 20767,
+            "end_ms": 22067,
+            "suggestion": "将特写与模糊转场缩短或加匹配切，避免断裂过长。",
+            "reason": "画面信息不足，仅靠环境声支撑易显突兀。"
+          },
+          {
+            "start_ms": 22067,
+            "end_ms": 27367,
+            "suggestion": "保留投影文字与黑板树状图，用撞击/门声做低强度收尾。",
+            "reason": "无人声时视觉文字提供信息，环境声维持张力。"
+          }
+        ]
+      },
+      "scenes": [
+        {
+          "scene_id": "scene_0001",
+          "summary": "教室投影幕前多名男子交流，前景出现保温杯和蓝色书并多次遮挡；后段粉衣女子现身讲台前与黑衣人互动。音频有男声质问、室内混响，10秒后出现slam/thump。",
+          "tags": [
+            "教室交流",
+            "前景遮挡",
+            "质问语音",
+            "声画反差",
+            "冲突铺垫"
+          ],
+          "narrative_role": "开场",
+          "cross_modal": [
+            "画面多人交流，语音出现质问，形成冲突感",
+            "前景遮挡与男声持续，增强窥视与压迫感",
+            "10秒后画面仍为教室但出现slam/thump，声音比画面更激烈",
+            "粉衣女子现身与门声/撞击声共同推进对峙"
+          ],
+          "highlight": true
+        },
+        {
+          "scene_id": "scene_0002",
+          "summary": "镜头特写白衣上衣者躯干与手臂，背景有屏幕和桌椅；随后画面模糊，背景出现坐桌前的人与绿色墙面。无语音，但有slam/thump和门声。",
+          "tags": [
+            "躯干特写",
+            "画面模糊",
+            "撞击声",
+            "门声",
+            "过渡"
+          ],
+          "narrative_role": "过渡",
+          "cross_modal": [
+            "特写与门声/撞击声结合，暗示动作或冲突发生",
+            "画面模糊与持续撞击声造成不稳定感"
+          ],
+          "highlight": false
+        },
+        {
+          "scene_id": "scene_0003",
+          "summary": "前景白衣人抬臂、男子坐桌前，随后转为粉衣女子坐桌前、投影幕显示文字、左前方有人站立的教室画面。无语音，但撞击声和门声延续。",
+          "tags": [
+            "抬臂动作",
+            "投影文字",
+            "粉衣女子",
+            "环境撞击",
+            "转场"
+          ],
+          "narrative_role": "过渡",
+          "cross_modal": [
+            "抬臂动作与撞击声形成短暂动作暗示",
+            "转回教室时门声/撞击声延续紧张"
+          ],
+          "highlight": false
+        },
+        {
+          "scene_id": "scene_0004",
+          "summary": "教室内多人围绕投影幕活动，粉色连帽衫者背对镜头而坐，投影幕文字与黑板树状图显现。无语音，主要保留slam/thump和门声。",
+          "tags": [
+            "投影幕文字",
+            "黑板树状图",
+            "背对镜头",
+            "无声对峙",
+            "环境声压迫"
+          ],
+          "narrative_role": "结尾",
+          "cross_modal": [
+            "画面恢复清晰但无人声，slam/thump成为主要张力",
+            "投影文字与黑板树状图暗示课堂或会议，环境撞击声制造反差"
+          ],
+          "highlight": true
+        }
+      ],
+      "key_moments": [
+        {
+          "title": "男声质问与教室交流",
+          "description": "画面多人交流并出现前景遮挡，语音连续质问，建立冲突语境。",
+          "reason": "语音直接点明对立情绪，画面遮挡增加窥视感。",
+          "start_ms": 672,
+          "end_ms": 8672,
+          "scene_id": "scene_0001",
+          "modalities": [
+            "visual",
+            "audio",
+            "speech"
+          ]
+        },
+        {
+          "title": "撞击声介入教室",
+          "description": "画面仍为教室交流与粉衣女子现身，但音频出现slam/thump，形成声画反差。",
+          "reason": "日常课堂视觉与打击声错位，制造潜在冲突。",
+          "start_ms": 10000,
+          "end_ms": 20767,
+          "scene_id": "scene_0001",
+          "modalities": [
+            "visual",
+            "audio"
+          ]
+        },
+        {
+          "title": "躯干特写与门声",
+          "description": "白衣躯干手臂特写后画面模糊，伴随slam/thump和门声。",
+          "reason": "短暂视觉断裂强化动作暗示，提升紧张感。",
+          "start_ms": 20767,
+          "end_ms": 21333,
+          "scene_id": "scene_0002",
+          "modalities": [
+            "visual",
+            "audio"
+          ]
+        },
+        {
+          "title": "抬臂转回教室",
+          "description": "前景抬臂、男子坐桌前，转为粉衣女子与投影文字，环境撞击持续。",
+          "reason": "动作与转场形成节奏点，连接冲突与课堂信息。",
+          "start_ms": 21333,
+          "end_ms": 22067,
+          "scene_id": "scene_0003",
+          "modalities": [
+            "visual",
+            "audio"
+          ]
+        },
+        {
+          "title": "清晰投影与无声对峙",
+          "description": "投影文字与黑板树状图清晰显现，多人围绕但无人声，仅撞击/门声延续。",
+          "reason": "视觉信息增加而人声消失，悬念从言语转为环境压迫。",
+          "start_ms": 22067,
+          "end_ms": 27367,
+          "scene_id": "scene_0004",
+          "modalities": [
+            "visual",
+            "audio"
+          ]
+        }
+      ],
+      "facets": {
+        "people": [
+          {
+            "name": "多名男子",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "粉衣女子",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0003",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "黑衣人",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "白衣上衣者",
+            "scene_ids": [
+              "scene_0002",
+              "scene_0003"
+            ]
+          },
+          {
+            "name": "浅色衫男子",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "坐桌前男子",
+            "scene_ids": [
+              "scene_0002",
+              "scene_0003"
+            ]
+          }
+        ],
+        "places": [
+          {
+            "name": "教室",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0002",
+              "scene_0003",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "投影幕布前",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "讲台前",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "绿色墙面区域",
+            "scene_ids": [
+              "scene_0002"
+            ]
+          }
+        ],
+        "objects": [
+          {
+            "name": "保温杯",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "蓝色书",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "投影幕",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0003",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "黑板树状图",
+            "scene_ids": [
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "课桌",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0002"
+            ]
+          }
+        ],
+        "actions": [
+          {
+            "name": "交流",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "互动",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "抬臂",
+            "scene_ids": [
+              "scene_0003"
+            ]
+          },
+          {
+            "name": "围绕投影幕活动",
+            "scene_ids": [
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "背对而坐",
+            "scene_ids": [
+              "scene_0004"
+            ]
+          }
+        ],
+        "emotions": [
+          {
+            "name": "质问",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "紧张",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0002",
+              "scene_0003",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "压迫",
+            "scene_ids": [
+              "scene_0002",
+              "scene_0003",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "悬念",
+            "scene_ids": [
+              "scene_0004"
+            ]
+          }
+        ],
+        "topics": [
+          {
+            "name": "课堂或会议",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "人际冲突",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          },
+          {
+            "name": "声画反差",
+            "scene_ids": [
+              "scene_0001",
+              "scene_0002",
+              "scene_0003",
+              "scene_0004"
+            ]
+          },
+          {
+            "name": "自由搏击标题暗示",
+            "scene_ids": [
+              "scene_0001"
+            ]
+          }
+        ]
+      }
+    },
+    "result_sha256": "27dda2655a069063a9d7b64b0626e11e12fee394a9b19251aa36557f983396fe"
+  }
+}

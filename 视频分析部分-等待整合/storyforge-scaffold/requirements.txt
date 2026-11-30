@@ -1,0 +1,10 @@
+# Direct dependencies. Use Python 3.12 on Windows for the verified baseline.
+# Install together so OpenCV does not upgrade NumPy to 2.x.
+# In this environment dashscope is published on the Aliyun PyPI mirror:
+#   pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
+numpy==1.26.4
+opencv-python==4.11.0.86
+scenedetect==0.7.3
+onnxruntime==1.31.0
+dashscope==2.1.0
+requests==2.34.2

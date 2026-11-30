@@ -1,0 +1,1120 @@
+{
+  "schema_version": "2.0",
+  "time_unit": "ms",
+  "meta": {
+    "source_video": "gqq视频3.mp4",
+    "processing_mode": "analysis",
+    "duration_ms": 13733,
+    "has_audio": true,
+    "status": "ok",
+    "analyzed_at_utc": "2026-11-29T13:00:04.289134+00:00",
+    "models": {
+      "visual": "qwen3.8-flash",
+      "vad": "silero-vad-onnx",
+      "asr": "mimo-v2.5-asr",
+      "aggregation": "qwen3.8-flash"
+    },
+    "time_basis": {
+      "visual": "sampled_frame",
+      "audio": "sed_window",
+      "speech": "vad_utterance"
+    },
+    "settings": {
+      "scan_interval_ms": 1000,
+      "frame_interval_ms": 2000,
+      "max_frames_per_segment": 16,
+      "change_min_span_ms": 1000,
+      "change_peak_min_gap_ms": 1500,
+      "vad_threshold": 0.5,
+      "vad_min_speech_ms": 250,
+      "asr_language": "auto",
+      "search_index_max_bytes": 8192
+    },
+    "warnings": []
+  },
+  "overall": {
+    "source": "model",
+    "title": "日出山景、手机与暗红旗帜的现场片段",
+    "one_line_summary": "户外日出山景中人物、手机与暗红旗帜交替出现，现场人声持续。",
+    "summary": "视频在单一连续场景中依次呈现绿色山景、人物头部与背影、逆光日出、手机、暗红旗帜与旗杆，最后回到日出山景中的低头人物。画面偏风景与现场记录，变化主要靠前景物体和构图移动完成。声音证据显示全程有户外嘈杂人声，3.2秒后出现语音，先是短促“啊”，随后持续“这边，这边”。语音与手机、人物背影、旗帜出现的时间重叠，使原本宁静的山景带有明显现场调度感；“这边，这边”覆盖旗帜与构图右移阶段，像是引导视线或呼唤。暗红旗帜和黄色图案是视觉重点，逆光太阳与人物低头形成收束。整体看点在于声画同步：环境人声建立户外真实感，语音推动观众注意从山景转向旗帜与人物。",
+    "content_type": "户外实拍/风景人物记录",
+    "tone": [
+      "宁静",
+      "现场感",
+      "引导感"
+    ],
+    "narrative_structure": [
+      {
+        "name": "开场",
+        "span": {
+          "start_ms": 0,
+          "end_ms": 2000
+        },
+        "description": "绿色山景后前景出现人物头部，户外人声持续。"
+      },
+      {
+        "name": "发展",
+        "span": {
+          "start_ms": 2000,
+          "end_ms": 4000
+        },
+        "description": "逆光日出与手机、人物背影交替，语音开始。"
+      },
+      {
+        "name": "高潮",
+        "span": {
+          "start_ms": 4000,
+          "end_ms": 8000
+        },
+        "description": "暗红旗帜出现，持续“这边，这边”强化引导。"
+      },
+      {
+        "name": "过渡",
+        "span": {
+          "start_ms": 8000,
+          "end_ms": 10000
+        },
+        "description": "旗帜边缘黄色图案出现，构图转向右侧。"
+      },
+      {
+        "name": "结尾",
+        "span": {
+          "start_ms": 10000,
+          "end_ms": 13733
+        },
+        "description": "回到日出山景与低头人物，语音接近结束。"
+      }
+    ],
+    "main_subjects": [
+      {
+        "name": "人物背影",
+        "description": "画面中多次出现的人物背影与低头人物",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      },
+      {
+        "name": "暗红旗帜",
+        "description": "人物旁、前景及天空构图中的暗红色旗帜与旗杆",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      },
+      {
+        "name": "手机",
+        "description": "逆光日出阶段前景出现的手机",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      },
+      {
+        "name": "画外人声",
+        "description": "持续chatter与语音这边这边的来源",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      }
+    ],
+    "locations": [
+      {
+        "name": "绿色山景",
+        "description": "",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      },
+      {
+        "name": "日出逆光山峦",
+        "description": "",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      },
+      {
+        "name": "户外自然或人造环境",
+        "description": "",
+        "scene_ids": [
+          "scene_0001"
+        ]
+      }
+    ],
+    "keywords": [
+      "绿色山景",
+      "逆光日出",
+      "人物背影",
+      "手机",
+      "暗红旗帜",
+      "旗杆",
+      "现场人声",
+      "这边这边"
+    ],
+    "cross_modal_insights": [
+      "持续chatter与户外山景、旗帜现场一致，增强真实感。",
+      "语音从3.2秒开始，与手机和人物背影出现重叠，强化拍摄或调度感。",
+      "这边这边覆盖暗红旗帜阶段，像引导视线或呼唤。",
+      "逆光日出的宁静画面与嘈杂人声形成轻微反差。",
+      "黄色图案出现时语音持续，帮助观众注意旗帜细节。",
+      "结尾人物低头与语音接近结束同步，形成收束。"
+    ],
+    "evidence": {
+      "scene_ids": [
+        "scene_0001"
+      ],
+      "change_ids": [
+        "change_0001",
+        "change_0002",
+        "change_0003",
+        "change_0004",
+        "change_0005",
+        "change_0006",
+        "change_0007"
+      ],
+      "audio_event_ids": [
+        "event_0001",
+        "event_0002",
+        "event_0003",
+        "event_0004"
+      ],
+      "utterance_ids": [
+        "uttr_0001",
+        "uttr_0002"
+      ]
+    },
+    "editing_suggestions": [
+      {
+        "span": {
+          "start_ms": 0,
+          "end_ms": 2000
+        },
+        "suggestion": "保留人物头部进入山景的开场。",
+        "reason": "视觉变化与持续环境声共同建立现场。"
+      },
+      {
+        "span": {
+          "start_ms": 2000,
+          "end_ms": 4000
+        },
+        "suggestion": "将手机、逆光日出与啊剪成短促看点。",
+        "reason": "语音起始与前景物体出现同步，有注意力钩子。"
+      },
+      {
+        "span": {
+          "start_ms": 4000,
+          "end_ms": 8000
+        },
+        "suggestion": "突出暗红旗帜与这边这边的同步段落。",
+        "reason": "语音引导与旗帜画面构成最强声画看点。"
+      },
+      {
+        "span": {
+          "start_ms": 9000,
+          "end_ms": 10000
+        },
+        "suggestion": "保留旗帜黄色图案与构图右移。",
+        "reason": "视觉细节变化配合持续语音，增强观察感。"
+      },
+      {
+        "span": {
+          "start_ms": 10000,
+          "end_ms": 13733
+        },
+        "suggestion": "以人物低头和语音结束作为收尾。",
+        "reason": "画面回到山景，声音接近结束，形成完整收束。"
+      }
+    ]
+  },
+  "scenes": [
+    {
+      "scene_id": "scene_0001",
+      "status": "ok",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 13733
+      },
+      "summary": "单一场景内，绿色山景、逆光日出、人物头部或背影、手机、暗红旗帜与旗杆依次出现；全程户外人声，3.2秒后语音啊与这边这边与手机、人物、旗帜画面重叠，最后回到日出山景中低头人物。",
+      "tags": [
+        "户外山景",
+        "逆光日出",
+        "人物背影",
+        "暗红旗帜",
+        "现场人声"
+      ],
+      "narrative_role": "发展",
+      "cross_modal": [
+        "环境chatter与户外山景一致。",
+        "语音与手机、人物背影、旗帜出现同步。",
+        "这边这边形成引导视线或呼唤效果。",
+        "逆光宁静画面与嘈杂人声存在反差。",
+        "黄色图案与持续语音共同强化旗帜细节。"
+      ],
+      "highlight": true,
+      "visual_change_ids": [
+        "change_0001",
+        "change_0002",
+        "change_0003",
+        "change_0004",
+        "change_0005",
+        "change_0006",
+        "change_0007"
+      ],
+      "audio_event_ids": [
+        "event_0001",
+        "event_0002",
+        "event_0003",
+        "event_0004"
+      ],
+      "utterance_ids": [
+        "uttr_0001",
+        "uttr_0002"
+      ],
+      "usable_ranges": [
+        {
+          "start_ms": 0,
+          "end_ms": 13733
+        }
+      ]
+    }
+  ],
+  "dimensions": {
+    "visual": {
+      "segments": [
+        {
+          "segment_id": "scene_0001",
+          "scene_id": "scene_0001",
+          "status": "ok",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 13733
+          },
+          "summary": "镜头依次展示绿色山景、人物背影、日出逆光山峦、手机、暗红旗帜与旗杆，最后回到日出山景中低头人物。",
+          "frames": [
+            {
+              "timestamp_ms": 0,
+              "file": "frames/scene_0001_00000000.jpg",
+              "description": "画面呈现一片层叠的绿色山峦，近处山坡覆盖着茂密的树林或竹林，远处山峰在薄雾中连绵起伏，天空飘着淡淡的云层。右侧山谷间隐约可见一条蜿蜒的小路，整体为无人物、无文字的自然山景。",
+              "frame_id": "f00000000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 0,
+              "extracted_ms": 0,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 2000,
+              "file": "frames/scene_0001_00002000.jpg",
+              "description": "画面前景是一名背对镜头、扎着马尾的人的头部，发间可见浅色发圈；背景是层叠的青山，山间弥漫着薄雾，天空多云，右上方透出亮光，左下方山坡上隐约可见道路或建筑。",
+              "frame_id": "f00002000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 2000,
+              "extracted_ms": 2000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 3000,
+              "file": "frames/scene_0001_00003000.jpg",
+              "description": "画面呈现日落或日出时分的山景，太阳位于右侧云层下方，发出橙黄色光芒，连绵的山峦在逆光下呈深色剪影。前景左下角可见一只举着的手机，右下角也有一个手持设备的边缘。",
+              "frame_id": "f00003000",
+              "reason": "change",
+              "change_signal_id": "signal_0002",
+              "requested_ms": 3000,
+              "extracted_ms": 3000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 4000,
+              "file": "frames/scene_0001_00004000.jpg",
+              "description": "画面右侧是一名短发人物的背影，身着深色衣物，正面向远方的山峦；远处太阳低悬于云层之间，天空呈现晨曦般的暖色调，下方为连绵的山峰剪影，右上角可见一小块红色物体，画面中无文字。",
+              "frame_id": "f00004000",
+              "reason": "change",
+              "change_signal_id": "signal_0002",
+              "requested_ms": 4000,
+              "extracted_ms": 4000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 6000,
+              "file": "frames/scene_0001_00006000.jpg",
+              "description": "远处山峦起伏，太阳贴近地平线发出暖黄色光芒，天空呈灰蓝色。右侧前景是一名黑发人物的低头剪影，其旁可见一面暗红色旗帜的边缘。",
+              "frame_id": "f00006000",
+              "reason": "change",
+              "change_signal_id": "signal_0003",
+              "requested_ms": 6000,
+              "extracted_ms": 6000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 7000,
+              "file": "frames/scene_0001_00007000.jpg",
+              "description": "天空布满细碎的白色云朵，光线柔和。画面右侧垂挂着一面暗红色旗帜，右下角隐约露出人物头部的边缘。",
+              "frame_id": "f00007000",
+              "reason": "change",
+              "change_signal_id": "signal_0003",
+              "requested_ms": 7000,
+              "extracted_ms": 7000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 8000,
+              "file": "frames/scene_0001_00008000.jpg",
+              "description": "背景是带有层状云的天空。画面中央偏右立着一根斜向右下的旗杆，上面挂着一面暗红色旗帜。",
+              "frame_id": "f00008000",
+              "reason": "anchor",
+              "change_signal_id": null,
+              "requested_ms": 8000,
+              "extracted_ms": 8000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 9000,
+              "file": "frames/scene_0001_00009000.jpg",
+              "description": "天空呈现鱼鳞状分布的白云。一面暗红色旗帜挂在斜向右下的旗杆顶端，旗面略有飘动。",
+              "frame_id": "f00009000",
+              "reason": "change",
+              "change_signal_id": "signal_0004",
+              "requested_ms": 9000,
+              "extracted_ms": 9000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 10000,
+              "file": "frames/scene_0001_00010000.jpg",
+              "description": "蓝天白云的背景下，画面右侧竖立着一根旗杆，上面挂着一面红色旗帜，旗帜边缘露出少许黄色图案。",
+              "frame_id": "f00010000",
+              "reason": "change",
+              "change_signal_id": "signal_0004",
+              "requested_ms": 10000,
+              "extracted_ms": 10000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 12000,
+              "file": "frames/scene_0001_00012000.jpg",
+              "description": "太阳低悬于远处山峦之上，天空呈现日出时的暖黄色调，画面右下角一名黑发人物背对镜头低头，右上角可见红色旗帜的一角。",
+              "frame_id": "f00012000",
+              "reason": "change",
+              "change_signal_id": "signal_0005",
+              "requested_ms": 12000,
+              "extracted_ms": 12000,
+              "approximate": false,
+              "near_duplicate_of": null
+            },
+            {
+              "timestamp_ms": 13000,
+              "file": "frames/scene_0001_00013000.jpg",
+              "description": "山脊线上方太阳发出光芒，天空泛黄，画面右下角是一名黑发人物的低头侧影，右上角露出红色旗帜的边缘。",
+              "frame_id": "f00013000",
+              "reason": "change",
+              "change_signal_id": "signal_0005",
+              "requested_ms": 13000,
+              "extracted_ms": 13000,
+              "approximate": false,
+              "near_duplicate_of": null
+            }
+          ],
+          "change_ids": [
+            "change_0001",
+            "change_0002",
+            "change_0003",
+            "change_0004",
+            "change_0005",
+            "change_0006",
+            "change_0007"
+          ]
+        }
+      ],
+      "changes": [
+        {
+          "change_id": "change_0001",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 2000
+          },
+          "description": "纯山景后前景出现人物头部",
+          "frame_ids": [
+            "f00000000",
+            "f00002000"
+          ],
+          "confidence": 0.95,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003"
+          ],
+          "utterance_ids": []
+        },
+        {
+          "change_id": "change_0002",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 2000,
+            "end_ms": 3000
+          },
+          "description": "山景转为逆光日出日落，前景出现手机",
+          "frame_ids": [
+            "f00002000",
+            "f00003000"
+          ],
+          "confidence": 0.9,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003"
+          ],
+          "utterance_ids": []
+        },
+        {
+          "change_id": "change_0003",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 3000,
+            "end_ms": 4000
+          },
+          "description": "前景手机变为右侧人物背影",
+          "frame_ids": [
+            "f00003000",
+            "f00004000"
+          ],
+          "confidence": 0.9,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004"
+          ],
+          "utterance_ids": [
+            "uttr_0001"
+          ]
+        },
+        {
+          "change_id": "change_0004",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 4000,
+            "end_ms": 6000
+          },
+          "description": "人物旁出现暗红色旗帜，太阳更低",
+          "frame_ids": [
+            "f00004000",
+            "f00006000"
+          ],
+          "confidence": 0.85,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004"
+          ],
+          "utterance_ids": [
+            "uttr_0002"
+          ]
+        },
+        {
+          "change_id": "change_0005",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 6000,
+            "end_ms": 8000
+          },
+          "description": "前景转为旗杆与暗红色旗帜",
+          "frame_ids": [
+            "f00006000",
+            "f00008000"
+          ],
+          "confidence": 0.8,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004"
+          ],
+          "utterance_ids": [
+            "uttr_0002"
+          ]
+        },
+        {
+          "change_id": "change_0006",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 9000,
+            "end_ms": 10000
+          },
+          "description": "旗帜边缘出现黄色图案，构图转右侧",
+          "frame_ids": [
+            "f00009000",
+            "f00010000"
+          ],
+          "confidence": 0.75,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004"
+          ],
+          "utterance_ids": [
+            "uttr_0002"
+          ]
+        },
+        {
+          "change_id": "change_0007",
+          "scene_id": "scene_0001",
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 12000
+          },
+          "description": "天空旗帜转为日出山景与人物低头",
+          "frame_ids": [
+            "f00010000",
+            "f00012000"
+          ],
+          "confidence": 0.85,
+          "audio_event_ids": [
+            "event_0001",
+            "event_0002",
+            "event_0003",
+            "event_0004"
+          ],
+          "utterance_ids": [
+            "uttr_0002"
+          ]
+        }
+      ],
+      "change_signals": [
+        {
+          "signal_id": "signal_0001",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 2000,
+          "span": {
+            "start_ms": 1000,
+            "end_ms": 2000
+          },
+          "strength": 35.74444444444445,
+          "before_ms": 1000,
+          "after_ms": 2000,
+          "selected_frame_ids": [],
+          "pair_complete": false
+        },
+        {
+          "signal_id": "signal_0002",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 4000,
+          "span": {
+            "start_ms": 3000,
+            "end_ms": 4000
+          },
+          "strength": 41.44013888888889,
+          "before_ms": 3000,
+          "after_ms": 4000,
+          "selected_frame_ids": [
+            "f00003000",
+            "f00004000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0003",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 7000,
+          "span": {
+            "start_ms": 6000,
+            "end_ms": 7000
+          },
+          "strength": 53.740972222222226,
+          "before_ms": 6000,
+          "after_ms": 7000,
+          "selected_frame_ids": [
+            "f00006000",
+            "f00007000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0004",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 10000,
+          "span": {
+            "start_ms": 9000,
+            "end_ms": 10000
+          },
+          "strength": 76.33972222222222,
+          "before_ms": 9000,
+          "after_ms": 10000,
+          "selected_frame_ids": [
+            "f00009000",
+            "f00010000"
+          ],
+          "pair_complete": true
+        },
+        {
+          "signal_id": "signal_0005",
+          "segment_id": "scene_0001",
+          "source": "diff_peak",
+          "peak_ms": 13000,
+          "span": {
+            "start_ms": 12000,
+            "end_ms": 13000
+          },
+          "strength": 59.74520833333333,
+          "before_ms": 12000,
+          "after_ms": 13000,
+          "selected_frame_ids": [
+            "f00012000",
+            "f00013000"
+          ],
+          "pair_complete": true
+        }
+      ],
+      "sampling": {
+        "frames_total": 11,
+        "frames_anchor": 3,
+        "frames_change": 8,
+        "frames_representative": 0,
+        "signals_total": 5,
+        "signals_pair_complete": 4,
+        "signals_single_frame": 0,
+        "signals_without_frames": 1
+      },
+      "excluded_ranges": []
+    },
+    "audio": {
+      "status": "ok",
+      "events": [
+        {
+          "event_id": "event_0001",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 13718
+          },
+          "label": "Chatter",
+          "score": 0.7213,
+          "window_count": 2,
+          "alternatives": [],
+          "clip_id": "clip_0001",
+          "clip_file": "clips/clip_0001.wav"
+        },
+        {
+          "event_id": "event_0002",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 13718
+          },
+          "label": "Outside, rural or natural",
+          "score": 0.2617,
+          "window_count": 2,
+          "alternatives": [],
+          "clip_id": "clip_0002",
+          "clip_file": "clips/clip_0002.wav"
+        },
+        {
+          "event_id": "event_0003",
+          "span": {
+            "start_ms": 0,
+            "end_ms": 13718
+          },
+          "label": "Outside, urban or manmade",
+          "score": 0.2669,
+          "window_count": 2,
+          "alternatives": [],
+          "clip_id": "clip_0003",
+          "clip_file": "clips/clip_0003.wav"
+        },
+        {
+          "event_id": "event_0004",
+          "span": {
+            "start_ms": 3200,
+            "end_ms": 13696
+          },
+          "label": "Speech",
+          "score": 0.933,
+          "window_count": 2,
+          "alternatives": [],
+          "clip_id": "clip_0004",
+          "clip_file": "clips/clip_0004.wav"
+        }
+      ],
+      "speech_ranges": [
+        {
+          "start_ms": 3200,
+          "end_ms": 3936
+        },
+        {
+          "start_ms": 5152,
+          "end_ms": 13696
+        }
+      ],
+      "clips": [
+        {
+          "clip_id": "clip_0001",
+          "event_id": "event_0001",
+          "trim_span": {
+            "start_ms": 0,
+            "end_ms": 13718
+          },
+          "file": "clips/clip_0001.wav"
+        },
+        {
+          "clip_id": "clip_0002",
+          "event_id": "event_0002",
+          "trim_span": {
+            "start_ms": 0,
+            "end_ms": 13718
+          },
+          "file": "clips/clip_0002.wav"
+        },
+        {
+          "clip_id": "clip_0003",
+          "event_id": "event_0003",
+          "trim_span": {
+            "start_ms": 0,
+            "end_ms": 13718
+          },
+          "file": "clips/clip_0003.wav"
+        },
+        {
+          "clip_id": "clip_0004",
+          "event_id": "event_0004",
+          "trim_span": {
+            "start_ms": 3195,
+            "end_ms": 13701
+          },
+          "file": "clips/clip_0004.wav"
+        }
+      ],
+      "warnings": []
+    },
+    "speech": {
+      "status": "ok",
+      "language_requested": "auto",
+      "utterances": [
+        {
+          "utterance_id": "uttr_0001",
+          "span": {
+            "start_ms": 3200,
+            "end_ms": 3936
+          },
+          "text": "啊。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 3200,
+              "end_ms": 3936
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0001.wav",
+          "asr_span": {
+            "start_ms": 3000,
+            "end_ms": 4136
+          },
+          "error": null
+        },
+        {
+          "utterance_id": "uttr_0002",
+          "span": {
+            "start_ms": 5152,
+            "end_ms": 13696
+          },
+          "text": "这边，这边。",
+          "language": "auto",
+          "status": "ok",
+          "source_vad_spans": [
+            {
+              "start_ms": 5152,
+              "end_ms": 13696
+            }
+          ],
+          "padding_ms": 200,
+          "file": "clips/speech/uttr_0002.wav",
+          "asr_span": {
+            "start_ms": 4952,
+            "end_ms": 13718
+          },
+          "error": null
+        }
+      ],
+      "transcript": {
+        "language": "auto",
+        "text": "啊。\n这边，这边。",
+        "utterance_ids": [
+          "uttr_0001",
+          "uttr_0002"
+        ]
+      },
+      "warnings": []
+    }
+  },
+  "key_moments": [
+    {
+      "moment_id": "moment_0001",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 2000
+      },
+      "title": "人物头部进入山景",
+      "description": "纯山景后前景出现人物头部，环境人声持续。",
+      "reason": "人与景建立关系，声音确认户外现场。",
+      "scene_id": "scene_0001",
+      "modalities": [
+        "visual",
+        "audio"
+      ],
+      "detail_ref": "/key_moments/0"
+    },
+    {
+      "moment_id": "moment_0002",
+      "span": {
+        "start_ms": 2000,
+        "end_ms": 4000
+      },
+      "title": "手机与啊出现",
+      "description": "逆光日出中前景出现手机，随后语音啊开始。",
+      "reason": "前景物体与语音起始同步，形成短促注意钩子。",
+      "scene_id": "scene_0001",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/1"
+    },
+    {
+      "moment_id": "moment_0003",
+      "span": {
+        "start_ms": 4000,
+        "end_ms": 8000
+      },
+      "title": "暗红旗帜与这边这边",
+      "description": "人物旁出现暗红旗帜，太阳更低，语音持续这边这边。",
+      "reason": "视觉重点与引导性语音叠加，构成核心看点。",
+      "scene_id": "scene_0001",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/2"
+    },
+    {
+      "moment_id": "moment_0004",
+      "span": {
+        "start_ms": 9000,
+        "end_ms": 10000
+      },
+      "title": "黄色图案与构图右移",
+      "description": "旗帜边缘出现黄色图案，构图转向右侧，语音仍在持续。",
+      "reason": "细节变化和语音延续共同维持观察注意力。",
+      "scene_id": "scene_0001",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/3"
+    },
+    {
+      "moment_id": "moment_0005",
+      "span": {
+        "start_ms": 10000,
+        "end_ms": 13733
+      },
+      "title": "回到日出山景与低头人物",
+      "description": "天空旗帜转为日出山景与人物低头，语音接近结束。",
+      "reason": "画面与声音同步收束，形成结尾。",
+      "scene_id": "scene_0001",
+      "modalities": [
+        "visual",
+        "audio",
+        "speech"
+      ],
+      "detail_ref": "/key_moments/4"
+    }
+  ],
+  "timeline": [
+    {
+      "type": "audio_event",
+      "id": "event_0001",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 13718
+      },
+      "label": "Chatter"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0002",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 13718
+      },
+      "label": "Outside, rural or natural"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0003",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 13718
+      },
+      "label": "Outside, urban or manmade"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0001",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 2000
+      },
+      "title": "人物头部进入山景"
+    },
+    {
+      "type": "scene",
+      "id": "scene_0001",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 13733
+      },
+      "summary": "单一场景内，绿色山景、逆光日出、人物头部或背影、手机、暗红旗帜与旗杆依次出现；全程户外人声，3.2秒后语音啊与这边这边与手机、人物、旗帜画面重叠，最后回到日出山景中低头人物。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0001",
+      "span": {
+        "start_ms": 0,
+        "end_ms": 2000
+      },
+      "summary": "纯山景后前景出现人物头部"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0002",
+      "span": {
+        "start_ms": 2000,
+        "end_ms": 4000
+      },
+      "title": "手机与啊出现"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0002",
+      "span": {
+        "start_ms": 2000,
+        "end_ms": 3000
+      },
+      "summary": "山景转为逆光日出日落，前景出现手机"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0003",
+      "span": {
+        "start_ms": 3000,
+        "end_ms": 4000
+      },
+      "summary": "前景手机变为右侧人物背影"
+    },
+    {
+      "type": "audio_event",
+      "id": "event_0004",
+      "span": {
+        "start_ms": 3200,
+        "end_ms": 13696
+      },
+      "label": "Speech"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0001",
+      "span": {
+        "start_ms": 3200,
+        "end_ms": 3936
+      },
+      "text": "啊。"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0003",
+      "span": {
+        "start_ms": 4000,
+        "end_ms": 8000
+      },
+      "title": "暗红旗帜与这边这边"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0004",
+      "span": {
+        "start_ms": 4000,
+        "end_ms": 6000
+      },
+      "summary": "人物旁出现暗红色旗帜，太阳更低"
+    },
+    {
+      "type": "utterance",
+      "id": "uttr_0002",
+      "span": {
+        "start_ms": 5152,
+        "end_ms": 13696
+      },
+      "text": "这边，这边。"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0005",
+      "span": {
+        "start_ms": 6000,
+        "end_ms": 8000
+      },
+      "summary": "前景转为旗杆与暗红色旗帜"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0004",
+      "span": {
+        "start_ms": 9000,
+        "end_ms": 10000
+      },
+      "title": "黄色图案与构图右移"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0006",
+      "span": {
+        "start_ms": 9000,
+        "end_ms": 10000
+      },
+      "summary": "旗帜边缘出现黄色图案，构图转右侧"
+    },
+    {
+      "type": "key_moment",
+      "id": "moment_0005",
+      "span": {
+        "start_ms": 10000,
+        "end_ms": 13733
+      },
+      "title": "回到日出山景与低头人物"
+    },
+    {
+      "type": "visual_change",
+      "id": "change_0007",
+      "span": {
+        "start_ms": 10000,
+        "end_ms": 12000
+      },
+      "summary": "天空旗帜转为日出山景与人物低头"
+    }
+  ]
+}

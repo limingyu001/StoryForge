@@ -1,0 +1,168 @@
+{
+  "time_unit": "ms",
+  "has_audio": true,
+  "enabled": true,
+  "note": "Energy edges are activity estimates, not class-specific ground truth; resolution is not accuracy.",
+  "events": [
+    {
+      "event_id": "event_0001",
+      "original_event_id": "event_0000",
+      "label": "Crackle",
+      "coarse_span": {
+        "start_ms": 0,
+        "end_ms": 10000
+      },
+      "refined_span": {
+        "start_ms": 0,
+        "end_ms": 10000
+      },
+      "method": "coarse",
+      "reason": "overlapping_sound_classes",
+      "analysis_hop_ms": null
+    },
+    {
+      "event_id": "event_0002",
+      "original_event_id": "event_0001",
+      "label": "Animal",
+      "coarse_span": {
+        "start_ms": 0,
+        "end_ms": 20000
+      },
+      "refined_span": {
+        "start_ms": 0,
+        "end_ms": 20000
+      },
+      "method": "coarse",
+      "reason": "overlapping_sound_classes",
+      "analysis_hop_ms": null
+    },
+    {
+      "event_id": "event_0003",
+      "original_event_id": "event_0002",
+      "label": "Dog",
+      "coarse_span": {
+        "start_ms": 0,
+        "end_ms": 20000
+      },
+      "refined_span": {
+        "start_ms": 0,
+        "end_ms": 20000
+      },
+      "method": "coarse",
+      "reason": "overlapping_sound_classes",
+      "analysis_hop_ms": null
+    },
+    {
+      "event_id": "event_0004",
+      "original_event_id": "event_0003",
+      "label": "Walk, footsteps",
+      "coarse_span": {
+        "start_ms": 0,
+        "end_ms": 30000
+      },
+      "refined_span": {
+        "start_ms": 0,
+        "end_ms": 30000
+      },
+      "method": "coarse",
+      "reason": "overlapping_sound_classes",
+      "analysis_hop_ms": null
+    },
+    {
+      "event_id": "event_0005",
+      "original_event_id": "event_0004",
+      "label": "Speech",
+      "coarse_span": {
+        "start_ms": 0,
+        "end_ms": 40000
+      },
+      "refined_span": {
+        "start_ms": 832,
+        "end_ms": 39008
+      },
+      "method": "vad",
+      "reason": "speech_evidence",
+      "analysis_hop_ms": 30
+    },
+    {
+      "event_id": "event_0006",
+      "original_event_id": "event_0005",
+      "label": "Child speech, kid speaking",
+      "coarse_span": {
+        "start_ms": 10000,
+        "end_ms": 20000
+      },
+      "refined_span": {
+        "start_ms": 10176,
+        "end_ms": 20000
+      },
+      "method": "vad",
+      "reason": "speech_evidence",
+      "analysis_hop_ms": 30
+    },
+    {
+      "event_id": "event_0007",
+      "original_event_id": "event_0006",
+      "label": "Female speech, woman speaking",
+      "coarse_span": {
+        "start_ms": 20000,
+        "end_ms": 30000
+      },
+      "refined_span": {
+        "start_ms": 20000,
+        "end_ms": 30000
+      },
+      "method": "coarse",
+      "reason": "vad_does_not_narrow",
+      "analysis_hop_ms": null
+    },
+    {
+      "event_id": "event_0008",
+      "original_event_id": "event_0007",
+      "label": "Animal",
+      "coarse_span": {
+        "start_ms": 30000,
+        "end_ms": 40000
+      },
+      "refined_span": {
+        "start_ms": 30000,
+        "end_ms": 40000
+      },
+      "method": "coarse",
+      "reason": "overlapping_sound_classes",
+      "analysis_hop_ms": null
+    },
+    {
+      "event_id": "event_0009",
+      "original_event_id": "event_0008",
+      "label": "Domestic animals, pets",
+      "coarse_span": {
+        "start_ms": 30000,
+        "end_ms": 40000
+      },
+      "refined_span": {
+        "start_ms": 30000,
+        "end_ms": 40000
+      },
+      "method": "coarse",
+      "reason": "overlapping_sound_classes",
+      "analysis_hop_ms": null
+    },
+    {
+      "event_id": "event_0010",
+      "original_event_id": "event_0009",
+      "label": "Inside, small room",
+      "coarse_span": {
+        "start_ms": 30000,
+        "end_ms": 40000
+      },
+      "refined_span": {
+        "start_ms": 30000,
+        "end_ms": 40000
+      },
+      "method": "coarse",
+      "reason": "overlapping_sound_classes",
+      "analysis_hop_ms": null
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "dashscope": {
+    "api_key": "REPLACE_ME"
+  },
+  "mimo": {
+    "api_key": "REPLACE_ME",
+    "base_url": "https://api.xiaomimimo.com/v1"
+  }
+}

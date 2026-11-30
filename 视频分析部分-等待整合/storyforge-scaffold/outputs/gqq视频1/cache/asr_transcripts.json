@@ -1,0 +1,68 @@
+{
+  "626894080075f479cc0999262b631014597b75e40aab5813153667be23fdaafc": {
+    "text": "买了点吃，展示战绩。",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  },
+  "a42a3fb3909bbb3ec315353e93cbe3dbffde9af96f121170f8c4ca738848e97b": {
+    "text": "今天是二零二五年。",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  },
+  "6ce4fb527617a96977dc1099e3a5c45aa4f57a8ba79fd33c432dff0ba8bf5181": {
+    "text": "十一月二十，十一月二十，刚刚从操场回来。",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  },
+  "52f62e4e757114d2d5180b9b820f77216b79a1f16687c50401679d9791e19d81": {
+    "text": "Yeah.",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  },
+  "80011f13d5c958321ef9efb0e75c11e58c5a8647884a5ee84a0e5c4b6ff2c936": {
+    "text": "阜阳卷馍，瘦肉丸。",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  },
+  "6478cf647552641819e38d61b6e04418fbe84b5e079a693acc9a2174a2bf249f": {
+    "text": "加面嘞，蒸面，卷面。我这是阜阳卷馍，瘦肉丸。",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  },
+  "f5d4072ed49c85639ceadc8209f217ea93018f557308afeb2dce20c058311f05": {
+    "text": "还有这个什么粥，还有瘦肉丸，这啥粥？",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  },
+  "70ae3c6eb14eef35f44fdb284d5b6f977b828d4708e13daa1380ab89fa6cbc60": {
+    "text": "哎，这个光好。",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  },
+  "66f223beeb71c2af6e498aa993953b1f95eea1f7850b3a020a006c847a0c4aa1": {
+    "text": "为什么燕麦粥啊？牛奶燕麦，牛奶燕麦。",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  },
+  "b26838ef0a38dfecf236510817a99d2e797c2ad4b86e3276b93338734844f6e4": {
+    "text": "三。",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  },
+  "9fbadf8e2e31c7feb077f60c452c40893acea3d8a2c49008b0dd801b9463dd5f": {
+    "text": "像傻逼一样。",
+    "status": "ok",
+    "model": "mimo-v2.5-asr",
+    "language": "auto"
+  }
+}

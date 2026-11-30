@@ -1,0 +1,152 @@
+{
+  "source_reference": "scene_act3",
+  "duration_ms": 46997,
+  "model": "ced-base-f16.gguf",
+  "windows": [
+    {
+      "span": {
+        "start_ms": 0,
+        "end_ms": 10000
+      },
+      "rms": 0.0022588137765687673,
+      "labels": [
+        {
+          "label": "Speech",
+          "score": 0.5162
+        },
+        {
+          "label": "Door",
+          "score": 0.1301
+        },
+        {
+          "label": "Sliding door",
+          "score": 0.1057
+        },
+        {
+          "label": "Silence",
+          "score": 0.0938
+        },
+        {
+          "label": "Inside, large room or hall",
+          "score": 0.086
+        }
+      ]
+    },
+    {
+      "span": {
+        "start_ms": 10000,
+        "end_ms": 20000
+      },
+      "rms": 0.030991144586950816,
+      "labels": [
+        {
+          "label": "Speech",
+          "score": 0.8721
+        },
+        {
+          "label": "Female speech, woman speaking",
+          "score": 0.2336
+        },
+        {
+          "label": "Conversation",
+          "score": 0.1904
+        },
+        {
+          "label": "Inside, large room or hall",
+          "score": 0.0601
+        },
+        {
+          "label": "Silence",
+          "score": 0.0589
+        }
+      ]
+    },
+    {
+      "span": {
+        "start_ms": 20000,
+        "end_ms": 30000
+      },
+      "rms": 0.05801980502475996,
+      "labels": [
+        {
+          "label": "Speech",
+          "score": 0.6497
+        },
+        {
+          "label": "Choir",
+          "score": 0.2573
+        },
+        {
+          "label": "Female speech, woman speaking",
+          "score": 0.1715
+        },
+        {
+          "label": "A capella",
+          "score": 0.0988
+        },
+        {
+          "label": "Chant",
+          "score": 0.0894
+        }
+      ]
+    },
+    {
+      "span": {
+        "start_ms": 30000,
+        "end_ms": 40000
+      },
+      "rms": 0.03959739478224059,
+      "labels": [
+        {
+          "label": "Speech",
+          "score": 0.793
+        },
+        {
+          "label": "Clapping",
+          "score": 0.4877
+        },
+        {
+          "label": "Tap",
+          "score": 0.1932
+        },
+        {
+          "label": "Child speech, kid speaking",
+          "score": 0.0818
+        },
+        {
+          "label": "Choir",
+          "score": 0.0683
+        }
+      ]
+    },
+    {
+      "span": {
+        "start_ms": 40000,
+        "end_ms": 46997
+      },
+      "rms": 0.01018703278266318,
+      "labels": [
+        {
+          "label": "Speech",
+          "score": 0.7902
+        },
+        {
+          "label": "Door",
+          "score": 0.1227
+        },
+        {
+          "label": "Female speech, woman speaking",
+          "score": 0.1029
+        },
+        {
+          "label": "Tap",
+          "score": 0.0701
+        },
+        {
+          "label": "Conversation",
+          "score": 0.069
+        }
+      ]
+    }
+  ]
+}

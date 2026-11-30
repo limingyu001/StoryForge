@@ -1,0 +1,232 @@
+{
+  "time_unit": "ms",
+  "segments": {
+    "scene_0001": {
+      "segment_span": {
+        "start_ms": 0,
+        "end_ms": 13733
+      },
+      "policy": "visual-changes-v2",
+      "source": "model",
+      "minimum_confidence": 0.75,
+      "minimum_span_ms": 1000,
+      "maximum_frame_gap_ms": 10000,
+      "model": "qwen3.8-flash",
+      "temperature": 0,
+      "accepted": [
+        {
+          "span": {
+            "start_ms": 0,
+            "end_ms": 2000
+          },
+          "description": "纯山景后前景出现人物头部",
+          "frame_ids": [
+            "f00000000",
+            "f00002000"
+          ],
+          "confidence": 0.95
+        },
+        {
+          "span": {
+            "start_ms": 2000,
+            "end_ms": 3000
+          },
+          "description": "山景转为逆光日出日落，前景出现手机",
+          "frame_ids": [
+            "f00002000",
+            "f00003000"
+          ],
+          "confidence": 0.9
+        },
+        {
+          "span": {
+            "start_ms": 3000,
+            "end_ms": 4000
+          },
+          "description": "前景手机变为右侧人物背影",
+          "frame_ids": [
+            "f00003000",
+            "f00004000"
+          ],
+          "confidence": 0.9
+        },
+        {
+          "span": {
+            "start_ms": 4000,
+            "end_ms": 6000
+          },
+          "description": "人物旁出现暗红色旗帜，太阳更低",
+          "frame_ids": [
+            "f00004000",
+            "f00006000"
+          ],
+          "confidence": 0.85
+        },
+        {
+          "span": {
+            "start_ms": 6000,
+            "end_ms": 8000
+          },
+          "description": "前景转为旗杆与暗红色旗帜",
+          "frame_ids": [
+            "f00006000",
+            "f00008000"
+          ],
+          "confidence": 0.8
+        },
+        {
+          "span": {
+            "start_ms": 9000,
+            "end_ms": 10000
+          },
+          "description": "旗帜边缘出现黄色图案，构图转右侧",
+          "frame_ids": [
+            "f00009000",
+            "f00010000"
+          ],
+          "confidence": 0.75
+        },
+        {
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 12000
+          },
+          "description": "天空旗帜转为日出山景与人物低头",
+          "frame_ids": [
+            "f00010000",
+            "f00012000"
+          ],
+          "confidence": 0.85
+        }
+      ],
+      "decisions": [
+        {
+          "candidate_index": 0,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.95,
+          "claimed_span": {
+            "start_ms": 0,
+            "end_ms": 2000
+          },
+          "span": {
+            "start_ms": 0,
+            "end_ms": 2000
+          },
+          "frame_ids": [
+            "f00000000",
+            "f00002000"
+          ]
+        },
+        {
+          "candidate_index": 1,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.9,
+          "claimed_span": {
+            "start_ms": 2000,
+            "end_ms": 3000
+          },
+          "span": {
+            "start_ms": 2000,
+            "end_ms": 3000
+          },
+          "frame_ids": [
+            "f00002000",
+            "f00003000"
+          ]
+        },
+        {
+          "candidate_index": 2,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.9,
+          "claimed_span": {
+            "start_ms": 3000,
+            "end_ms": 4000
+          },
+          "span": {
+            "start_ms": 3000,
+            "end_ms": 4000
+          },
+          "frame_ids": [
+            "f00003000",
+            "f00004000"
+          ]
+        },
+        {
+          "candidate_index": 3,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.85,
+          "claimed_span": {
+            "start_ms": 4000,
+            "end_ms": 6000
+          },
+          "span": {
+            "start_ms": 4000,
+            "end_ms": 6000
+          },
+          "frame_ids": [
+            "f00004000",
+            "f00006000"
+          ]
+        },
+        {
+          "candidate_index": 4,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.8,
+          "claimed_span": {
+            "start_ms": 6000,
+            "end_ms": 8000
+          },
+          "span": {
+            "start_ms": 6000,
+            "end_ms": 8000
+          },
+          "frame_ids": [
+            "f00006000",
+            "f00008000"
+          ]
+        },
+        {
+          "candidate_index": 5,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.75,
+          "claimed_span": {
+            "start_ms": 9000,
+            "end_ms": 10000
+          },
+          "span": {
+            "start_ms": 9000,
+            "end_ms": 10000
+          },
+          "frame_ids": [
+            "f00009000",
+            "f00010000"
+          ]
+        },
+        {
+          "candidate_index": 6,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.85,
+          "claimed_span": {
+            "start_ms": 10000,
+            "end_ms": 12000
+          },
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 12000
+          },
+          "frame_ids": [
+            "f00010000",
+            "f00012000"
+          ]
+        }
+      ]
+    }
+  }
+}

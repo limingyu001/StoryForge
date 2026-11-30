@@ -1,0 +1,384 @@
+{
+  "time_unit": "ms",
+  "segments": {
+    "scene_0002": {
+      "segment_span": {
+        "start_ms": 16000,
+        "end_ms": 29000
+      },
+      "policy": "visual-changes-v2",
+      "source": "model",
+      "minimum_confidence": 0.75,
+      "minimum_span_ms": 1000,
+      "maximum_frame_gap_ms": 10000,
+      "model": "qwen3.8-flash",
+      "temperature": 0.0,
+      "accepted": [
+        {
+          "span": {
+            "start_ms": 16000,
+            "end_ms": 18000
+          },
+          "description": "镜头由三人并排拉近至中间女子正对镜头。",
+          "frame_ids": [
+            "f00016000",
+            "f00018000"
+          ],
+          "confidence": 0.8
+        },
+        {
+          "span": {
+            "start_ms": 19000,
+            "end_ms": 20000
+          },
+          "description": "画面从模糊并排变为两名女生正面，中间女子捂脸。",
+          "frame_ids": [
+            "f00019000",
+            "f00020000"
+          ],
+          "confidence": 0.75
+        },
+        {
+          "span": {
+            "start_ms": 23000,
+            "end_ms": 24000
+          },
+          "description": "构图由两名女生变为三人，右侧戴眼镜女生靠近镜头。",
+          "frame_ids": [
+            "f00023000",
+            "f00024000"
+          ],
+          "confidence": 0.85
+        }
+      ],
+      "decisions": [
+        {
+          "candidate_index": 0,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.8,
+          "claimed_span": {
+            "start_ms": 16000,
+            "end_ms": 18000
+          },
+          "span": {
+            "start_ms": 16000,
+            "end_ms": 18000
+          },
+          "frame_ids": [
+            "f00016000",
+            "f00018000"
+          ]
+        },
+        {
+          "candidate_index": 1,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.75,
+          "claimed_span": {
+            "start_ms": 19000,
+            "end_ms": 20000
+          },
+          "span": {
+            "start_ms": 19000,
+            "end_ms": 20000
+          },
+          "frame_ids": [
+            "f00019000",
+            "f00020000"
+          ]
+        },
+        {
+          "candidate_index": 2,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.85,
+          "claimed_span": {
+            "start_ms": 23000,
+            "end_ms": 24000
+          },
+          "span": {
+            "start_ms": 23000,
+            "end_ms": 24000
+          },
+          "frame_ids": [
+            "f00023000",
+            "f00024000"
+          ]
+        },
+        {
+          "candidate_index": 3,
+          "status": "rejected",
+          "reason": "low_confidence",
+          "confidence": 0.7
+        }
+      ]
+    },
+    "scene_0001": {
+      "segment_span": {
+        "start_ms": 0,
+        "end_ms": 16000
+      },
+      "policy": "visual-changes-v2",
+      "source": "model",
+      "minimum_confidence": 0.75,
+      "minimum_span_ms": 1000,
+      "maximum_frame_gap_ms": 10000,
+      "model": "qwen3.8-flash",
+      "temperature": 0.0,
+      "accepted": [
+        {
+          "span": {
+            "start_ms": 4000,
+            "end_ms": 6000
+          },
+          "description": "人物由两人变为三人，右侧持机自拍。",
+          "frame_ids": [
+            "f00004000",
+            "f00006000"
+          ],
+          "confidence": 0.85
+        },
+        {
+          "span": {
+            "start_ms": 8000,
+            "end_ms": 9000
+          },
+          "description": "右侧大笑伸臂，左侧持白色杯子。",
+          "frame_ids": [
+            "f00008000",
+            "f00009000"
+          ],
+          "confidence": 0.85
+        },
+        {
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 11000
+          },
+          "description": "中间举起白色食物袋，左侧增加橙色袋装液体。",
+          "frame_ids": [
+            "f00010000",
+            "f00011000"
+          ],
+          "confidence": 0.85
+        },
+        {
+          "span": {
+            "start_ms": 14000,
+            "end_ms": 15500
+          },
+          "description": "三人由站立展示变为并排走在路上。",
+          "frame_ids": [
+            "f00014000",
+            "f00015500"
+          ],
+          "confidence": 0.85
+        }
+      ],
+      "decisions": [
+        {
+          "candidate_index": 0,
+          "status": "rejected",
+          "reason": "low_confidence",
+          "confidence": 0.7
+        },
+        {
+          "candidate_index": 1,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.85,
+          "claimed_span": {
+            "start_ms": 4000,
+            "end_ms": 6000
+          },
+          "span": {
+            "start_ms": 4000,
+            "end_ms": 6000
+          },
+          "frame_ids": [
+            "f00004000",
+            "f00006000"
+          ]
+        },
+        {
+          "candidate_index": 2,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.85,
+          "claimed_span": {
+            "start_ms": 8000,
+            "end_ms": 9000
+          },
+          "span": {
+            "start_ms": 8000,
+            "end_ms": 9000
+          },
+          "frame_ids": [
+            "f00008000",
+            "f00009000"
+          ]
+        },
+        {
+          "candidate_index": 3,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.85,
+          "claimed_span": {
+            "start_ms": 10000,
+            "end_ms": 11000
+          },
+          "span": {
+            "start_ms": 10000,
+            "end_ms": 11000
+          },
+          "frame_ids": [
+            "f00010000",
+            "f00011000"
+          ]
+        },
+        {
+          "candidate_index": 4,
+          "status": "rejected",
+          "reason": "low_confidence",
+          "confidence": 0.65
+        },
+        {
+          "candidate_index": 5,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.85,
+          "claimed_span": {
+            "start_ms": 14000,
+            "end_ms": 15500
+          },
+          "span": {
+            "start_ms": 14000,
+            "end_ms": 15500
+          },
+          "frame_ids": [
+            "f00014000",
+            "f00015500"
+          ]
+        }
+      ]
+    },
+    "scene_0003": {
+      "segment_span": {
+        "start_ms": 29000,
+        "end_ms": 40120
+      },
+      "policy": "visual-changes-v2",
+      "source": "model",
+      "minimum_confidence": 0.75,
+      "minimum_span_ms": 1000,
+      "maximum_frame_gap_ms": 10000,
+      "model": "qwen3.8-flash",
+      "temperature": 0.0,
+      "accepted": [
+        {
+          "span": {
+            "start_ms": 29000,
+            "end_ms": 32000
+          },
+          "description": "蓝帽衫女子正脸入镜，自拍女子由微笑转为说话。",
+          "frame_ids": [
+            "f00029000",
+            "f00029500",
+            "f00031000",
+            "f00032000"
+          ],
+          "confidence": 0.75
+        },
+        {
+          "span": {
+            "start_ms": 33000,
+            "end_ms": 34000
+          },
+          "description": "三人由并排站立变为挤近自拍，背景出现亮灯入口。",
+          "frame_ids": [
+            "f00033000",
+            "f00034000"
+          ],
+          "confidence": 0.85
+        },
+        {
+          "span": {
+            "start_ms": 36000,
+            "end_ms": 37000
+          },
+          "description": "画面由三人合影转为两人入镜，构图更聚焦中央女子。",
+          "frame_ids": [
+            "f00036000",
+            "f00037000"
+          ],
+          "confidence": 0.75
+        }
+      ],
+      "decisions": [
+        {
+          "candidate_index": 0,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.75,
+          "claimed_span": {
+            "start_ms": 29000,
+            "end_ms": 32000
+          },
+          "span": {
+            "start_ms": 29000,
+            "end_ms": 32000
+          },
+          "frame_ids": [
+            "f00029000",
+            "f00029500",
+            "f00031000",
+            "f00032000"
+          ]
+        },
+        {
+          "candidate_index": 1,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.85,
+          "claimed_span": {
+            "start_ms": 33000,
+            "end_ms": 34000
+          },
+          "span": {
+            "start_ms": 33000,
+            "end_ms": 34000
+          },
+          "frame_ids": [
+            "f00033000",
+            "f00034000"
+          ]
+        },
+        {
+          "candidate_index": 2,
+          "status": "accepted",
+          "reason": "validated",
+          "confidence": 0.75,
+          "claimed_span": {
+            "start_ms": 36000,
+            "end_ms": 37000
+          },
+          "span": {
+            "start_ms": 36000,
+            "end_ms": 37000
+          },
+          "frame_ids": [
+            "f00036000",
+            "f00037000"
+          ]
+        },
+        {
+          "candidate_index": 3,
+          "status": "rejected",
+          "reason": "low_confidence",
+          "confidence": 0.7
+        }
+      ]
+    }
+  }
+}
