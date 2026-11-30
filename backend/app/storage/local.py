@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import re
+import shutil
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from fastapi import UploadFile
+
+from app.core.exceptions import (
+    StorageError,
+    UnsupportedMediaTypeError,
+    UploadTooLargeError,
+)
+
+PROJECT_ID_PATTERN = re.compile(r"^project_[a-f0-9]{12}$")
+_UNSAFE_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+# Reserved device names remain special on Windows even when suffixed.
+_WINDOWS_RESERVED_STEMS = {
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    *(f"com{index}" for index in range(1, 10)),
+    *(f"lpt{index}" for index in range(1, 10)),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class StoredFile:
+    file_name: str
+    relative_path: str
+    size: int
+
+
+class LocalStorageService:
+    """All project filesystem access goes through this service.
+
+    The public API only exposes project and media IDs. Handlers and future
+    agents ask this service to resolve paths, so storage can later be swapped
+    for object storage without leaking paths into the API layer.
+    """
+
+    PROJECT_SUBDIRECTORIES = (
+        "source",
+        "analysis",
+        "assets",
+        "assets/frames",
+        "assets/audio",
+        "editing",
+        "renders",
+        "logs",
+    )
+    CHUNK_SIZE = 1024 * 1024
+
+    def __init__(
+        self,
+        root: Path,
+        max_upload_size_bytes: int,
+        allowed_extensions: set[str],
+    ) -> None:
+        self.root = root.resolve()
+        self.max_upload_size_bytes = max_upload_size_bytes
+        self.allowed_extensions = {extension.lower() for extension in allowed_extensions}
+
+    def ensure_root(self) -> Path:
+        self.root.mkdir(parents=True, exist_ok=True)
+        return self.root
+
+    def create_project_structure(self, project_id: str) -> Path:
+        project_dir = self._project_dir(project_id)
+        project_dir.mkdir(parents=True, exist_ok=True)
+        for relative_dir in self.PROJECT_SUBDIRECTORIES:
+            (project_dir / relative_dir).mkdir(parents=True, exist_ok=True)
+        return project_dir
+
+    def remove_project_directory(self, project_id: str) -> None:
+        """Rollback helper for a project whose database insert failed."""
+        project_dir = self._project_dir(project_id)
+        if project_dir.exists():
+            shutil.rmtree(project_dir)
+
+    def remove_relative_file(self, project_id: str, relative_path: str) -> None:
+        try:
+            self.get_media_path(project_id, relative_path).unlink(missing_ok=True)
+        except StorageError:
+            return
+
+    def get_media_path(self, project_id: str, relative_path: str) -> Path:
+        project_dir = self._project_dir(project_id)
+        candidate = Path(relative_path)
+        if candidate.is_absolute():
+            raise StorageError("素材路径无效")
+
+        resolved = (project_dir / candidate).resolve()
+        if project_dir not in resolved.parents:
+            raise StorageError("素材路径越界")
+        if not resolved.is_file():
+            raise StorageError("素材文件不存在")
+        return resolved
+
+    async def save_video_upload(self, project_id: str, upload: UploadFile) -> StoredFile:
+        raw_name = upload.filename or ""
+        # Browsers may send a full Windows path as filename; keep only the basename.
+        base_name = Path(raw_name.replace("\\", "/")).name
+        suffix = Path(base_name).suffix.lower()
+
+        if not suffix or suffix not in self.allowed_extensions:
+            allowed = ", ".join(sorted(self.allowed_extensions))
+            raise UnsupportedMediaTypeError(f"不支持的文件类型，仅允许：{allowed}")
+
+        file_name = self._sanitize_filename(base_name)
+        header = await upload.read(32)
+        if not header:
+            raise UnsupportedMediaTypeError("文件为空，无法作为视频素材")
+        if not self._looks_like_video(header, suffix):
+            raise UnsupportedMediaTypeError("文件内容与视频格式不匹配")
+        await upload.seek(0)
+
+        project_dir = self.create_project_structure(project_id)
+        source_dir = project_dir / "source"
+        destination = self._unique_destination(source_dir, file_name)
+        part_path = source_dir / f".{uuid.uuid4().hex}.part"
+
+        size = 0
+        try:
+            with part_path.open("wb") as output:
+                while chunk := await upload.read(self.CHUNK_SIZE):
+                    size += len(chunk)
+                    if size > self.max_upload_size_bytes:
+                        limit_mb = self.max_upload_size_bytes // (1024 * 1024)
+                        raise UploadTooLargeError(f"文件超过大小限制（{limit_mb} MB）")
+                    output.write(chunk)
+
+            if size == 0:
+                raise UnsupportedMediaTypeError("文件为空，无法作为视频素材")
+
+            part_path.replace(destination)
+        except Exception:
+            part_path.unlink(missing_ok=True)
+            raise
+
+        return StoredFile(
+            file_name=file_name,
+            relative_path=f"source/{destination.name}",
+            size=size,
+        )
+
+    def _project_dir(self, project_id: str) -> Path:
+        if not PROJECT_ID_PATTERN.fullmatch(project_id):
+            raise StorageError("项目 ID 格式无效")
+        return self.root / project_id
+
+    @staticmethod
+    def _sanitize_filename(raw_name: str) -> str:
+        # Preserve Unicode (including Chinese names), but strip path and shell-
+        # hostile characters. The result is only used inside a validated
+        # project directory.
+        name = _UNSAFE_FILENAME_CHARS.sub("_", raw_name).strip(" .")
+        name = "".join(char for char in name if char.isprintable())
+        if not name:
+            raise UnsupportedMediaTypeError("文件名无效")
+
+        suffix = Path(name).suffix.lower()
+        stem = Path(name).stem.strip(" .") or "video"
+        if stem.casefold() in _WINDOWS_RESERVED_STEMS:
+            stem = f"_{stem}"
+        if len(stem) > 100:
+            stem = stem[:100].rstrip(" .")
+        return f"{stem}{suffix}"
+
+    @staticmethod
+    def _unique_destination(directory: Path, file_name: str) -> Path:
+        destination = directory / file_name
+        if not destination.exists():
+            return destination
+        suffix = Path(file_name).suffix
+        stem = Path(file_name).stem
+        return directory / f"{stem}_{uuid.uuid4().hex[:6]}{suffix}"
+
+    @staticmethod
+    def _looks_like_video(header: bytes, suffix: str) -> bool:
+        """Lightweight container signature check, not full media validation."""
+        if suffix in {".mp4", ".mov", ".m4v"}:
+            return len(header) >= 12 and header[4:8] == b"ftyp"
+        if suffix == ".avi":
+            return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"AVI "
+        if suffix in {".mkv", ".webm"}:
+            return header.startswith(b"\x1aE\xdf\xa3")
+        return False

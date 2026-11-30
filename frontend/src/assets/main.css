@@ -1,0 +1,400 @@
+:root {
+  color-scheme: dark;
+  --bg: #08090c;
+  --bg-elevated: #0c0e12;
+  --panel: #101318;
+  --panel-raised: #15181e;
+  --panel-soft: #0d0f13;
+  --line: rgba(255, 255, 255, 0.075);
+  --line-strong: rgba(255, 255, 255, 0.14);
+  --text: #f2efe8;
+  --text-soft: #b9bbc0;
+  --muted: #85888f;
+  --faint: #585b63;
+  --ember: #ed8b55;
+  --ember-bright: #ffa26b;
+  --ember-soft: rgba(237, 139, 85, 0.11);
+  --steel: #91a9c0;
+  --success: #7bbd9d;
+  --danger: #de7b70;
+  --radius-xl: 24px;
+  --radius-lg: 18px;
+  --radius-md: 13px;
+  --radius-sm: 9px;
+  --panel-shadow: 0 30px 70px rgba(0, 0, 0, 0.32);
+  --font-body: "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei",
+    "PingFang SC", sans-serif;
+  --font-display: "Bahnschrift", "DIN Alternate", "Avenir Next", "Segoe UI",
+    "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+}
+
+html {
+  background: var(--bg);
+}
+
+body {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background:
+    radial-gradient(1100px 680px at 84% -12%, rgba(237, 139, 85, 0.075), transparent 62%),
+    radial-gradient(900px 580px at -8% 106%, rgba(97, 125, 154, 0.07), transparent 64%),
+    var(--bg);
+}
+
+::selection {
+  color: #160d08;
+  background: var(--ember);
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  font: inherit;
+}
+
+img,
+video,
+svg {
+  display: block;
+  max-width: 100%;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a2d34;
+  border: 3px solid var(--bg);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3a3d45;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Element Plus theme                                                          */
+/* -------------------------------------------------------------------------- */
+
+html.dark {
+  --el-color-primary: #ed8b55;
+  --el-color-primary-light-3: #f1a06f;
+  --el-color-primary-light-5: #f3b28c;
+  --el-color-primary-light-7: #473329;
+  --el-color-primary-light-8: #33261f;
+  --el-color-primary-light-9: #231b16;
+  --el-color-primary-dark-2: #d77946;
+  --el-color-success: #7bbd9d;
+  --el-color-danger: #de7b70;
+  --el-color-warning: #e5ac62;
+  --el-bg-color: #111419;
+  --el-bg-color-page: #08090c;
+  --el-bg-color-overlay: #14171d;
+  --el-text-color-primary: #f2efe8;
+  --el-text-color-regular: #b9bbc0;
+  --el-text-color-secondary: #85888f;
+  --el-text-color-placeholder: #5f626a;
+  --el-border-color: #2a2d35;
+  --el-border-color-light: #24272e;
+  --el-border-color-lighter: #1e2127;
+  --el-border-color-extra-light: #191c21;
+  --el-fill-color: #171a20;
+  --el-fill-color-light: #1a1d24;
+  --el-fill-color-lighter: #1d2027;
+  --el-fill-color-blank: #101318;
+  --el-mask-color: rgba(5, 6, 8, 0.8);
+  --el-mask-color-extra-light: rgba(5, 6, 8, 0.45);
+  --el-border-radius-base: 10px;
+  --el-border-radius-small: 8px;
+  --el-font-family: var(--font-body);
+  --el-box-shadow-light: 0 16px 40px rgba(0, 0, 0, 0.32);
+  --el-disabled-bg-color: #171a20;
+  --el-disabled-text-color: #5d6068;
+  --el-disabled-border-color: #24272e;
+}
+
+.el-button {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    transform 180ms ease;
+}
+
+.el-button:not(.is-disabled):active {
+  transform: translateY(1px);
+}
+
+.el-button--primary {
+  --el-button-text-color: #170e08;
+  --el-button-hover-text-color: #170e08;
+  --el-button-active-text-color: #170e08;
+  --el-button-border-color: var(--ember);
+  --el-button-hover-border-color: var(--el-color-primary-light-3);
+  --el-button-active-border-color: var(--el-color-primary-dark-2);
+}
+
+.el-input__wrapper,
+.el-textarea__inner {
+  box-shadow: 0 0 0 1px var(--line) inset;
+  background-color: rgba(255, 255, 255, 0.025);
+}
+
+.el-input__wrapper:hover,
+.el-textarea__inner:hover {
+  box-shadow: 0 0 0 1px var(--line-strong) inset;
+}
+
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px rgba(237, 139, 85, 0.7) inset;
+}
+
+.el-input__inner::placeholder,
+.el-textarea__inner::placeholder {
+  color: var(--faint);
+}
+
+.el-form-item__label {
+  color: var(--text-soft);
+}
+
+.el-message {
+  border: 1px solid var(--line);
+  background: var(--panel-raised);
+  box-shadow: var(--panel-shadow);
+}
+
+.el-message-box {
+  border: 1px solid var(--line);
+  background: var(--panel-raised);
+}
+
+.el-loading-mask {
+  background-color: rgba(8, 9, 12, 0.72);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shared primitives                                                           */
+/* -------------------------------------------------------------------------- */
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.17em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.eyebrow::before {
+  width: 18px;
+  height: 1px;
+  background: var(--ember);
+  content: "";
+}
+
+.eyebrow--plain::before {
+  display: none;
+}
+
+.section-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.section-heading h2 {
+  margin-top: 8px;
+  font-family: var(--font-display);
+  font-size: clamp(22px, 2.6vw, 30px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.panel {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 120px),
+    var(--panel);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* --- Dialogs shared by the workspace ------------------------------------- */
+
+.sf-dialog.el-dialog {
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 22px;
+  background:
+    radial-gradient(600px 260px at 92% -8%, rgba(237, 139, 85, 0.1), transparent 70%),
+    var(--panel-raised);
+  box-shadow: 0 40px 100px rgba(0, 0, 0, 0.55);
+}
+
+.sf-dialog .el-dialog__header {
+  padding: 30px 32px 0;
+  margin: 0;
+}
+
+.sf-dialog .el-dialog__body {
+  padding: 24px 32px 8px;
+}
+
+.sf-dialog .el-dialog__footer {
+  padding: 18px 32px 28px;
+}
+
+.sf-dialog .el-dialog__headerbtn {
+  top: 24px;
+  right: 24px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  transition: background 160ms ease;
+}
+
+.sf-dialog .el-dialog__headerbtn:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.sf-dialog .el-dialog__close {
+  color: var(--muted);
+}
+
+@media (max-width: 700px) {
+  .sf-dialog.el-dialog {
+    width: calc(100vw - 28px) !important;
+    max-height: calc(100vh - 28px);
+    align-self: center;
+    margin: 14px auto;
+    overflow-y: auto;
+  }
+
+  .sf-dialog .el-dialog__header {
+    padding: 24px 20px 0;
+  }
+
+  .sf-dialog .el-dialog__body {
+    padding: 20px 20px 6px;
+  }
+
+  .sf-dialog .el-dialog__footer {
+    padding: 16px 20px 22px;
+  }
+
+  .sf-dialog .el-dialog__headerbtn {
+    top: 17px;
+    right: 15px;
+  }
+}
+
+/* --- Page transition ----------------------------------------------------- */
+
+.page-enter-active,
+.page-leave-active {
+  transition:
+    opacity 220ms ease,
+    transform 220ms ease;
+}
+
+.page-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.page-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 currentColor;
+    opacity: 1;
+  }
+  60% {
+    box-shadow: 0 0 0 4px transparent;
+    opacity: 0.75;
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 150% 0;
+  }
+  100% {
+    background-position: -50% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
