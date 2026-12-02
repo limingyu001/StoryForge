@@ -18,6 +18,7 @@ class ProjectStatus(str, Enum):
     CREATED = "created"
     UPLOADED = "uploaded"
     ANALYZING = "analyzing"
+    ANALYZED = "analyzed"
     EDITING = "editing"
     RENDERING = "rendering"
     COMPLETED = "completed"

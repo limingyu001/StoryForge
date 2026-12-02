@@ -1,23 +1,35 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage, type UploadFile } from 'element-plus'
+import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus'
 import {
   ArrowLeft,
   Clock,
   CopyDocument,
   Film,
-  Lock,
   MagicStick,
   Upload,
   UploadFilled,
   VideoPlay,
 } from '@element-plus/icons-vue'
 
+import {
+  getAnalysisOverall,
+  getAnalysisRun,
+  getProjectAnalysis,
+  reindexAnalysis,
+  startAnalysis as startAnalysisRequest,
+} from '@/api/analysis'
 import { extractErrorMessage } from '@/api/client'
-import { getMediaContentUrl } from '@/api/projects'
+import { getMediaContentUrl, getProject } from '@/api/projects'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useProjectStore } from '@/stores/projects'
+import type {
+  AnalysisIndex,
+  AnalysisRun,
+  AnalysisScene,
+  AnalysisWarning,
+} from '@/types/analysis'
 import { STATUS_META, type ProjectStatus } from '@/types/project'
 import {
   formatBytes,
@@ -32,6 +44,7 @@ import { validateVideoFile, VIDEO_ACCEPT } from '@/utils/upload'
 
 type PreviewMode = 'source' | 'render'
 type PipelineState = 'done' | 'current' | 'idle'
+type RunTone = 'neutral' | 'active' | 'done' | 'error' | 'ready'
 
 interface PipelineStep {
   code: string
@@ -45,6 +58,7 @@ const STATUS_ORDER: ProjectStatus[] = [
   'created',
   'uploaded',
   'analyzing',
+  'analyzed',
   'editing',
   'rendering',
   'completed',
@@ -52,11 +66,16 @@ const STATUS_ORDER: ProjectStatus[] = [
 
 const promptIdeas = ['60 秒电影感预告', '保留对白，压缩节奏', '突出情绪高光与卡点']
 
-const analysisSlots = [
-  { label: '镜头切分', code: 'SHOT MAP', bars: [58, 34, 72] },
-  { label: '台词转写', code: 'TRANSCRIPT', bars: [74, 48, 61] },
-  { label: '情绪曲线', code: 'EMOTION ARC', bars: [42, 68, 51] },
-]
+const RUN_STATUS_META: Record<string, { label: string; tone: RunTone }> = {
+  queued: { label: '排队中', tone: 'neutral' },
+  running: { label: '分析中', tone: 'active' },
+  succeeded: { label: '分析完成', tone: 'done' },
+  partial: { label: '部分完成', tone: 'ready' },
+  failed: { label: '分析失败', tone: 'error' },
+  canceled: { label: '已取消', tone: 'neutral' },
+}
+
+const POLL_INTERVAL_MS = 2500
 
 const store = useProjectStore()
 const route = useRoute()
@@ -71,6 +90,16 @@ const previewMode = ref<PreviewMode>('source')
 const selectedMediaId = ref('')
 const agentPrompt = ref('')
 const playbackError = ref('')
+const videoRef = ref<HTMLVideoElement | null>(null)
+
+const analysisRuns = ref<Record<string, AnalysisRun>>({})
+const analysisIndex = ref<AnalysisIndex | null>(null)
+const analysisIndexRunId = ref('')
+const analysisError = ref('')
+const startingMediaId = ref('')
+const reindexingRunId = ref('')
+let pollTimer: number | null = null
+let polling = false
 
 watch(
   projectId,
@@ -80,17 +109,28 @@ watch(
     selectedMediaId.value = ''
     playbackError.value = ''
     agentPrompt.value = ''
+    analysisRuns.value = {}
+    analysisIndex.value = null
+    analysisIndexRunId.value = ''
+    analysisError.value = ''
+    stopPolling()
 
     const loaded = await store.loadProject(id)
     if (!loaded) return
     selectedMediaId.value = getPrimaryVideo(loaded)?.id ?? ''
+    await loadProjectAnalysis(id)
   },
   { immediate: true },
 )
 
 watch(selectedMediaId, () => {
   playbackError.value = ''
+  analysisIndex.value = null
+  analysisIndexRunId.value = ''
+  void loadSelectedIndex()
 })
+
+onBeforeUnmount(stopPolling)
 
 const mediaCount = computed(() =>
   project.value ? getProjectMediaCount(project.value) : 0,
@@ -116,6 +156,67 @@ const projectCode = computed(() => {
 const statusHint = computed(() =>
   project.value ? STATUS_META[project.value.status].hint : '',
 )
+
+const selectedAnalysis = computed<AnalysisRun | undefined>(() =>
+  selectedMedia.value ? analysisRuns.value[selectedMedia.value.id] : undefined,
+)
+const mediaRows = computed(() =>
+  (project.value?.media_files ?? []).map((media) => ({
+    media,
+    run: analysisRuns.value[media.id],
+  })),
+)
+const analysisActive = computed(() =>
+  Object.values(analysisRuns.value).some(isRunActive),
+)
+const allMediaAnalyzed = computed(() => {
+  const files = project.value?.media_files ?? []
+  return files.length > 0 && files.every((media) => analysisRuns.value[media.id]?.index_available)
+})
+const agentEnabled = computed(
+  () =>
+    allMediaAnalyzed.value ||
+    project.value?.status === 'editing' ||
+    project.value?.status === 'rendering' ||
+    project.value?.status === 'completed',
+)
+
+const FRIENDLY_WARNINGS: Record<string, string> = {
+  frame_chunks_truncated: '视频比较长，有一部分画面没有放进检索。',
+  index_truncated: '内容比较多，摘要里只展示了一部分。',
+}
+
+const visibleWarnings = computed(() => {
+  const warnings = selectedAnalysis.value?.warnings ?? []
+  return warnings
+    .map((warning) => {
+      if (typeof warning === 'string') return warning
+      const code = typeof warning.code === 'string' ? warning.code : ''
+      if (code === 'embedding_batches') return ''
+      if (FRIENDLY_WARNINGS[code]) return FRIENDLY_WARNINGS[code]
+      return warningText(warning)
+    })
+    .filter((warning) => warning.trim().length > 0)
+})
+
+const analysisStateTone = computed<'idle' | 'active' | 'ready' | 'error'>(() => {
+  if (analysisActive.value) return 'active'
+  const run = selectedAnalysis.value
+  if (run?.engine_status === 'failed' || run?.index_status === 'failed') return 'error'
+  if (run?.index_available) return 'ready'
+  return 'idle'
+})
+
+const analysisStateLabel = computed(() => {
+  if (!project.value?.media_files.length) return '等待视频'
+  if (analysisActive.value) return '正在分析'
+  const run = selectedAnalysis.value
+  if (run?.engine_status === 'failed') return '分析失败'
+  if (run?.index_status === 'failed') return '需要重新整理'
+  if (run?.index_available) return '可以查看了'
+  return '等待开始'
+})
+
 const pipelineSteps = computed<PipelineStep[]>(() => {
   if (!project.value) return []
 
@@ -141,18 +242,224 @@ const pipelineSteps = computed<PipelineStep[]>(() => {
       code: '03',
       title: '剪辑规划',
       description: '故事结构、字幕与声音方案',
-      state: statusIndex > 3 ? 'done' : statusIndex === 3 ? 'current' : 'idle',
-      tag: statusIndex < 3 ? futureTag : undefined,
+      state: statusIndex > 4 ? 'done' : statusIndex === 4 ? 'current' : 'idle',
+      tag: statusIndex < 4 ? futureTag : undefined,
     },
     {
       code: '04',
       title: '渲染输出',
       description: '由执行器生成最终成片',
-      state: statusIndex > 4 ? 'done' : statusIndex === 4 ? 'current' : 'idle',
-      tag: statusIndex < 4 ? futureTag : undefined,
+      state: statusIndex > 5 ? 'done' : statusIndex === 5 ? 'current' : 'idle',
+      tag: statusIndex < 5 ? futureTag : undefined,
     },
   ]
 })
+
+function isRunActive(run: AnalysisRun | undefined): boolean {
+  if (!run) return false
+  return (
+    run.engine_status === 'queued' ||
+    run.engine_status === 'running' ||
+    run.index_status === 'indexing'
+  )
+}
+
+function runMeta(run: AnalysisRun | undefined): { label: string; tone: RunTone } {
+  if (!run) return { label: '未分析', tone: 'neutral' }
+  if (run.engine_status === 'failed') {
+    return RUN_STATUS_META.failed
+  }
+  if (run.index_status === 'failed') {
+    return { label: '索引失败', tone: 'error' }
+  }
+  if (run.index_status === 'indexing') {
+    return { label: '入库中', tone: 'active' }
+  }
+  return RUN_STATUS_META[run.engine_status] ?? RUN_STATUS_META.queued
+}
+
+function warningText(warning: AnalysisWarning): string {
+  if (typeof warning === 'string') return warning
+  const message = warning.message
+  if (typeof message === 'string' && message) return message
+  const code = warning.code
+  return typeof code === 'string' ? code : '未知警告'
+}
+
+function formatSpan(span?: { start_ms: number | null; end_ms: number | null } | null): string {
+  if (!span || span.start_ms == null) return '--:--'
+  const format = (value: number): string => {
+    const total = Math.max(0, Math.floor(value / 1000))
+    const minutes = Math.floor(total / 60)
+    const seconds = total % 60
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+  }
+  if (span.end_ms == null) return format(span.start_ms)
+  return `${format(span.start_ms)} - ${format(span.end_ms)}`
+}
+
+function formatElapsed(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds))
+  const minutes = Math.floor(total / 60)
+  const rest = total % 60
+  return minutes > 0 ? `${minutes} 分 ${String(rest).padStart(2, '0')} 秒` : `${rest} 秒`
+}
+
+function applyRun(run: AnalysisRun) {
+  analysisRuns.value = { ...analysisRuns.value, [run.media_id]: run }
+}
+
+function syncPolling() {
+  stopPolling()
+  if (analysisActive.value) {
+    pollTimer = window.setInterval(() => {
+      void pollAnalysis()
+    }, POLL_INTERVAL_MS)
+  }
+}
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+async function loadProjectAnalysis(id: string) {
+  analysisError.value = ''
+  try {
+    const runs = await getProjectAnalysis(id)
+    const map: Record<string, AnalysisRun> = {}
+    for (const run of runs) map[run.media_id] = run
+    analysisRuns.value = map
+    syncPolling()
+    await loadSelectedIndex()
+  } catch (error) {
+    analysisError.value = extractErrorMessage(error)
+  }
+}
+
+async function loadSelectedIndex() {
+  const run = selectedAnalysis.value
+  if (!run || !run.index_available) {
+    analysisIndex.value = null
+    analysisIndexRunId.value = ''
+    return
+  }
+  if (analysisIndexRunId.value === run.run_id && analysisIndex.value) return
+  try {
+    analysisIndex.value = await getAnalysisOverall(run.run_id)
+    analysisIndexRunId.value = run.run_id
+  } catch (error) {
+    analysisIndex.value = null
+    analysisIndexRunId.value = ''
+    analysisError.value = extractErrorMessage(error)
+  }
+}
+
+async function pollAnalysis() {
+  if (polling) return
+  polling = true
+  try {
+    const active = Object.values(analysisRuns.value).filter(isRunActive)
+    if (!active.length) {
+      stopPolling()
+      return
+    }
+    let becameReady = false
+    for (const run of active) {
+      try {
+        const updated = await getAnalysisRun(run.run_id)
+        applyRun(updated)
+        if (updated.index_available) becameReady = true
+      } catch {
+        // Keep the last known state; the next tick retries.
+      }
+    }
+    if (becameReady) await loadSelectedIndex()
+    if (!Object.values(analysisRuns.value).some(isRunActive)) {
+      stopPolling()
+      if (projectId.value) {
+        try {
+          const fresh = await getProject(projectId.value)
+          if (store.currentProject?.id === fresh.id) {
+            store.currentProject = fresh
+          }
+        } catch {
+          // Keep the last known status; the next user action retries.
+        }
+        await loadProjectAnalysis(projectId.value)
+      }
+    }
+  } finally {
+    polling = false
+  }
+}
+
+async function handleStartAnalysis(mediaId: string, force = false) {
+  if (!project.value || startingMediaId.value) return
+  startingMediaId.value = mediaId
+  analysisError.value = ''
+  try {
+    const run = await startAnalysisRequest(project.value.id, mediaId, force)
+    applyRun(run)
+    if (store.currentProject) {
+      store.currentProject.status = 'analyzing'
+    }
+    analysisIndex.value = null
+    analysisIndexRunId.value = ''
+    selectedMediaId.value = mediaId
+    previewMode.value = 'source'
+    syncPolling()
+    ElMessage.success(force ? '已经重新开始分析了，稍等一下。' : '开始分析了，稍等一下。')
+  } catch (error) {
+    ElMessage.error(extractErrorMessage(error))
+  } finally {
+    startingMediaId.value = ''
+  }
+}
+
+async function handleReanalyze(mediaId: string) {
+  try {
+    await ElMessageBox.confirm(
+      '重新分析会再看一遍视频，完成后会换成新的结果。要现在重新分析吗？',
+      '重新分析',
+      { type: 'warning', confirmButtonText: '重新分析', cancelButtonText: '先不用' },
+    )
+  } catch {
+    return
+  }
+  await handleStartAnalysis(mediaId, true)
+}
+
+async function handleReindex(runId: string) {
+  if (reindexingRunId.value) return
+  reindexingRunId.value = runId
+  try {
+    const run = await reindexAnalysis(runId)
+    applyRun(run)
+    syncPolling()
+    ElMessage.success('开始重新整理了，稍等一下。')
+  } catch (error) {
+    ElMessage.error(extractErrorMessage(error))
+  } finally {
+    reindexingRunId.value = ''
+  }
+}
+
+async function seekToScene(scene: AnalysisScene) {
+  const run = selectedAnalysis.value
+  if (run && run.media_id !== selectedMediaId.value) {
+    selectedMediaId.value = run.media_id
+  }
+  await nextTick()
+  const video = videoRef.value
+  const start = scene.span?.start_ms ?? 0
+  if (video) {
+    video.currentTime = Math.max(0, start / 1000)
+    void video.play().catch(() => undefined)
+  }
+}
 
 async function handleUpload(uploadFile: UploadFile) {
   const raw = uploadFile.raw
@@ -168,7 +475,8 @@ async function handleUpload(uploadFile: UploadFile) {
     const media = await store.uploadVideo(project.value.id, raw)
     selectedMediaId.value = media.id
     previewMode.value = 'source'
-    ElMessage.success('视频已上传并写入 source 目录')
+    await loadProjectAnalysis(project.value.id)
+    ElMessage.success('视频已经放进这个项目了')
   } catch (uploadError) {
     ElMessage.error(extractErrorMessage(uploadError))
   }
@@ -180,16 +488,16 @@ function selectMedia(mediaId: string) {
 }
 
 function handleVideoError() {
-  playbackError.value = '当前浏览器无法播放此视频编码，请尝试使用 MP4 (H.264)。'
+  playbackError.value = '这个视频浏览器可能放不了，试试 MP4（H.264）格式吧。'
 }
 
 async function copyProjectId() {
   if (!project.value) return
   try {
     await navigator.clipboard.writeText(project.value.id)
-    ElMessage.success('项目 ID 已复制')
+    ElMessage.success('项目编号已复制')
   } catch {
-    ElMessage.error('复制失败，请手动选择项目 ID')
+    ElMessage.error('复制失败，可以手动选中项目编号')
   }
 }
 
@@ -199,22 +507,26 @@ function usePrompt(prompt: string) {
 
 function previewAgentLaunch() {
   if (!agentPrompt.value.trim()) return
-  ElMessage.info('导演 Agent 尚未接入。需求入口与项目上下文已预留，将在下一阶段启用。')
+  if (!agentEnabled.value) {
+    ElMessage.warning('先完成所有视频的内容分析，导演 Agent 才能开始工作。')
+    return
+  }
+  ElMessage.info('导演 Agent 还在准备中，很快就能用了。')
 }
 
 function retryLoad() {
   if (projectId.value) {
-    void store.loadProject(projectId.value)
+    void store.loadProject(projectId.value).then((loaded) => {
+      if (loaded) void loadProjectAnalysis(loaded.id)
+    })
   }
 }
 </script>
 
 <template>
   <div class="detail-view">
-    <!-- Loading -->
     <div v-if="store.loadingProject" class="detail-skeleton" aria-label="正在加载项目">
       <span class="skeleton-block skeleton-back"></span>
-      <span class="skeleton-block skeleton-eyebrow"></span>
       <span class="skeleton-block skeleton-title"></span>
       <div class="skeleton-grid">
         <span class="skeleton-block skeleton-panel skeleton-panel--large"></span>
@@ -225,31 +537,26 @@ function retryLoad() {
       </div>
     </div>
 
-    <!-- Load error -->
     <section v-else-if="!project" class="error-state">
-      <span class="error-code">PROJECT / LOST</span>
-      <h1>项目无法打开</h1>
-      <p>{{ store.detailError || '没有找到这个项目，或后端服务暂时不可用。' }}</p>
+      <span class="error-code">项目没有打开</span>
+      <h1>这一页空空的。</h1>
+      <p>{{ store.detailError || '没有找到这个项目，或者服务暂时没有回应。' }}</p>
       <div class="error-actions">
-        <el-button type="primary" @click="retryLoad">重新加载</el-button>
+        <el-button type="primary" @click="retryLoad">再试一次</el-button>
         <RouterLink to="/" custom v-slot="{ navigate }">
-          <el-button @click="navigate">返回工作台</el-button>
+          <el-button @click="navigate">回到我的项目</el-button>
         </RouterLink>
       </div>
     </section>
 
-    <!-- Project workspace -->
     <template v-else>
       <RouterLink to="/" class="back-link">
         <el-icon><ArrowLeft /></el-icon>
-        项目列表
+        返回我的项目
       </RouterLink>
 
       <header class="project-hero">
-        <span class="hero-ghost" aria-hidden="true">{{ projectCode }}</span>
-
         <div class="hero-copy">
-          <p class="eyebrow">Project / {{ projectCode }}</p>
           <div class="title-row">
             <h1>{{ project.name }}</h1>
             <StatusBadge :status="project.status" />
@@ -257,10 +564,10 @@ function retryLoad() {
           <div class="hero-meta">
             <span class="meta-item">
               <el-icon><Clock /></el-icon>
-              {{ formatDateTime(project.created_at) }}
+              创建于 {{ formatDateTime(project.created_at) }}
             </span>
             <span class="meta-divider" aria-hidden="true"></span>
-            <span>{{ mediaCount }} 个素材</span>
+            <span>{{ mediaCount }} 个视频</span>
             <span class="meta-divider" aria-hidden="true"></span>
             <span>{{ formatBytes(totalSize) }}</span>
           </div>
@@ -283,7 +590,7 @@ function retryLoad() {
           </el-upload>
           <el-button class="ghost-button" @click="copyProjectId">
             <el-icon><CopyDocument /></el-icon>
-            项目 ID
+            项目编号
           </el-button>
         </div>
       </header>
@@ -301,7 +608,7 @@ function retryLoad() {
                   :aria-selected="previewMode === 'source'"
                   @click="previewMode = 'source'"
                 >
-                  原始素材
+                  视频素材
                 </button>
                 <button
                   type="button"
@@ -312,7 +619,7 @@ function retryLoad() {
                   @click="previewMode = 'render'"
                 >
                   成片预览
-                  <span class="tab-lock">LOCK</span>
+                  <span class="tab-lock">还没开放</span>
                 </button>
               </div>
 
@@ -322,7 +629,7 @@ function retryLoad() {
                   v-model="selectedMediaId"
                   class="source-select"
                   size="small"
-                  placeholder="选择素材"
+                  placeholder="选择视频"
                 >
                   <el-option
                     v-for="media in project.media_files"
@@ -331,20 +638,20 @@ function retryLoad() {
                     :value="media.id"
                   />
                 </el-select>
-                <span class="source-count">{{ String(mediaCount).padStart(2, '0') }} FILES</span>
+                <span class="source-count">{{ mediaCount }} 个视频</span>
               </div>
             </div>
 
             <div v-if="store.uploading" class="upload-strip">
               <div class="upload-strip-copy">
-                <span>正在写入 source /</span>
+                <span>正在上传视频</span>
                 <span>{{ store.uploadProgress }}%</span>
               </div>
               <el-progress
                 :percentage="store.uploadProgress"
                 :show-text="false"
-                :stroke-width="2"
-                color="#ed8b55"
+                :stroke-width="4"
+                color="#4c8c74"
               />
             </div>
 
@@ -352,6 +659,7 @@ function retryLoad() {
               <video
                 v-if="selectedMedia && videoUrl"
                 :key="videoUrl"
+                ref="videoRef"
                 class="video-player"
                 :src="videoUrl"
                 controls
@@ -364,9 +672,8 @@ function retryLoad() {
                 <span class="empty-icon">
                   <el-icon :size="24"><UploadFilled /></el-icon>
                 </span>
-                <p class="eyebrow eyebrow--plain">Source required</p>
-                <h3>还没有原始素材</h3>
-                <p>上传一段视频，让这个项目真正开始。</p>
+                <h3>还没有视频</h3>
+                <p>放一段视频进来，让这个项目开始。</p>
                 <el-upload
                   :auto-upload="false"
                   :show-file-list="false"
@@ -381,86 +688,279 @@ function retryLoad() {
                 </el-upload>
               </div>
 
-              <span class="stage-tag">SRC / {{ projectCode }}</span>
-              <span class="stage-tag stage-tag--right">CONTROLLED STREAM</span>
-
               <div v-if="playbackError" class="playback-error">{{ playbackError }}</div>
             </div>
 
             <div v-else class="render-stage">
-              <span class="render-orbit" aria-hidden="true"></span>
               <span class="render-icon">
-                <el-icon :size="25"><VideoPlay /></el-icon>
+                <el-icon :size="24"><VideoPlay /></el-icon>
               </span>
-              <p class="eyebrow eyebrow--plain">Render output</p>
-              <h3>成片将在这里出现</h3>
-              <p>执行器尚未接入。渲染完成后，成片会通过同一受控接口在此预览。</p>
-              <span class="render-lock">
-                <el-icon><Lock /></el-icon>
-                LOCKED / PHASE 02
-              </span>
+              <h3>成片会在这里出现</h3>
+              <p>剪辑和渲染还在搭建中。等它们接上以后，剪好的视频会出现在这里。</p>
+              <span class="render-lock">还在搭建中</span>
             </div>
 
             <div class="preview-foot">
               <template v-if="selectedMedia">
-                <span class="foot-label">SOURCE</span>
+                <span class="foot-label">视频</span>
                 <span class="foot-name" :title="selectedMedia.file_name">
                   {{ selectedMedia.file_name }}
                 </span>
                 <span class="foot-size">{{ formatBytes(selectedMedia.file_size) }}</span>
               </template>
-              <span v-else class="foot-empty">等待素材入库</span>
-              <span class="foot-hosted">通过后端流式读取</span>
+              <span v-else class="foot-empty">还没有视频</span>
+              <span class="foot-hosted">保存在本地项目里</span>
             </div>
           </section>
 
           <section class="analysis-panel">
             <div class="panel-head">
               <div>
-                <span class="panel-kicker">Analysis</span>
                 <h2>内容分析</h2>
+                <p class="panel-sub">看看视频里有什么</p>
               </div>
-              <span class="panel-code">ANALYSIS / RESERVED</span>
+              <span class="panel-state" :class="`panel-state--${analysisStateTone}`">
+                {{ analysisStateLabel }}
+              </span>
             </div>
 
-            <div class="analysis-body">
-              <div class="analysis-intro">
-                <span class="analysis-icon">
-                  <el-icon :size="22"><MagicStick /></el-icon>
-                </span>
-                <div>
-                  <h3>等待导演 Agent</h3>
-                  <p>
-                    分析结果将写入项目独立的 analysis 目录。镜头切分、台词转写和情绪节奏会在这里汇成故事线。
-                  </p>
+            <div v-if="!project.media_files.length" class="analysis-empty">
+              <span class="analysis-icon">
+                <el-icon :size="22"><MagicStick /></el-icon>
+              </span>
+              <div>
+                <h3>还没有视频</h3>
+                <p>上传一段视频，就能在这里看到画面、声音和对白。</p>
+              </div>
+            </div>
+
+            <div v-else class="analysis-body analysis-body--stack">
+              <div class="analysis-videos">
+                <div
+                  v-for="row in mediaRows"
+                  :key="row.media.id"
+                  class="analysis-video-row"
+                  :class="{ 'analysis-video-row--active': row.media.id === selectedMediaId }"
+                >
+                  <button
+                    type="button"
+                    class="analysis-video-main"
+                    @click="selectMedia(row.media.id)"
+                  >
+                    <span class="media-badge">{{ formatFileExtension(row.media.file_name) }}</span>
+                    <span class="media-copy">
+                      <strong :title="row.media.file_name">{{ row.media.file_name }}</strong>
+                      <span v-if="row.run">
+                        {{ row.run.progress }}%<template v-if="isRunActive(row.run)">
+                          ，{{ row.run.message || runMeta(row.run).label }}</template>
+                      </span>
+                      <span v-else>还没开始分析</span>
+                    </span>
+                  </button>
+
+                  <span
+                    v-if="row.run"
+                    class="run-status"
+                    :class="`run-status--${runMeta(row.run).tone}`"
+                  >
+                    {{ runMeta(row.run).label }}
+                  </span>
+
+                  <el-button
+                    v-if="!row.run"
+                    size="small"
+                    :loading="startingMediaId === row.media.id"
+                    @click="handleStartAnalysis(row.media.id)"
+                  >
+                    开始分析
+                  </el-button>
+                  <el-button
+                    v-else-if="row.run && isRunActive(row.run)"
+                    size="small"
+                    disabled
+                  >
+                    {{ row.run?.engine_status === 'queued' ? '排队中' : '分析中' }}
+                  </el-button>
+                  <el-button
+                    v-else-if="row.run?.engine_status === 'failed'"
+                    size="small"
+                    :loading="startingMediaId === row.media.id"
+                    @click="handleStartAnalysis(row.media.id, true)"
+                  >
+                    再试一次
+                  </el-button>
+                  <el-button
+                    v-else-if="row.run?.index_status === 'failed'"
+                    size="small"
+                    :loading="reindexingRunId === row.run?.run_id"
+                    @click="handleReindex(row.run?.run_id ?? '')"
+                  >
+                    重新整理
+                  </el-button>
+                  <el-button
+                    v-else-if="row.run?.index_available"
+                    size="small"
+                    @click="handleReanalyze(row.media.id)"
+                  >
+                    重新分析
+                  </el-button>
+                  <el-button
+                    v-else
+                    size="small"
+                    :loading="startingMediaId === row.media.id"
+                    @click="handleStartAnalysis(row.media.id, true)"
+                  >
+                    再试一次
+                  </el-button>
                 </div>
-                <span class="pending-tag">PENDING</span>
               </div>
 
-              <div class="analysis-slots">
-                <div
-                  v-for="slot in analysisSlots"
-                  :key="slot.code"
-                  class="analysis-slot"
-                >
-                  <div class="slot-head">
-                    <span>{{ slot.label }}</span>
-                    <span>{{ slot.code }}</span>
+              <div v-if="selectedAnalysis" class="analysis-detail">
+                <div v-if="isRunActive(selectedAnalysis)" class="analysis-progress">
+                  <div class="analysis-progress-head">
+                    <span>{{ selectedAnalysis.media_file_name }}</span>
+                    <span>{{ selectedAnalysis.progress }}%</span>
                   </div>
-                  <div class="slot-bars" aria-hidden="true">
-                    <span
-                      v-for="(width, barIndex) in slot.bars"
-                      :key="barIndex"
-                      :style="{ width: `${width}%` }"
-                    ></span>
+                  <el-progress
+                    :percentage="selectedAnalysis.progress"
+                    :show-text="false"
+                    :stroke-width="4"
+                    color="#4c8c74"
+                  />
+                  <div class="analysis-progress-meta">
+                    <span>{{ selectedAnalysis.message || runMeta(selectedAnalysis).label }}</span>
+                    <span>已用 {{ formatElapsed(selectedAnalysis.elapsed_seconds) }}</span>
                   </div>
                 </div>
+
+                <div
+                  v-if="selectedAnalysis.engine_status === 'failed'"
+                  class="analysis-alert"
+                >
+                  <strong>这次分析没有成功</strong>
+                  <p>{{ selectedAnalysis.error || '分析引擎没能完成任务，可以再试一次。' }}</p>
+                  <el-button size="small" @click="handleStartAnalysis(selectedAnalysis.media_id, true)">
+                    再试一次
+                  </el-button>
+                </div>
+                <div
+                  v-else-if="selectedAnalysis.index_status === 'failed'"
+                  class="analysis-alert"
+                >
+                  <strong>分析好了，但整理时出了点问题</strong>
+                  <p>{{ selectedAnalysis.error || '可以只重新整理一次，不用再分析视频。' }}</p>
+                  <el-button
+                    size="small"
+                    :loading="reindexingRunId === selectedAnalysis.run_id"
+                    @click="handleReindex(selectedAnalysis.run_id)"
+                  >
+                    重新整理
+                  </el-button>
+                </div>
+
+                <div v-if="visibleWarnings.length" class="analysis-warnings">
+                  <span class="warning-label">小提示</span>
+                  <ul>
+                    <li
+                      v-for="(warning, warningIndex) in visibleWarnings.slice(0, 3)"
+                      :key="warningIndex"
+                    >
+                      {{ warning }}
+                    </li>
+                  </ul>
+                </div>
+
+                <template v-if="analysisIndex">
+                  <div class="overall-card">
+                    <div class="overall-head">
+                      <span class="overall-label">整体摘要</span>
+                      <span class="overall-stats">
+                        {{ analysisIndex.stats?.scene_count ?? analysisIndex.scenes?.length ?? 0 }} 个场景，
+                        {{ analysisIndex.stats?.utterance_count ?? 0 }} 句对白
+                      </span>
+                    </div>
+                    <h3>{{ analysisIndex.overall?.title || selectedAnalysis.media_file_name }}</h3>
+                    <p v-if="analysisIndex.overall?.one_line_summary" class="overall-one-line">
+                      {{ analysisIndex.overall.one_line_summary }}
+                    </p>
+                    <div class="overall-tags">
+                      <span v-if="analysisIndex.overall?.content_type" class="tag tag--accent">
+                        {{ analysisIndex.overall.content_type }}
+                      </span>
+                      <span
+                        v-for="tone in (analysisIndex.overall?.tone ?? []).slice(0, 4)"
+                        :key="tone"
+                        class="tag"
+                      >
+                        {{ tone }}
+                      </span>
+                    </div>
+                    <div v-if="analysisIndex.overall?.keywords?.length" class="overall-keywords">
+                      <span
+                        v-for="keyword in (analysisIndex.overall?.keywords ?? []).slice(0, 8)"
+                        :key="keyword"
+                      >
+                        # {{ keyword }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="scene-list-head">
+                    <span>场景</span>
+                    <span>共 {{ analysisIndex.scenes?.length ?? 0 }} 段</span>
+                  </div>
+                  <div class="scene-list">
+                    <button
+                      v-for="(scene, sceneIndex) in analysisIndex.scenes ?? []"
+                      :key="scene.scene_id"
+                      type="button"
+                      class="scene-item"
+                      @click="seekToScene(scene)"
+                    >
+                      <span class="scene-index">{{ sceneIndex + 1 }}</span>
+                      <span class="scene-time">{{ formatSpan(scene.span) }}</span>
+                      <span class="scene-copy">
+                        <strong>{{ scene.summary || scene.scene_id }}</strong>
+                        <span class="scene-tags">
+                          <span v-if="scene.narrative_role" class="tag">{{ scene.narrative_role }}</span>
+                          <span v-if="scene.highlight" class="tag tag--accent">高光</span>
+                          <span
+                            v-for="tag in (scene.tags ?? []).slice(0, 3)"
+                            :key="tag"
+                            class="tag"
+                          >
+                            {{ tag }}
+                          </span>
+                        </span>
+                      </span>
+                      <span class="scene-seek">播放这段</span>
+                    </button>
+                  </div>
+                </template>
+
+                <div
+                  v-else-if="!isRunActive(selectedAnalysis) && !selectedAnalysis.error"
+                  class="analysis-placeholder"
+                >
+                  {{
+                    selectedAnalysis.index_status === 'ready'
+                      ? '正在加载分析摘要…'
+                      : '分析完成后，这里会出现整体摘要和场景列表。'
+                  }}
+                </div>
+              </div>
+
+              <div v-else-if="analysisError" class="analysis-alert">
+                <p>{{ analysisError }}</p>
+              </div>
+              <div v-else class="analysis-placeholder">
+                选一个视频看看分析状态，点“开始分析”就可以。
               </div>
             </div>
 
             <div class="analysis-foot">
-              <el-icon><Lock /></el-icon>
-              分析算法尚未接入 · 文件位置已经预留
+              <el-icon><MagicStick /></el-icon>
+              分析结果会保存在这个项目里。
             </div>
           </section>
         </div>
@@ -469,10 +969,9 @@ function retryLoad() {
           <section class="info-panel">
             <div class="panel-head">
               <div>
-                <span class="panel-kicker">Metadata</span>
                 <h2>项目信息</h2>
+                <p class="panel-sub">关于这个项目的小事</p>
               </div>
-              <span class="panel-code">PROJECT META</span>
             </div>
 
             <dl class="info-list">
@@ -485,17 +984,17 @@ function retryLoad() {
                 <dd>{{ formatDateTime(project.created_at) }}</dd>
               </div>
               <div class="info-row">
-                <dt>最后更新</dt>
+                <dt>最近更新</dt>
                 <dd>{{ formatDateTime(project.updated_at) }}</dd>
               </div>
               <div class="info-row">
-                <dt>项目 ID</dt>
+                <dt>项目编号</dt>
                 <dd class="id-cell">
                   <code :title="project.id">{{ project.id }}</code>
                   <button
                     type="button"
                     class="copy-id"
-                    aria-label="复制项目 ID"
+                    aria-label="复制项目编号"
                     @click="copyProjectId"
                   >
                     <el-icon><CopyDocument /></el-icon>
@@ -503,15 +1002,15 @@ function retryLoad() {
                 </dd>
               </div>
               <div class="info-row">
-                <dt>素材目录</dt>
-                <dd class="mono-text">source / · {{ mediaCount }} 个文件</dd>
+                <dt>视频数量</dt>
+                <dd>{{ mediaCount }} 个</dd>
               </div>
             </dl>
 
             <div class="media-block">
               <div class="media-head">
-                <span>源文件</span>
-                <span>SOURCE FILES</span>
+                <span>视频文件</span>
+                <span>共 {{ mediaCount }} 个</span>
               </div>
 
               <div v-if="project.media_files.length" class="media-list">
@@ -527,27 +1026,24 @@ function retryLoad() {
                   <span class="media-badge">{{ formatFileExtension(media.file_name) }}</span>
                   <span class="media-copy">
                     <strong :title="media.file_name">{{ media.file_name }}</strong>
-                    <span>{{ formatBytes(media.file_size) }} · {{ formatShortDate(media.created_at) }}</span>
+                    <span>{{ formatBytes(media.file_size) }}，{{ formatShortDate(media.created_at) }}</span>
                   </span>
-                  <span v-if="media.id === selectedMediaId" class="media-live">预览中</span>
+                  <span v-if="media.id === selectedMediaId" class="media-live">正在看</span>
                   <el-icon v-else class="media-film"><Film /></el-icon>
                 </button>
               </div>
-              <p v-else class="media-empty">尚未上传任何素材</p>
+              <p v-else class="media-empty">还没有上传视频</p>
             </div>
 
-            <p class="info-foot">
-              文件由后端存储服务托管，前端不会直接访问服务器文件系统。
-            </p>
+            <p class="info-foot">视频保存在本地项目文件夹里，网页只负责读取和展示。</p>
           </section>
 
           <section class="pipeline-panel">
             <div class="panel-head">
               <div>
-                <span class="panel-kicker">Workflow</span>
                 <h2>剪辑流程</h2>
+                <p class="panel-sub">从素材到成片的小路线</p>
               </div>
-              <span class="panel-code">PIPELINE</span>
             </div>
 
             <div class="pipeline">
@@ -558,7 +1054,7 @@ function retryLoad() {
                 :class="`pipeline-step--${step.state}`"
               >
                 <div class="step-rail">
-                  <span class="step-dot">{{ step.code }}</span>
+                  <span class="step-dot">{{ index + 1 }}</span>
                   <span v-if="index < pipelineSteps.length - 1" class="step-line"></span>
                 </div>
                 <div class="step-copy">
@@ -572,8 +1068,8 @@ function retryLoad() {
             </div>
 
             <div class="pipeline-note">
-              <el-icon><Lock /></el-icon>
-              分析、剪辑与渲染将在 Agent 接入后启用
+              <el-icon><MagicStick /></el-icon>
+              分析已经可以用了，剪辑和渲染还在路上。
             </div>
           </section>
 
@@ -583,17 +1079,19 @@ function retryLoad() {
                 <el-icon :size="19"><MagicStick /></el-icon>
               </span>
               <div>
-                <span class="panel-kicker">Director Agent</span>
                 <h2>导演 Agent</h2>
               </div>
               <span class="agent-state">
                 <span class="agent-signal" aria-hidden="true"></span>
-                未接入
+                还在准备
               </span>
             </div>
 
             <p class="agent-desc">
-              描述你想要的节奏、情绪或成片方向。入口已经预留，Agent 工作流将在下一阶段接入。
+              以后可以直接告诉它你想要的感觉和节奏，它会帮你把素材排成一个小故事。
+            </p>
+            <p v-if="!agentEnabled" class="agent-hint">
+              先完成所有视频的内容分析，它才能读到这些素材。
             </p>
 
             <div class="prompt-ideas">
@@ -615,7 +1113,7 @@ function retryLoad() {
               :rows="4"
               maxlength="500"
               resize="none"
-              placeholder="例如：把素材剪成 60 秒电影感预告，保留对白，节奏由慢到快…"
+              placeholder="比如：剪成 60 秒的轻快预告，保留对白，前面慢一点，后面快起来。"
             />
 
             <div class="agent-actions">
@@ -623,26 +1121,20 @@ function retryLoad() {
               <el-button
                 type="primary"
                 class="agent-launch"
-                :disabled="!agentPrompt.trim()"
+                :disabled="!agentPrompt.trim() || !agentEnabled"
                 @click="previewAgentLaunch"
               >
                 <el-icon><MagicStick /></el-icon>
                 启动导演 Agent
               </el-button>
             </div>
-
-            <div class="agent-context">
-              <span>CONTEXT</span>
-              <code>project_id</code>
-              <span class="context-value" :title="project.id">{{ project.id }}</span>
-            </div>
           </section>
         </aside>
       </div>
 
       <footer class="detail-footer">
-        <span>STORYFORGE / PROJECT SPACE</span>
-        <span>{{ projectCode }} · {{ formatDateTime(project.updated_at) }}</span>
+        <span>StoryForge</span>
+        <span>项目 {{ projectCode }}，更新于 {{ formatDateTime(project.updated_at) }}</span>
       </footer>
     </template>
   </div>
@@ -653,17 +1145,13 @@ function retryLoad() {
   min-height: calc(100vh - 110px);
 }
 
-/* --- Header -------------------------------------------------------------- */
-
 .back-link {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  margin-bottom: 27px;
+  gap: 6px;
+  margin-bottom: 16px;
   color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.06em;
+  font-size: 12px;
   transition: color 160ms ease;
 }
 
@@ -672,33 +1160,16 @@ function retryLoad() {
 }
 
 .project-hero {
-  position: relative;
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 34px;
-  margin-bottom: 30px;
-  padding-bottom: 28px;
+  gap: 30px;
+  margin-bottom: 24px;
+  padding-bottom: 22px;
   border-bottom: 1px solid var(--line);
 }
 
-.hero-ghost {
-  position: absolute;
-  right: 0;
-  bottom: 16px;
-  color: rgba(255, 255, 255, 0.022);
-  font-family: var(--font-display);
-  font-size: 128px;
-  font-weight: 700;
-  letter-spacing: -0.06em;
-  line-height: 0.8;
-  pointer-events: none;
-  user-select: none;
-}
-
 .hero-copy {
-  position: relative;
-  z-index: 1;
   min-width: 0;
 }
 
@@ -706,16 +1177,15 @@ function retryLoad() {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 14px;
-  margin-top: 10px;
+  gap: 12px;
 }
 
 .title-row h1 {
   font-family: var(--font-display);
-  font-size: clamp(34px, 4.4vw, 56px);
-  font-weight: 600;
-  letter-spacing: -0.035em;
-  line-height: 1.1;
+  font-size: clamp(30px, 4vw, 44px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
 }
 
 .hero-meta {
@@ -723,11 +1193,9 @@ function retryLoad() {
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin-top: 15px;
+  margin-top: 9px;
   color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.03em;
+  font-size: 12px;
 }
 
 .meta-item {
@@ -737,26 +1205,23 @@ function retryLoad() {
 }
 
 .meta-divider {
-  width: 2px;
-  height: 2px;
+  width: 3px;
+  height: 3px;
   border-radius: 50%;
   background: var(--faint);
 }
 
 .status-hint {
-  margin-top: 8px;
+  margin-top: 6px;
   color: var(--faint);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .hero-actions {
-  position: relative;
-  z-index: 1;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 8px;
-  padding-bottom: 20px;
 }
 
 .upload-action {
@@ -770,22 +1235,20 @@ function retryLoad() {
 .ghost-button {
   border-color: var(--line);
   color: var(--text-soft);
-  background: rgba(255, 255, 255, 0.02);
+  background: #ffffff;
 }
 
 .ghost-button:hover {
   border-color: var(--line-strong);
   color: var(--text);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--surface-soft);
 }
-
-/* --- Grid ---------------------------------------------------------------- */
 
 .detail-grid {
   display: grid;
   align-items: start;
-  gap: 22px;
-  grid-template-columns: minmax(0, 1.58fr) minmax(320px, 0.82fr);
+  gap: 18px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.82fr);
 }
 
 .primary-column,
@@ -793,46 +1256,47 @@ function retryLoad() {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 22px;
+  gap: 18px;
 }
 
-/* --- Preview ------------------------------------------------------------- */
-
-.preview-panel {
+.preview-panel,
+.analysis-panel,
+.info-panel,
+.pipeline-panel,
+.agent-panel {
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--panel);
+  border-radius: 18px;
+  background: #ffffff;
 }
 
 .preview-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 13px 16px;
+  gap: 12px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--line);
 }
 
 .preview-tabs {
   display: flex;
-  gap: 2px;
+  gap: 3px;
   padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: rgba(0, 0, 0, 0.16);
+  border-radius: 999px;
+  background: var(--surface-soft);
 }
 
 .preview-tab {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 28px;
-  padding: 0 11px;
+  gap: 6px;
+  height: 30px;
+  padding: 0 13px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 999px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   background: transparent;
@@ -847,53 +1311,46 @@ function retryLoad() {
 
 .preview-tab--active {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.065);
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(38, 50, 45, 0.08);
 }
 
 .tab-lock {
-  padding: 1px 4px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
+  padding: 1px 5px;
+  border-radius: 5px;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 6px;
-  letter-spacing: 0.06em;
+  font-size: 9px;
+  background: #ffffff;
 }
 
 .preview-tools {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
 }
 
 .source-select {
-  width: 150px;
+  width: 160px;
 }
 
 .source-select :deep(.el-select__wrapper) {
-  min-height: 29px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.025);
+  min-height: 30px;
+  border-radius: 9px;
+  background: #ffffff;
   box-shadow: 0 0 0 1px var(--line) inset;
-}
-
-.source-select :deep(.el-select__placeholder) {
-  font-family: var(--font-mono);
-  font-size: 9px;
 }
 
 .source-count {
   margin-left: auto;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.08em;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .upload-strip {
-  padding: 10px 17px 8px;
+  padding: 10px 16px 8px;
   border-bottom: 1px solid var(--line);
-  background: rgba(237, 139, 85, 0.035);
+  background: #fbfcfa;
 }
 
 .upload-strip-copy {
@@ -901,181 +1358,128 @@ function retryLoad() {
   justify-content: space-between;
   margin-bottom: 6px;
   color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.04em;
+  font-size: 11px;
 }
 
 .upload-strip-copy span:last-child {
   color: var(--ember);
+  font-weight: 600;
 }
 
 .upload-strip :deep(.el-progress-bar__outer) {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--surface-soft);
 }
 
 .video-stage {
   position: relative;
   display: grid;
   overflow: hidden;
-  min-height: 320px;
+  min-height: 310px;
   aspect-ratio: 16 / 9;
   place-items: center;
-  background:
-    radial-gradient(ellipse at 50% 45%, rgba(255, 255, 255, 0.045), transparent 58%),
-    #050608;
+  background: #f0f4f1;
 }
 
 .video-player {
   width: 100%;
   height: 100%;
   object-fit: contain;
-  background: #050608;
-}
-
-.stage-tag {
-  position: absolute;
-  top: 12px;
-  left: 14px;
-  color: rgba(255, 255, 255, 0.4);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.11em;
-  pointer-events: none;
-}
-
-.stage-tag--right {
-  right: 14px;
-  left: auto;
-}
-
-.playback-error {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  left: 16px;
-  padding: 9px 12px;
-  border: 1px solid rgba(222, 123, 112, 0.24);
-  border-radius: 8px;
-  color: #e2a59e;
-  font-size: 11px;
-  text-align: center;
-  background: rgba(22, 10, 10, 0.8);
-  backdrop-filter: blur(8px);
+  background: #1d2522;
 }
 
 .preview-empty {
   display: flex;
   align-items: center;
   flex-direction: column;
-  padding: 42px 24px;
+  padding: 40px 24px;
   text-align: center;
 }
 
 .empty-icon {
   display: grid;
-  width: 56px;
-  height: 56px;
-  margin-bottom: 17px;
+  width: 54px;
+  height: 54px;
+  margin-bottom: 13px;
   place-items: center;
-  border: 1px solid rgba(237, 139, 85, 0.24);
-  border-radius: 50%;
+  border-radius: 17px;
   color: var(--ember);
-  background: rgba(237, 139, 85, 0.07);
+  background: var(--ember-soft);
 }
 
 .preview-empty h3 {
-  margin-top: 9px;
   font-family: var(--font-display);
-  font-size: 23px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 
-.preview-empty > p:not(.eyebrow) {
-  margin: 7px 0 19px;
+.preview-empty p {
+  margin: 5px 0 16px;
   color: var(--muted);
   font-size: 12px;
 }
 
+.playback-error {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  left: 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  color: #b55f54;
+  font-size: 11px;
+  text-align: center;
+  background: #fdf4f2;
+}
+
 .render-stage {
-  position: relative;
   display: flex;
   overflow: hidden;
-  min-height: 320px;
+  min-height: 310px;
   align-items: center;
   flex-direction: column;
   justify-content: center;
   aspect-ratio: 16 / 9;
-  padding: 36px 24px;
+  padding: 32px 24px;
   text-align: center;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.016), transparent),
-    repeating-linear-gradient(
-      90deg,
-      transparent 0,
-      transparent 42px,
-      rgba(255, 255, 255, 0.018) 42px,
-      rgba(255, 255, 255, 0.018) 43px
-    ),
-    #080a0d;
-}
-
-.render-orbit {
-  position: absolute;
-  width: 300px;
-  height: 300px;
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 50%;
-  box-shadow:
-    0 0 0 40px rgba(255, 255, 255, 0.012),
-    0 0 0 92px rgba(255, 255, 255, 0.008);
+  background: #f7faf8;
 }
 
 .render-icon {
-  position: relative;
   display: grid;
-  width: 54px;
-  height: 54px;
-  margin-bottom: 17px;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 12px;
   place-items: center;
-  border: 1px solid var(--line-strong);
   border-radius: 50%;
-  color: var(--muted);
-  background: rgba(255, 255, 255, 0.025);
+  color: var(--ember);
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(38, 50, 45, 0.08);
 }
 
 .render-stage h3 {
-  position: relative;
-  margin-top: 9px;
   font-family: var(--font-display);
-  font-size: 23px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 
-.render-stage > p:not(.eyebrow) {
-  position: relative;
-  max-width: 380px;
-  margin-top: 7px;
+.render-stage > p {
+  max-width: 340px;
+  margin-top: 5px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.7;
 }
 
 .render-lock {
-  position: relative;
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 17px;
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.07em;
+  margin-top: 14px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  color: var(--ember-bright);
+  font-size: 10px;
+  background: var(--ember-soft);
 }
 
 .preview-foot {
@@ -1083,22 +1487,18 @@ function retryLoad() {
   min-height: 40px;
   align-items: center;
   gap: 10px;
-  padding: 0 17px;
+  padding: 9px 16px;
   border-top: 1px solid var(--line);
   color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.02em;
+  font-size: 11px;
 }
 
 .foot-label {
   color: var(--faint);
-  font-size: 7px;
-  letter-spacing: 0.1em;
 }
 
 .foot-name {
-  max-width: 54%;
+  max-width: 55%;
   overflow: hidden;
   color: var(--text-soft);
   text-overflow: ellipsis;
@@ -1111,72 +1511,65 @@ function retryLoad() {
 
 .foot-hosted {
   margin-left: auto;
-  color: #484b51;
+  color: var(--faint);
 }
 
 .foot-empty {
   color: var(--faint);
 }
 
-/* --- Analysis ------------------------------------------------------------ */
-
-.analysis-panel,
-.info-panel,
-.pipeline-panel,
-.agent-panel {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.018), transparent 110px),
-    var(--panel);
-}
-
 .panel-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
-  padding: 18px 20px 15px;
+  gap: 14px;
+  padding: 17px 20px 14px;
   border-bottom: 1px solid var(--line);
 }
 
-.panel-kicker {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-}
-
-.panel-head h2,
-.agent-head h2 {
+.panel-head h2 {
   font-family: var(--font-display);
   font-size: 18px;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: -0.01em;
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
-.panel-code {
-  color: #464951;
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.08em;
+.panel-sub {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
 }
 
-.analysis-body {
-  display: grid;
-  gap: 26px;
-  padding: 20px;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+.panel-state {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  background: var(--surface-soft);
 }
 
-.analysis-intro {
+.panel-state--active {
+  color: #a97623;
+  background: #fdf1dc;
+}
+
+.panel-state--ready {
+  color: #3f7a5c;
+  background: #e4f2e9;
+}
+
+.panel-state--error {
+  color: #b55f54;
+  background: #fbe9e7;
+}
+
+.analysis-empty {
   display: flex;
   align-items: flex-start;
-  gap: 13px;
+  gap: 12px;
+  padding: 22px 20px;
 }
 
 .analysis-icon {
@@ -1185,87 +1578,401 @@ function retryLoad() {
   height: 42px;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid rgba(237, 139, 85, 0.18);
-  border-radius: 11px;
+  border-radius: 13px;
   color: var(--ember);
-  background: rgba(237, 139, 85, 0.06);
+  background: var(--ember-soft);
 }
 
-.analysis-intro h3 {
-  color: var(--text-soft);
-  font-size: 13px;
+.analysis-empty h3 {
+  color: var(--text);
+  font-size: 14px;
   font-weight: 600;
 }
 
-.analysis-intro p {
-  margin-top: 5px;
+.analysis-empty p {
+  margin-top: 3px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.7;
 }
 
-.pending-tag {
-  margin-left: auto;
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.08em;
+.analysis-body {
+  padding: 16px 20px 18px;
 }
 
-.analysis-slots {
+.analysis-body--stack {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 14px;
 }
 
-.analysis-slot {
-  padding: 9px 11px;
-  border: 1px solid rgba(255, 255, 255, 0.055);
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.12);
+.analysis-videos {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
-.slot-head {
+.analysis-video-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  transition:
+    border-color 160ms ease,
+    background 160ms ease;
+}
+
+.analysis-video-row--active {
+  border-color: #dcebe3;
+  background: var(--ember-soft);
+}
+
+.analysis-video-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+}
+
+.media-badge {
+  display: grid;
+  width: 38px;
+  height: 34px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  background: #ffffff;
+}
+
+.analysis-video-row--active .media-badge,
+.media-item--active .media-badge {
+  border-color: #d8e9e0;
+  color: var(--ember-bright);
+}
+
+.media-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.media-copy strong {
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-copy span {
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.run-status {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+  background: var(--surface-soft);
+}
+
+.run-status--active {
+  color: #a97623;
+  background: #fdf1dc;
+}
+
+.run-status--done {
+  color: #3f7a5c;
+  background: #e4f2e9;
+}
+
+.run-status--ready {
+  color: #527d9e;
+  background: #e8f1f8;
+}
+
+.run-status--error {
+  color: #b55f54;
+  background: #fbe9e7;
+}
+
+.analysis-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.analysis-progress {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fbfcfa;
+}
+
+.analysis-progress-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 7px;
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.05em;
+  margin-bottom: 8px;
+  color: var(--text-soft);
+  font-size: 12px;
 }
 
-.slot-head span:first-child {
-  color: var(--muted);
-  font-family: var(--font-body);
-  font-size: 9px;
+.analysis-progress-head span:last-child {
+  color: var(--ember);
+  font-weight: 600;
 }
 
-.slot-bars {
+.analysis-progress :deep(.el-progress-bar__outer) {
+  background: var(--surface-soft);
+}
+
+.analysis-progress-meta {
   display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 7px;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.analysis-alert {
+  padding: 11px 13px;
+  border: 1px solid #f0d3cf;
+  border-radius: 12px;
+  background: #fdf4f2;
+}
+
+.analysis-alert strong {
+  color: #a8584d;
+  font-size: 12px;
+}
+
+.analysis-alert p {
+  margin: 3px 0 8px;
+  color: #a97a73;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.analysis-warnings {
+  padding: 10px 12px;
+  border: 1px solid #f4e3c5;
+  border-radius: 12px;
+  background: #fdf8ee;
+}
+
+.warning-label {
+  color: #a97623;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.analysis-warnings ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: #8a7560;
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.overall-card {
+  padding: 15px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fbfcfa;
+}
+
+.overall-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.overall-label {
+  color: var(--ember-bright);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.overall-stats {
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.overall-card h3 {
+  margin-top: 6px;
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+}
+
+.overall-one-line {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.overall-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 9px;
+}
+
+.overall-keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.tag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  background: var(--surface-soft);
+}
+
+.tag--accent {
+  color: var(--ember-bright);
+  background: var(--ember-soft);
+}
+
+.scene-list-head {
+  display: flex;
+  justify-content: space-between;
+  margin: 4px 0 7px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.scene-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.scene-item {
+  display: flex;
+  width: 100%;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: #ffffff;
+  transition:
+    border-color 160ms ease,
+    background 160ms ease;
+}
+
+.scene-item:hover {
+  border-color: #cfe3d7;
+  background: #fbfcfa;
+}
+
+.scene-index {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--faint);
+  font-size: 10px;
+  background: var(--surface-soft);
+}
+
+.scene-time {
+  flex: 0 0 auto;
+  margin-top: 3px;
+  color: var(--ember-bright);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.scene-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.scene-copy strong {
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+
+.scene-tags {
+  display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
-.slot-bars span {
-  height: 3px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.06);
+.scene-seek {
+  align-self: center;
+  color: var(--faint);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.analysis-placeholder {
+  padding: 18px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  color: var(--faint);
+  font-size: 11px;
+  text-align: center;
+  background: #fbfcfa;
 }
 
 .analysis-foot {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   padding: 10px 20px 12px;
   border-top: 1px solid var(--line);
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.02em;
+  font-size: 10px;
 }
-
-/* --- Metadata ------------------------------------------------------------ */
 
 .info-list {
   display: flex;
@@ -1277,10 +1984,10 @@ function retryLoad() {
 .info-row {
   display: grid;
   align-items: center;
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px dashed rgba(255, 255, 255, 0.055);
-  grid-template-columns: 68px minmax(0, 1fr);
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px dashed var(--line);
+  grid-template-columns: 78px minmax(0, 1fr);
 }
 
 .info-row:last-child {
@@ -1289,16 +1996,14 @@ function retryLoad() {
 
 .info-row dt {
   color: var(--faint);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .info-row dd {
   min-width: 0;
   margin: 0;
   color: var(--text-soft);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.015em;
+  font-size: 11px;
 }
 
 .id-cell {
@@ -1309,6 +2014,9 @@ function retryLoad() {
 
 .id-cell code {
   overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1321,22 +2029,18 @@ function retryLoad() {
   padding: 0;
   place-items: center;
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: 7px;
   color: var(--faint);
   cursor: pointer;
-  background: transparent;
+  background: #ffffff;
   transition:
     color 160ms ease,
     border-color 160ms ease;
 }
 
 .copy-id:hover {
-  border-color: var(--line-strong);
+  border-color: var(--ember);
   color: var(--ember);
-}
-
-.mono-text {
-  color: var(--muted) !important;
 }
 
 .media-block {
@@ -1348,23 +2052,19 @@ function retryLoad() {
 .media-head {
   display: flex;
   justify-content: space-between;
-  margin-bottom: 8px;
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.08em;
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-size: 11px;
 }
 
-.media-head span:first-child {
-  color: var(--muted);
-  font-family: var(--font-body);
-  font-size: 10px;
+.media-head span:last-child {
+  color: var(--faint);
 }
 
 .media-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   max-height: 176px;
   overflow-y: auto;
 }
@@ -1373,10 +2073,10 @@ function retryLoad() {
   display: flex;
   width: 100%;
   align-items: center;
-  gap: 9px;
-  padding: 8px;
+  gap: 8px;
+  padding: 7px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 11px;
   color: inherit;
   text-align: left;
   cursor: pointer;
@@ -1387,63 +2087,18 @@ function retryLoad() {
 }
 
 .media-item:hover {
-  border-color: var(--line);
-  background: rgba(255, 255, 255, 0.022);
+  background: var(--surface-soft);
 }
 
 .media-item--active {
-  border-color: rgba(237, 139, 85, 0.2);
-  background: rgba(237, 139, 85, 0.045);
-}
-
-.media-badge {
-  display: grid;
-  width: 36px;
-  height: 33px;
-  flex: 0 0 auto;
-  place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 6px;
-  letter-spacing: 0.03em;
-  background: rgba(0, 0, 0, 0.15);
-}
-
-.media-item--active .media-badge {
-  border-color: rgba(237, 139, 85, 0.24);
-  color: var(--ember);
-}
-
-.media-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.media-copy strong {
-  overflow: hidden;
-  color: var(--text-soft);
-  font-size: 10px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.media-copy span {
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
+  border-color: #dcebe3;
+  background: var(--ember-soft);
 }
 
 .media-live {
   flex: 0 0 auto;
   color: var(--ember);
-  font-family: var(--font-mono);
-  font-size: 7px;
+  font-size: 9px;
 }
 
 .media-film {
@@ -1454,35 +2109,33 @@ function retryLoad() {
 .media-empty {
   padding: 4px 0 11px;
   color: var(--faint);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .info-foot {
-  margin: 14px 20px 0;
-  padding: 11px 0 15px;
+  margin: 12px 20px 0;
+  padding: 10px 0 14px;
   border-top: 1px solid var(--line);
   color: var(--faint);
-  font-size: 9px;
+  font-size: 10px;
   line-height: 1.65;
 }
-
-/* --- Pipeline ------------------------------------------------------------ */
 
 .pipeline {
   display: flex;
   flex-direction: column;
-  padding: 15px 20px 3px;
+  padding: 12px 20px 4px;
 }
 
 .pipeline-step {
   display: flex;
-  gap: 12px;
-  min-height: 54px;
+  gap: 10px;
+  min-height: 50px;
 }
 
 .step-rail {
   display: flex;
-  width: 24px;
+  width: 22px;
   flex: 0 0 auto;
   align-items: center;
   flex-direction: column;
@@ -1490,55 +2143,53 @@ function retryLoad() {
 
 .step-dot {
   display: grid;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   flex: 0 0 auto;
   place-items: center;
   border: 1px solid var(--line);
   border-radius: 50%;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  background: var(--panel);
+  font-size: 10px;
+  background: var(--surface-soft);
 }
 
 .step-line {
   width: 1px;
   flex: 1;
-  margin: 4px 0;
+  margin: 3px 0;
   background: var(--line);
 }
 
 .pipeline-step--done .step-dot {
-  border-color: rgba(123, 189, 157, 0.32);
-  color: var(--success);
-  background: rgba(123, 189, 157, 0.08);
+  border-color: #cfe8da;
+  color: #3f7a5c;
+  background: #e4f2e9;
 }
 
 .pipeline-step--done .step-line {
-  background: rgba(123, 189, 157, 0.24);
+  background: #cfe8da;
 }
 
 .pipeline-step--current .step-dot {
   border-color: var(--ember);
-  color: #1a0e08;
+  color: #ffffff;
   background: var(--ember);
-  box-shadow: 0 0 14px rgba(237, 139, 85, 0.22);
 }
 
 .step-copy {
-  padding: 2px 0 15px;
+  padding: 2px 0 13px;
 }
 
 .step-title {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
 }
 
 .step-title h3 {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -1548,69 +2199,57 @@ function retryLoad() {
 }
 
 .step-copy p {
-  margin-top: 2px;
+  margin-top: 1px;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .step-tag {
-  padding: 1px 4px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  color: #4d5057;
-  font-family: var(--font-mono);
-  font-size: 6px;
-  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  color: var(--faint);
+  font-size: 9px;
+  background: var(--surface-soft);
 }
 
 .pipeline-note {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 0 20px 15px;
-  padding: 9px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 7px;
+  gap: 5px;
+  margin: 0 20px 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.015em;
-  background: rgba(0, 0, 0, 0.12);
+  font-size: 10px;
+  background: #fbfcfa;
 }
 
-/* --- Agent --------------------------------------------------------------- */
-
 .agent-panel {
-  position: relative;
-  overflow: hidden;
-  padding: 18px 20px 15px;
-  border-color: rgba(237, 139, 85, 0.15);
-  background:
-    radial-gradient(340px 180px at 104% -10%, rgba(237, 139, 85, 0.11), transparent 70%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.018), transparent 110px),
-    var(--panel);
+  padding: 17px 20px 15px;
 }
 
 .agent-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
 }
 
 .agent-icon {
   display: grid;
-  width: 37px;
-  height: 37px;
+  width: 36px;
+  height: 36px;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid rgba(237, 139, 85, 0.24);
-  border-radius: 10px;
+  border-radius: 11px;
   color: var(--ember);
-  background: rgba(237, 139, 85, 0.08);
+  background: var(--ember-soft);
 }
 
-.agent-head > div {
-  min-width: 0;
+.agent-head h2 {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
 }
 
 .agent-state {
@@ -1618,64 +2257,70 @@ function retryLoad() {
   align-items: center;
   gap: 5px;
   margin-left: auto;
-  padding: 3px 7px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.04em;
+  font-size: 10px;
+  background: var(--surface-soft);
 }
 
 .agent-signal {
-  width: 4px;
-  height: 4px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--faint);
 }
 
 .agent-desc {
-  margin-top: 13px;
+  margin-top: 10px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.7;
+}
+
+.agent-hint {
+  margin-top: 6px;
+  color: #a97623;
+  font-size: 10px;
+  line-height: 1.6;
 }
 
 .prompt-ideas {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 .prompt-idea {
-  padding: 4px 7px;
+  padding: 4px 8px;
   border: 1px solid var(--line);
-  border-radius: 5px;
-  color: var(--faint);
-  font-size: 8px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
   cursor: pointer;
-  background: rgba(255, 255, 255, 0.015);
+  background: #ffffff;
   transition:
     color 160ms ease,
     border-color 160ms ease;
 }
 
 .prompt-idea:hover {
-  border-color: rgba(237, 139, 85, 0.25);
-  color: var(--text-soft);
+  border-color: #d8e9e0;
+  color: var(--ember);
 }
 
 .agent-input {
-  margin-top: 11px;
+  margin-top: 10px;
 }
 
 .agent-input :deep(.el-textarea__inner) {
-  padding: 11px 12px;
-  border-radius: 9px;
-  font-size: 11px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 12px;
   line-height: 1.7;
-  background: rgba(0, 0, 0, 0.17);
+  background: #fbfcfa;
+  box-shadow: 0 0 0 1px var(--line) inset;
 }
 
 .agent-actions {
@@ -1683,122 +2328,84 @@ function retryLoad() {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: 9px;
+  margin-top: 8px;
 }
 
 .prompt-count {
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-}
-
-.agent-launch {
-  height: 31px;
-  padding: 0 11px;
-  border-radius: 7px;
   font-size: 10px;
 }
 
-.agent-context {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-  margin-top: 13px;
-  padding-top: 11px;
-  border-top: 1px solid var(--line);
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.02em;
+.agent-launch {
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 10px;
+  font-size: 11px;
 }
-
-.agent-context code {
-  padding: 1px 4px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  color: var(--muted);
-  font-size: 7px;
-}
-
-.context-value {
-  overflow: hidden;
-  color: #4b4e55;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* --- Footer -------------------------------------------------------------- */
 
 .detail-footer {
   display: flex;
   justify-content: space-between;
-  gap: 20px;
-  margin-top: 46px;
-  padding-top: 17px;
+  gap: 16px;
+  margin-top: 40px;
+  padding-top: 16px;
   border-top: 1px solid var(--line);
-  color: #46494f;
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.08em;
+  color: var(--faint);
+  font-size: 10px;
 }
 
-/* --- Skeleton / error ---------------------------------------------------- */
+.detail-skeleton {
+  padding-top: 6px;
+}
 
 .skeleton-block {
   display: block;
-  border-radius: 8px;
+  border-radius: 10px;
   background: linear-gradient(
     90deg,
-    rgba(255, 255, 255, 0.025) 25%,
-    rgba(255, 255, 255, 0.055) 50%,
-    rgba(255, 255, 255, 0.025) 75%
+    #eef3ef 25%,
+    #e4ebe6 50%,
+    #eef3ef 75%
   );
   background-size: 200% 100%;
   animation: shimmer 1.8s linear infinite;
 }
 
 .skeleton-back {
-  width: 80px;
-  height: 10px;
-  margin-bottom: 40px;
-}
-
-.skeleton-eyebrow {
-  width: 120px;
-  height: 9px;
-  margin-bottom: 17px;
+  width: 90px;
+  height: 12px;
+  margin-bottom: 22px;
 }
 
 .skeleton-title {
-  width: min(460px, 70%);
-  height: 48px;
-  margin-bottom: 34px;
+  width: min(420px, 60%);
+  height: 44px;
+  margin-bottom: 24px;
 }
 
 .skeleton-grid {
   display: grid;
-  gap: 22px;
-  grid-template-columns: minmax(0, 1.58fr) minmax(320px, 0.82fr);
-}
-
-.skeleton-panel {
-  height: 260px;
-  border-radius: var(--radius-xl);
-}
-
-.skeleton-panel--large {
-  height: 520px;
-}
-
-.skeleton-panel--tall {
-  height: 380px;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.82fr);
 }
 
 .skeleton-side {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 18px;
+}
+
+.skeleton-panel {
+  height: 240px;
+  border-radius: 18px;
+}
+
+.skeleton-panel--large {
+  height: 500px;
+}
+
+.skeleton-panel--tall {
+  height: 360px;
 }
 
 .error-state {
@@ -1813,22 +2420,20 @@ function retryLoad() {
 
 .error-code {
   color: var(--ember);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.14em;
+  font-size: 11px;
 }
 
 .error-state h1 {
-  margin-top: 15px;
+  margin-top: 10px;
   font-family: var(--font-display);
-  font-size: clamp(34px, 5vw, 54px);
-  font-weight: 600;
+  font-size: clamp(30px, 4.5vw, 44px);
+  font-weight: 700;
   letter-spacing: -0.03em;
 }
 
 .error-state p {
   max-width: 430px;
-  margin-top: 12px;
+  margin-top: 10px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.7;
@@ -1838,20 +2443,13 @@ function retryLoad() {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 23px;
+  margin-top: 20px;
 }
-
-/* --- Responsive ---------------------------------------------------------- */
 
 @media (max-width: 1180px) {
   .detail-grid,
   .skeleton-grid {
-    grid-template-columns: minmax(0, 1.45fr) minmax(290px, 0.8fr);
-  }
-
-  .analysis-body {
-    grid-template-columns: 1fr;
-    gap: 18px;
+    grid-template-columns: minmax(0, 1.45fr) minmax(280px, 0.85fr);
   }
 }
 
@@ -1862,7 +2460,7 @@ function retryLoad() {
   }
 
   .detail-footer {
-    margin-top: 34px;
+    margin-top: 32px;
   }
 }
 
@@ -1870,22 +2468,17 @@ function retryLoad() {
   .project-hero {
     align-items: flex-start;
     flex-direction: column;
-    gap: 20px;
-  }
-
-  .hero-ghost {
-    font-size: 90px;
+    gap: 16px;
   }
 
   .hero-actions {
     width: 100%;
-    padding-bottom: 0;
   }
 
   .preview-head {
     align-items: flex-start;
     flex-direction: column;
-    gap: 10px;
+    gap: 9px;
   }
 
   .preview-tools {
@@ -1899,12 +2492,8 @@ function retryLoad() {
 
   .video-stage,
   .render-stage {
-    min-height: 240px;
+    min-height: 230px;
     aspect-ratio: 16 / 10;
-  }
-
-  .stage-tag--right {
-    display: none;
   }
 
   .foot-name {
@@ -1915,28 +2504,20 @@ function retryLoad() {
     display: none;
   }
 
-  .analysis-body {
-    padding: 17px;
-  }
-
   .detail-footer {
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
   }
 }
 
 @media (max-width: 520px) {
-  .back-link {
-    margin-bottom: 20px;
-  }
-
   .title-row h1 {
-    font-size: 34px;
+    font-size: 28px;
   }
 
   .preview-tab {
-    padding: 0 9px;
-    font-size: 10px;
+    padding: 0 10px;
+    font-size: 11px;
   }
 
   .tab-lock {
@@ -1945,17 +2526,8 @@ function retryLoad() {
 
   .preview-empty,
   .render-stage {
-    min-height: 280px;
-    padding: 32px 18px;
-  }
-
-  .hero-actions :deep(.el-button) {
-    flex: 1;
-  }
-
-  .hero-actions .upload-action,
-  .hero-actions .upload-action :deep(.el-upload) {
-    flex: 1;
+    min-height: 260px;
+    padding: 28px 18px;
   }
 
   .agent-actions {

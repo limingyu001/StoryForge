@@ -1,8 +1,14 @@
 from functools import lru_cache
 
 from app.core.config import get_settings
+from app.db.session import SessionLocal
+from app.services.analysis_engine import AnalysisEngineRunner
+from app.services.analysis_ingest import AnalysisIngestService
+from app.services.analysis_service import AnalysisService
+from app.services.embedding_service import create_embedding_service
 from app.services.media_service import MediaService
 from app.services.project_service import ProjectService
+from app.services.retrieval_service import RetrievalService
 from app.storage.local import LocalStorageService
 
 
@@ -24,3 +30,36 @@ def get_project_service() -> ProjectService:
 @lru_cache
 def get_media_service() -> MediaService:
     return MediaService(storage=get_storage_service())
+
+
+@lru_cache
+def get_embedding_service():
+    settings = get_settings()
+    return create_embedding_service(settings, SessionLocal)
+
+
+@lru_cache
+def get_ingest_service() -> AnalysisIngestService:
+    settings = get_settings()
+    return AnalysisIngestService(
+        embedding_service=get_embedding_service(),
+        max_frame_chunks=settings.embed_max_frame_chunks_per_run,
+    )
+
+
+@lru_cache
+def get_analysis_service() -> AnalysisService:
+    settings = get_settings()
+    runner = AnalysisEngineRunner(settings=settings, storage=get_storage_service())
+    return AnalysisService(
+        settings=settings,
+        storage=get_storage_service(),
+        runner=runner,
+        ingest_service=get_ingest_service(),
+        session_factory=SessionLocal,
+    )
+
+
+@lru_cache
+def get_retrieval_service() -> RetrievalService:
+    return RetrievalService(embedding_service=get_embedding_service())

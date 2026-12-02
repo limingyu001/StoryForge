@@ -1,0 +1,9 @@
+{
+  "dashscope": {
+    "api_key": "sk-ws-H.YXHEYYL.AnWC.MEUCIQCIcqMS9nv7nKlhMns_eWgP_h9j-SIIx0m0gDjl6fnAVgIgBSUIZo-HAnG7Zr_PFLXsladwyklvsL932nBZqPaZ3sI"
+  },
+  "mimo": {
+    "api_key": "sk-cwafqx0npqq0tsyst2fmofs8ksslx4ghgq5j4p50ilbxmt6b",
+    "base_url": "https://api.xiaomimimo.com/v1"
+  }
+}

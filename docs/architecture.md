@@ -13,6 +13,13 @@ FastAPI 路由层（api/routes）
     ▼
 业务服务层（services）
     │  项目创建、素材入库、状态变更、数据库事务
+    ├── ProjectService / MediaService
+    ├── AnalysisService         任务排队、状态机、重启恢复
+    │   ├── AnalysisEngineRunner  子进程调用 analysis_engine
+    │   ├── AnalysisIngestService 校验 JSON、切块、写文档
+    │   ├── EmbeddingService      批量 embedding + 缓存
+    │   └── pgvector              analysis_chunks / embedding_cache
+    ├── RetrievalService         active chunk 向量检索
     ├──▶ SQLAlchemy 模型 / PostgreSQL（models, db）
     └──▶ 本地存储服务（storage/local.py）
               └──▶ storage/projects/{project_id}/...
@@ -58,32 +65,63 @@ FastAPI 路由层（api/routes）
 
 ```text
 storage/projects/project_<id>/
-├── source/          # 原始上传视频
-├── analysis/        # 预留：分析 JSON
+├── source/                       # 原始上传视频
+├── analysis/
+│   └── {media_id}/{run_id}/
+│       ├── analysis_detail.json  # 完整证据库
+│       ├── search_index.json     # ≤8KB 检索索引
+│       ├── frames/ frames_model/ clips/ cache/ debug/
+│       └── debug/progress.jsonl  # 引擎阶段进度
 ├── assets/
 │   ├── frames/      # 预留：关键帧 / 缩略图
 │   └── audio/       # 预留：音频、配乐、TTS
 ├── editing/         # 预留：故事板 / 剪辑方案 / Timeline 工程
 ├── renders/         # 预留：最终渲染成片
-└── logs/            # 预留：项目级处理日志
+└── logs/            # analysis-{run_id}.log（引擎 stdout/stderr）
 ```
+
+旧的 run 目录只保留最近 `ANALYSIS_KEEP_RUNS`（默认 2）次的中间产物；更早的 run 删除 `frames/`、`clips/`、`cache/` 等重资产，但两份产品 JSON 和数据库文档记录保留。
 
 ## 4. 数据模型
 
 `projects` 是项目聚合根，`media_files` 属于项目。项目状态预留：
 
 ```text
-created → uploaded → analyzing → editing → rendering → completed
-                                                   ↘ failed
+created → uploaded → analyzing → analyzed → editing → rendering → completed
+                                        ↘ failed（项目级失败）
 ```
 
-第一版只实际产生 `created` 和 `uploaded`。状态枚举和前端展示已经覆盖全部取值，未来接入 Agent 时不需要改动前端状态映射。
+当前实际产生 `created`、`uploaded`、`analyzing`、`analyzed`；分析失败时项目回到 `uploaded`，已有 active run 时保持 `analyzed`。`editing`、`rendering`、`completed` 留给后续 Agent 与渲染阶段。
+
+分析任务自身状态：
+
+```text
+engine_status: queued → running → succeeded / partial / failed / canceled
+index_status:  pending → indexing → ready / failed
+```
+
+`partial` 仍会入库并设为 active，同时保留 warnings；`index_status=failed` 表示引擎成功但切块/向量化失败，可只重跑 reindex。
 
 ## 5. 后续扩展建议
 
-### 分析任务
+### 分析任务（已实现）
 
-新增 `analysis_jobs` 表时，建议保存 `project_id`、`status`、`result_path`、`error` 和时间戳；分析结果写入 `analysis/`。路由只返回任务 ID 和结构化摘要，不让前端读任意路径。
+1. `POST /api/projects/{project_id}/media/{media_id}/analysis` 创建 `analysis_runs` 行，状态 `queued`，项目改为 `analyzing`。
+2. `AnalysisService` 通过单线程 `ThreadPoolExecutor` 串行执行。同一视频有 queued/running 任务时返回 409；已有 active run 时普通启动返回 409，前端二次确认后带 `force=true` 重新分析。
+3. `AnalysisEngineRunner` 用子进程调用 `analysis_engine/main.py`，参数包含 `--video`、`--output`、`--config`、`--progress-jsonl`；stdout/stderr 写入 `logs/analysis-{run_id}.log`，超时默认 1800 秒。
+4. 引擎阶段事件写入 `debug/progress.jsonl`；后端轮询并映射为 0–90% 的 `stage/progress/message`，入库与向量化继续推进到 100%。
+5. 引擎成功后校验两份 JSON，写入 `analysis_documents`（`overall` + `detail`），再抽取 7 类语义块并调用 Embedding。
+6. chunks 与文档在同一事务写入；成功后新 run 设为 `is_active=true`，旧 run 及其 chunks 设为 inactive；失败时保留旧 active run。
+7. 新 run 失败但引擎成功时，`engine_status` 保留 succeeded/partial，`index_status=failed`，可调用 `POST /api/analysis/runs/{run_id}/reindex` 只重跑切块与向量化。
+8. 后端重启时，running 任务标记 failed，queued 任务重新入队。
+
+### 检索
+
+`RetrievalService` 使用查询文本的 `text_type=query` 向量，在 `analysis_chunks` 上按 `project_id + is_active` 过滤并做余弦检索；支持 `media_id`、`kinds`、时间范围过滤，按 kind 配额去重。该接口目前仅用于调试和验收，不是导演 Agent 的正式工具定义。
+
+### 证据引用
+
+所有 chunk 的 `ref` 都是指向 `analysis_detail.json` 的 JSON Pointer（如 `/scenes/0`、`/dimensions/visual/segments/1/frames/3`）。API 和 Agent 后续通过 `analysis_documents.payload` 回查证据，不读取服务器文件路径。
 
 ### Agent 工作流
 
@@ -111,12 +149,13 @@ created → uploaded → analyzing → editing → rendering → completed
 
 ## 6. 当前不包含
 
+- 导演 Agent 核心流程、Agent 工具定义与编排
+- 项目级合并 overall
+- Celery/Redis、任务取消、自动重试、分布式 Worker
+- Rerank、混合检索、查询改写、对话式检索 UI
+- 帧缩略图、音频片段前端预览
 - 多用户、登录、权限和项目归属
 - 删除、改名校验、批量上传、断点续传
-- 视频转码、时长/分辨率/编码探测、缩略图生成
-- 任务队列、后台 Worker、WebSocket/SSE 进度
-- Alembic 数据库迁移
-- 对象存储
-- Agent 与任何 AI 模型调用
+- Alembic 数据库迁移、对象存储、Linux 部署适配
 
 这些都不应影响当前的目录、API 和状态模型继续演进。

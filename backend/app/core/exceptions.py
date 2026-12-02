@@ -24,3 +24,13 @@ class UploadTooLargeError(StoryForgeError):
 
 class StorageError(StoryForgeError):
     """Raised for invalid or unavailable storage paths."""
+
+
+class AnalysisNotFoundError(StoryForgeError):
+    def __init__(self, run_id: str) -> None:
+        super().__init__(f"分析任务 {run_id} 不存在")
+        self.run_id = run_id
+
+
+class AnalysisConflictError(StoryForgeError):
+    """Raised when a run cannot be started or rebuilt in the current state."""

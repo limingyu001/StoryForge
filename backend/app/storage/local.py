@@ -15,6 +15,8 @@ from app.core.exceptions import (
 )
 
 PROJECT_ID_PATTERN = re.compile(r"^project_[a-f0-9]{12}$")
+MEDIA_ID_PATTERN = re.compile(r"^media_[a-f0-9]{12}$")
+RUN_ID_PATTERN = re.compile(r"^run_[a-f0-9]{12}$")
 _UNSAFE_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 # Reserved device names remain special on Windows even when suffixed.
 _WINDOWS_RESERVED_STEMS = {
@@ -51,6 +53,13 @@ class LocalStorageService:
         "editing",
         "renders",
         "logs",
+    )
+    ANALYSIS_RUN_SUBDIRECTORIES = (
+        "frames",
+        "frames_model",
+        "clips",
+        "cache",
+        "debug",
     )
     CHUNK_SIZE = 1024 * 1024
 
@@ -146,6 +155,59 @@ class LocalStorageService:
             relative_path=f"source/{destination.name}",
             size=size,
         )
+
+    # --- Analysis run storage ------------------------------------------------
+
+    def project_dir(self, project_id: str) -> Path:
+        return self._project_dir(project_id)
+
+    def ensure_project_directory(self, project_id: str) -> Path:
+        return self.create_project_structure(project_id)
+
+    def analysis_run_dir(self, project_id: str, media_id: str, run_id: str) -> Path:
+        project_dir = self._project_dir(project_id)
+        if not MEDIA_ID_PATTERN.fullmatch(media_id):
+            raise StorageError("素材 ID 格式无效")
+        if not RUN_ID_PATTERN.fullmatch(run_id):
+            raise StorageError("分析任务 ID 格式无效")
+        return project_dir / "analysis" / media_id / run_id
+
+    def ensure_analysis_run_dir(self, project_id: str, media_id: str, run_id: str) -> Path:
+        run_dir = self.analysis_run_dir(project_id, media_id, run_id)
+        for relative_dir in (".", *self.ANALYSIS_RUN_SUBDIRECTORIES):
+            (run_dir / relative_dir).mkdir(parents=True, exist_ok=True)
+        return run_dir
+
+    def resolve_analysis_path(self, project_id: str, relative_path: str) -> Path:
+        """Resolve a project-relative path under an analysis directory.
+
+        The path does not need to exist yet, but it must stay inside the
+        project directory. This is the only way engine output paths are
+        converted into filesystem paths.
+        """
+        project_dir = self._project_dir(project_id)
+        candidate = Path(relative_path)
+        if not relative_path or candidate.is_absolute():
+            raise StorageError("分析文件路径无效")
+        resolved = (project_dir / candidate).resolve()
+        if resolved != project_dir and project_dir not in resolved.parents:
+            raise StorageError("分析文件路径越界")
+        return resolved
+
+    def analysis_log_path(self, project_id: str, run_id: str) -> Path:
+        if not RUN_ID_PATTERN.fullmatch(run_id):
+            raise StorageError("分析任务 ID 格式无效")
+        logs_dir = self._project_dir(project_id) / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        return logs_dir / f"analysis-{run_id}.log"
+
+    def remove_analysis_intermediates(self, project_id: str, media_id: str, run_id: str) -> None:
+        """Drop heavy engine artifacts while keeping the two product JSON files."""
+        run_dir = self.analysis_run_dir(project_id, media_id, run_id)
+        if not run_dir.exists():
+            return
+        for relative_dir in self.ANALYSIS_RUN_SUBDIRECTORIES:
+            shutil.rmtree(run_dir / relative_dir, ignore_errors=True)
 
     def _project_dir(self, project_id: str) -> Path:
         if not PROJECT_ID_PATTERN.fullmatch(project_id):

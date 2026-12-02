@@ -38,6 +38,20 @@ storage/projects/*
 *.sqlite3
 backend/*.db
 
+# --- Analysis engine runtime ---
+# The engine keeps prompts, models and generated evidence locally. Only the
+# two product JSON files are copied into test fixtures.
+backend/analysis_engine/.venv/
+backend/analysis_engine/outputs/
+backend/analysis_engine/**/frames/
+backend/analysis_engine/**/frames_model/
+backend/analysis_engine/**/frames_grid/
+backend/analysis_engine/**/clips/
+backend/analysis_engine/**/cache/
+backend/analysis_engine/**/debug/
+backend/analysis_engine/**/media/
+backend/analysis_engine/**/__pycache__/
+
 # --- Logs ---
 logs/
 *.log

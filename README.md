@@ -1,21 +1,26 @@
 # StoryForge
 
-StoryForge 是一个 AI 智能自动剪辑系统。本仓库是第一阶段的 **Web 工作台基础骨架**：项目可以创建、视频可以上传并落盘、状态可以在网页中查看，同时为后续的导演 Agent、剪辑 Agent、时间线和渲染执行器预留了清晰的接入位置。
+StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索。导演 Agent、剪辑 Agent、时间线和渲染执行器仍是下一阶段的接入位置。
 
-当前版本的目标不是实现自动剪辑，而是把「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」这条基础闭环打通。
+分析引擎保持独立进程：后端编排任务、记录进度、落盘两份 JSON、切块、Embedding 和检索；引擎只负责「视频 → 两份 JSON + 中间产物」，不连接数据库。
 
 ## 已实现
 
 - 深色风格的 Vue 3 项目工作台（首页项目列表、创建项目、项目详情）
 - 上传视频并创建项目；也可以在详情页补充素材
-- 项目详情中的原始素材预览、项目元信息、处理流程、分析结果占位区、成片预览占位区
+- 项目详情中的原始素材预览、项目元信息、处理流程、分析进度/摘要/场景面板、成片预览占位区
 - 导演 Agent 需求输入框和启动入口（仅预留，未接入 Agent）
 - FastAPI 项目 CRUD 基础接口、视频上传、受控媒体流、健康检查
 - SQLAlchemy + PostgreSQL 的 `projects` / `media_files` 两张表
 - 每个项目独立的文件目录，统一由后端存储服务管理
 - 上传文件类型、文件签名、文件名、大小校验；前端不接触服务器文件系统路径
+- 视频分析引擎接入：子进程执行、串行任务队列、阶段进度、失败/partial 状态、重启恢复
+- 两份分析 JSON 入库（`analysis_documents`），抽取 overall/scene/utterance/moment/frame/audio_event/change 七类语义块
+- DashScope `qwen3.7-text-embedding-flash`（1024 维）批量 Embedding、`embedding_cache` 缓存、pgvector HNSW 索引
+- 项目内多视频统一语义检索（调试接口），按 `media_id`、kind、时间范围过滤
+- 前端分析面板：逐视频状态、进度轮询、overall 摘要、场景列表、点击场景跳转视频时间
 
-以下内容 **明确未实现**：导演 Agent、剪辑 Agent、LangGraph、视频分析算法、FFmpeg 剪辑/渲染、复杂时间线、Redis/Celery/MinIO、多用户与权限系统。
+以下内容 **明确未实现**：导演 Agent 核心流程与工具定义、剪辑 Agent、LangGraph、项目级合并 overall、FFmpeg 剪辑/渲染、复杂时间线、Redis/Celery、Rerank/混合检索、帧缩略图、多用户与权限系统。
 
 ## 技术栈
 
@@ -23,7 +28,9 @@ StoryForge 是一个 AI 智能自动剪辑系统。本仓库是第一阶段的 *
 | --- | --- |
 | 前端 | Vue 3, Vite, TypeScript, Element Plus, Pinia, Axios, Vue Router |
 | 后端 | Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x |
-| 数据库 | PostgreSQL |
+| 数据库 | PostgreSQL + pgvector |
+| 分析引擎 | 独立 Python 3.12 venv，DashScope / MiMo / CED / Silero VAD |
+| Embedding | DashScope `qwen3.7-text-embedding-flash`，1024 维 |
 | 文件存储 | 本地文件系统（`storage/projects/`） |
 
 ## 目录结构
@@ -53,15 +60,26 @@ StoryForge/
 │   │   │   ├── deps.py       # 服务依赖装配
 │   │   │   └── routes/
 │   │   │       ├── health.py
-│   │   │       └── projects.py
-│   │   ├── core/             # 配置与领域异常
-│   │   ├── db/               # Engine / Session / 建表
-│   │   ├── models/           # SQLAlchemy 模型
+│   │   │       ├── projects.py
+│   │   │       └── analysis.py
+│   │   ├── core/             # 配置、领域异常、JSON Pointer
+│   │   ├── db/               # Engine / Session / 建表 + pgvector 检查
+│   │   ├── models/           # SQLAlchemy 模型（含分析四张表）
 │   │   ├── schemas/          # Pydantic 请求/响应
-│   │   ├── services/         # 项目、素材业务逻辑
+│   │   ├── services/         # 项目、素材、分析、切块、Embedding、检索
 │   │   ├── storage/          # 本地文件存储服务
 │   │   └── main.py
-│   ├── .env.example
+│   ├── analysis_engine/      # 独立分析引擎（子进程调用）
+│   │   ├── main.py
+│   │   ├── storyforge/       # visual / audio / asr / aggregation / ...
+│   │   ├── config.json
+│   │   ├── api_keys.json     # 按项目约定保持 Git 跟踪
+│   │   ├── models/           # Silero VAD
+│   │   ├── ced.cpp/          # CED 运行时
+│   │   └── outputs/          # 本地分析产物（Git 忽略）
+│   ├── scripts/
+│   │   └── import_analysis.py
+│   ├── tests/
 │   └── requirements.txt
 ├── storage/
 │   └── projects/             # 运行时项目数据，已被 .gitignore 忽略
@@ -78,7 +96,9 @@ StoryForge/
 
 - Python 3.11+（已在 Python 3.12 验证）
 - Node.js 18+（已在 Node 24 验证）
-- PostgreSQL 14+
+- PostgreSQL 14+（本机验证版本 19）
+- pgvector 扩展（见 1.5；检索必需）
+- FFmpeg / FFprobe 在 PATH 中（分析引擎需要）
 - 系统可执行 `psql`，或使用 pgAdmin 等工具
 
 ### 1. 创建 PostgreSQL 数据库
@@ -90,6 +110,25 @@ CREATE DATABASE storyforge OWNER storyforge;
 ```
 
 更完整的数据库初始化说明（包括手动建表 SQL）见 [docs/postgresql.md](docs/postgresql.md)。
+
+### 1.5 安装 pgvector
+
+```bat
+set "PGROOT=D:\Program Files\PostgreSQL\19"
+cd /d D:\
+git clone --branch v0.8.7 https://github.com/pgvector/pgvector.git pgvector
+cd pgvector
+nmake /F Makefile.win
+nmake /F Makefile.win install
+```
+
+以上命令需要在 **x64 Native Tools Command Prompt for VS**（管理员）中执行。安装后由 `postgres` 超级用户创建一次扩展：
+
+```bat
+"D:\Program Files\PostgreSQL\19\bin\psql.exe" -U postgres -d storyforge -c "CREATE EXTENSION vector;"
+```
+
+后端启动时会再次检查扩展；不可用时会直接报错。详细步骤见 [docs/postgresql.md](docs/postgresql.md)。
 
 ### 2. 配置并启动后端
 
@@ -130,7 +169,21 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 - API 文档：<http://127.0.0.1:8000/docs>
 - 健康检查：<http://127.0.0.1:8000/api/health>
 
-首次启动且 `AUTO_CREATE_TABLES=true` 时，会自动创建 `projects` 和 `media_files` 表。数据库连接失败时后端会在启动阶段直接报错，请先确认 PostgreSQL 已启动、账号密码与库名正确。
+首次启动且 `AUTO_CREATE_TABLES=true` 时，会自动创建 `projects`、`media_files`、分析相关四张表，以及 pgvector 扩展和 HNSW 索引。数据库连接失败或缺少 pgvector 时，后端会在启动阶段直接报错。
+
+### 2.5 准备分析引擎
+
+分析引擎有自己的虚拟环境，**不能直接把标准 venv 目录搬到另一台机器**；换路径后重建：
+
+```bash
+cd backend/analysis_engine
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
+.venv\Scripts\python.exe main.py --check-env
+.venv\Scripts\python.exe main.py --demo --output outputs\demo_check
+```
+
+`api_keys.json` 需要真实的 DashScope 与 MiMo key。按项目约定该文件保持 Git 跟踪且不被 `.gitignore` 忽略；填入真实 key 时请自行注意仓库安全。后端 Embedding 默认也复用 `dashscope.api_key`。
 
 ### 3. 配置并启动前端
 
@@ -166,6 +219,16 @@ npm run dev
    ```
 
 4. 刷新首页，可以看到项目、素材数量、体积和上传状态。
+5. 在项目详情页点击某个视频的「开始分析」，观察状态 `queued → running → succeeded/partial`，项目状态变为 `analyzing → analyzed`。
+6. 完成后右侧显示 overall 摘要与场景列表；点击场景，原始视频会跳到对应时间。
+7. 文件系统中出现 `analysis/{media_id}/{run_id}/analysis_detail.json`、`search_index.json` 和中间产物。
+
+如果不想重新跑分析，可用已有样例 JSON 回填演示项目：
+
+```bash
+cd backend
+.venv\Scripts\python.exe scripts/import_analysis.py
+```
 
 ## 环境变量
 
@@ -180,6 +243,23 @@ npm run dev
 | `ALLOWED_VIDEO_EXTENSIONS` | `.mp4,.mov,.avi,.mkv,.webm,.m4v` | 允许的上传后缀 |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | 逗号分隔的允许来源 |
 | `DEBUG` | `false` | 控制日志级别 |
+| `ANALYSIS_ENGINE_ROOT` | `./analysis_engine` | 引擎目录，相对 `backend/` |
+| `ANALYSIS_PYTHON` | `./analysis_engine/.venv/Scripts/python.exe` | 引擎解释器 |
+| `ANALYSIS_CONFIG` | `./analysis_engine/config.json` | 引擎配置 |
+| `ANALYSIS_API_KEYS_FILE` | `./analysis_engine/api_keys.json` | 引擎/Embedding key 文件 |
+| `ANALYSIS_TIMEOUT_SECONDS` | `1800` | 单次分析超时 |
+| `ANALYSIS_MAX_CONCURRENCY` | `1` | 分析 Worker 数；默认串行 |
+| `ANALYSIS_KEEP_RUNS` | `2` | 每个视频保留最近几次 run 的中间产物 |
+| `ANALYSIS_AUTO_START` | `false` | 预留；当前上传后不自动分析 |
+| `VECTOR_BACKEND` | `pgvector` | 向量存储后端 |
+| `EMBEDDING_PROVIDER` | `dashscope` | `dashscope` 或测试用 `fake` |
+| `EMBEDDING_MODEL` | `qwen3.7-text-embedding-flash` | Embedding 模型 |
+| `EMBEDDING_DIM` | `1024` | 向量维度 |
+| `EMBEDDING_BATCH_SIZE` | `16` | 每批文本数 |
+| `EMBEDDING_REGION` | `beijing` | 决定默认 DashScope endpoint |
+| `EMBEDDING_BASE_URL` | 空 | 覆盖默认 endpoint |
+| `EMBEDDING_API_KEY` | 空 | 为空时读取 `api_keys.json -> dashscope.api_key` |
+| `EMBED_MAX_FRAME_CHUNKS_PER_RUN` | `2000` | 单次 run 的帧块上限 |
 
 > 真实数据库密码只存在于本地 `.env`，仓库中的 `.env.example` 使用占位符。
 
@@ -195,6 +275,13 @@ npm run dev
 | `GET` | `/projects/{project_id}` | 项目详情（含 `media_files`） |
 | `POST` | `/projects/{project_id}/upload` | `multipart/form-data` 上传视频，字段名 `file` |
 | `GET` | `/projects/{project_id}/media/{media_id}/content` | 受控读取素材内容，支持 HTTP Range，用于播放器预览 |
+| `POST` | `/projects/{project_id}/media/{media_id}/analysis?force=false` | 启动分析，202 + run；已有 active run 时普通启动 409 |
+| `GET` | `/analysis/runs/{run_id}` | 查询状态、阶段、进度、warnings/error |
+| `GET` | `/projects/{project_id}/analysis` | 每个视频的最新 run 列表 |
+| `GET` | `/analysis/runs/{run_id}/detail` | 返回 `analysis_detail.json` payload |
+| `GET` | `/analysis/runs/{run_id}/overall` | 返回 `search_index.json` payload |
+| `POST` | `/analysis/runs/{run_id}/reindex` | 只重跑切块/Embedding/入库，202 |
+| `POST` | `/projects/{project_id}/analysis/search` | 调试用向量检索（非 Agent 正式工具） |
 
 示例：
 
@@ -239,6 +326,32 @@ curl -X POST http://127.0.0.1:8000/api/projects/project_xxxxxxxxxxxx/upload \
 | `file_size` | `BIGINT` | 字节数 |
 | `created_at` | `TIMESTAMPTZ` | 入库时间 |
 
+### 分析相关表
+
+| 表 | 作用 |
+| --- | --- |
+| `analysis_runs` | 一次视频分析任务：引擎状态、索引状态、阶段、进度、产物路径、warnings/error、`is_active` |
+| `analysis_documents` | 每次 run 恰好两条：`overall`（`search_index.json`）和 `detail`（`analysis_detail.json`），保存 JSONB payload 与 sha256 |
+| `analysis_chunks` | 七类语义块（overall/scene/utterance/moment/frame/audio_event/change）、JSON Pointer `ref`、时间范围、`vector(1024)` |
+| `embedding_cache` | `(text_sha256, model, dim)` 维度的文本向量缓存 |
+
+`analysis_chunks` 使用 HNSW `vector_cosine_ops`，`is_active` 与 active run 同步；`uq_active_run_per_media` 保证每个视频最多一个 active run。
+
+## 分析流程
+
+```text
+点击开始分析
+  → analysis_runs(queued) + 项目 analyzing
+  → 单线程 Worker 串行执行 analysis_engine/main.py
+  → debug/progress.jsonl 驱动 stage/progress 轮询
+  → 校验两份 JSON → analysis_documents
+  → 七类切块 → DashScope Embedding（缓存）→ analysis_chunks
+  → 新 run active、旧 run inactive → 项目 analyzed
+  → 前端显示 overall + 场景，点击场景跳转视频时间
+```
+
+失败时引擎状态为 `failed`，项目回到 `uploaded`（若没有旧的 active run）；引擎成功但索引失败时保留 `succeeded/partial + index_status=failed`，可只重跑 reindex。后端重启会把 running 标记失败、queued 重新入队。
+
 ## 文件存储与安全
 
 - 所有项目文件都位于 `STORAGE_ROOT/{project_id}/` 下，项目创建时即建立 7 个子目录。
@@ -252,13 +365,13 @@ curl -X POST http://127.0.0.1:8000/api/projects/project_xxxxxxxxxxxx/upload \
 ## 为后续 Agent / 执行器预留的位置
 
 - **按 `project_id` 获取上下文**：Agent 调用后端服务读取项目与素材元数据，而不是依赖本地绝对路径。
-- **`analysis/`**：分析 JSON 的落盘位置；详情页已有分析结果占位区。
+- **`analysis/{media_id}/{run_id}/`**：每次分析的两份 JSON 与中间产物；数据库保留 JSONB payload 和语义块。
 - **`editing/`**：故事板、剪辑方案和未来 Timeline 工程的落盘位置。
 - **`renders/`**：渲染成片的落盘位置；前端有「成片预览」占位页。
 - **`assets/frames/`、`assets/audio/`**：关键帧、音频等中间资产。
-- **`logs/`**：项目级处理日志。
-- **服务层扩展**：后续可以新增 `analysis_service`、`agent_service`、`render_service`，复用现有存储服务与项目模型；数据库可以增加任务表，不需要改动现有 API 约定。
-- **状态枚举**：已预留分析、剪辑、渲染、完成、失败等状态，但当前 UI 只触发 `created` → `uploaded`。
+- **`logs/analysis-{run_id}.log`**：每个分析 run 的引擎 stdout/stderr。
+- **Agent 接入点**：后续 Agent 通过 `RetrievalService` 取证据，不直接读 JSON 文件；`analysis_documents.payload` + JSON Pointer 用于回查完整证据。
+- **状态枚举**：当前实际产生 `created → uploaded → analyzing → analyzed`；`editing/rendering/completed` 留给后续阶段。
 - **渲染预览**：`GET /projects/{id}/media/{media_id}/content` 的受控流式读取方式可复用于成片预览。
 
 更详细的架构边界见 [docs/architecture.md](docs/architecture.md)。
@@ -270,6 +383,12 @@ curl -X POST http://127.0.0.1:8000/api/projects/project_xxxxxxxxxxxx/upload \
 cd backend
 .venv\Scripts\activate          # Windows
 uvicorn app.main:app --reload   # 开发启动
+.venv\Scripts\python.exe -m pytest tests -q   # 后端测试
+.venv\Scripts\python.exe scripts/import_analysis.py  # 回填样例 JSON
+
+# 分析引擎
+cd backend/analysis_engine
+.venv\Scripts\python.exe main.py --check-env
 
 # 前端
 cd frontend
@@ -285,3 +404,8 @@ npm run preview                 # 预览生产构建
 - **上传返回 415**：检查后缀和文件内容。文件头签名不匹配时也会返回 415。
 - **视频无法播放**：优先使用 MP4（H.264/AAC）或 WebM。浏览器不支持某些 AVI/MKV 编码，但文件仍会正确保存。
 - **找不到上传文件**：默认存储位置是仓库根目录的 `storage/projects/{project_id}/source/`；若修改了 `STORAGE_ROOT`，以实际配置为准。
+- **启动报 pgvector 错误**：确认 `CREATE EXTENSION vector;` 已由 `postgres` 执行，见 [docs/postgresql.md](docs/postgresql.md)。
+- **分析一直停在 aggregation**：跨模态汇总依赖 DashScope；查看 `storage/projects/{project_id}/logs/analysis-{run_id}.log` 和 `analysis/{media_id}/{run_id}/debug/progress.jsonl`。
+- **分析失败但视频没问题**：检查 `api_keys.json` 的 DashScope/MiMo key、FFmpeg 是否在 PATH、CED 可执行文件是否完整；失败 run 的 `error` 字段会保留日志尾部。
+- **检索没有结果**：确认 run 的 `index_status=ready` 且 `is_active=true`；`index_status=failed` 时调用 reindex 或重新分析。
+- **Embedding 502**：检查 `EMBEDDING_API_KEY` 或 `api_keys.json -> dashscope.api_key`；服务不会在日志中打印密钥。

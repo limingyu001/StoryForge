@@ -50,6 +50,37 @@ AUTO_CREATE_TABLES=true
 
 密码中如果包含 `@`、`:`、`/`、`#` 等 URL 保留字符，需要 percent-encode。例如密码 `p@ss` 写成 `p%40ss`。
 
+## 2.5 安装 pgvector 扩展（必须）
+
+分析块检索依赖 PostgreSQL 的 `vector` 扩展。PostgreSQL 19 默认不带 pgvector，需要单独编译安装：
+
+- Windows 下建议打开 **“x64 Native Tools Command Prompt for VS”**（管理员），不要在 PowerShell 里直接执行 `call`。
+- 编译 pgvector `v0.8.7`（若 tag 不存在或编译失败，改用 `master`）：
+
+```bat
+set "PGROOT=D:\Program Files\PostgreSQL\19"
+cd /d D:\
+git clone --branch v0.8.7 https://github.com/pgvector/pgvector.git pgvector
+cd pgvector
+nmake /F Makefile.win
+nmake /F Makefile.win install
+```
+
+- 由 `postgres` 超级用户一次性创建扩展：
+
+```bat
+"D:\Program Files\PostgreSQL\19\bin\psql.exe" -U postgres -d storyforge -c "CREATE EXTENSION vector;"
+"D:\Program Files\PostgreSQL\19\bin\psql.exe" -U postgres -d storyforge -c "SELECT extversion FROM pg_extension WHERE extname='vector';"
+```
+
+- 验证普通角色能使用 `vector` 类型：
+
+```bat
+"D:\Program Files\PostgreSQL\19\bin\psql.exe" -U storyforge -d storyforge -c "CREATE TEMP TABLE _vtest(e vector(3)); DROP TABLE _vtest;"
+```
+
+后端启动时会检查扩展；扩展不可用时 `init_db` 会给出明确错误。
+
 ## 3. 自动建表（推荐）
 
 ```bash
@@ -60,7 +91,11 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 - `projects`
 - `media_files`
-- 对应索引与外键
+- `analysis_runs`
+- `analysis_documents`
+- `analysis_chunks`
+- `embedding_cache`
+- 对应索引、外键、pgvector 扩展与 HNSW 索引
 
 验证：
 
@@ -102,6 +137,94 @@ CREATE TABLE IF NOT EXISTS media_files (
 
 CREATE INDEX IF NOT EXISTS ix_media_files_project_id
     ON media_files (project_id);
+
+-- pgvector 扩展（由 postgres 超级用户预先执行；普通角色可跳过）
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS analysis_runs (
+    id              VARCHAR(40)  PRIMARY KEY,
+    project_id      VARCHAR(40)  NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    media_id        VARCHAR(40)  NOT NULL REFERENCES media_files (id) ON DELETE CASCADE,
+    engine_status   VARCHAR(20)  NOT NULL DEFAULT 'queued',
+    index_status    VARCHAR(20)  NOT NULL DEFAULT 'pending',
+    stage           VARCHAR(40),
+    progress        SMALLINT     NOT NULL DEFAULT 0,
+    message         TEXT,
+    work_dir        VARCHAR(500),
+    detail_path     VARCHAR(500),
+    index_path      VARCHAR(500),
+    detail_sha256   CHAR(64),
+    index_sha256    CHAR(64),
+    duration_ms     INTEGER,
+    has_audio       BOOLEAN,
+    warnings        JSONB        NOT NULL DEFAULT '[]',
+    error           TEXT,
+    is_active       BOOLEAN      NOT NULL DEFAULT FALSE,
+    started_at      TIMESTAMPTZ,
+    finished_at     TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS ix_analysis_runs_project_id ON analysis_runs (project_id);
+CREATE INDEX IF NOT EXISTS ix_analysis_runs_media_id ON analysis_runs (media_id);
+CREATE INDEX IF NOT EXISTS ix_analysis_runs_engine_status ON analysis_runs (engine_status);
+CREATE INDEX IF NOT EXISTS ix_analysis_runs_is_active ON analysis_runs (is_active);
+
+-- 每个视频只允许一个 active run
+CREATE UNIQUE INDEX IF NOT EXISTS uq_active_run_per_media
+    ON analysis_runs (media_id) WHERE is_active;
+
+CREATE TABLE IF NOT EXISTS analysis_documents (
+    id              BIGSERIAL    PRIMARY KEY,
+    run_id          VARCHAR(40)  NOT NULL REFERENCES analysis_runs (id) ON DELETE CASCADE,
+    kind            VARCHAR(16)  NOT NULL,
+    schema_version  VARCHAR(16),
+    file_path       VARCHAR(500),
+    sha256          CHAR(64),
+    payload         JSONB        NOT NULL,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT uq_document_run_kind UNIQUE (run_id, kind)
+);
+
+CREATE TABLE IF NOT EXISTS analysis_chunks (
+    id              BIGSERIAL    PRIMARY KEY,
+    run_id          VARCHAR(40)  NOT NULL REFERENCES analysis_runs (id) ON DELETE CASCADE,
+    project_id      VARCHAR(40)  NOT NULL,
+    media_id        VARCHAR(40)  NOT NULL,
+    chunk_key       VARCHAR(120) NOT NULL,
+    kind            VARCHAR(20)  NOT NULL,
+    ref             VARCHAR(200) NOT NULL,
+    entity_id       VARCHAR(40),
+    scene_id        VARCHAR(40),
+    start_ms        INTEGER,
+    end_ms          INTEGER,
+    text            TEXT         NOT NULL,
+    text_sha256     CHAR(64)     NOT NULL,
+    metadata        JSONB        NOT NULL DEFAULT '{}',
+    embedding       vector(1024),
+    embedding_model VARCHAR(80),
+    embedding_dim   INTEGER,
+    is_active       BOOLEAN      NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT uq_chunk_run_key UNIQUE (run_id, chunk_key)
+);
+
+CREATE INDEX IF NOT EXISTS ix_chunks_project_active
+    ON analysis_chunks (project_id, is_active);
+CREATE INDEX IF NOT EXISTS ix_chunks_media_kind
+    ON analysis_chunks (media_id, kind);
+CREATE INDEX IF NOT EXISTS ix_chunks_embedding
+    ON analysis_chunks USING hnsw (embedding vector_cosine_ops) WHERE is_active;
+
+CREATE TABLE IF NOT EXISTS embedding_cache (
+    text_sha256     CHAR(64)     NOT NULL,
+    model           VARCHAR(80)  NOT NULL,
+    dim             INTEGER      NOT NULL,
+    embedding       vector(1024) NOT NULL,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    PRIMARY KEY (text_sha256, model, dim)
+);
 
 COMMIT;
 ```

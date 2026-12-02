@@ -34,6 +34,29 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # --- Analysis engine (subprocess, never imported into FastAPI) ---
+    analysis_engine_root: Path = Path("./analysis_engine")
+    analysis_python: Path = Path("./analysis_engine/.venv/Scripts/python.exe")
+    analysis_config: Path = Path("./analysis_engine/config.json")
+    analysis_api_keys_file: Path = Path("./analysis_engine/api_keys.json")
+    analysis_timeout_seconds: int = Field(default=1800, ge=30)
+    analysis_max_concurrency: int = Field(default=1, ge=1, le=4)
+    analysis_keep_runs: int = Field(default=2, ge=1, le=20)
+    analysis_auto_start: bool = False
+
+    # --- Embedding / vector storage ---
+    vector_backend: str = "pgvector"
+    embedding_provider: str = "dashscope"
+    embedding_model: str = "qwen3.7-text-embedding-flash"
+    embedding_dim: int = Field(default=1024, ge=1)
+    embedding_batch_size: int = Field(default=16, ge=1, le=128)
+    embedding_region: str = "beijing"
+    # Empty means the default DashScope text-embedding endpoint for the region.
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_instruct: str = ""
+    embed_max_frame_chunks_per_run: int = Field(default=2000, ge=0)
+
     @field_validator("api_prefix")
     @classmethod
     def normalize_api_prefix(cls, value: str) -> str:
@@ -50,6 +73,33 @@ class Settings(BaseSettings):
         if not value.is_absolute():
             return (BACKEND_DIR / value).resolve()
         return value.resolve()
+
+    @field_validator(
+        "analysis_engine_root",
+        "analysis_python",
+        "analysis_config",
+        "analysis_api_keys_file",
+        mode="after",
+    )
+    @classmethod
+    def resolve_backend_path(cls, value: Path) -> Path:
+        if not value.is_absolute():
+            return (BACKEND_DIR / value).resolve()
+        return value.resolve()
+
+    @property
+    def embedding_endpoint(self) -> str:
+        if self.embedding_base_url.strip():
+            return self.embedding_base_url.strip()
+        if "international" in self.embedding_region.lower():
+            return (
+                "https://dashscope-intl.aliyuncs.com/api/v1/services/"
+                "embeddings/text-embedding/text-embedding"
+            )
+        return (
+            "https://dashscope.aliyuncs.com/api/v1/services/"
+            "embeddings/text-embedding/text-embedding"
+        )
 
     @property
     def cors_origins_list(self) -> list[str]:
