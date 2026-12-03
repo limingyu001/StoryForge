@@ -2,6 +2,7 @@ from functools import lru_cache
 
 from app.core.config import get_settings
 from app.db.session import SessionLocal
+from app.editing.service import EditingService
 from app.services.analysis_engine import AnalysisEngineRunner
 from app.services.analysis_ingest import AnalysisIngestService
 from app.services.analysis_service import AnalysisService
@@ -30,6 +31,17 @@ def get_project_service() -> ProjectService:
 @lru_cache
 def get_media_service() -> MediaService:
     return MediaService(storage=get_storage_service())
+
+
+@lru_cache
+def get_editing_service() -> EditingService:
+    settings = get_settings()
+    return EditingService(
+        storage=get_storage_service(),
+        config=settings,
+        lock_timeout_seconds=settings.editing_lock_timeout_seconds,
+        max_document_bytes=settings.editing_max_document_bytes,
+    )
 
 
 @lru_cache

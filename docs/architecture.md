@@ -20,6 +20,10 @@ FastAPI 路由层（api/routes）
     │   ├── EmbeddingService      批量 embedding + 缓存
     │   └── pgvector              analysis_chunks / embedding_cache
     ├── RetrievalService         active chunk 向量检索
+    ├── EditingService           工程文档 bootstrap、素材同步、片段编辑、投影
+    │   ├── EditingStore         进程内 + 文件锁、原子写、.bak 恢复
+    │   ├── EditingValidation    结构 + 引用 + 时间规则
+    │   └── EditingProjection    文档 → API DTO（去掉服务器路径）
     ├──▶ SQLAlchemy 模型 / PostgreSQL（models, db）
     └──▶ 本地存储服务（storage/local.py）
               └──▶ storage/projects/{project_id}/...
@@ -61,6 +65,24 @@ FastAPI 路由层（api/routes）
 
 这是后续成片预览可以复用的方式，而不是静态暴露整个 storage 目录。
 
+### 打开剪辑工作台
+
+1. 前端请求 `GET /api/projects/{id}/editing`。
+2. `EditingService` 在 `editing/.project.lock` 的保护下检查 `project.json`：
+   - 主文件和 `.bak` 都不存在 → 从 `projects` / `media_files` / active `analysis_runs` 生成初始文档；
+   - 主文件损坏 → 尝试 `.bak`，修复后以 backup+1 的 revision 写回，且不覆盖好的 `.bak`；
+   - 已有文档 → 按 `source.media_id` 补齐新上传素材、刷新分析缓存和时长，不删除离线素材。
+3. 文档通过 Pydantic + 语义校验后写盘；前端只收到投影后的 DTO（素材、序列、settings、warnings），拿不到 `relative_path`。
+4. 没有素材/名称/分析缓存变化时不写盘。
+
+### 编辑片段
+
+1. 前端对 `POST/PATCH/split/DELETE` 携带 `sequence.revision` 作为 `expected_revision`，并生成 `idempotency_key`。
+2. `EditingService` 在同一个锁窗口内完成「加载 → 幂等检查 → revision 校验 → 修改 → 全文档校验 → 原子写」。
+3. 同轨重叠、素材窗口越界、非法时间、序列/轨道锁定由后端拒绝；旧 revision 返回 409，不静默覆盖。
+4. 成功后 `projects.status` 从 `created/uploaded/analyzed` 变为 `editing`；`analyzing` 期间不覆盖。
+5. 前端用响应里的 `sequence` 整体替换本地序列，避免自己拼时间线。
+
 ## 3. 项目文件布局
 
 ```text
@@ -75,7 +97,7 @@ storage/projects/project_<id>/
 ├── assets/
 │   ├── frames/      # 预留：关键帧 / 缩略图
 │   └── audio/       # 预留：音频、配乐、TTS
-├── editing/         # 预留：故事板 / 剪辑方案 / Timeline 工程
+├── editing/         # P0 工程文档：project.json + .bak + .project.lock
 ├── renders/         # 预留：最终渲染成片
 └── logs/            # analysis-{run_id}.log（引擎 stdout/stderr）
 ```
@@ -91,7 +113,7 @@ created → uploaded → analyzing → analyzed → editing → rendering → co
                                         ↘ failed（项目级失败）
 ```
 
-当前实际产生 `created`、`uploaded`、`analyzing`、`analyzed`；分析失败时项目回到 `uploaded`，已有 active run 时保持 `analyzed`。`editing`、`rendering`、`completed` 留给后续 Agent 与渲染阶段。
+当前实际产生 `created`、`uploaded`、`analyzing`、`analyzed`、`editing`；分析失败时项目回到 `uploaded`，已有 active run 时保持 `analyzed`。首次成功写入剪辑工程文件后进入 `editing`，`analyzing` 期间不覆盖；`rendering`、`completed` 留给渲染阶段。
 
 分析任务自身状态：
 
@@ -101,6 +123,25 @@ index_status:  pending → indexing → ready / failed
 ```
 
 `partial` 仍会入库并设为 active，同时保留 warnings；`index_status=failed` 表示引擎成功但切块/向量化失败，可只重跑 reindex。
+
+### 工程文档
+
+剪辑工程**不新增数据库表**，以 `storage/projects/{project_id}/editing/project.json` 为唯一可编辑真源。数据库只负责项目、素材文件和分析 run；文档引用 `media_id` 和项目内相对路径，不复制分析结果。
+
+- `schema_version = "1.0"`，`document_type = "storyforge.editing_project"`。
+- 顶层包含 `meta`、`settings`、`assets`、`collections`、`text_styles`、`transcripts`、`storyboards`、`sequences`、`extensions`；P0 只填充素材库和一条序列，其余保持空数组。
+- `sequences[].tracks[]` 默认 `V1` / `A1` / `S1`；P0 只有 V1 接受 `clip` 片段。
+- 片段保存 `timeline_start_ms` 和素材窗口 `source.in_ms/out_ms`；`timeline_end_ms`、序列 `duration_ms` 等派生值读取时计算，不落盘。
+- `meta.revision` 每次成功写盘 +1，`sequence.revision` 每次序列结构变化 +1，`assets.revision` 在素材库变化时 +1。
+- 写操作使用 `expected_revision` 做乐观并发；409 只返回当前 revision，不做字段级 diff。`idempotency_key` 与 `meta.last_write.idempotency_key` 比较，先于 revision 检查，支持客户端重试重放。
+
+#### 崩溃恢复
+
+- 每次写主文件前把旧的、非空的主文件复制为 `project.json.bak`。
+- 读取时主文件不存在/过大/不可解析/校验失败 → 尝试 `.bak`。
+- 从 `.bak` 恢复后，`meta.revision`、`sequence.revision`、`assets.revision` 相对备份 +1；写回使用 `backup_current=false`，避免损坏主文件覆盖唯一好备份。
+- 两边都失败返回 `EDITING_DOC_UNRECOVERABLE`，保留现场，不自动清空。
+- P0 单 uvicorn worker；进程内 `RLock` + `editing/.project.lock` 文件锁覆盖「读 → 改 → 校验 → 写」窗口。
 
 ## 5. 后续扩展建议
 
@@ -135,9 +176,11 @@ index_status:  pending → indexing → ready / failed
 
 对外 API 的入口已经以 `project_id` 为标识，因此 Agent 不应依赖浏览器或本地绝对路径。
 
-### Timeline 工程
+### Timeline 工程（P0 已实现）
 
-`editing/` 已预留。建议使用 JSON 文档保存剪辑方案，并在数据库只保存路径/版本/状态。当前没有时间线编辑器，只有项目详情里的流程与占位区域。
+`editing/project.json` 已经是可编辑真源，前端 `/projects/:projectId/editor` 从工程文档渲染素材池和单序列时间线。P0 支持添加、移动、左右修剪、分割、留空删除，以及选中片段预览；同轨重叠、素材窗口越界、非法时间由后端拒绝。
+
+P1 再扩展故事板、字幕、音频片段、转场、效果、多序列、版本/检查点和 change feed。扩展字段位置已在 schema 中预留，新增字段不改变 `schema_version` major。
 
 ### 渲染任务
 
@@ -154,8 +197,10 @@ index_status:  pending → indexing → ready / failed
 - Celery/Redis、任务取消、自动重试、分布式 Worker
 - Rerank、混合检索、查询改写、对话式检索 UI
 - 帧缩略图、音频片段前端预览
+- 故事板、字幕、音频片段、转场、效果、多序列、整条时间线连续播放
+- 波纹删除、slip/slide/roll、跨轨移动、多选、undo/redo、版本/检查点
 - 多用户、登录、权限和项目归属
-- 删除、改名校验、批量上传、断点续传
+- 删除项目、改名校验、批量上传、断点续传
 - Alembic 数据库迁移、对象存储、Linux 部署适配
 
 这些都不应影响当前的目录、API 和状态模型继续演进。

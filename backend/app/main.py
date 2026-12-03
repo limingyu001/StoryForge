@@ -6,11 +6,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.deps import get_analysis_service
-from app.api.routes import analysis, health, projects
+from app.api.routes import analysis, editing, health, projects
 from app.core.config import get_settings
 from app.core.exceptions import (
     AnalysisConflictError,
     AnalysisNotFoundError,
+    EditingError,
     MediaNotFoundError,
     ProjectNotFoundError,
     StorageError,
@@ -142,8 +143,18 @@ async def analysis_engine_error_handler(
     )
 
 
+@app.exception_handler(EditingError)
+async def editing_error_handler(request: Request, exc: EditingError) -> JSONResponse:
+    if exc.http_status >= 500:
+        logger.error("Editing error: %s", exc)
+    else:
+        logger.info("Editing request rejected: %s", exc)
+    return JSONResponse(status_code=exc.http_status, content={"detail": exc.to_detail()})
+
+
 app.include_router(health.router, prefix=settings.api_prefix)
 app.include_router(projects.router, prefix=settings.api_prefix)
+app.include_router(editing.router, prefix=settings.api_prefix)
 app.include_router(analysis.router, prefix=settings.api_prefix)
 
 

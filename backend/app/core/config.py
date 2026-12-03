@@ -44,6 +44,16 @@ class Settings(BaseSettings):
     analysis_keep_runs: int = Field(default=2, ge=1, le=20)
     analysis_auto_start: bool = False
 
+    # --- Editing workspace (P0: local project.json, single sequence) ---
+    editing_lock_timeout_seconds: int = Field(default=5, ge=1, le=60)
+    editing_max_document_mb: int = Field(default=32, ge=1, le=256)
+    editing_default_fps: int = Field(default=30, ge=1, le=240)
+    editing_default_width: int = Field(default=1920, ge=1)
+    editing_default_height: int = Field(default=1080, ge=1)
+    editing_default_sample_rate: int = Field(default=48000, ge=1)
+    editing_default_color_space: str = "sdr_rec709"
+    editing_default_language: str = "zh-CN"
+
     # --- Embedding / vector storage ---
     vector_backend: str = "pgvector"
     embedding_provider: str = "dashscope"
@@ -108,6 +118,10 @@ class Settings(BaseSettings):
     @property
     def max_upload_size_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def editing_max_document_bytes(self) -> int:
+        return self.editing_max_document_mb * 1024 * 1024
 
     @property
     def allowed_video_extension_set(self) -> set[str]:

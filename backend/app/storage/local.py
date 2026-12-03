@@ -209,6 +209,42 @@ class LocalStorageService:
         for relative_dir in self.ANALYSIS_RUN_SUBDIRECTORIES:
             shutil.rmtree(run_dir / relative_dir, ignore_errors=True)
 
+    # --- Editing workspace storage ------------------------------------------
+
+    def editing_dir(self, project_id: str) -> Path:
+        return self._project_dir(project_id) / "editing"
+
+    def ensure_editing_dir(self, project_id: str) -> Path:
+        editing_dir = self.editing_dir(project_id)
+        editing_dir.mkdir(parents=True, exist_ok=True)
+        return editing_dir
+
+    def editing_document_path(self, project_id: str) -> Path:
+        return self.editing_dir(project_id) / "project.json"
+
+    def editing_backup_path(self, project_id: str) -> Path:
+        return self.editing_dir(project_id) / "project.json.bak"
+
+    def editing_lock_path(self, project_id: str) -> Path:
+        return self.editing_dir(project_id) / ".project.lock"
+
+    def resolve_project_relative_path(self, project_id: str, relative_path: str) -> Path:
+        """Resolve a project-relative path that may not exist yet.
+
+        Used by the editing document to check whether an asset file is still
+        online without exposing filesystem paths through the API.
+        """
+        project_dir = self._project_dir(project_id)
+        if not relative_path:
+            raise StorageError("素材路径无效")
+        candidate = Path(relative_path)
+        if candidate.is_absolute():
+            raise StorageError("素材路径无效")
+        resolved = (project_dir / candidate).resolve()
+        if project_dir not in resolved.parents:
+            raise StorageError("素材路径越界")
+        return resolved
+
     def _project_dir(self, project_id: str) -> Path:
         if not PROJECT_ID_PATTERN.fullmatch(project_id):
             raise StorageError("项目 ID 格式无效")

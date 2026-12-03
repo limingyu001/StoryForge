@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { Files, MagicStick, VideoPlay } from '@element-plus/icons-vue'
 
 import { getHealth } from '@/api/system'
@@ -7,6 +8,9 @@ import BrandMark from '@/components/BrandMark.vue'
 import type { HealthResponse } from '@/types/project'
 
 type ConnectionState = 'checking' | 'online' | 'degraded' | 'offline'
+
+const route = useRoute()
+const isFullWidth = computed(() => route.meta.fullWidth === true)
 
 const health = ref<HealthResponse | null>(null)
 const connectionState = ref<ConnectionState>('checking')
@@ -127,7 +131,7 @@ onBeforeUnmount(() => {
     </header>
 
     <main class="main-area">
-      <div class="content-shell">
+      <div class="content-shell" :class="{ 'content-shell--full': isFullWidth }">
         <RouterView v-slot="{ Component }">
           <Transition name="page" mode="out-in">
             <component :is="Component" />
@@ -374,6 +378,11 @@ onBeforeUnmount(() => {
   min-height: 100vh;
   margin: 0 auto;
   padding: 42px 48px 64px;
+}
+
+.content-shell--full {
+  max-width: none;
+  padding: 22px 24px 24px;
 }
 
 .mobile-header {

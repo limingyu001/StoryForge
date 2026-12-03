@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus'
 import {
   ArrowLeft,
@@ -8,6 +8,7 @@ import {
   CopyDocument,
   Film,
   MagicStick,
+  Scissor,
   Upload,
   UploadFilled,
   VideoPlay,
@@ -79,6 +80,7 @@ const POLL_INTERVAL_MS = 2500
 
 const store = useProjectStore()
 const route = useRoute()
+const router = useRouter()
 
 const projectId = computed(() => String(route.params.projectId ?? ''))
 const project = computed(() => {
@@ -241,7 +243,7 @@ const pipelineSteps = computed<PipelineStep[]>(() => {
     {
       code: '03',
       title: '剪辑规划',
-      description: '故事结构、字幕与声音方案',
+      description: '在时间线上铺片、修剪、分割',
       state: statusIndex > 4 ? 'done' : statusIndex === 4 ? 'current' : 'idle',
       tag: statusIndex < 4 ? futureTag : undefined,
     },
@@ -514,6 +516,11 @@ function previewAgentLaunch() {
   ElMessage.info('导演 Agent 还在准备中，很快就能用了。')
 }
 
+function goEditor() {
+  if (!project.value || !project.value.media_files.length) return
+  void router.push({ name: 'project-editor', params: { projectId: project.value.id } })
+}
+
 function retryLoad() {
   if (projectId.value) {
     void store.loadProject(projectId.value).then((loaded) => {
@@ -575,6 +582,14 @@ function retryLoad() {
         </div>
 
         <div class="hero-actions">
+          <el-button
+            class="ghost-button"
+            :disabled="!project.media_files.length"
+            @click="goEditor"
+          >
+            <el-icon><Scissor /></el-icon>
+            进入剪辑工作台
+          </el-button>
           <el-upload
             class="upload-action"
             :auto-upload="false"
@@ -961,6 +976,15 @@ function retryLoad() {
             <div class="analysis-foot">
               <el-icon><MagicStick /></el-icon>
               分析结果会保存在这个项目里。
+              <el-button
+                v-if="project.media_files.length"
+                size="small"
+                class="analysis-edit-link"
+                @click="goEditor"
+              >
+                <el-icon><Scissor /></el-icon>
+                去剪辑
+              </el-button>
             </div>
           </section>
         </div>
@@ -1069,7 +1093,7 @@ function retryLoad() {
 
             <div class="pipeline-note">
               <el-icon><MagicStick /></el-icon>
-              分析已经可以用了，剪辑和渲染还在路上。
+              剪辑工作台已开放，渲染还在路上。
             </div>
           </section>
 
@@ -1221,6 +1245,8 @@ function retryLoad() {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }
 
@@ -1972,6 +1998,13 @@ function retryLoad() {
   border-top: 1px solid var(--line);
   color: var(--faint);
   font-size: 10px;
+}
+
+.analysis-edit-link {
+  margin-left: auto;
+  color: var(--ember-bright);
+  border-color: #dcebe3;
+  background: var(--ember-soft);
 }
 
 .info-list {

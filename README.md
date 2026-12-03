@@ -1,6 +1,6 @@
 # StoryForge
 
-StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索。导演 Agent、剪辑 Agent、时间线和渲染执行器仍是下一阶段的接入位置。
+StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台 P0 也已经开放，可以把素材放进单条视频时间线，做添加、移动、修剪、分割和删除。导演 Agent、剪辑 Agent 和渲染执行器仍是下一阶段的接入位置。
 
 分析引擎保持独立进程：后端编排任务、记录进度、落盘两份 JSON、切块、Embedding 和检索；引擎只负责「视频 → 两份 JSON + 中间产物」，不连接数据库。
 
@@ -19,8 +19,12 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - DashScope `qwen3.7-text-embedding-flash`（1024 维）批量 Embedding、`embedding_cache` 缓存、pgvector HNSW 索引
 - 项目内多视频统一语义检索（调试接口），按 `media_id`、kind、时间范围过滤
 - 前端分析面板：逐视频状态、进度轮询、overall 摘要、场景列表、点击场景跳转视频时间
+- 剪辑工作台 P0：`storage/projects/{project_id}/editing/project.json` 工程文档、素材池、单序列 V1 视频轨、选中片段预览
+- 时间线片段操作：添加、移动、左右修剪、分割、删除（留空）；同轨重叠和素材范围越界由后端拒绝
+- 乐观并发：写请求带 `expected_revision`，冲突返回 409；`idempotency_key` 支持重试重放
+- 工程文件原子写与 `.bak` 崩溃恢复；响应 DTO 不暴露 `relative_path` / `provenance` 等服务器字段
 
-以下内容 **明确未实现**：导演 Agent 核心流程与工具定义、剪辑 Agent、LangGraph、项目级合并 overall、FFmpeg 剪辑/渲染、复杂时间线、Redis/Celery、Rerank/混合检索、帧缩略图、多用户与权限系统。
+以下内容 **明确未实现**：导演 Agent 核心流程与工具定义、剪辑 Agent、LangGraph、项目级合并 overall、FFmpeg 剪辑/渲染、字幕/音频片段/转场/多序列、整条时间线连续播放、波纹删除、undo/redo、Redis/Celery、Rerank/混合检索、帧缩略图、多用户与权限系统。
 
 ## 技术栈
 
@@ -40,15 +44,16 @@ StoryForge/
 ├── frontend/
 │   ├── public/favicon.svg
 │   ├── src/
-│   │   ├── api/              # Axios 客户端、项目与健康检查接口
+│   │   ├── api/              # Axios 客户端、项目、分析、剪辑接口
 │   │   ├── assets/           # 全局样式与设计变量
 │   │   ├── components/       # 项目卡片、状态徽标、创建项目弹窗
+│   │   │   └── editor/       # 素材池、时间线、片段检查器、预览
 │   │   ├── layouts/          # 工作台外壳与导航
 │   │   ├── router/
-│   │   ├── stores/           # Pinia 项目状态
+│   │   ├── stores/           # Pinia 项目与剪辑状态
 │   │   ├── types/
 │   │   ├── utils/
-│   │   ├── views/            # 首页、项目详情、404
+│   │   ├── views/            # 首页、项目详情、剪辑工作台、404
 │   │   ├── App.vue
 │   │   └── main.ts
 │   ├── .env.example
@@ -61,11 +66,13 @@ StoryForge/
 │   │   │   └── routes/
 │   │   │       ├── health.py
 │   │   │       ├── projects.py
-│   │   │       └── analysis.py
+│   │   │       ├── analysis.py
+│   │   │       └── editing.py
 │   │   ├── core/             # 配置、领域异常、JSON Pointer
 │   │   ├── db/               # Engine / Session / 建表 + pgvector 检查
+│   │   ├── editing/          # 工程文档 schema、校验、存储、bootstrap、投影、服务
 │   │   ├── models/           # SQLAlchemy 模型（含分析四张表）
-│   │   ├── schemas/          # Pydantic 请求/响应
+│   │   ├── schemas/          # Pydantic 请求/响应（含 editing）
 │   │   ├── services/         # 项目、素材、分析、切块、Embedding、检索
 │   │   ├── storage/          # 本地文件存储服务
 │   │   └── main.py
@@ -85,12 +92,25 @@ StoryForge/
 │   └── projects/             # 运行时项目数据，已被 .gitignore 忽略
 ├── docs/
 │   ├── architecture.md
-│   └── postgresql.md
+│   ├── postgresql.md
+│   ├── [doc]editing-project-file-design.md
+│   ├── [doc]editing-operation-review.md
+│   └── 表说明.md
+├── start-dev.bat             # Windows 一键启动前后端
 ├── .gitignore
 └── README.md
 ```
 
 ## 快速启动
+
+### 一键启动（Windows）
+
+完成下面的前置条件和依赖安装后，双击仓库根目录的 `start-dev.bat`：
+
+- 打开两个命令行窗口，分别启动 FastAPI（`http://127.0.0.1:8000`，带 `--reload`）和 Vite（`http://127.0.0.1:5173`，监听 `0.0.0.0`）
+- 等待两个服务就绪后自动打开浏览器
+- 关闭 “StoryForge Backend” 和 “StoryForge Frontend” 两个窗口即可停止
+- 启动前会检查 `backend/.env`、`backend/.venv` 和 `frontend/node_modules`
 
 ### 0. 前置条件
 
@@ -222,6 +242,9 @@ npm run dev
 5. 在项目详情页点击某个视频的「开始分析」，观察状态 `queued → running → succeeded/partial`，项目状态变为 `analyzing → analyzed`。
 6. 完成后右侧显示 overall 摘要与场景列表；点击场景，原始视频会跳到对应时间。
 7. 文件系统中出现 `analysis/{media_id}/{run_id}/analysis_detail.json`、`search_index.json` 和中间产物。
+8. 回到项目详情，点击「进入剪辑工作台」；首次打开会生成 `editing/project.json`，包含素材库和一条默认序列（V1/A1/S1）。
+9. 从左侧素材池把视频拖到 V1，或点「加入时间线」；拖动片段、拖左右手柄修剪、把播放头放进片段后按 `S` 分割、按 `Delete` 删除。
+10. 刷新浏览器或重启后端再进入，时间线内容从 `project.json` 恢复；`editing/project.json.bak` 保存上一次成功写入。
 
 如果不想重新跑分析，可用已有样例 JSON 回填演示项目：
 
@@ -260,8 +283,16 @@ cd backend
 | `EMBEDDING_BASE_URL` | 空 | 覆盖默认 endpoint |
 | `EMBEDDING_API_KEY` | 空 | 为空时读取 `api_keys.json -> dashscope.api_key` |
 | `EMBED_MAX_FRAME_CHUNKS_PER_RUN` | `2000` | 单次 run 的帧块上限 |
+| `EDITING_LOCK_TIMEOUT_SECONDS` | `5` | 剪辑工程文件锁等待上限；超时返回 503 |
+| `EDITING_MAX_DOCUMENT_MB` | `32` | `project.json` 读取/写入大小上限 |
+| `EDITING_DEFAULT_FPS` | `30` | 新建序列的默认帧率 |
+| `EDITING_DEFAULT_WIDTH` | `1920` | 新建序列的默认宽 |
+| `EDITING_DEFAULT_HEIGHT` | `1080` | 新建序列的默认高 |
+| `EDITING_DEFAULT_SAMPLE_RATE` | `48000` | 新建序列的默认音频采样率 |
+| `EDITING_DEFAULT_COLOR_SPACE` | `sdr_rec709` | 新建序列的默认色彩空间 |
+| `EDITING_DEFAULT_LANGUAGE` | `zh-CN` | 工程文档语言默认值 |
 
-> 真实数据库密码只存在于本地 `.env`，仓库中的 `.env.example` 使用占位符。
+> 真实数据库密码只存在于本地 `.env`，仓库中的 `.env.example` 使用占位符。剪辑工作台 P0 假设单 uvicorn worker；多 worker 部署会让进程内锁失效。
 
 ## API
 
@@ -282,6 +313,11 @@ cd backend
 | `GET` | `/analysis/runs/{run_id}/overall` | 返回 `search_index.json` payload |
 | `POST` | `/analysis/runs/{run_id}/reindex` | 只重跑切块/Embedding/入库，202 |
 | `POST` | `/projects/{project_id}/analysis/search` | 调试用向量检索（非 Agent 正式工具） |
+| `GET` | `/projects/{project_id}/editing` | 打开剪辑工作台；首次调用生成 `editing/project.json`，返回素材、序列、settings、warnings |
+| `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items` | 添加视频片段；`expected_revision` 必填，可省略 `track_id`（默认 V1）和 `timeline_start_ms`（默认追加） |
+| `PATCH` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}` | 移动 / 左右修剪 / 启用片段；至少提交一个字段 |
+| `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}/split` | 在时间线绝对时间 `at_ms` 分割片段 |
+| `DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}?expected_revision=N` | 删除片段并留空；后续片段不移动 |
 
 示例：
 
@@ -301,6 +337,17 @@ curl -X POST http://127.0.0.1:8000/api/projects/project_xxxxxxxxxxxx/upload \
 - `413`：超过 `MAX_UPLOAD_SIZE_MB`
 - `422`：请求参数校验失败（FastAPI / Pydantic）
 - `500`：未预期的存储或服务异常（不会向客户端泄漏服务器路径）
+
+剪辑接口的错误统一返回 `{ "detail": { "code", "message", ... } }`：
+
+| HTTP | code | 场景 |
+| --- | --- | --- |
+| `409` | `EDITING_REVISION_CONFLICT` | `expected_revision` 过期，前端提示刷新 |
+| `409` | `EDITING_SEQUENCE_LOCKED` | 序列或轨道被锁定 |
+| `503` | `EDITING_PROJECT_BUSY` | 另一个写入占用工程文件锁 |
+| `404` | `EDITING_ASSET_NOT_FOUND` / `EDITING_ITEM_NOT_FOUND` / `EDITING_SEQUENCE_NOT_FOUND` / `EDITING_TRACK_NOT_FOUND` | 引用对象不存在 |
+| `422` | `EDITING_ITEM_OVERLAP` / `EDITING_SOURCE_RANGE_EXCEEDED` / `EDITING_INVALID_TIME_RANGE` / `EDITING_VALIDATION_FAILED` | 同轨重叠、素材窗口越界、非法时间、文档校验失败 |
+| `500` | `EDITING_DOC_UNRECOVERABLE` / `EDITING_DOC_TOO_LARGE` / `EDITING_UNSUPPORTED_SCHEMA` | 主文件与 `.bak` 都不可用、文档超限、schema major 不支持 |
 
 ## 数据模型
 
@@ -360,18 +407,28 @@ curl -X POST http://127.0.0.1:8000/api/projects/project_xxxxxxxxxxxx/upload \
 - 除后缀外，会读取文件头做容器签名检查（MP4/MOV/M4V 的 `ftyp`、AVI 的 `RIFF...AVI `、MKV/WebM 的 EBML）。这只是基础校验，不是完整的媒体探测。
 - 上传使用 `.part` 临时文件并在成功后原子重命名；超限或失败会清理临时文件。
 - 数据库中只保存项目内相对路径；对外 API 只返回 `project_id` / `media_id`，播放时由后端解析并校验真实路径。
+- 剪辑工程文档位于 `editing/project.json`，同目录还有 `project.json.bak`（上一次成功写入）和运行时 `.project.lock`：
+
+```text
+storage/projects/project_<id>/editing/
+├── project.json          # P0 唯一可编辑真源
+├── project.json.bak      # 崩溃恢复副本
+└── .project.lock         # 进程内 + 跨进程文件锁
+```
+
+- 写入顺序为：读 → 改 → Pydantic 校验 → 语义校验 → 临时文件 + fsync → 备份当前主文件 → 原子替换。主文件损坏时自动尝试 `.bak`，恢复写回不会用损坏文件覆盖 `.bak`。
 - `storage/projects/*`、`.env`、`node_modules/`、`.venv/` 等均已加入 `.gitignore`。
 
 ## 为后续 Agent / 执行器预留的位置
 
 - **按 `project_id` 获取上下文**：Agent 调用后端服务读取项目与素材元数据，而不是依赖本地绝对路径。
 - **`analysis/{media_id}/{run_id}/`**：每次分析的两份 JSON 与中间产物；数据库保留 JSONB payload 和语义块。
-- **`editing/`**：故事板、剪辑方案和未来 Timeline 工程的落盘位置。
+- **`editing/`**：P0 已落地 `project.json` 工程文档（素材库 + 单序列视频片段）。故事板、字幕、音频片段、效果、版本快照留给 P1。
 - **`renders/`**：渲染成片的落盘位置；前端有「成片预览」占位页。
 - **`assets/frames/`、`assets/audio/`**：关键帧、音频等中间资产。
 - **`logs/analysis-{run_id}.log`**：每个分析 run 的引擎 stdout/stderr。
 - **Agent 接入点**：后续 Agent 通过 `RetrievalService` 取证据，不直接读 JSON 文件；`analysis_documents.payload` + JSON Pointer 用于回查完整证据。
-- **状态枚举**：当前实际产生 `created → uploaded → analyzing → analyzed`；`editing/rendering/completed` 留给后续阶段。
+- **状态枚举**：当前实际产生 `created → uploaded → analyzing → analyzed → editing`（首次成功写入工程文件后进入 `editing`；`analyzing` 期间不覆盖）；`rendering/completed` 留给后续阶段。
 - **渲染预览**：`GET /projects/{id}/media/{media_id}/content` 的受控流式读取方式可复用于成片预览。
 
 更详细的架构边界见 [docs/architecture.md](docs/architecture.md)。
@@ -409,3 +466,6 @@ npm run preview                 # 预览生产构建
 - **分析失败但视频没问题**：检查 `api_keys.json` 的 DashScope/MiMo key、FFmpeg 是否在 PATH、CED 可执行文件是否完整；失败 run 的 `error` 字段会保留日志尾部。
 - **检索没有结果**：确认 run 的 `index_status=ready` 且 `is_active=true`；`index_status=failed` 时调用 reindex 或重新分析。
 - **Embedding 502**：检查 `EMBEDDING_API_KEY` 或 `api_keys.json -> dashscope.api_key`；服务不会在日志中打印密钥。
+- **剪辑提示“这个项目在另一个窗口被改过”**：同一项目在两个标签页同时写入，旧标签页的 `sequence.revision` 已过期；点刷新重新载入工程文档。
+- **剪辑返回 503 `EDITING_PROJECT_BUSY`**：另一个写入仍持有工程文件锁；等待保存结束后重试。P0 只支持单 uvicorn worker。
+- **剪辑工作台打开失败 `EDITING_DOC_UNRECOVERABLE`**：`project.json` 和 `.bak` 都无法解析；现场会保留，不会自动清空，需要人工检查。

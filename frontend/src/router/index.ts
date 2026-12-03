@@ -23,6 +23,12 @@ const router = createRouter({
           meta: { title: '项目详情' },
         },
         {
+          path: 'projects/:projectId/editor',
+          name: 'project-editor',
+          component: () => import('@/views/EditorView.vue'),
+          meta: { title: '剪辑工作台', fullWidth: true },
+        },
+        {
           path: ':pathMatch(.*)*',
           name: 'not-found',
           component: () => import('@/views/NotFoundView.vue'),

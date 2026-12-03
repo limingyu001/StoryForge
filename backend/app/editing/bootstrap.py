@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+from typing import Any
+
+from app.editing.ids import new_id
+from app.editing.schema import (
+    AssetAnalysis,
+    AssetLibrary,
+    AssetProbe,
+    AssetSource,
+    EditingAsset,
+    EditingDocument,
+    EditingMeta,
+    EditingResolution,
+    EditingSequence,
+    EditingSettings,
+    EditingTrack,
+    SequenceFormat,
+    TrackState,
+)
+from app.editing.time import utc_now_iso
+from app.models.analysis import AnalysisRun
+from app.models.media_file import MediaFile
+from app.models.project import Project
+
+
+def build_settings(config: Any) -> EditingSettings:
+    """Map backend configuration onto the document's creative defaults."""
+    return EditingSettings(
+        default_fps=getattr(config, "editing_default_fps", 30),
+        default_resolution=EditingResolution(
+            width=getattr(config, "editing_default_width", 1920),
+            height=getattr(config, "editing_default_height", 1080),
+        ),
+        audio_sample_rate=getattr(config, "editing_default_sample_rate", 48000),
+        color_space=getattr(config, "editing_default_color_space", "sdr_rec709"),
+        language=getattr(config, "editing_default_language", "zh-CN"),
+        frame_snap=True,
+        default_text_style_id=None,
+    )
+
+
+def _analysis_status(run: AnalysisRun | None) -> str:
+    if run is None:
+        return "missing"
+    if run.engine_status == "queued":
+        return "queued"
+    if run.engine_status == "running":
+        return "running"
+    if run.engine_status == "failed":
+        return "failed"
+    if run.engine_status in ("succeeded", "partial"):
+        if run.index_status == "ready":
+            return "ready"
+        if run.index_status == "failed":
+            return "failed"
+        return "running"
+    return "missing"
+
+
+def _asset_from_media(
+    media: MediaFile,
+    run: AnalysisRun | None,
+    *,
+    now: str,
+) -> EditingAsset:
+    duration_ms = run.duration_ms if run is not None else None
+    return EditingAsset(
+        id=new_id("ast"),
+        type="video",
+        name=media.file_name,
+        source=AssetSource(
+            kind="uploaded",
+            media_id=media.id,
+            relative_path=media.file_path,
+            sha256=None,
+            size_bytes=media.file_size,
+            probe=AssetProbe(
+                duration_ms=duration_ms,
+                has_audio=run.has_audio if run is not None else None,
+            ),
+        ),
+        analysis=AssetAnalysis(
+            run_id=run.id if run is not None else None,
+            status=_analysis_status(run),
+            duration_ms=duration_ms,
+        ),
+        text=None,
+        tags=[],
+        rating=None,
+        flag=None,
+        notes=[],
+        marked_ranges=[],
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def build_default_sequence(settings: EditingSettings, *, now: str) -> EditingSequence:
+    return EditingSequence(
+        id=new_id("seq"),
+        name="主时间线",
+        revision=1,
+        locked=False,
+        storyboard_ref=None,
+        format=SequenceFormat(
+            fps=settings.default_fps,
+            width=settings.default_resolution.width,
+            height=settings.default_resolution.height,
+            sample_rate=settings.audio_sample_rate,
+            color_space=settings.color_space,
+        ),
+        tracks=[
+            EditingTrack(
+                id=new_id("trk"),
+                type="video",
+                name="V1",
+                index=0,
+                state=TrackState(),
+                effects=[],
+                items=[],
+            ),
+            EditingTrack(
+                id=new_id("trk"),
+                type="audio",
+                name="A1",
+                index=0,
+                state=TrackState(),
+                effects=[],
+                items=[],
+            ),
+            EditingTrack(
+                id=new_id("trk"),
+                type="subtitle",
+                name="S1",
+                index=0,
+                state=TrackState(),
+                effects=[],
+                items=[],
+            ),
+        ],
+        transitions=[],
+        linked_groups=[],
+        markers=[],
+        effects=[],
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def build_document(
+    project: Project,
+    media_files: list[MediaFile],
+    active_runs: dict[str, AnalysisRun],
+    config: Any,
+) -> EditingDocument:
+    """Create the first editing document from database state."""
+    now = utc_now_iso()
+    settings = build_settings(config)
+    assets = [
+        _asset_from_media(media, active_runs.get(media.id), now=now)
+        for media in media_files
+    ]
+
+    return EditingDocument(
+        schema_version="1.0",
+        document_type="storyforge.editing_project",
+        project_id=project.id,
+        meta=EditingMeta(
+            name=project.name,
+            description=None,
+            status="active",
+            revision=1,
+            created_at=now,
+            updated_at=now,
+            created_by="system",
+            app_version=getattr(config, "app_version", "0.1.0"),
+            last_write=None,
+        ),
+        settings=settings,
+        assets=AssetLibrary(revision=1, items=assets),
+        collections=[],
+        text_styles=[],
+        transcripts=[],
+        storyboards=[],
+        sequences=[build_default_sequence(settings, now=now)],
+        extensions={},
+    )
+
+
+def _refresh_asset(
+    asset: EditingAsset,
+    run: AnalysisRun | None,
+) -> bool:
+    """Return True when cached analysis/probe data changed."""
+    duration_ms = run.duration_ms if run is not None else None
+    status = _analysis_status(run)
+    run_id = run.id if run is not None else None
+
+    changed = False
+    if asset.analysis.run_id != run_id:
+        asset.analysis.run_id = run_id
+        changed = True
+    if asset.analysis.status != status:
+        asset.analysis.status = status
+        changed = True
+    if asset.analysis.duration_ms != duration_ms:
+        asset.analysis.duration_ms = duration_ms
+        changed = True
+
+    if asset.source.probe is None:
+        asset.source.probe = AssetProbe()
+        changed = True
+    if asset.source.probe.duration_ms != duration_ms:
+        asset.source.probe.duration_ms = duration_ms
+        changed = True
+    has_audio = run.has_audio if run is not None else None
+    if asset.source.probe.has_audio != has_audio:
+        asset.source.probe.has_audio = has_audio
+        changed = True
+
+    return changed
+
+
+def sync_assets(
+    document: EditingDocument,
+    project: Project,
+    media_files: list[MediaFile],
+    active_runs: dict[str, AnalysisRun],
+) -> bool:
+    """Merge newly uploaded media and refreshed analysis caches into the document.
+
+    Existing assets are never removed: media that went offline keeps its asset
+    and clips so the timeline does not silently lose references.
+    """
+    now = utc_now_iso()
+    assets_changed = False
+    meta_changed = False
+
+    assets_by_media: dict[str, EditingAsset] = {
+        asset.source.media_id: asset
+        for asset in document.assets.items
+        if asset.source.media_id
+    }
+
+    for media in media_files:
+        run = active_runs.get(media.id)
+        existing = assets_by_media.get(media.id)
+        if existing is None:
+            asset = _asset_from_media(media, run, now=now)
+            document.assets.items.append(asset)
+            assets_by_media[media.id] = asset
+            assets_changed = True
+            continue
+
+        if _refresh_asset(existing, run):
+            existing.updated_at = now
+            assets_changed = True
+
+    if document.meta.name != project.name:
+        document.meta.name = project.name
+        meta_changed = True
+
+    if assets_changed or meta_changed:
+        document.meta.revision += 1
+        document.meta.updated_at = now
+    if assets_changed:
+        document.assets.revision += 1
+
+    return assets_changed or meta_changed

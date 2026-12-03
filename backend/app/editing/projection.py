@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+from app.core.exceptions import StorageError
+from app.editing.schema import (
+    EditingAsset,
+    EditingDocument,
+    EditingSequence,
+    ClipItem,
+    item_timeline_duration_ms,
+    item_timeline_end_ms,
+    sequence_duration_ms,
+)
+from app.editing.validation import collect_warnings
+from app.schemas.editing import (
+    EditingAssetRead,
+    EditingClipSourceRead,
+    EditingItemRead,
+    EditingMutationRead,
+    EditingProjectRead,
+    EditingResolutionRead,
+    EditingSequenceFormatRead,
+    EditingSequenceRead,
+    EditingSettingsRead,
+    EditingTrackRead,
+    EditingTrackStateRead,
+)
+from app.storage.local import LocalStorageService
+
+
+def _asset_duration_ms(asset: EditingAsset) -> int | None:
+    if asset.analysis.duration_ms is not None:
+        return asset.analysis.duration_ms
+    if asset.source.probe is not None:
+        return asset.source.probe.duration_ms
+    return None
+
+
+def _availability(
+    asset: EditingAsset, document: EditingDocument, storage: LocalStorageService
+) -> str:
+    relative_path = asset.source.relative_path
+    if not relative_path:
+        return "offline"
+    try:
+        path = storage.resolve_project_relative_path(document.project_id, relative_path)
+    except StorageError:
+        return "offline"
+    return "online" if path.is_file() else "offline"
+
+
+def build_asset_read(
+    asset: EditingAsset, document: EditingDocument, storage: LocalStorageService
+) -> EditingAssetRead:
+    probe = asset.source.probe
+    return EditingAssetRead(
+        id=asset.id,
+        type=asset.type,
+        name=asset.name,
+        media_id=asset.source.media_id,
+        size_bytes=asset.source.size_bytes,
+        duration_ms=_asset_duration_ms(asset),
+        width=probe.width if probe is not None else None,
+        height=probe.height if probe is not None else None,
+        fps=probe.fps if probe is not None else None,
+        has_audio=probe.has_audio if probe is not None else None,
+        availability=_availability(asset, document, storage),
+        analysis_status=asset.analysis.status,
+        tags=list(asset.tags),
+        rating=asset.rating,
+    )
+
+
+def build_item_read(item: ClipItem) -> EditingItemRead:
+    duration_ms = item_timeline_duration_ms(item)
+    return EditingItemRead(
+        id=item.id,
+        kind=item.kind,
+        name=item.name,
+        timeline_start_ms=item.timeline_start_ms,
+        timeline_end_ms=item.timeline_start_ms + duration_ms,
+        duration_ms=duration_ms,
+        speed=item.speed,
+        enabled=item.enabled,
+        source=EditingClipSourceRead(
+            asset_id=item.source.asset_id,
+            in_ms=item.source.in_ms,
+            out_ms=item.source.out_ms,
+        ),
+    )
+
+
+def build_sequence_read(sequence: EditingSequence) -> EditingSequenceRead:
+    tracks = []
+    for track in sequence.tracks:
+        items = sorted(
+            track.items, key=lambda item: (item.timeline_start_ms, item.id)
+        )
+        tracks.append(
+            EditingTrackRead(
+                id=track.id,
+                type=track.type,
+                name=track.name,
+                index=track.index,
+                state=EditingTrackStateRead(
+                    locked=track.state.locked,
+                    muted=track.state.muted,
+                    solo=track.state.solo,
+                    hidden=track.state.hidden,
+                ),
+                items=[build_item_read(item) for item in items],
+            )
+        )
+
+    return EditingSequenceRead(
+        id=sequence.id,
+        name=sequence.name,
+        revision=sequence.revision,
+        locked=sequence.locked,
+        duration_ms=sequence_duration_ms(sequence),
+        format=EditingSequenceFormatRead(
+            fps=sequence.format.fps,
+            width=sequence.format.width,
+            height=sequence.format.height,
+            sample_rate=sequence.format.sample_rate,
+            color_space=sequence.format.color_space,
+        ),
+        tracks=tracks,
+        transitions=list(sequence.transitions),
+        markers=list(sequence.markers),
+    )
+
+
+def build_projection(
+    document: EditingDocument,
+    storage: LocalStorageService,
+    *,
+    recovered_from: str | None = None,
+) -> EditingProjectRead:
+    settings = document.settings
+    return EditingProjectRead(
+        project_id=document.project_id,
+        project_name=document.meta.name,
+        revision=document.meta.revision,
+        recovered_from="backup" if recovered_from == "backup" else None,
+        settings=EditingSettingsRead(
+            default_fps=settings.default_fps,
+            default_resolution=EditingResolutionRead(
+                width=settings.default_resolution.width,
+                height=settings.default_resolution.height,
+            ),
+            audio_sample_rate=settings.audio_sample_rate,
+            color_space=settings.color_space,
+            language=settings.language,
+            frame_snap=settings.frame_snap,
+        ),
+        assets=[
+            build_asset_read(asset, document, storage) for asset in document.assets.items
+        ],
+        sequences=[build_sequence_read(sequence) for sequence in document.sequences],
+        warnings=collect_warnings(document, storage=storage),
+    )
+
+
+def build_mutation_read(
+    document: EditingDocument,
+    sequence: EditingSequence,
+    *,
+    created_item: ClipItem | None,
+    updated_items: list[ClipItem],
+    deleted_item_id: str | None,
+    warnings: list[str],
+    recovered_from: str | None,
+    idempotent_replay: bool,
+) -> EditingMutationRead:
+    return EditingMutationRead(
+        revision=document.meta.revision,
+        sequence=build_sequence_read(sequence),
+        created_item=build_item_read(created_item) if created_item is not None else None,
+        updated_items=[build_item_read(item) for item in updated_items],
+        deleted_item_id=deleted_item_id,
+        warnings=warnings,
+        recovered_from="backup" if recovered_from == "backup" else None,
+        idempotent_replay=idempotent_replay,
+    )
+
+
+def find_sequence(document: EditingDocument, sequence_id: str) -> EditingSequence | None:
+    return next(
+        (sequence for sequence in document.sequences if sequence.id == sequence_id), None
+    )

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
@@ -13,6 +14,8 @@ if str(BACKEND_DIR) not in sys.path:
 
 import app.models  # noqa: E402,F401
 from app.db.session import Base  # noqa: E402
+from app.editing.service import EditingService  # noqa: E402
+from app.models.analysis import AnalysisRun  # noqa: E402
 from app.models.media_file import MediaFile  # noqa: E402
 from app.models.project import Project, ProjectStatus  # noqa: E402
 from app.storage.local import LocalStorageService  # noqa: E402
@@ -68,3 +71,87 @@ def project_media(sqlite_factory, storage):
         db.add_all([project, media])
         db.commit()
     return project_id, media_id
+
+
+@pytest.fixture
+def analysis_run(sqlite_factory, project_media):
+    project_id, media_id = project_media
+    run_id = "run_" + "c" * 12
+    with sqlite_factory() as db:
+        run = AnalysisRun(
+            id=run_id,
+            project_id=project_id,
+            media_id=media_id,
+            engine_status="succeeded",
+            index_status="ready",
+            duration_ms=60000,
+            has_audio=True,
+            is_active=True,
+        )
+        db.add(run)
+        db.commit()
+    return run_id
+
+
+@pytest.fixture
+def editing_config() -> SimpleNamespace:
+    return SimpleNamespace(
+        app_version="0.1.0",
+        editing_default_fps=30,
+        editing_default_width=1920,
+        editing_default_height=1080,
+        editing_default_sample_rate=48000,
+        editing_default_color_space="sdr_rec709",
+        editing_default_language="zh-CN",
+    )
+
+
+@pytest.fixture
+def editing_service(storage, editing_config) -> EditingService:
+    return EditingService(
+        storage=storage,
+        config=editing_config,
+        lock_timeout_seconds=0.5,
+        max_document_bytes=1024 * 1024,
+    )
+
+
+@pytest.fixture
+def api_client(sqlite_factory, storage, editing_config):
+    from fastapi.testclient import TestClient
+
+    from app.api.deps import (
+        get_editing_service,
+        get_project_service,
+        get_storage_service,
+    )
+    from app.db.session import get_db
+    from app.main import app
+    from app.services.project_service import ProjectService
+
+    def override_db():
+        db = sqlite_factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    project_service = ProjectService(storage=storage)
+    editing_service = EditingService(
+        storage=storage,
+        config=editing_config,
+        lock_timeout_seconds=0.5,
+        max_document_bytes=1024 * 1024,
+    )
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_project_service] = lambda: project_service
+    app.dependency_overrides[get_storage_service] = lambda: storage
+    app.dependency_overrides[get_editing_service] = lambda: editing_service
+
+    try:
+        # Not used as a context manager, so lifespan (real DB/analysis) is not
+        # executed; only the overridden dependencies run.
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.clear()
