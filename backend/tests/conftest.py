@@ -140,6 +140,7 @@ def storage(tmp_path: Path) -> LocalStorageService:
         root=tmp_path / "storage",
         max_upload_size_bytes=64 * 1024 * 1024,
         allowed_extensions={".mp4", ".mov"},
+        audio_extensions={".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"},
     )
 
 
@@ -273,11 +274,13 @@ def api_client(sqlite_factory, storage, editing_config):
 
     from app.api.deps import (
         get_editing_service,
+        get_media_service,
         get_project_service,
         get_storage_service,
     )
     from app.db.session import get_db
     from app.main import app
+    from app.services.media_service import MediaService
     from app.services.project_service import ProjectService
 
     def override_db():
@@ -299,6 +302,7 @@ def api_client(sqlite_factory, storage, editing_config):
     app.dependency_overrides[get_project_service] = lambda: project_service
     app.dependency_overrides[get_storage_service] = lambda: storage
     app.dependency_overrides[get_editing_service] = lambda: editing_service
+    app.dependency_overrides[get_media_service] = lambda: MediaService(storage=storage)
 
     try:
         # Not used as a context manager, so lifespan (real DB/analysis) is not

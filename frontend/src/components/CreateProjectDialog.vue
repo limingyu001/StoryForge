@@ -7,7 +7,7 @@ import { extractErrorMessage } from '@/api/client'
 import { useProjectStore } from '@/stores/projects'
 import type { Project } from '@/types/project'
 import { formatBytes, formatFileExtension } from '@/utils/format'
-import { validateVideoFile, VIDEO_ACCEPT } from '@/utils/upload'
+import { validateVideoFile, MEDIA_ACCEPT } from '@/utils/upload'
 
 const visible = defineModel<boolean>({ required: true })
 
@@ -161,7 +161,7 @@ async function submit() {
           drag
           :auto-upload="false"
           :show-file-list="false"
-          :accept="VIDEO_ACCEPT"
+          :accept="MEDIA_ACCEPT"
           :on-change="handleFileChange"
         >
           <div class="drop-icon">

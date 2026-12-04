@@ -4,7 +4,6 @@ from typing import Any
 
 from app.core.exceptions import (
     EditingEffectUnsupportedError,
-    EditingInsufficientHandleError,
     EditingItemOverlapError,
     EditingKeyframesNotSupportedError,
     EditingLinkedGroupInvalidError,
@@ -14,6 +13,7 @@ from app.core.exceptions import (
     EditingTransitionInvalidCutError,
     EditingValidationError,
 )
+from app.editing.animation import normalize_transform, slice_transform
 from app.editing.core import asset_duration_ms
 from app.editing.effect_catalog import (
     EFFECT_CATALOG,
@@ -29,6 +29,7 @@ from app.editing.schema import (
     ClipSource,
     EditingItem,
     EffectInstance,
+    ItemTransform,
     LinkedGroup,
     Marker,
     Provenance,
@@ -39,7 +40,13 @@ from app.editing.schema import (
     item_timeline_end_ms,
 )
 from app.editing.time import utc_now_iso
-from app.editing.validation import transition_handle_issues
+from app.editing.transition_catalog import (
+    default_type_for_track,
+    get_spec,
+    normalize_transition_params,
+    validate_transition_duration,
+    validate_transition_params,
+)
 from app.schemas.editing import (
     AddEffectRequest,
     AddItemRequest,
@@ -85,25 +92,47 @@ class TimelineMixin:
             return self._add_clip_locked(loaded, sequence, request)
 
     def _add_clip_locked(self, loaded, sequence, request: AddItemRequest):
-        track = self._resolve_video_track(sequence, request.track_id)
-        self._ensure_track_unlocked(track)
         asset = self._find_asset(loaded.document, request.asset_id or "")
+        track_type = "audio" if asset.type == "audio" else "video"
         if request.shot_id and not self._shot_exists(loaded.document, request.shot_id):
             raise EditingNotFoundError("shot", request.shot_id)
+        if request.shot_id and track_type == "audio":
+            raise EditingValidationError(["音频片段不支持 shot_id"])
 
         source_in, source_out = self._resolve_source_range(
             asset,
             request.source_in_ms,
             request.source_out_ms,
-            track.id,
+            request.track_id or track_type,
             sequence.revision,
         )
-        timeline_start = (
-            request.timeline_start_ms
-            if request.timeline_start_ms is not None
-            else max(
-                (item_timeline_end_ms(item) for item in track.items), default=0
+        item_duration = int((source_out - source_in) + 0.5)
+        if request.timeline_start_ms is not None:
+            timeline_start = request.timeline_start_ms
+        elif request.track_id is not None:
+            requested_track = self._find_track(sequence, request.track_id)
+            timeline_start = max(
+                (item_timeline_end_ms(item) for item in requested_track.items),
+                default=0,
             )
+        else:
+            candidates = [
+                track for track in sequence.tracks if track.type == track_type
+            ]
+            timeline_start = max(
+                (
+                    item_timeline_end_ms(item)
+                    for track in candidates
+                    for item in track.items
+                ),
+                default=0,
+            )
+        track = self._resolve_track(
+            sequence,
+            track_type,
+            request.track_id,
+            timeline_start,
+            item_duration,
         )
         now = utc_now_iso()
         item = ClipItem(
@@ -115,6 +144,11 @@ class TimelineMixin:
             enabled=True,
             source=ClipSource(
                 asset_id=asset.id, in_ms=source_in, out_ms=source_out
+            ),
+            transform=(
+                request.transform.model_copy(deep=True)
+                if request.transform is not None
+                else ItemTransform()
             ),
             linked_group_id=None,
             shot_id=request.shot_id,
@@ -129,16 +163,16 @@ class TimelineMixin:
         warnings: list[str] = []
         group: LinkedGroup | None = None
 
-        if request.link_audio:
-            audio_track = self._audio_track(sequence)
-            if audio_track is None:
-                warnings.append("序列没有音频轨，未创建联动音频")
-            elif (
+        if request.link_audio and track_type == "video":
+            if (
                 asset.source.probe is not None
                 and asset.source.probe.has_audio is False
             ):
                 warnings.append("视频素材没有音轨，未创建联动音频")
             else:
+                audio_track = self._audio_track(
+                    sequence, timeline_start, item_duration
+                )
                 self._ensure_track_unlocked(audio_track)
                 group_id = new_id("lnk")
                 audio_item = ClipItem(
@@ -190,24 +224,41 @@ class TimelineMixin:
         )
 
     def _add_text_locked(self, loaded, sequence, request: AddItemRequest):
-        track = self._resolve_subtitle_track(sequence, request.track_id)
-        self._ensure_track_unlocked(track)
         style_id = request.style_id or loaded.document.settings.default_text_style_id
-        if not style_id:
-            raise EditingValidationError(["工程缺少默认文本样式"])
-        self._find_style(loaded.document, style_id)
+        if request.text_style is None:
+            if not style_id:
+                raise EditingValidationError(["工程缺少默认文本样式"])
+            self._find_style(loaded.document, style_id)
+        elif style_id is not None:
+            self._find_style(loaded.document, style_id)
         content = (request.content or "").strip()
         if not content:
             raise EditingValidationError(["字幕内容不能为空"])
-        duration = request.duration_ms or 0
+        duration = request.duration_ms or 3000
         if duration <= 0:
             raise EditingTimeRangeError("字幕时长必须大于 0")
-        timeline_start = (
-            request.timeline_start_ms
-            if request.timeline_start_ms is not None
-            else max(
-                (item_timeline_end_ms(item) for item in track.items), default=0
+        if request.timeline_start_ms is not None:
+            timeline_start = request.timeline_start_ms
+        elif request.track_id is not None:
+            requested_track = self._find_track(sequence, request.track_id)
+            timeline_start = max(
+                (item_timeline_end_ms(item) for item in requested_track.items),
+                default=0,
             )
+        else:
+            candidates = [
+                track for track in sequence.tracks if track.type == "subtitle"
+            ]
+            timeline_start = max(
+                (
+                    item_timeline_end_ms(item)
+                    for track in candidates
+                    for item in track.items
+                ),
+                default=0,
+            )
+        track = self._resolve_subtitle_track(
+            sequence, request.track_id, timeline_start, duration
         )
         now = utc_now_iso()
         item = TextItem(
@@ -220,12 +271,22 @@ class TimelineMixin:
             enabled=True,
             text=TextItemText(
                 content=content,
-                role="subtitle",
+                role=request.role,
                 style_id=style_id,
+                style=(
+                    request.text_style.model_copy(deep=True)
+                    if request.text_style is not None
+                    else None
+                ),
                 language=request.language
                 or loaded.document.settings.language,
                 speaker=request.speaker,
                 source_ref=None,
+            ),
+            transform=(
+                request.transform.model_copy(deep=True)
+                if request.transform is not None
+                else ItemTransform()
             ),
             linked_group_id=None,
             shot_id=None,
@@ -300,12 +361,23 @@ class TimelineMixin:
         if request.style_id is not None:
             self._find_style(loaded.document, request.style_id)
             candidate.text.style_id = request.style_id
+        if "text_style" in request.model_fields_set:
+            candidate.text.style = (
+                request.text_style.model_copy(deep=True)
+                if request.text_style is not None
+                else None
+            )
         if request.role is not None:
             candidate.text.role = request.role
         if request.speaker is not None:
             candidate.text.speaker = request.speaker
         if request.enabled is not None:
             candidate.enabled = request.enabled
+        if request.transform is not None:
+            candidate.transform = request.transform.model_copy(deep=True)
+        candidate.transform = normalize_transform(
+            candidate.transform, candidate.duration_ms
+        )
         if candidate.duration_ms <= 0:
             raise EditingTimeRangeError("字幕时长必须大于 0")
         self._assert_no_overlap(
@@ -319,6 +391,7 @@ class TimelineMixin:
         item.timeline_start_ms = candidate.timeline_start_ms
         item.duration_ms = candidate.duration_ms
         item.text = candidate.text
+        item.transform = candidate.transform
         item.enabled = candidate.enabled
         item.updated_at = now
         item.provenance.updated_by = "user"
@@ -380,6 +453,11 @@ class TimelineMixin:
         candidate.timeline_start_ms = new_start
         candidate.source.in_ms = new_in
         candidate.source.out_ms = new_out
+        if request.transform is not None:
+            candidate.transform = request.transform.model_copy(deep=True)
+        candidate.transform = normalize_transform(
+            candidate.transform, item_timeline_duration_ms(candidate)
+        )
         if item_timeline_duration_ms(candidate) < frame_ms:
             raise EditingTimeRangeError("片段时长至少需要 1 帧")
         self._assert_no_overlap(
@@ -434,6 +512,7 @@ class TimelineMixin:
         item.timeline_start_ms = new_start
         item.source.in_ms = new_in
         item.source.out_ms = new_out
+        item.transform = candidate.transform
         if request.enabled is not None:
             item.enabled = request.enabled
         if request.shot_id is not None:
@@ -529,6 +608,9 @@ class TimelineMixin:
             speed=item.speed,
             enabled=item.enabled,
             text=item.text.model_copy(deep=True),
+            transform=slice_transform(
+                item.transform, left_duration, right_duration
+            ),
             linked_group_id=None,
             shot_id=None,
             effects=list(item.effects),
@@ -537,6 +619,7 @@ class TimelineMixin:
             updated_at=now,
         )
         item.duration_ms = left_duration
+        item.transform = normalize_transform(item.transform, left_duration)
         item.updated_at = now
         item.provenance.updated_by = "user"
         track.items.append(right)
@@ -665,6 +748,9 @@ class TimelineMixin:
                 in_ms=source_split,
                 out_ms=item.source.out_ms,
             ),
+            transform=slice_transform(
+                item.transform, at_ms - start, end - at_ms
+            ),
             linked_group_id=new_group_id,
             shot_id=item.shot_id if track.type == "video" else None,
             effects=list(item.effects),
@@ -673,6 +759,7 @@ class TimelineMixin:
             updated_at=now,
         )
         item.source.out_ms = source_split
+        item.transform = normalize_transform(item.transform, at_ms - start)
         item.updated_at = now
         item.provenance.updated_by = "user"
         return right
@@ -1325,21 +1412,36 @@ class TimelineMixin:
         transition_type: str,
         duration_ms: int,
         alignment: str,
+        params: dict[str, Any] | None = None,
         *,
         ignore_id: str | None = None,
-    ) -> None:
+    ) -> dict[str, Any]:
         if from_item.kind != "clip" or to_item.kind != "clip":
-            raise EditingTransitionInvalidCutError("转场两端必须是视频片段")
-        if from_item.source.asset_id != to_item.source.asset_id:
-            raise EditingTransitionInvalidCutError("转场两端必须来自同一素材")
+            raise EditingTransitionInvalidCutError("转场两端必须是片段")
         if item_timeline_end_ms(from_item) != to_item.timeline_start_ms:
             raise EditingTransitionInvalidCutError("转场两端必须首尾相接")
-        if track.type == "video" and transition_type != "cross_dissolve":
-            raise EditingTransitionInvalidCutError("视频轨只支持 cross_dissolve")
-        if track.type == "audio" and transition_type != "audio_crossfade":
-            raise EditingTransitionInvalidCutError("音频轨只支持 audio_crossfade")
         if track.type == "subtitle":
             raise EditingTransitionInvalidCutError("字幕轨不支持转场")
+        spec = get_spec(transition_type)
+        if spec is None:
+            raise EditingTransitionInvalidCutError(
+                f"不支持的转场类型：{transition_type}"
+            )
+        if track.type not in spec["track_types"]:
+            raise EditingTransitionInvalidCutError(
+                f"转场 {spec['label']} 不能用在 {track.type} 轨"
+            )
+        if alignment not in spec["alignments"]:
+            raise EditingTransitionInvalidCutError("转场对齐方式不合法")
+        duration_issues = validate_transition_duration(
+            transition_type, duration_ms
+        )
+        if duration_issues:
+            raise EditingTransitionInvalidCutError(duration_issues[0])
+        normalized = normalize_transition_params(transition_type, params)
+        param_issues = validate_transition_params(transition_type, normalized)
+        if param_issues:
+            raise EditingValidationError(param_issues)
         for existing in sequence.transitions:
             if existing.id == ignore_id:
                 continue
@@ -1348,15 +1450,9 @@ class TimelineMixin:
                 and existing.to_item_id == to_item.id
             ):
                 raise EditingTransitionInvalidCutError("同一对切点只能有一个转场")
-        asset = self._find_asset(document, from_item.source.asset_id)
-        duration = asset_duration_ms(asset)
-        issues = transition_handle_issues(
-            from_item, to_item, duration, duration_ms, alignment
-        )
-        if issues:
-            raise EditingInsufficientHandleError(
-                issues[0], current_revision=sequence.revision
-            )
+        if duration_ms > item_timeline_duration_ms(from_item) or duration_ms > item_timeline_duration_ms(to_item):
+            raise EditingTransitionInvalidCutError("转场时长不能超过相邻片段时长")
+        return normalized
 
     def _transition_targets(self, sequence, track_id, from_id, to_id):
         track = self._find_track(sequence, track_id)
@@ -1388,25 +1484,38 @@ class TimelineMixin:
                 sequence, request.track_id, request.from_item_id, request.to_item_id
             )
             self._ensure_track_unlocked(track)
-            self._check_transition(
+            transition_type = request.type or default_type_for_track(track.type)
+            spec = get_spec(transition_type)
+            if spec is None:
+                raise EditingTransitionInvalidCutError(
+                    f"不支持的转场类型：{transition_type}"
+                )
+            duration_ms = (
+                request.duration_ms
+                if request.duration_ms is not None
+                else spec["default_duration_ms"]
+            )
+            alignment = request.alignment or spec["default_alignment"]
+            params = self._check_transition(
                 loaded.document,
                 sequence,
                 track,
                 from_item,
                 to_item,
-                request.type,
-                request.duration_ms,
-                request.alignment,
+                transition_type,
+                duration_ms,
+                alignment,
+                request.params,
             )
             transition = Transition(
                 id=new_id("trn"),
                 track_id=track.id,
                 from_item_id=from_item.id,
                 to_item_id=to_item.id,
-                type=request.type,
-                duration_ms=request.duration_ms,
-                alignment=request.alignment,
-                params={},
+                type=transition_type,
+                duration_ms=duration_ms,
+                alignment=alignment,
+                params=params,
                 created_at=utc_now_iso(),
             )
             sequence.transitions.append(transition)
@@ -1456,21 +1565,37 @@ class TimelineMixin:
                 transition.to_item_id,
             )
             self._ensure_track_unlocked(track)
+            transition_type = request.type or transition.type
             duration = request.duration_ms or transition.duration_ms
             alignment = request.alignment or transition.alignment
-            self._check_transition(
+            if (
+                request.type is not None
+                and request.type != transition.type
+                and request.params is None
+            ):
+                params_source = None
+            else:
+                params_source = (
+                    request.params
+                    if request.params is not None
+                    else transition.params
+                )
+            params = self._check_transition(
                 loaded.document,
                 sequence,
                 track,
                 from_item,
                 to_item,
-                transition.type,
+                transition_type,
                 duration,
                 alignment,
+                params_source,
                 ignore_id=transition.id,
             )
+            transition.type = transition_type
             transition.duration_ms = duration
             transition.alignment = alignment
+            transition.params = params
             return self._finalize(
                 loaded,
                 sequence=sequence,

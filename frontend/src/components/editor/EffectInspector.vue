@@ -75,7 +75,7 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
     <header class="panel-head">
       <div>
         <h2>效果</h2>
-        <p>只保存静态参数，预览暂不渲染</p>
+        <p>只保存静态参数；透明度/音量在预览与导出生效</p>
       </div>
     </header>
 
@@ -134,7 +134,7 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
         </el-button>
       </div>
       <p class="effect-note">
-        P1 只保存效果参数，预览暂不渲染。效果数组顺序即应用顺序。
+        效果参数只支持静态值；透明度与音量会进入预览和导出，调色暂不渲染。效果数组顺序即应用顺序。
       </p>
     </template>
   </section>

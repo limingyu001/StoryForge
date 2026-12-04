@@ -10,11 +10,13 @@ from app.editing.projection import build_projection
 from app.editing.service import EditingService
 from app.schemas.editing import (
     AddItemRequest,
+    AddTrackRequest,
     BatchDeleteRequest,
     BatchMoveRequest,
     EditingMutationRead,
     EditingProjectRead,
     LinkGroupRequest,
+    MoveToTrackRequest,
     SequenceValidateRead,
     SplitClipRequest,
     UpdateItemRequest,
@@ -214,6 +216,73 @@ def update_track(
     project = project_service.get_project(db, project_id)
     result = editing_service.update_track(
         db, project, sequence_id, track_id, payload
+    )
+    editing_service.mark_project_editing(db, project)
+    return mutation_read(result)
+
+
+@router.post(
+    "/sequences/{sequence_id}/tracks",
+    response_model=EditingMutationRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_track(
+    project_id: str,
+    sequence_id: str,
+    payload: AddTrackRequest,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> EditingMutationRead:
+    project = project_service.get_project(db, project_id)
+    result = editing_service.add_track(db, project, sequence_id, payload)
+    editing_service.mark_project_editing(db, project)
+    return mutation_read(result)
+
+
+@router.delete(
+    "/sequences/{sequence_id}/tracks/{track_id}",
+    response_model=EditingMutationRead,
+)
+def delete_track(
+    project_id: str,
+    sequence_id: str,
+    track_id: str,
+    expected_revision: int = Query(ge=1),
+    idempotency_key: str | None = Query(default=None, max_length=200),
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> EditingMutationRead:
+    project = project_service.get_project(db, project_id)
+    result = editing_service.delete_track(
+        db,
+        project,
+        sequence_id,
+        track_id,
+        expected_revision=expected_revision,
+        idempotency_key=idempotency_key,
+    )
+    editing_service.mark_project_editing(db, project)
+    return mutation_read(result)
+
+
+@router.post(
+    "/sequences/{sequence_id}/items/{item_id}/move-to-track",
+    response_model=EditingMutationRead,
+)
+def move_item_to_track(
+    project_id: str,
+    sequence_id: str,
+    item_id: str,
+    payload: MoveToTrackRequest,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> EditingMutationRead:
+    project = project_service.get_project(db, project_id)
+    result = editing_service.move_item_to_track(
+        db, project, sequence_id, item_id, payload
     )
     editing_service.mark_project_editing(db, project)
     return mutation_read(result)

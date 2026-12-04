@@ -1,6 +1,6 @@
 # StoryForge
 
-StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经推进到 P1，可以按故事板铺片、导入转录生成字幕、建立 A/V 联动音频、添加静态效果/转场/标记、保存命名版本，并恢复界面视图；P2 的整条时间线连续预览已经可用（V1 出画面、A1 出声）。导演 Agent、剪辑 Agent 和渲染执行器仍是下一阶段的接入位置。
+StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经支持多视频/音频/字幕轨、自定义文字、元素变换与关键帧、标准转场参数清单、连续多轨预览，以及后端 FFmpeg 逐帧合成导出 MP4。导演 Agent、剪辑 Agent 仍是下一阶段的接入位置。
 
 分析引擎保持独立进程：后端编排任务、记录进度、落盘两份 JSON、切块、Embedding 和检索；引擎只负责「视频 → 两份 JSON + 中间产物」，不连接数据库。
 
@@ -19,22 +19,28 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - DashScope `qwen3.7-text-embedding-flash`（1024 维）批量 Embedding、`embedding_cache` 缓存、pgvector HNSW 索引
 - 项目内多视频统一语义检索（调试接口），按 `media_id`、kind、时间范围过滤
 - 前端分析面板：逐视频状态、进度轮询、overall 摘要、场景列表、点击场景跳转视频时间
-- 剪辑工作台 P1：`project.json` 从 schema `1.0` 自动迁移到 `1.1`，素材池、单序列 V1/A1/S1
-- 时间线连续预览：主时钟驱动播放头，V1 只负责画面、A1 负责声音，相邻片段双缓冲预载无缝切换，字幕按时码叠加，竖向素材按画幅高度居中适配
+- 剪辑工作台：`project.json` schema `1.2`，多视频/音频/字幕轨，同类轨道放不下时自动补轨，也支持手动添加/删除/移动轨道
+- 独立音频素材：上传 MP3/WAV/M4A/AAC/FLAC/OGG，素材池显示音频卡片，可直接放到任意音轨叠加音乐
+- 多轨连续预览：主时钟驱动播放头，所有可见视频轨按 index 叠加，所有音轨混音，所有字幕轨可同时显示文字
+- 元素基础属性：x/y、缩放、旋转、透明度、锚点；变换与透明度支持关键帧（线性/缓入/缓出/缓入缓出）
+- 自定义文字：工具栏「文字」在播放头新建；支持字体、字号、字重、斜体、颜色、描边、阴影、背景、对齐、行高、安全区
+- 标准转场：`cross_dissolve` / `slide` / `wipe` / `zoom_dissolve` / `audio_crossfade`，参数清单见 `docs/transition-catalog.md` 与 `docs/transition-catalog.json`；不同素材之间也可转场，余量不足时冻结画面并警告
+- 导出成片：后端逐帧合成多轨、文字、变换、关键帧与转场，FFmpeg 编码 MP4（H.264/AAC），后台任务、进度轮询与下载
 - 时间线片段操作：添加、移动、左右修剪、分割、删除（留空/波纹）、轨道锁定/静音/独奏/隐藏；右键菜单、拖动播放头、快捷键说明
 - 时间线导航与多选：轨道区滚轮横向滚动、Ctrl+滚轮以指针为锚缩放；Ctrl+点击片段多选，轨道空白处拖动框选；多选后 Delete 批量删除、拖动整组移动，均只产生一个撤销点
 - 撤销：每次编辑前保存上一版工程，`Ctrl+Z` / 工具栏「撤销」恢复删除、分割、移动、A/V 联动、轨道状态等操作；历史上限 50 步，保存在 `editing/undo/`
-- 素材缩略图：素材池和 V1/A1 片段直接显示视频首帧预览（前端离屏解码生成，缓存复用）
+- 素材缩略图：素材池和视频/音频片段显示首帧/音频占位（前端离屏解码生成，缓存复用）
 - 故事板与镜头：创建/编辑/批准、候选区间、从候选铺到 V1、`shot_id` 溯源、时间线对账
-- 转录与字幕：从 active 分析 run 导入 VAD 句段、编辑句段、生成 S1 字幕、字幕样式、导出 SRT
-- A/V 联动：视频片段同时创建 A1 音频、联动组的移动/修剪/分割/删除、解除后独立移动
-- 静态效果：`opacity` / `audio_gain` / `color_correct`；转场：`cross_dissolve` / `audio_crossfade`（含素材余量校验）
+- 转录与字幕：从 active 分析 run 导入 VAD 句段、编辑句段、生成字幕、样式与 SRT 导出；生成字幕继续使用共享样式
+- A/V 联动：视频片段同时创建音频、联动组的移动/修剪/分割/删除、解除后独立移动
+- 静态效果：`opacity` / `audio_gain` / `color_correct`；`color_correct` 仍只在数据层保存，预览/导出暂不渲染
 - 标记：时间线绝对时间标记，增删改、不随波纹删除移动
 - 命名版本与检查点：项目级完整快照、恢复；`changes.jsonl` change feed 与 409 字段级变更；`workspace/<client_id>.json` 视图状态
 - 乐观并发：写请求带 `expected_revision`，冲突返回 409；`idempotency.json` + `meta.last_write` 幂等重放
 - 工程文件原子写、`.bak` 与快照恢复；响应 DTO 不暴露 `relative_path` / `provenance` / 快照路径等服务器字段
+- UI 动画：当前版本忽略系统“减少动态效果”偏好，强制播放动画
 
-以下内容 **明确未实现**：导演 Agent 核心流程与工具定义、剪辑 Agent、LangGraph、项目级合并 overall、FFmpeg 剪辑/渲染、多序列、效果关键帧、独立音频上传/音乐库、图片/文字卡、评论审阅、自动故事板候选检索、渲染导出、多用户与权限系统。
+以下内容 **明确未实现**：导演 Agent 核心流程与工具定义、剪辑 Agent、LangGraph、项目级合并 overall、多序列、效果参数关键帧、图片/文字卡、评论审阅、自动故事板候选检索、多用户与权限系统、多码率/多分辨率导出。
 
 ## 技术栈
 
@@ -133,7 +139,7 @@ StoryForge/
 - Node.js 18+（已在 Node 24 验证）
 - PostgreSQL 14+（本机验证版本 19）
 - pgvector 扩展（见 1.5；检索必需）
-- FFmpeg / FFprobe 在 PATH 中（分析引擎需要）
+- FFmpeg / FFprobe 在 PATH 中（分析引擎与成片导出都需要；也可用 `FFMPEG_BIN` / `FFPROBE_BIN` 覆盖）
 - 系统可执行 `psql`，或使用 pgAdmin 等工具
 
 ### 1. 创建 PostgreSQL 数据库
@@ -263,8 +269,11 @@ npm run dev
 11. P1 故事板：切到左栏「故事板」，新建故事板、添加镜头、用当前片段作候选、批准后绑定时间线，点「铺到 V1」。
 12. P1 转录/字幕：选中一个已分析素材，打开左栏「转录」导入转录；编辑句段后「生成字幕到 S1」，在右栏「字幕」改内容/样式，或导出 SRT。
 13. P1 音频/联动：素材池默认开启「同时创建音频」，加入视频后 A1 自动出现音频片段；检查器可解除联动后单独移动音频。
-14. P1 效果/转场/标记：右栏「效果」加 `opacity`/`audio_gain`；两个首尾相接且有素材余量的片段可在「转场」加叠化；播放头放在标尺上按 `M` 加标记。
-15. P1 版本/界面恢复：右栏「版本」创建命名版本并恢复；播放头、缩放、横向滚动与选中状态会写入 `editing/workspace/<client_id>.json`，刷新后恢复。
+14. 多轨/文字/关键帧：工具栏「轨道」添加 V2/A2/S2；「文字」在播放头新建文字，可在右侧改字体/描边/阴影；片段或文字的「基础属性」里点菱形添加关键帧。
+15. 转场：选中同一轨道首尾相接的两个片段（可以不同素材），在右栏「转场」选类型、时长、对齐与参数；时间线上会显示转场条。
+16. 导出：点标题栏「导出成片」→「开始导出」，后台逐帧合成并显示进度；完成后下载 MP4。静音/隐藏轨道会反映到成片。
+17. 效果/标记：右栏「效果」加 `opacity`/`audio_gain`；播放头放在标尺上按 `M` 加标记。
+18. 版本/界面恢复：右栏「版本」创建命名版本并恢复；播放头、缩放、横向滚动与选中状态会写入 `editing/workspace/<client_id>.json`，刷新后恢复。
 
 如果不想重新跑分析，可用已有样例 JSON 回填演示项目：
 
@@ -335,7 +344,11 @@ cd backend
 | `POST` | `/projects/{project_id}/analysis/search` | 调试用向量检索（非 Agent 正式工具） |
 | `GET` | `/projects/{project_id}/editing` | 打开剪辑工作台；首次调用生成 `editing/project.json`，返回素材、序列、settings、warnings |
 | `POST` | `/projects/{project_id}/editing/undo` | 撤销上一步编辑，返回恢复后的完整工程；没有历史时 409 `EDITING_UNDO_UNAVAILABLE` |
-| `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items` | 添加视频片段；`expected_revision` 必填，可省略 `track_id`（默认 V1）和 `timeline_start_ms`（默认追加） |
+| `POST` | `/projects/{project_id}/upload` | 上传视频或音频素材（MP4/MOV/… 或 MP3/WAV/M4A/AAC/FLAC/OGG） |
+| `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items` | 添加视频/音频/文字片段；`expected_revision` 必填，可省略 `track_id`（自动选空闲同类轨，必要时补轨）和 `timeline_start_ms`（默认追加） |
+| `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}/move-to-track` | 把片段移动到另一条兼容轨道 |
+| `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/tracks` | 添加视频/音频/字幕轨道 |
+| `DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/tracks/{track_id}` | 删除空轨道（同类型至少保留一条） |
 | `PATCH` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}` | 移动 / 左右修剪 / 启用片段；至少提交一个字段 |
 | `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}/split` | 在时间线绝对时间 `at_ms` 分割片段 |
 | `DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}?expected_revision=N&mode=lift&ripple_scope=linked` | 删除片段；`lift` 留空、`ripple` 前移，作用域 `linked`/`track`/`all_tracks` |
@@ -352,7 +365,11 @@ cd backend
 | `GET` | `/projects/{project_id}/editing/sequences/{sequence_id}/subtitles/export` | 导出 SRT |
 | `PATCH` | `/projects/{project_id}/editing/text-styles/{style_id}` | 修改字幕样式 |
 | `GET/POST` | `/projects/{project_id}/editing/effects/catalog`、`.../items/{item_id}/effects` | 效果目录与效果增删改 |
-| `POST/PATCH/DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/transitions...` | 转场增删改 |
+| `GET` | `/projects/{project_id}/editing/transitions/catalog` | 标准转场参数清单 |
+| `POST/PATCH/DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/transitions...` | 转场增删改，支持 `type` / `params` |
+| `POST` | `/projects/{project_id}/editing/renders` | 后台导出 MP4，返回任务状态 |
+| `GET` | `/projects/{project_id}/editing/renders`、`.../renders/{job_id}` | 导出任务列表/进度 |
+| `GET` | `/projects/{project_id}/editing/renders/{job_id}/file` | 下载已完成的 MP4 |
 | `POST/PATCH/DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/markers...` | 标记增删改 |
 | `GET/POST/DELETE` | `/projects/{project_id}/editing/versions`、`.../checkpoints` | 命名版本与检查点 |
 | `GET` | `/projects/{project_id}/editing/changes?since_revision=N` | change feed |
@@ -387,7 +404,7 @@ curl -X POST http://127.0.0.1:8000/api/projects/project_xxxxxxxxxxxx/upload \
 | `404` | `EDITING_ASSET_NOT_FOUND` / `EDITING_ITEM_NOT_FOUND` / `EDITING_SEQUENCE_NOT_FOUND` / `EDITING_TRACK_NOT_FOUND` | 引用对象不存在 |
 | `422` | `EDITING_ITEM_OVERLAP` / `EDITING_SOURCE_RANGE_EXCEEDED` / `EDITING_INVALID_TIME_RANGE` / `EDITING_VALIDATION_FAILED` | 同轨重叠、素材窗口越界、非法时间、文档校验失败 |
 | `409` | `EDITING_TRACK_LOCKED` / `EDITING_STORYBOARD_NOT_APPROVED` / `EDITING_ANALYSIS_NOT_READY` / `EDITING_TRANSCRIPT_EXISTS` | 轨道锁定、故事板未批准、分析未就绪、重复导入转录 |
-| `422` | `EDITING_KEYFRAMES_NOT_SUPPORTED` / `EDITING_EFFECT_UNSUPPORTED` / `EDITING_TRANSITION_INVALID_CUT` / `EDITING_INSUFFICIENT_HANDLE` / `EDITING_LINKED_GROUP_INVALID` | 关键帧/P1 不支持效果、非法切点、素材余量不足、联动组非法 |
+| `422` | `EDITING_KEYFRAMES_NOT_SUPPORTED` / `EDITING_EFFECT_UNSUPPORTED` / `EDITING_TRANSITION_INVALID_CUT` / `EDITING_LINKED_GROUP_INVALID` | 效果参数关键帧暂不支持、非法转场/参数、联动组非法；素材余量不足改为 warning（冻结画面） |
 | `404` | `EDITING_STORYBOARD_NOT_FOUND` / `EDITING_SHOT_NOT_FOUND` / `EDITING_TRANSCRIPT_NOT_FOUND` / `EDITING_TEXT_STYLE_NOT_FOUND` / `EDITING_EFFECT_NOT_FOUND` / `EDITING_TRANSITION_NOT_FOUND` / `EDITING_LINKED_GROUP_NOT_FOUND` / `EDITING_MARKER_NOT_FOUND` / `EDITING_VERSION_NOT_FOUND` / `EDITING_CHECKPOINT_NOT_FOUND` | P1 引用对象不存在 |
 | `409` | `EDITING_CHANGE_FEED_GAP` | change feed 请求区间已经轮转丢失，需要刷新增量 |
 | `500` | `EDITING_DOC_UNRECOVERABLE` / `EDITING_DOC_TOO_LARGE` / `EDITING_UNSUPPORTED_SCHEMA` / `EDITING_SCHEMA_MIGRATION_FAILED` / `EDITING_SNAPSHOT_CORRUPT` | 主文件/备份/快照都不可用、文档超限、schema 不支持、1.0→1.1 迁移失败、快照校验失败 |
@@ -454,7 +471,7 @@ curl -X POST http://127.0.0.1:8000/api/projects/project_xxxxxxxxxxxx/upload \
 
 ```text
 storage/projects/project_<id>/editing/
-├── project.json                 # 唯一可编辑真源（schema 1.1）
+├── project.json                 # 唯一可编辑真源（schema 1.2）
 ├── project.json.bak             # 上一次成功写入
 ├── project.json.pre-1.1.*       # 1.0 → 1.1 迁移前备份
 ├── .project.lock                # 进程内 + 跨进程文件锁
@@ -476,8 +493,8 @@ storage/projects/project_<id>/editing/
 
 - **按 `project_id` 获取上下文**：Agent 调用后端服务读取项目与素材元数据，而不是依赖本地绝对路径。
 - **`analysis/{media_id}/{run_id}/`**：每次分析的两份 JSON 与中间产物；数据库保留 JSONB payload 和语义块。
-- **`editing/`**：P1 已落地 schema 1.1 工程文档（素材库 + 故事板 + 转录 + 单序列 V1/A1/S1 + 效果/转场/标记），以及版本快照、撤销历史、change feed、幂等账本和 workspace。
-- **`renders/`**：渲染成片的落盘位置；前端有「成片预览」占位页。
+- **`editing/`**：schema 1.2 工程文档（多轨 + 素材库 + 故事板 + 转录 + 文字样式 + 效果/转场/标记 + 元素变换/关键帧），以及版本快照、撤销历史、change feed、幂等账本和 workspace。
+- **`renders/`**：导出任务目录，每个任务包含 `snapshot.json`、`status.json` 与 `output.mp4`；通过 `editing/renders` 接口查询和下载。
 - **`assets/frames/`、`assets/audio/`**：关键帧、音频等中间资产。
 - **`logs/analysis-{run_id}.log`**：每个分析 run 的引擎 stdout/stderr。
 - **Agent 接入点**：后续 Agent 通过 `RetrievalService` 取证据，不直接读 JSON 文件；`analysis_documents.payload` + JSON Pointer 用于回查完整证据。
@@ -522,7 +539,7 @@ npm run preview                 # 预览生产构建
 - **剪辑提示“这个项目在另一个窗口被改过”**：同一项目在两个标签页同时写入，旧标签页的 `sequence.revision` 已过期；点刷新重新载入工程文档。
 - **剪辑返回 503 `EDITING_PROJECT_BUSY`**：另一个写入仍持有工程文件锁；等待保存结束后重试。P1 只支持单 uvicorn worker。
 - **剪辑工作台打开失败 `EDITING_DOC_UNRECOVERABLE`**：`project.json`、`.bak` 和快照都无法解析；现场会保留，不会自动清空，需要人工检查。
-- **转场提示“素材余量不足”**：转场使用片段入出点之外的素材 handle；先给片段留出余量，再缩短转场或换切点。
+- **转场提示“素材余量不足”**：转场会使用片段入出点之外的素材余量；余量不足时预览/导出会冻结画面，可缩短转场、换切点或给片段留出余量。
 - **导入转录返回 `EDITING_ANALYSIS_NOT_READY`**：该素材还没有 `index_status=ready` 的 active 分析 run；先完成内容分析。
 - **字幕片段修改失败 `EDITING_TRACK_LOCKED`**：S1 或对应轨道被锁定；在右栏「轨道」解锁后重试。
 - **版本恢复提示 `EDITING_SNAPSHOT_CORRUPT`**：快照文件的 sha256 与索引不一致；该快照不可用，其他版本不受影响。

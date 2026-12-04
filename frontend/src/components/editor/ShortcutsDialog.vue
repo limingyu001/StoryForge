@@ -30,6 +30,17 @@ const groups: ShortcutGroup[] = [
     ],
   },
   {
+    title: '多轨 / 文字 / 关键帧',
+    items: [
+      { keys: ['轨道'], description: '工具栏“轨道”或轨道头右键，可添加视频/音频/字幕轨；空轨道可删除' },
+      { keys: ['拖动素材'], description: '拖到任意兼容轨道；同类轨道放不下时会自动补一条' },
+      { keys: ['右键片段'], description: '“移动到 V2/A2/…”可把片段换到其他轨道' },
+      { keys: ['文字'], description: '工具栏“文字”在播放头处新建自定义文字，可在右侧改字体/描边/阴影' },
+      { keys: ['◇'], description: '基础属性中每个属性右侧的菱形用于添加/删除关键帧' },
+      { keys: ['导出'], description: '标题栏“导出成片”后台渲染 MP4，显示进度并可下载' },
+    ],
+  },
+  {
     title: '时间线',
     items: [
       { keys: ['滚轮'], description: '鼠标在轨道区时横向滚动时间轴' },

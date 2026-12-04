@@ -10,7 +10,7 @@ from app.core.exceptions import (
 )
 from app.editing.change_log import diff_documents
 from app.editing.ids import new_id
-from app.editing.migrations import migrate_v1_0_to_v1_1
+from app.editing.migrations import migrate_document
 from app.editing.schema import EditingDocument, LastWrite
 from app.editing.time import utc_now_iso
 from app.editing.validation import validate_document
@@ -53,7 +53,7 @@ class UndoMixin:
                     self.store.undo.discard(path)
                     continue
                 if snapshot.schema_version == "1.0":
-                    snapshot = migrate_v1_0_to_v1_1(snapshot)
+                    snapshot = migrate_document(snapshot)
 
                 restored = self._merge_restored(loaded.document, snapshot)
                 # Assets are synced from uploads/analysis outside user

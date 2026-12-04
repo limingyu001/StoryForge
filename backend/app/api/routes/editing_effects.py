@@ -7,12 +7,14 @@ from app.api.deps import get_editing_service, get_project_service
 from app.api.routes.editing_common import mutation_read
 from app.db.session import get_db
 from app.editing.service import EditingService
+from app.editing.transition_catalog import catalog_payload as transition_catalog_payload
 from app.schemas.editing import (
     AddEffectRequest,
     AddMarkerRequest,
     AddTransitionRequest,
     EditingMutationRead,
     EffectCatalogRead,
+    TransitionCatalogRead,
     UpdateEffectRequest,
     UpdateMarkerRequest,
     UpdateTransitionRequest,
@@ -34,6 +36,16 @@ def effect_catalog(
 ) -> EffectCatalogRead:
     project_service.get_project(db, project_id)
     return EffectCatalogRead(**editing_service.effect_catalog())
+
+
+@router.get("/transitions/catalog", response_model=TransitionCatalogRead)
+def transition_catalog(
+    project_id: str,
+    project_service: ProjectService = Depends(get_project_service),
+    db: Session = Depends(get_db),
+) -> TransitionCatalogRead:
+    project_service.get_project(db, project_id)
+    return TransitionCatalogRead(**transition_catalog_payload())
 
 
 @router.post(

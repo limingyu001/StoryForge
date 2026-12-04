@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     storage_root: Path = PROJECT_ROOT / "storage" / "projects"
     max_upload_size_mb: int = Field(default=2048, ge=1, le=20480)
     allowed_video_extensions: str = ".mp4,.mov,.avi,.mkv,.webm,.m4v"
+    allowed_audio_extensions: str = ".mp3,.wav,.m4a,.aac,.flac,.ogg"
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
@@ -43,6 +44,10 @@ class Settings(BaseSettings):
     analysis_max_concurrency: int = Field(default=1, ge=1, le=4)
     analysis_keep_runs: int = Field(default=2, ge=1, le=20)
     analysis_auto_start: bool = False
+
+    # --- Rendering / media tooling ---
+    ffmpeg_bin: str = "ffmpeg"
+    ffprobe_bin: str = "ffprobe"
 
     # --- Editing workspace (P0: local project.json, single sequence) ---
     editing_lock_timeout_seconds: int = Field(default=5, ge=1, le=60)
@@ -127,6 +132,16 @@ class Settings(BaseSettings):
     def allowed_video_extension_set(self) -> set[str]:
         extensions: set[str] = set()
         for raw in self.allowed_video_extensions.split(","):
+            extension = raw.strip().lower()
+            if not extension:
+                continue
+            extensions.add(extension if extension.startswith(".") else f".{extension}")
+        return extensions
+
+    @property
+    def allowed_audio_extension_set(self) -> set[str]:
+        extensions: set[str] = set()
+        for raw in self.allowed_audio_extensions.split(","):
             extension = raw.strip().lower()
             if not extension:
                 continue

@@ -1,0 +1,683 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Delete } from '@element-plus/icons-vue'
+
+import TransformInspector from '@/components/editor/TransformInspector.vue'
+import { useEditingStore } from '@/stores/editing'
+import { useSubtitleStore } from '@/stores/subtitles'
+import type { TextRole, TextVisualStyle } from '@/types/editing'
+import { formatDuration } from '@/utils/time'
+
+const editing = useEditingStore()
+const subtitles = useSubtitleStore()
+
+const item = computed(() => editing.selectedItem)
+const textItem = computed(() =>
+  item.value?.kind === 'text' ? item.value : null,
+)
+
+const content = ref('')
+const independent = ref(false)
+const editingShared = ref(false)
+const draft = reactive<TextVisualStyle>({
+  font: { family: 'Noto Sans SC', size_px: 54, weight: 600, italic: false },
+  fill: { color: '#FFFFFF', opacity: 1 },
+  stroke: { color: '#000000', width_px: 4, opacity: 0.9 },
+  shadow: {
+    color: '#000000',
+    opacity: 0,
+    blur_px: 6,
+    offset_x_px: 0,
+    offset_y_px: 2,
+  },
+  background: { color: '#000000', opacity: 0, padding_px: 0 },
+  position: { x_pct: 50, y_pct: 82, anchor: 'center' },
+  alignment: 'center',
+  line_height: 1.25,
+  max_chars_per_line: 18,
+  safe_area: { width_pct: 90, height_pct: 90 },
+  animation: null,
+})
+
+const roleOptions: Array<{ value: TextRole; label: string }> = [
+  { value: 'subtitle', label: '字幕' },
+  { value: 'title', label: '标题' },
+  { value: 'lower_third', label: '下三分之一' },
+  { value: 'caption', label: '说明文字' },
+  { value: 'note', label: '备注文字' },
+]
+
+const fontFamilies = [
+  'Noto Sans SC',
+  'Microsoft YaHei',
+  'PingFang SC',
+  'Source Han Sans SC',
+  'SimSun',
+  'KaiTi',
+  'Arial',
+  'Georgia',
+  'Impact',
+]
+
+const sharedStyleId = computed(() => {
+  const target = textItem.value
+  if (!target) return null
+  return (
+    target.text.style_id ??
+    editing.defaultTextStyle?.id ??
+    editing.project?.text_styles[0]?.id ??
+    null
+  )
+})
+
+const styleSource = computed<TextVisualStyle | null>(() => {
+  const target = textItem.value
+  if (!target) return null
+  return (
+    target.text.style ??
+    (sharedStyleId.value
+      ? editing.textStylesById[sharedStyleId.value]
+      : null) ??
+    editing.defaultTextStyle ??
+    null
+  )
+})
+
+const warnings = computed(() =>
+  (editing.project?.warnings ?? []).filter(
+    (warning) =>
+      warning.includes('字幕') &&
+      (!textItem.value || warning.includes(textItem.value.id)),
+  ),
+)
+
+function copyStyle(style: TextVisualStyle): TextVisualStyle {
+  return {
+    font: { ...style.font },
+    fill: { ...style.fill },
+    stroke: { ...style.stroke },
+    shadow: { ...style.shadow },
+    background: { ...style.background },
+    position: { ...style.position },
+    alignment: style.alignment,
+    line_height: style.line_height,
+    max_chars_per_line: style.max_chars_per_line,
+    safe_area: { ...style.safe_area },
+    animation: style.animation,
+  }
+}
+
+function resetDraft(): void {
+  const target = textItem.value
+  if (!target) return
+  content.value = target.text.content
+  independent.value = Boolean(target.text.style)
+  editingShared.value = false
+  const style = target.text.style ?? styleSource.value
+  if (style) Object.assign(draft, copyStyle(style))
+}
+
+watch(
+  () => textItem.value?.id,
+  () => resetDraft(),
+  { immediate: true },
+)
+
+let contentTimer: number | undefined
+let styleTimer: number | undefined
+
+function scheduleContentSave(): void {
+  const target = textItem.value
+  if (!target) return
+  window.clearTimeout(contentTimer)
+  contentTimer = window.setTimeout(() => {
+    const value = content.value.trim()
+    if (!value || value === target.text.content) return
+    void editing.updateClip(target.id, { content: value }).then((ok) => {
+      if (!ok && editing.error) ElMessage.error(editing.error)
+    })
+  }, 450)
+}
+
+function scheduleStyleSave(): void {
+  const target = textItem.value
+  if (!target) return
+  if (!independent.value && !editingShared.value) return
+  window.clearTimeout(styleTimer)
+  styleTimer = window.setTimeout(() => {
+    if (independent.value) {
+      void editing
+        .updateClip(target.id, { text_style: copyStyle(draft) })
+        .then((ok) => {
+          if (!ok && editing.error) ElMessage.error(editing.error)
+        })
+      return
+    }
+    const sharedId = sharedStyleId.value
+    if (!sharedId) return
+    void subtitles
+      .updateStyle(sharedId, {
+        font: { ...draft.font },
+        fill: { ...draft.fill },
+        stroke: { ...draft.stroke },
+        shadow: { ...draft.shadow },
+        background: { ...draft.background },
+        position: { ...draft.position },
+        alignment: draft.alignment,
+        line_height: draft.line_height,
+        max_chars_per_line: draft.max_chars_per_line,
+        safe_area: { ...draft.safe_area },
+      })
+      .then((ok) => {
+        if (!ok && subtitles.error) ElMessage.error(subtitles.error)
+      })
+  }, 400)
+}
+
+function toggleSharedEditor(): void {
+  editingShared.value = !editingShared.value
+  const style = styleSource.value
+  if (editingShared.value && style) Object.assign(draft, copyStyle(style))
+}
+
+async function toggleIndependent(value: string | number | boolean): Promise<void> {
+  const target = textItem.value
+  if (!target) return
+  const enabled = Boolean(value)
+  independent.value = enabled
+  if (enabled) {
+    const style = styleSource.value
+    if (style) Object.assign(draft, copyStyle(style))
+    const ok = await editing.updateClip(target.id, {
+      text_style: style ? copyStyle(style) : copyStyle(draft),
+    })
+    if (!ok && editing.error) ElMessage.error(editing.error)
+  } else {
+    const ok = await editing.updateClip(target.id, { text_style: null })
+    if (!ok && editing.error) ElMessage.error(editing.error)
+  }
+}
+
+async function changeRole(role: TextRole): Promise<void> {
+  const target = textItem.value
+  if (!target) return
+  const ok = await editing.updateClip(target.id, { role })
+  if (!ok && editing.error) ElMessage.error(editing.error)
+}
+
+async function removeItem(): Promise<void> {
+  const ok = await editing.deleteSelected()
+  if (!ok && editing.error) ElMessage.error(editing.error)
+}
+</script>
+
+<template>
+  <section class="text-inspector">
+    <header class="panel-head">
+      <div>
+        <h2>文字</h2>
+        <p>编辑内容、排版与基础属性</p>
+      </div>
+      <el-button
+        v-if="textItem"
+        size="small"
+        type="danger"
+        text
+        :disabled="editing.saving"
+        @click="removeItem"
+      >
+        <el-icon><Delete /></el-icon>
+        删除
+      </el-button>
+    </header>
+
+    <div v-if="!textItem" class="text-empty">
+      选中一条文字或字幕后，在这里修改内容、字体、描边、阴影与关键帧。
+    </div>
+
+    <div v-else class="text-body">
+      <div class="text-meta">
+        <span>{{ formatDuration(textItem.timeline_start_ms) }} - {{ formatDuration(textItem.timeline_end_ms) }}</span>
+        <span>{{ formatDuration(textItem.duration_ms) }}</span>
+      </div>
+
+      <el-input
+        v-model="content"
+        type="textarea"
+        :rows="3"
+        resize="none"
+        maxlength="300"
+        placeholder="输入文字内容"
+        @input="scheduleContentSave"
+      />
+
+      <div class="text-row">
+        <span>角色</span>
+        <el-select
+          :model-value="textItem.text.role"
+          size="small"
+          @change="changeRole($event as TextRole)"
+        >
+          <el-option
+            v-for="option in roleOptions"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
+      </div>
+
+      <div class="text-row">
+        <span>独立样式</span>
+        <el-switch
+          :model-value="independent"
+          size="small"
+          :disabled="editing.saving"
+          @change="toggleIndependent"
+        />
+        <span class="row-note">
+          {{ independent ? '仅本条文字' : '跟随共享样式' }}
+        </span>
+      </div>
+
+      <div v-if="!independent" class="text-row">
+        <span>共享样式</span>
+        <el-select
+          :model-value="textItem.text.style_id ?? ''"
+          size="small"
+          placeholder="默认样式"
+          @change="editing.updateClip(textItem.id, { style_id: $event || null })"
+        >
+          <el-option
+            v-for="style in editing.project?.text_styles ?? []"
+            :key="style.id"
+            :label="style.name"
+            :value="style.id"
+          />
+        </el-select>
+        <el-button size="small" text :disabled="subtitles.busy" @click="toggleSharedEditor">
+          {{ editingShared ? '收起共享样式' : '编辑共享样式' }}
+        </el-button>
+      </div>
+
+      <div v-if="independent || editingShared" class="style-editor">
+        <p v-if="editingShared" class="shared-hint">
+          正在修改共享样式，所有引用它的字幕会一起变化。
+        </p>
+        <div class="style-grid">
+          <label>
+            字体
+            <el-select
+              v-model="draft.font.family"
+              size="small"
+              filterable
+              allow-create
+              default-first-option
+              @change="scheduleStyleSave"
+            >
+              <el-option v-for="family in fontFamilies" :key="family" :label="family" :value="family" />
+            </el-select>
+          </label>
+          <label>
+            字号
+            <el-input-number
+              v-model="draft.font.size_px"
+              size="small"
+              :min="8"
+              :max="400"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+          <label>
+            字重
+            <el-select v-model="draft.font.weight" size="small" @change="scheduleStyleSave">
+              <el-option :value="300" label="细" />
+              <el-option :value="400" label="常规" />
+              <el-option :value="600" label="半粗" />
+              <el-option :value="700" label="粗" />
+              <el-option :value="900" label="特粗" />
+            </el-select>
+          </label>
+          <label>
+            斜体
+            <el-switch v-model="draft.font.italic" size="small" @change="scheduleStyleSave" />
+          </label>
+          <label>
+            行高
+            <el-input-number
+              v-model="draft.line_height"
+              size="small"
+              :min="0.8"
+              :max="3"
+              :step="0.05"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+          <label>
+            对齐
+            <el-select v-model="draft.alignment" size="small" @change="scheduleStyleSave">
+              <el-option value="left" label="左对齐" />
+              <el-option value="center" label="居中" />
+              <el-option value="right" label="右对齐" />
+            </el-select>
+          </label>
+        </div>
+
+        <div class="style-subhead">填充与描边</div>
+        <div class="color-grid">
+          <label>
+            文字色
+            <el-color-picker v-model="draft.fill.color" size="small" @change="scheduleStyleSave" />
+          </label>
+          <label>
+            不透明度
+            <el-input-number
+              v-model="draft.fill.opacity"
+              size="small"
+              :min="0"
+              :max="1"
+              :step="0.05"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+          <label>
+            描边色
+            <el-color-picker v-model="draft.stroke.color" size="small" @change="scheduleStyleSave" />
+          </label>
+          <label>
+            描边宽
+            <el-input-number
+              v-model="draft.stroke.width_px"
+              size="small"
+              :min="0"
+              :max="40"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+        </div>
+
+        <div class="style-subhead">阴影</div>
+        <div class="color-grid">
+          <label>
+            阴影色
+            <el-color-picker v-model="draft.shadow.color" size="small" @change="scheduleStyleSave" />
+          </label>
+          <label>
+            不透明度
+            <el-input-number
+              v-model="draft.shadow.opacity"
+              size="small"
+              :min="0"
+              :max="1"
+              :step="0.05"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+          <label>
+            模糊
+            <el-input-number
+              v-model="draft.shadow.blur_px"
+              size="small"
+              :min="0"
+              :max="64"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+          <label>
+            水平偏移
+            <el-input-number
+              v-model="draft.shadow.offset_x_px"
+              size="small"
+              :min="-64"
+              :max="64"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+          <label>
+            垂直偏移
+            <el-input-number
+              v-model="draft.shadow.offset_y_px"
+              size="small"
+              :min="-64"
+              :max="64"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+        </div>
+
+        <div class="style-subhead">背景与布局</div>
+        <div class="color-grid">
+          <label>
+            背景色
+            <el-color-picker v-model="draft.background.color" size="small" @change="scheduleStyleSave" />
+          </label>
+          <label>
+            背景不透明度
+            <el-input-number
+              v-model="draft.background.opacity"
+              size="small"
+              :min="0"
+              :max="1"
+              :step="0.05"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+          <label>
+            内边距
+            <el-input-number
+              v-model="draft.background.padding_px"
+              size="small"
+              :min="0"
+              :max="80"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+          <label>
+            水平定位 %
+            <el-input-number
+              v-model="draft.position.x_pct"
+              size="small"
+              :min="0"
+              :max="100"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+          <label>
+            垂直定位 %
+            <el-input-number
+              v-model="draft.position.y_pct"
+              size="small"
+              :min="0"
+              :max="100"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+          <label>
+            安全宽度 %
+            <el-input-number
+              v-model="draft.safe_area.width_pct"
+              size="small"
+              :min="10"
+              :max="100"
+              :controls="false"
+              @change="scheduleStyleSave"
+            />
+          </label>
+        </div>
+      </div>
+
+      <TransformInspector :item="textItem" :disabled="editing.saving" />
+
+      <div v-if="warnings.length" class="text-warn">
+        {{ warnings.slice(0, 4).join('；') }}
+      </div>
+      <div v-if="editing.error" class="text-error">{{ editing.error }}</div>
+      <p class="text-note">
+        自定义文字默认使用独立样式；关闭后会跟随共享样式。基础属性中的位置是相对排版锚点的偏移。
+      </p>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.text-inspector {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 7px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #ffffff;
+}
+
+.panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.panel-head h2 {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.panel-head p {
+  margin-top: 2px;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.text-empty {
+  padding: 28px 18px;
+  color: var(--faint);
+  font-size: 11px;
+  text-align: center;
+}
+
+.text-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 0 16px 14px;
+}
+
+.text-meta {
+  display: flex;
+  justify-content: space-between;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.text-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.text-row > span:first-child {
+  flex: 0 0 56px;
+}
+
+.text-row :deep(.el-select) {
+  flex: 1;
+}
+
+.row-note {
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.style-editor {
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fbfcfa;
+}
+
+.shared-hint {
+  margin-bottom: 6px;
+  color: var(--ember);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.style-grid {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.style-grid label,
+.color-grid label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--faint);
+  font-size: 8px;
+}
+
+.style-grid :deep(.el-select),
+.style-grid :deep(.el-input-number) {
+  width: 100%;
+}
+
+.style-subhead {
+  margin: 9px 0 5px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.color-grid {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.color-grid :deep(.el-input-number) {
+  width: 100%;
+}
+
+.text-warn,
+.text-error {
+  padding: 6px 8px;
+  border-radius: 7px;
+  color: #8a7560;
+  font-size: 9px;
+  line-height: 1.5;
+  background: #fdf8ee;
+}
+
+.text-error {
+  color: #a8584d;
+  background: #fdf4f2;
+}
+
+.text-note {
+  color: var(--faint);
+  font-size: 9px;
+  line-height: 1.5;
+}
+</style>

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
 from typing import Any
 
 from app.editing.ids import new_id
@@ -60,16 +62,49 @@ def _analysis_status(run: AnalysisRun | None) -> str:
     return "missing"
 
 
+def _probe_duration_ms(path: Path | None, ffprobe_bin: str | None) -> int | None:
+    if path is None or not path.is_file():
+        return None
+    try:
+        completed = subprocess.run(
+            [
+                ffprobe_bin or "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        seconds = float(completed.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if seconds <= 0:
+        return None
+    return int(seconds * 1000)
+
+
 def _asset_from_media(
     media: MediaFile,
     run: AnalysisRun | None,
     *,
     now: str,
+    media_path: Path | None = None,
+    ffprobe_bin: str | None = None,
 ) -> EditingAsset:
     duration_ms = run.duration_ms if run is not None else None
+    media_type = "audio" if media.file_type == "audio" else "video"
+    if duration_ms is None:
+        duration_ms = _probe_duration_ms(media_path, ffprobe_bin)
     return EditingAsset(
         id=new_id("ast"),
-        type="video",
+        type=media_type,
         name=media.file_name,
         source=AssetSource(
             kind="uploaded",
@@ -79,7 +114,11 @@ def _asset_from_media(
             size_bytes=media.file_size,
             probe=AssetProbe(
                 duration_ms=duration_ms,
-                has_audio=run.has_audio if run is not None else None,
+                has_audio=(
+                    True
+                    if media_type == "audio"
+                    else (run.has_audio if run is not None else None)
+                ),
             ),
         ),
         analysis=AssetAnalysis(
@@ -155,14 +194,24 @@ def build_document(
     media_files: list[MediaFile],
     active_runs: dict[str, AnalysisRun],
     config: Any,
+    *,
+    media_paths: dict[str, Path] | None = None,
 ) -> EditingDocument:
     """Create the first editing document from database state."""
     now = utc_now_iso()
     settings = build_settings(config)
     default_style = build_default_text_style()
     settings.default_text_style_id = default_style.id
+    ffprobe_bin = getattr(config, "ffprobe_bin", None)
+    paths = media_paths or {}
     assets = [
-        _asset_from_media(media, active_runs.get(media.id), now=now)
+        _asset_from_media(
+            media,
+            active_runs.get(media.id),
+            now=now,
+            media_path=paths.get(media.id),
+            ffprobe_bin=ffprobe_bin,
+        )
         for media in media_files
     ]
 
@@ -195,11 +244,36 @@ def build_document(
 def _refresh_asset(
     asset: EditingAsset,
     run: AnalysisRun | None,
+    *,
+    media_path: Path | None = None,
+    ffprobe_bin: str | None = None,
 ) -> bool:
     """Return True when cached analysis/probe data changed."""
-    duration_ms = run.duration_ms if run is not None else None
+    analysis_duration_ms = run.duration_ms if run is not None else None
+    probe_duration_ms = analysis_duration_ms
     status = _analysis_status(run)
     run_id = run.id if run is not None else None
+    has_audio = run.has_audio if run is not None else None
+    if asset.type == "audio":
+        status = "missing"
+        run_id = None
+        analysis_duration_ms = None
+        has_audio = True
+        if asset.source.probe is None or asset.source.probe.duration_ms is None:
+            probe_duration_ms = _probe_duration_ms(media_path, ffprobe_bin)
+        else:
+            probe_duration_ms = asset.source.probe.duration_ms
+    elif probe_duration_ms is None:
+        existing_probe = (
+            asset.source.probe.duration_ms
+            if asset.source.probe is not None
+            else None
+        )
+        probe_duration_ms = (
+            existing_probe
+            if existing_probe is not None
+            else _probe_duration_ms(media_path, ffprobe_bin)
+        )
 
     changed = False
     if asset.analysis.run_id != run_id:
@@ -208,17 +282,16 @@ def _refresh_asset(
     if asset.analysis.status != status:
         asset.analysis.status = status
         changed = True
-    if asset.analysis.duration_ms != duration_ms:
-        asset.analysis.duration_ms = duration_ms
+    if asset.analysis.duration_ms != analysis_duration_ms:
+        asset.analysis.duration_ms = analysis_duration_ms
         changed = True
 
     if asset.source.probe is None:
         asset.source.probe = AssetProbe()
         changed = True
-    if asset.source.probe.duration_ms != duration_ms:
-        asset.source.probe.duration_ms = duration_ms
+    if asset.source.probe.duration_ms != probe_duration_ms:
+        asset.source.probe.duration_ms = probe_duration_ms
         changed = True
-    has_audio = run.has_audio if run is not None else None
     if asset.source.probe.has_audio != has_audio:
         asset.source.probe.has_audio = has_audio
         changed = True
@@ -231,6 +304,9 @@ def sync_assets(
     project: Project,
     media_files: list[MediaFile],
     active_runs: dict[str, AnalysisRun],
+    *,
+    media_paths: dict[str, Path] | None = None,
+    ffprobe_bin: str | None = None,
 ) -> bool:
     """Merge newly uploaded media and refreshed analysis caches into the document.
 
@@ -240,6 +316,7 @@ def sync_assets(
     now = utc_now_iso()
     assets_changed = False
     meta_changed = False
+    paths = media_paths or {}
 
     assets_by_media: dict[str, EditingAsset] = {
         asset.source.media_id: asset
@@ -251,13 +328,24 @@ def sync_assets(
         run = active_runs.get(media.id)
         existing = assets_by_media.get(media.id)
         if existing is None:
-            asset = _asset_from_media(media, run, now=now)
+            asset = _asset_from_media(
+                media,
+                run,
+                now=now,
+                media_path=paths.get(media.id),
+                ffprobe_bin=ffprobe_bin,
+            )
             document.assets.items.append(asset)
             assets_by_media[media.id] = asset
             assets_changed = True
             continue
 
-        if _refresh_asset(existing, run):
+        if _refresh_asset(
+            existing,
+            run,
+            media_path=paths.get(media.id),
+            ffprobe_bin=ffprobe_bin,
+        ):
             existing.updated_at = now
             assets_changed = True
 

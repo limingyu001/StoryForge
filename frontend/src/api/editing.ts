@@ -6,6 +6,7 @@ import type {
   AddItemPayload,
   AddMarkerPayload,
   AddShotPayload,
+  AddTrackPayload,
   AddTransitionPayload,
   BatchDeletePayload,
   BatchMovePayload,
@@ -32,6 +33,7 @@ import type {
   GenerateSubtitlesPayload,
   ImportTranscriptPayload,
   LinkGroupPayload,
+  MoveToTrackPayload,
   RippleMode,
   RippleScope,
   SplitItemPayload,
@@ -44,6 +46,7 @@ import type {
   UpdateTextStylePayload,
   UpdateTrackPayload,
   UpdateTransitionPayload,
+  TransitionCatalogResponse,
 } from '@/types/editing'
 
 export interface ParsedEditingError {
@@ -193,6 +196,50 @@ export async function updateTrack(
   return data
 }
 
+export async function addTrack(
+  projectId: string,
+  sequenceId: string,
+  payload: AddTrackPayload,
+): Promise<EditingMutationResponse> {
+  const { data } = await apiClient.post<EditingMutationResponse>(
+    `${seqBase(projectId, sequenceId)}/tracks`,
+    payload,
+  )
+  return data
+}
+
+export async function deleteTrack(
+  projectId: string,
+  sequenceId: string,
+  trackId: string,
+  expectedRevision: number,
+  idempotencyKey?: string,
+): Promise<EditingMutationResponse> {
+  const { data } = await apiClient.delete<EditingMutationResponse>(
+    `${seqBase(projectId, sequenceId)}/tracks/${encodeURIComponent(trackId)}`,
+    {
+      params: {
+        expected_revision: expectedRevision,
+        idempotency_key: idempotencyKey ?? undefined,
+      },
+    },
+  )
+  return data
+}
+
+export async function moveItemToTrack(
+  projectId: string,
+  sequenceId: string,
+  itemId: string,
+  payload: MoveToTrackPayload,
+): Promise<EditingMutationResponse> {
+  const { data } = await apiClient.post<EditingMutationResponse>(
+    `${seqBase(projectId, sequenceId)}/items/${encodeURIComponent(itemId)}/move-to-track`,
+    payload,
+  )
+  return data
+}
+
 export async function linkGroup(
   projectId: string,
   sequenceId: string,
@@ -239,6 +286,15 @@ export async function validateSequence(
 export async function getEffectCatalog(projectId: string): Promise<EffectCatalogResponse> {
   const { data } = await apiClient.get<EffectCatalogResponse>(
     `${base(projectId)}/effects/catalog`,
+  )
+  return data
+}
+
+export async function getTransitionCatalog(
+  projectId: string,
+): Promise<TransitionCatalogResponse> {
+  const { data } = await apiClient.get<TransitionCatalogResponse>(
+    `${base(projectId)}/transitions/catalog`,
   )
   return data
 }

@@ -396,6 +396,8 @@ class SubtitleMixin:
                 style.fill = request.fill.model_copy(deep=True)
             if request.stroke is not None:
                 style.stroke = request.stroke.model_copy(deep=True)
+            if request.shadow is not None:
+                style.shadow = request.shadow.model_copy(deep=True)
             if request.background is not None:
                 style.background = request.background.model_copy(deep=True)
             if request.position is not None:

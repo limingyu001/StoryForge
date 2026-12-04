@@ -20,7 +20,7 @@ def migrate_v1_0_to_v1_1(document: EditingDocument) -> EditingDocument:
         return document
 
     migrated = document.model_copy(deep=True)
-    migrated.schema_version = CURRENT_SCHEMA_VERSION
+    migrated.schema_version = "1.1"
 
     style_ids = {style.id for style in migrated.text_styles}
     if not migrated.text_styles:
@@ -48,4 +48,34 @@ def migrate_v1_0_to_v1_1(document: EditingDocument) -> EditingDocument:
         actor="system",
         result={"operation": "migrate_schema", "from": "1.0", "to": "1.1"},
     )
+    return migrated
+
+
+def migrate_v1_1_to_v1_2(document: EditingDocument) -> EditingDocument:
+    """Stamp the 1.2 schema. New transform/style fields default on read."""
+    if document.schema_version != "1.1":
+        return document
+
+    migrated = document.model_copy(deep=True)
+    migrated.schema_version = CURRENT_SCHEMA_VERSION
+    now = utc_now_iso()
+    migrated.meta.revision += 1
+    migrated.meta.updated_at = now
+    migrated.meta.last_write = LastWrite(
+        revision=migrated.meta.revision,
+        transaction_id=new_id("txn"),
+        idempotency_key=None,
+        actor="system",
+        result={"operation": "migrate_schema", "from": "1.1", "to": "1.2"},
+    )
+    return migrated
+
+
+def migrate_document(document: EditingDocument) -> EditingDocument:
+    """Run the version chain; returns the document unchanged when current."""
+    migrated = document
+    if migrated.schema_version == "1.0":
+        migrated = migrate_v1_0_to_v1_1(migrated)
+    if migrated.schema_version == "1.1":
+        migrated = migrate_v1_1_to_v1_2(migrated)
     return migrated

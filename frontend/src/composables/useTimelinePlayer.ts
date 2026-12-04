@@ -1,37 +1,59 @@
-import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type CSSProperties } from 'vue'
 
 import { getMediaContentUrl } from '@/api/projects'
 import {
   isClipItem,
   type EditingAsset,
   type EditingClipItem,
-  type EditingItem,
   type EditingSequence,
   type EditingTrack,
+  type EditingTransition,
 } from '@/types/editing'
+import { evaluateTransform } from '@/utils/keyframes'
+import { transitionVisual, transitionWindow } from '@/utils/transitionPreview'
 
-const VIDEO_SLOT_COUNT = 2
-const AUDIO_SLOT_COUNT = 4
+const VIDEO_SLOT_MIN = 4
+const VIDEO_SLOT_MAX = 12
 const PLAYHEAD_EMIT_INTERVAL_MS = 30
 const MEDIA_DRIFT_SECONDS = 0.22
+const AUDIO_DRIFT_SECONDS = 0.3
 const PRELOAD_WINDOW_MS = 6000
+const SLOT_GRACE_MS = 1500
+
+const RENDERER_KIND: Record<string, string> = {
+  cross_dissolve: 'dissolve',
+  slide: 'slide',
+  wipe: 'wipe',
+  zoom_dissolve: 'zoom_dissolve',
+  audio_crossfade: 'audio_crossfade',
+}
 
 export interface TimelinePlayerOptions {
   projectId: () => string
   sequence: () => EditingSequence | null
   assetsById: () => Record<string, EditingAsset>
   playheadMs: () => number
+  frameScale?: () => number
   onPlayhead: (ms: number) => void
   onError?: (message: string) => void
 }
 
-interface VideoSlotState {
+export interface VideoSlotState {
+  id: number
   itemId: string | null
   assetId: string | null
   src: string
   ready: boolean
   seekSeconds: number | null
+  desiredSeconds: number
   error: string
+  visible: boolean
+  zIndex: number
+  transitionStyle: CSSProperties
+  transformStyle: CSSProperties
+  wantPlaying: boolean
+  frozen: boolean
+  lastUsedMs: number
 }
 
 interface AudioSlotState {
@@ -40,6 +62,30 @@ interface AudioSlotState {
   assetId: string | null
   src: string
   seekSeconds: number | null
+  gain: number
+  lastUsedMs: number
+}
+
+interface VideoLayerDescriptor {
+  item: EditingClipItem
+  track: EditingTrack
+  localMs: number
+  sourceSeconds: number
+  frozen: boolean
+  zIndex: number
+  transitionStyle: CSSProperties
+  transformStyle: CSSProperties
+}
+
+interface AudioLayerDescriptor {
+  item: EditingClipItem
+  gain: number
+  sourceSeconds: number
+}
+
+interface SourcePosition {
+  seconds: number
+  frozen: boolean
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -60,48 +106,90 @@ function effectNumber(
   return fallback
 }
 
+function audioVolume(item: EditingClipItem): number {
+  const gainDb = effectNumber(item, 'audio_gain', 'gain_db', 0)
+  return clamp(Math.pow(10, gainDb / 20), 0, 1)
+}
+
+function videoEffectOpacity(item: EditingClipItem): number {
+  return clamp(effectNumber(item, 'opacity', 'opacity', 1), 0, 1)
+}
+
+function anchorOrigin(anchor: string): string {
+  switch (anchor) {
+    case 'top_left':
+      return '0% 0%'
+    case 'top_right':
+      return '100% 0%'
+    case 'bottom_left':
+      return '0% 100%'
+    case 'bottom_right':
+      return '100% 100%'
+    default:
+      return '50% 50%'
+  }
+}
+
+function transitionCurveGain(
+  curve: string,
+  progress: number,
+  incoming: boolean,
+): number {
+  const p = clamp(progress, 0, 1)
+  if (curve === 'equal_power') {
+    return incoming ? Math.sqrt(p) : Math.sqrt(1 - p)
+  }
+  return incoming ? p : 1 - p
+}
+
 export function useTimelinePlayer(options: TimelinePlayerOptions) {
   const isPlaying = ref(false)
+  const loadingFrame = ref(false)
   const videoSlots = reactive<VideoSlotState[]>(
-    Array.from({ length: VIDEO_SLOT_COUNT }, () => ({
+    Array.from({ length: VIDEO_SLOT_MIN }, (_, index) => ({
+      id: index,
       itemId: null,
       assetId: null,
       src: '',
       ready: false,
       seekSeconds: null,
+      desiredSeconds: 0,
       error: '',
+      visible: false,
+      zIndex: 0,
+      transitionStyle: {},
+      transformStyle: {},
+      wantPlaying: false,
+      frozen: false,
+      lastUsedMs: 0,
     })),
   )
-  const visibleVideoIndex = ref(-1)
-
   const videoElements: Array<HTMLVideoElement | null> = Array.from(
-    { length: VIDEO_SLOT_COUNT },
+    { length: VIDEO_SLOT_MIN },
     () => null,
   )
-  const audioSlots: AudioSlotState[] = []
+  const audioSlots = new Map<string, AudioSlotState>()
 
+  let activeItems: EditingClipItem[] = []
   let frameHandle = 0
   let clockBaseMs = 0
   let clockBasePerf = 0
   let lastEmittedMs = 0
+  let slotSequence = VIDEO_SLOT_MIN
 
-  // --- Lookups -------------------------------------------------------------
+  const sequence = (): EditingSequence | null => options.sequence()
+  const durationMs = (): number => Math.max(0, sequence()?.duration_ms ?? 0)
 
-  const videoTrack = (): EditingTrack | null =>
-    options.sequence()?.tracks.find((track) => track.type === 'video') ?? null
+  function videoTracks(): EditingTrack[] {
+    return (sequence()?.tracks ?? [])
+      .filter((track) => track.type === 'video' && !track.state.hidden)
+      .sort((a, b) => a.index - b.index)
+  }
 
-  const audioTracks = (): EditingTrack[] =>
-    options.sequence()?.tracks.filter((track) => track.type === 'audio') ?? []
-
-  const durationMs = (): number => Math.max(0, options.sequence()?.duration_ms ?? 0)
-
-  function itemById(itemId: string | null): EditingItem | null {
-    if (!itemId) return null
-    for (const track of options.sequence()?.tracks ?? []) {
-      const found = track.items.find((item) => item.id === itemId)
-      if (found) return found
-    }
-    return null
+  function audioTracks(): EditingTrack[] {
+    return (sequence()?.tracks ?? [])
+      .filter((track) => track.type === 'audio' && !track.state.muted)
+      .sort((a, b) => a.index - b.index)
   }
 
   function clipAt(track: EditingTrack, timeMs: number): EditingClipItem | null {
@@ -118,15 +206,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     return null
   }
 
-  function activeVideoItem(): EditingClipItem | null {
-    const track = videoTrack()
-    if (!track || track.state.hidden) return null
-    return clipAt(track, options.playheadMs())
-  }
-
-  function nextVideoItem(item: EditingClipItem): EditingClipItem | null {
-    const track = videoTrack()
-    if (!track) return null
+  function nextClip(track: EditingTrack, item: EditingClipItem): EditingClipItem | null {
     const index = track.items.findIndex((entry) => entry.id === item.id)
     if (index < 0) return null
     for (let cursor = index + 1; cursor < track.items.length; cursor += 1) {
@@ -136,26 +216,492 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     return null
   }
 
-  function sourceSeconds(item: EditingClipItem, timeMs: number): number {
-    const speed = item.speed > 0 ? item.speed : 1
-    const sourceMs =
-      item.source.in_ms + (timeMs - item.timeline_start_ms) * speed
-    return clamp(sourceMs, item.source.in_ms, item.source.out_ms) / 1000
-  }
-
   function mediaUrlFor(item: EditingClipItem): string {
     const asset = options.assetsById()[item.source.asset_id]
     if (!asset?.media_id) return ''
     return getMediaContentUrl(options.projectId(), asset.media_id)
   }
 
-  function audioVolume(item: EditingClipItem): number {
-    const gainDb = effectNumber(item, 'audio_gain', 'gain_db', 0)
-    return clamp(Math.pow(10, gainDb / 20), 0, 1)
+  function sourcePosition(item: EditingClipItem, timeMs: number): SourcePosition {
+    const speed = item.speed > 0 ? item.speed : 1
+    let desiredMs = item.source.in_ms + (timeMs - item.timeline_start_ms) * speed
+    let frozen = false
+    if (desiredMs < 0) {
+      desiredMs = 0
+      frozen = true
+    }
+    const asset = options.assetsById()[item.source.asset_id]
+    const duration = asset?.duration_ms ?? null
+    if (duration !== null) {
+      const upper = Math.max(0, duration - 20)
+      if (desiredMs > upper) {
+        desiredMs = upper
+        frozen = true
+      }
+    }
+    return { seconds: desiredMs / 1000, frozen }
   }
 
-  function videoOpacity(item: EditingClipItem): number {
-    return clamp(effectNumber(item, 'opacity', 'opacity', 1), 0, 1)
+  function itemTransformStyle(item: EditingClipItem, localMs: number): CSSProperties {
+    const values = evaluateTransform(item.transform, localMs)
+    const scaleFactor = options.frameScale?.() ?? 1
+    const opacity = clamp(values.opacity * videoEffectOpacity(item), 0, 1)
+    return {
+      opacity: String(opacity),
+      transform: `translate(${values.x * scaleFactor}px, ${values.y * scaleFactor}px) rotate(${values.rotation}deg) scale(${values.scale})`,
+      transformOrigin: anchorOrigin(item.transform.anchor),
+      willChange: 'transform, opacity',
+    }
+  }
+
+  function activeTransition(
+    track: EditingTrack,
+    timeMs: number,
+  ): {
+    transition: EditingTransition
+    fromItem: EditingClipItem
+    toItem: EditingClipItem
+    progress: number
+  } | null {
+    for (const transition of sequence()?.transitions ?? []) {
+      if (transition.track_id !== track.id) continue
+      const fromItem = track.items.find(
+        (item): item is EditingClipItem =>
+          isClipItem(item) && item.id === transition.from_item_id,
+      )
+      const toItem = track.items.find(
+        (item): item is EditingClipItem =>
+          isClipItem(item) && item.id === transition.to_item_id,
+      )
+      if (!fromItem || !toItem) continue
+      const window = transitionWindow(
+        transition,
+        fromItem.timeline_end_ms,
+        toItem.timeline_start_ms,
+        timeMs,
+      )
+      if (!window) continue
+      return {
+        transition,
+        fromItem,
+        toItem,
+        progress: window.progress,
+      }
+    }
+    return null
+  }
+
+  function trackVideoLayers(track: EditingTrack, timeMs: number): VideoLayerDescriptor[] {
+    const transition = activeTransition(track, timeMs)
+    if (transition) {
+      const kind =
+        RENDERER_KIND[transition.transition.type] ?? transition.transition.type
+      const visual = transitionVisual(
+        kind,
+        transition.progress,
+        transition.transition.params ?? {},
+      )
+      const baseZ = 10 + track.index * 4
+      const fromLocal = timeMs - transition.fromItem.timeline_start_ms
+      const toLocal = timeMs - transition.toItem.timeline_start_ms
+      const fromPosition = sourcePosition(transition.fromItem, timeMs)
+      const toPosition = sourcePosition(transition.toItem, timeMs)
+      return [
+        {
+          item: transition.fromItem,
+          track,
+          localMs: fromLocal,
+          sourceSeconds: fromPosition.seconds,
+          frozen: fromPosition.frozen,
+          zIndex: baseZ,
+          transitionStyle: visual.outgoing,
+          transformStyle: itemTransformStyle(transition.fromItem, fromLocal),
+        },
+        {
+          item: transition.toItem,
+          track,
+          localMs: toLocal,
+          sourceSeconds: toPosition.seconds,
+          frozen: toPosition.frozen,
+          zIndex: baseZ + 1,
+          transitionStyle: visual.incoming,
+          transformStyle: itemTransformStyle(transition.toItem, toLocal),
+        },
+      ]
+    }
+    const item = clipAt(track, timeMs)
+    if (!item) return []
+    const position = sourcePosition(item, timeMs)
+    return [
+      {
+        item,
+        track,
+        localMs: timeMs - item.timeline_start_ms,
+        sourceSeconds: position.seconds,
+        frozen: position.frozen,
+        zIndex: 10 + track.index * 4,
+        transitionStyle: {},
+        transformStyle: itemTransformStyle(item, timeMs - item.timeline_start_ms),
+      },
+    ]
+  }
+
+  function preloadCandidates(timeMs: number): EditingClipItem[] {
+    const candidates: EditingClipItem[] = []
+    for (const track of videoTracks()) {
+      const transition = activeTransition(track, timeMs)
+      const current = transition?.toItem ?? clipAt(track, timeMs)
+      if (!current) continue
+      const next = nextClip(track, current)
+      if (next && next.timeline_start_ms - timeMs <= PRELOAD_WINDOW_MS) {
+        candidates.push(next)
+      }
+    }
+    return candidates
+  }
+
+  function ensureSlotCapacity(): void {
+    if (videoSlots.length >= VIDEO_SLOT_MAX) return
+    const slot: VideoSlotState = {
+      id: slotSequence,
+      itemId: null,
+      assetId: null,
+      src: '',
+      ready: false,
+      seekSeconds: null,
+      desiredSeconds: 0,
+      error: '',
+      visible: false,
+      zIndex: 0,
+      transitionStyle: {},
+      transformStyle: {},
+      wantPlaying: false,
+      frozen: false,
+      lastUsedMs: 0,
+    }
+    slotSequence += 1
+    videoSlots.push(slot)
+    videoElements.push(null)
+  }
+
+  function releaseSlot(index: number): void {
+    const slot = videoSlots[index]
+    const element = videoElements[index]
+    if (element) {
+      element.pause()
+      element.removeAttribute('src')
+      element.dataset.timelineSrc = ''
+      element.load()
+    }
+    slot.itemId = null
+    slot.assetId = null
+    slot.src = ''
+    slot.ready = false
+    slot.seekSeconds = null
+    slot.desiredSeconds = 0
+    slot.visible = false
+    slot.wantPlaying = false
+    slot.frozen = false
+    slot.transitionStyle = {}
+    slot.transformStyle = {}
+  }
+
+  function allocateSlot(itemId: string, timeMs: number): number {
+    const existing = videoSlots.findIndex((slot) => slot.itemId === itemId)
+    if (existing >= 0) return existing
+    let free = videoSlots.findIndex((slot) => slot.itemId === null)
+    if (free < 0 && videoSlots.length < VIDEO_SLOT_MAX) {
+      ensureSlotCapacity()
+      free = videoSlots.length - 1
+    }
+    if (free < 0) {
+      free = videoSlots.findIndex(
+        (slot) => !slot.visible && timeMs - slot.lastUsedMs > SLOT_GRACE_MS,
+      )
+    }
+    if (free < 0) {
+      free = videoSlots.findIndex((slot) => !slot.visible)
+    }
+    if (free < 0) return -1
+    releaseSlot(free)
+    return free
+  }
+
+  function applySlotSource(
+    slot: VideoSlotState,
+    index: number,
+    item: EditingClipItem,
+    desiredSeconds: number,
+  ): void {
+    const element = videoElements[index]
+    const url = mediaUrlFor(item)
+    slot.itemId = item.id
+    slot.assetId = item.source.asset_id
+    slot.desiredSeconds = desiredSeconds
+    slot.error = ''
+    if (!url) {
+      slot.src = ''
+      slot.ready = false
+      if (element) {
+        element.pause()
+        element.removeAttribute('src')
+      }
+      return
+    }
+    if (slot.src !== url) {
+      slot.src = url
+      slot.ready = false
+      slot.seekSeconds = desiredSeconds
+      if (element) {
+        element.pause()
+        element.dataset.timelineSrc = url
+        element.src = url
+        element.load()
+      }
+    }
+  }
+
+  function syncVideoElement(index: number, force: boolean): void {
+    const slot = videoSlots[index]
+    const element = videoElements[index]
+    if (!element || !slot.ready) return
+    const desired = slot.seekSeconds ?? slot.desiredSeconds
+    if (slot.seekSeconds !== null) {
+      element.currentTime = clamp(
+        desired,
+        0,
+        Math.max(0, (element.duration || desired) - 0.02),
+      )
+      slot.seekSeconds = null
+    } else if (
+      force ||
+      Math.abs(element.currentTime - desired) > MEDIA_DRIFT_SECONDS
+    ) {
+      element.currentTime = clamp(
+        desired,
+        0,
+        Math.max(0, (element.duration || desired) - 0.02),
+      )
+    }
+    if (slot.visible && slot.wantPlaying && !slot.frozen) {
+      if (element.paused) {
+        void element.play().catch(() => undefined)
+      }
+    } else if (!element.paused) {
+      element.pause()
+    }
+  }
+
+  function syncVideo(timeMs: number, force: boolean): void {
+    const tracks = videoTracks()
+    const descriptors: VideoLayerDescriptor[] = []
+    for (const track of tracks) {
+      descriptors.push(...trackVideoLayers(track, timeMs))
+    }
+    activeItems = descriptors.map((layer) => layer.item)
+    const preloads = preloadCandidates(timeMs).filter(
+      (item) => !descriptors.some((layer) => layer.item.id === item.id),
+    )
+    const keep = new Set<string>([
+      ...descriptors.map((layer) => layer.item.id),
+      ...preloads.map((item) => item.id),
+    ])
+
+    videoSlots.forEach((slot, index) => {
+      if (
+        slot.itemId &&
+        !keep.has(slot.itemId) &&
+        timeMs - slot.lastUsedMs > SLOT_GRACE_MS
+      ) {
+        releaseSlot(index)
+      }
+    })
+
+    const used = new Set<number>()
+    let loading = false
+    for (const layer of descriptors) {
+      const index = allocateSlot(layer.item.id, timeMs)
+      if (index < 0) break
+      used.add(index)
+      const slot = videoSlots[index]
+      slot.visible = true
+      slot.zIndex = layer.zIndex
+      slot.transitionStyle = layer.transitionStyle
+      slot.transformStyle = layer.transformStyle
+      slot.frozen = layer.frozen
+      slot.wantPlaying = isPlaying.value
+      slot.lastUsedMs = timeMs
+      applySlotSource(slot, index, layer.item, layer.sourceSeconds)
+      syncVideoElement(index, force)
+      if (!slot.ready && slot.src) loading = true
+    }
+
+    for (const item of preloads) {
+      if (used.size >= VIDEO_SLOT_MAX) break
+      const index = allocateSlot(item.id, timeMs)
+      if (index < 0) continue
+      if (used.has(index)) continue
+      used.add(index)
+      const slot = videoSlots[index]
+      slot.visible = false
+      slot.zIndex = 0
+      slot.transitionStyle = {}
+      slot.transformStyle = {}
+      slot.frozen = false
+      slot.wantPlaying = false
+      slot.lastUsedMs = timeMs
+      applySlotSource(slot, index, item, item.source.in_ms / 1000)
+      const element = videoElements[index]
+      if (element && !element.paused) element.pause()
+    }
+
+    videoSlots.forEach((slot, index) => {
+      if (used.has(index)) return
+      slot.visible = false
+      slot.wantPlaying = false
+      const element = videoElements[index]
+      if (element && !element.paused) element.pause()
+    })
+    loadingFrame.value = loading || (descriptors.length > 0 && used.size === 0)
+  }
+
+  // --- Audio ---------------------------------------------------------------
+
+  function createAudioSlot(itemId: string): AudioSlotState {
+    const element = new Audio()
+    element.preload = 'auto'
+    const slot: AudioSlotState = {
+      element,
+      itemId,
+      assetId: null,
+      src: '',
+      seekSeconds: null,
+      gain: 1,
+      lastUsedMs: 0,
+    }
+    element.addEventListener('loadedmetadata', () => {
+      if (slot.seekSeconds === null) return
+      element.currentTime = clamp(
+        slot.seekSeconds,
+        0,
+        Math.max(0, element.duration - 0.02),
+      )
+      slot.seekSeconds = null
+    })
+    element.addEventListener('error', () => {
+      if (slot.src) options.onError?.('音频轨加载失败，检查素材是否还在。')
+    })
+    return slot
+  }
+
+  function trackAudioLayers(track: EditingTrack, timeMs: number): AudioLayerDescriptor[] {
+    const transition = activeTransition(track, timeMs)
+    if (transition) {
+      const curve = String(transition.transition.params?.curve ?? 'equal_power')
+      return [
+        {
+          item: transition.fromItem,
+          gain: transitionCurveGain(curve, transition.progress, false),
+          sourceSeconds: sourcePosition(transition.fromItem, timeMs).seconds,
+        },
+        {
+          item: transition.toItem,
+          gain: transitionCurveGain(curve, transition.progress, true),
+          sourceSeconds: sourcePosition(transition.toItem, timeMs).seconds,
+        },
+      ]
+    }
+    const item = clipAt(track, timeMs)
+    if (!item) return []
+    return [
+      {
+        item,
+        gain: 1,
+        sourceSeconds: sourcePosition(item, timeMs).seconds,
+      },
+    ]
+  }
+
+  function syncAudio(timeMs: number, force: boolean): void {
+    const tracks = audioTracks()
+    const anySolo = tracks.some((track) => track.state.solo)
+    const descriptors: AudioLayerDescriptor[] = []
+    for (const track of tracks) {
+      if (anySolo && !track.state.solo) continue
+      descriptors.push(...trackAudioLayers(track, timeMs))
+    }
+    const keep = new Set(descriptors.map((entry) => entry.item.id))
+    for (const [itemId, slot] of audioSlots) {
+      if (!keep.has(itemId) && timeMs - slot.lastUsedMs > SLOT_GRACE_MS) {
+        slot.element.pause()
+        slot.element.removeAttribute('src')
+        audioSlots.delete(itemId)
+      }
+    }
+
+    for (const descriptor of descriptors) {
+      const { item } = descriptor
+      let slot = audioSlots.get(item.id)
+      if (!slot) {
+        slot = createAudioSlot(item.id)
+        audioSlots.set(item.id, slot)
+      }
+      slot.lastUsedMs = timeMs
+      slot.gain = descriptor.gain * audioVolume(item)
+      slot.assetId = item.source.asset_id
+      const url = mediaUrlFor(item)
+      if (!url) {
+        slot.element.pause()
+        continue
+      }
+      if (slot.src !== url) {
+        slot.src = url
+        slot.seekSeconds = descriptor.sourceSeconds
+        slot.element.src = url
+        slot.element.load()
+      } else if (slot.seekSeconds !== null) {
+        slot.seekSeconds = descriptor.sourceSeconds
+      }
+      slot.element.volume = clamp(slot.gain, 0, 1)
+      if (!isPlaying.value) {
+        if (!slot.element.paused) slot.element.pause()
+        if (
+          slot.element.readyState >= 1 &&
+          (force ||
+            Math.abs(slot.element.currentTime - descriptor.sourceSeconds) >
+              MEDIA_DRIFT_SECONDS)
+        ) {
+          slot.element.currentTime = descriptor.sourceSeconds
+        }
+        continue
+      }
+      if (
+        slot.element.readyState >= 1 &&
+        (force ||
+          Math.abs(slot.element.currentTime - descriptor.sourceSeconds) >
+            AUDIO_DRIFT_SECONDS)
+      ) {
+        slot.element.currentTime = descriptor.sourceSeconds
+      }
+      if (slot.element.paused) {
+        void slot.element.play().catch(() => undefined)
+      }
+    }
+  }
+
+  function pauseMedia(): void {
+    videoSlots.forEach((_slot, index) => {
+      const element = videoElements[index]
+      if (element && !element.paused) element.pause()
+    })
+    for (const slot of audioSlots.values()) {
+      if (!slot.element.paused) slot.element.pause()
+    }
+  }
+
+  function syncMedia(timeMs: number, force: boolean): void {
+    syncVideo(timeMs, force)
+    syncAudio(timeMs, force)
   }
 
   // --- Playhead clock ------------------------------------------------------
@@ -229,41 +775,51 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     else play()
   }
 
-  // --- Video ---------------------------------------------------------------
+  // --- Video refs ----------------------------------------------------------
 
   function setVideoEl(index: number, element: unknown): void {
     const el = element instanceof HTMLVideoElement ? element : null
     videoElements[index] = el
     const slot = videoSlots[index]
-    if (el && slot.src && el.dataset.timelineSrc !== slot.src) {
+    if (!el) return
+    el.muted = true
+    if (slot.src && el.dataset.timelineSrc !== slot.src) {
       el.dataset.timelineSrc = slot.src
       el.src = slot.src
       el.load()
     }
   }
 
+  function refreshLoadingState(): void {
+    loadingFrame.value = videoSlots.some(
+      (slot) => slot.visible && Boolean(slot.src) && !slot.ready,
+    )
+  }
+
   function handleVideoMetadata(index: number): void {
     const slot = videoSlots[index]
-    const el = videoElements[index]
-    if (!el || !slot.itemId || el.dataset.timelineSrc !== slot.src) return
-    const item = itemById(slot.itemId)
-    if (!item || !isClipItem(item)) return
-    const desired = sourceSeconds(item, options.playheadMs())
-    el.currentTime = clamp(desired, 0, Math.max(0, (el.duration || desired) - 0.02))
-    slot.seekSeconds = null
+    const element = videoElements[index]
+    if (!element || !slot.itemId || element.dataset.timelineSrc !== slot.src) return
+    slot.ready = true
+    if (slot.seekSeconds !== null) {
+      element.currentTime = clamp(
+        slot.seekSeconds,
+        0,
+        Math.max(0, (element.duration || slot.seekSeconds) - 0.02),
+      )
+      slot.seekSeconds = null
+    }
+    syncVideoElement(index, true)
+    refreshLoadingState()
   }
 
   function handleVideoCanPlay(index: number): void {
     const slot = videoSlots[index]
-    const el = videoElements[index]
-    if (!slot.itemId || !el || el.dataset.timelineSrc !== slot.src) return
+    const element = videoElements[index]
+    if (!element || !slot.itemId || element.dataset.timelineSrc !== slot.src) return
     slot.ready = true
-    const item = itemById(slot.itemId)
-    if (!item || !isClipItem(item)) return
-    const active = activeVideoItem()
-    if (active?.id !== item.id) return
-    visibleVideoIndex.value = index
-    if (isPlaying.value) void playVideoElement(index)
+    syncVideoElement(index, false)
+    refreshLoadingState()
   }
 
   function handleVideoError(index: number): void {
@@ -272,315 +828,8 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     options.onError?.(slot.error)
   }
 
-  async function playVideoElement(index: number): Promise<void> {
-    const el = videoElements[index]
-    if (!el) return
-    try {
-      await el.play()
-    } catch {
-      // Autoplay rejection is transient; the next user gesture retries.
-    }
-  }
-
-  function pauseOtherVideos(exceptIndex: number): void {
-    videoSlots.forEach((_slot, index) => {
-      if (index === exceptIndex) return
-      const el = videoElements[index]
-      if (el && !el.paused) el.pause()
-    })
-  }
-
-  function canContinueSlot(index: number, item: EditingClipItem): boolean {
-    const slot = videoSlots[index]
-    const el = videoElements[index]
-    if (!slot.assetId || slot.assetId !== item.source.asset_id) return false
-    if (!el || el.readyState < 1) return false
-    const desired = sourceSeconds(item, options.playheadMs())
-    return Math.abs(el.currentTime - desired) < 0.5
-  }
-
-  function chooseVideoSlot(): number {
-    const visible = visibleVideoIndex.value
-    if (visible === 0) return 1
-    if (visible === 1) return 0
-    const free = videoSlots.findIndex((slot) => slot.itemId === null)
-    return free >= 0 ? free : 0
-  }
-
-  function assignVideoSlot(
-    index: number,
-    item: EditingClipItem,
-    timeMs: number,
-    force: boolean,
-  ): void {
-    const slot = videoSlots[index]
-    const el = videoElements[index]
-    const url = mediaUrlFor(item)
-    const desired = sourceSeconds(item, timeMs)
-
-    slot.itemId = item.id
-    slot.assetId = item.source.asset_id
-    slot.error = ''
-    if (!url) {
-      slot.ready = false
-      slot.src = ''
-      if (el) el.removeAttribute('src')
-      return
-    }
-
-    const sameSource =
-      slot.src === url && el !== null && el.readyState >= 1
-    if (!sameSource) {
-      slot.src = url
-      slot.ready = false
-      slot.seekSeconds = desired
-      if (el) {
-        el.pause()
-        el.dataset.timelineSrc = url
-        el.src = url
-        el.load()
-      }
-      return
-    }
-    if (el && (force || Math.abs(el.currentTime - desired) > 0.05)) {
-      el.currentTime = desired
-    }
-  }
-
-  function syncVideoElement(
-    index: number,
-    item: EditingClipItem,
-    timeMs: number,
-    force: boolean,
-  ): void {
-    const el = videoElements[index]
-    if (!el || el.readyState < 1) return
-    const desired = sourceSeconds(item, timeMs)
-    el.muted = true
-    el.style.setProperty('--video-opacity', String(videoOpacity(item)))
-    if (isPlaying.value) {
-      if (force || Math.abs(el.currentTime - desired) > MEDIA_DRIFT_SECONDS) {
-        el.currentTime = desired
-      }
-      if (el.paused) void playVideoElement(index)
-    } else {
-      if (!el.paused) el.pause()
-      if (force || Math.abs(el.currentTime - desired) > 0.05) {
-        el.currentTime = desired
-      }
-    }
-  }
-
-  function preloadNextVideo(item: EditingClipItem, timeMs: number): void {
-    if (item.timeline_end_ms - timeMs > PRELOAD_WINDOW_MS) return
-    const next = nextVideoItem(item)
-    if (!next) return
-    if (videoSlots.some((slot) => slot.itemId === next.id)) return
-    const index = visibleVideoIndex.value === 0 ? 1 : 0
-    if (videoSlots[index].itemId === item.id) return
-    assignVideoSlot(index, next, next.timeline_start_ms, false)
-  }
-
-  function syncVideo(timeMs: number, force: boolean): void {
-    const item = activeVideoItem()
-    if (!item) {
-      videoSlots.forEach((_slot, index) => {
-        const el = videoElements[index]
-        if (el && !el.paused) el.pause()
-      })
-      visibleVideoIndex.value = -1
-      return
-    }
-
-    let index = videoSlots.findIndex((slot) => slot.itemId === item.id)
-    if (index < 0) {
-      const visible = visibleVideoIndex.value
-      if (visible >= 0 && canContinueSlot(visible, item)) {
-        videoSlots[visible].itemId = item.id
-        index = visible
-      }
-    }
-    if (index < 0) {
-      index = chooseVideoSlot()
-      assignVideoSlot(index, item, timeMs, force)
-    }
-
-    const slot = videoSlots[index]
-    if (slot.ready) {
-      if (visibleVideoIndex.value !== index) visibleVideoIndex.value = index
-      syncVideoElement(index, item, timeMs, force)
-      pauseOtherVideos(index)
-    } else {
-      pauseOtherVideos(index)
-      const el = videoElements[index]
-      const desired = sourceSeconds(item, timeMs)
-      if (el && el.readyState >= 1 && slot.seekSeconds !== null) {
-        el.currentTime = desired
-        slot.seekSeconds = null
-      }
-    }
-    preloadNextVideo(item, timeMs)
-  }
-
-  // --- Audio ---------------------------------------------------------------
-
-  function createAudioSlot(): AudioSlotState {
-    const element = new Audio()
-    element.preload = 'auto'
-    const slot: AudioSlotState = {
-      element,
-      itemId: null,
-      assetId: null,
-      src: '',
-      seekSeconds: null,
-    }
-    element.addEventListener('loadedmetadata', () => {
-      const target = slot.seekSeconds
-      if (target === null) return
-      element.currentTime = clamp(target, 0, Math.max(0, element.duration - 0.02))
-      slot.seekSeconds = null
-    })
-    element.addEventListener('error', () => {
-      if (slot.src) options.onError?.('音频轨加载失败，检查素材是否还在。')
-    })
-    return slot
-  }
-
-  function ensureAudioSlots(): void {
-    while (audioSlots.length < AUDIO_SLOT_COUNT) {
-      audioSlots.push(createAudioSlot())
-    }
-  }
-
-  function assignAudioSlot(
-    slot: AudioSlotState,
-    item: EditingClipItem,
-    timeMs: number,
-    force: boolean,
-  ): void {
-    const el = slot.element
-    const url = mediaUrlFor(item)
-    const desired = sourceSeconds(item, timeMs)
-    slot.itemId = item.id
-    slot.assetId = item.source.asset_id
-
-    if (!url) {
-      el.pause()
-      el.removeAttribute('src')
-      slot.src = ''
-      return
-    }
-    if (slot.src !== url) {
-      slot.src = url
-      slot.seekSeconds = desired
-      el.src = url
-      el.load()
-      return
-    }
-    if (el.readyState >= 1 && (force || Math.abs(el.currentTime - desired) > 0.25)) {
-      el.currentTime = desired
-    }
-  }
-
-  function syncAudioElement(
-    slot: AudioSlotState,
-    item: EditingClipItem,
-    timeMs: number,
-    force: boolean,
-  ): void {
-    const el = slot.element
-    const desired = sourceSeconds(item, timeMs)
-    el.volume = audioVolume(item)
-    el.muted = false
-    if (isPlaying.value) {
-      if (el.readyState >= 1 && (force || Math.abs(el.currentTime - desired) > 0.3)) {
-        el.currentTime = desired
-      }
-      if (el.paused) {
-        void el.play().catch(() => undefined)
-      }
-    } else {
-      if (!el.paused) el.pause()
-      if (el.readyState >= 1 && (force || Math.abs(el.currentTime - desired) > 0.05)) {
-        el.currentTime = desired
-      }
-    }
-  }
-
-  function audioContinuation(
-    slot: AudioSlotState,
-    item: EditingClipItem,
-  ): boolean {
-    if (slot.assetId !== item.source.asset_id) return false
-    if (slot.element.readyState < 1) return false
-    const desired = sourceSeconds(item, options.playheadMs())
-    return Math.abs(slot.element.currentTime - desired) < 0.5
-  }
-
-  function syncAudio(timeMs: number, force: boolean): void {
-    ensureAudioSlots()
-    const tracks = audioTracks()
-    const anySolo = tracks.some((track) => track.state.solo)
-    const active = new Map<
-      string,
-      { item: EditingClipItem; track: EditingTrack }
-    >()
-
-    for (const track of tracks) {
-      if (track.state.muted) continue
-      if (anySolo && !track.state.solo) continue
-      const item = clipAt(track, timeMs)
-      if (item) active.set(item.id, { item, track })
-    }
-
-    const assigned = new Set<AudioSlotState>()
-    for (const [itemId, entry] of active) {
-      let slot = audioSlots.find((candidate) => candidate.itemId === itemId)
-      if (!slot) {
-        slot = audioSlots.find(
-          (candidate) =>
-            !assigned.has(candidate) &&
-            candidate.itemId !== null &&
-            audioContinuation(candidate, entry.item),
-        )
-      }
-      if (!slot) {
-        slot = audioSlots.find((candidate) => candidate.itemId === null)
-      }
-      if (!slot) {
-        slot = audioSlots.find(
-          (candidate) =>
-            !assigned.has(candidate) &&
-            !active.has(candidate.itemId ?? ''),
-        )
-      }
-      if (!slot) continue
-      assigned.add(slot)
-      assignAudioSlot(slot, entry.item, timeMs, force)
-      syncAudioElement(slot, entry.item, timeMs, force)
-    }
-
-    for (const slot of audioSlots) {
-      if (assigned.has(slot)) continue
-      if (!slot.element.paused) slot.element.pause()
-      slot.itemId = null
-      slot.assetId = null
-    }
-  }
-
-  function pauseMedia(): void {
-    videoSlots.forEach((_slot, index) => {
-      const el = videoElements[index]
-      if (el && !el.paused) el.pause()
-    })
-    for (const slot of audioSlots) {
-      if (!slot.element.paused) slot.element.pause()
-    }
-  }
-
-  function syncMedia(timeMs: number, force: boolean): void {
-    syncVideo(timeMs, force)
-    syncAudio(timeMs, force)
+  function activeVideoItem(): EditingClipItem | null {
+    return activeItems.at(-1) ?? null
   }
 
   function resetPlayer(): void {
@@ -589,32 +838,14 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       cancelAnimationFrame(frameHandle)
       frameHandle = 0
     }
-    visibleVideoIndex.value = -1
-    videoSlots.forEach((slot, index) => {
-      slot.itemId = null
-      slot.assetId = null
-      slot.src = ''
-      slot.ready = false
-      slot.seekSeconds = null
-      const el = videoElements[index]
-      if (el) {
-        el.pause()
-        el.removeAttribute('src')
-        el.dataset.timelineSrc = ''
-        el.load()
-      }
-    })
-    for (const slot of audioSlots) {
+    videoSlots.forEach((_slot, index) => releaseSlot(index))
+    for (const slot of audioSlots.values()) {
       slot.element.pause()
       slot.element.removeAttribute('src')
-      slot.itemId = null
-      slot.assetId = null
-      slot.src = ''
-      slot.seekSeconds = null
     }
+    audioSlots.clear()
+    activeItems = []
   }
-
-  // --- Reactivity ----------------------------------------------------------
 
   watch(
     () => options.playheadMs(),
@@ -661,8 +892,8 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
 
   return {
     isPlaying,
+    loadingFrame,
     videoSlots,
-    visibleVideoIndex,
     setVideoEl,
     handleVideoMetadata,
     handleVideoCanPlay,

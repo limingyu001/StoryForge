@@ -13,7 +13,9 @@ import {
   type EditingSequence,
   type EditingTextItem,
   type EditingTextStyle,
+  type TextVisualStyle,
 } from '@/types/editing'
+import { evaluateTransform } from '@/utils/keyframes'
 import { formatTimecode } from '@/utils/time'
 
 const props = defineProps<{
@@ -36,8 +38,8 @@ const playbackError = ref('')
 
 const {
   isPlaying,
+  loadingFrame,
   videoSlots,
-  visibleVideoIndex,
   setVideoEl,
   handleVideoMetadata,
   handleVideoCanPlay,
@@ -52,6 +54,7 @@ const {
   sequence: () => props.sequence,
   assetsById: () => props.assetsById,
   playheadMs: () => props.playheadMs,
+  frameScale: () => frameScale.value,
   onPlayhead: (ms) => emit('update-playhead', ms),
   onError: (message) => {
     playbackError.value = message
@@ -67,19 +70,6 @@ const activeAsset = computed<EditingAsset | null>(() => {
 const duration = computed(() => Math.max(0, durationMs()))
 const canPlay = computed(() => duration.value > 0)
 
-const videoTrackHidden = computed(
-  () =>
-    props.sequence?.tracks.find((track) => track.type === 'video')?.state
-      .hidden ?? false,
-)
-
-const subtitleTrack = computed(
-  () => props.sequence?.tracks.find((track) => track.type === 'subtitle') ?? null,
-)
-const subtitleTrackHidden = computed(
-  () => subtitleTrack.value?.state.hidden ?? false,
-)
-
 const timelineEmpty = computed(
   () =>
     !props.sequence ||
@@ -92,27 +82,98 @@ const mediaUnavailable = computed(() => {
   return !asset || asset.availability === 'offline' || !asset.media_id
 })
 
-const loadingFrame = computed(
-  () =>
-    Boolean(activeItem.value) &&
-    !videoTrackHidden.value &&
-    !mediaUnavailable.value &&
-    visibleVideoIndex.value < 0,
-)
+interface TextLayer {
+  key: string
+  content: string
+  style: CSSProperties
+  zIndex: number
+}
 
-const activeOverlay = computed<EditingTextItem | null>(() => {
-  if (subtitleTrackHidden.value) return null
-  const track = subtitleTrack.value
-  if (!track) return null
+function hexToRgba(hex: string, opacity: number): string {
+  const value = hex.replace('#', '')
+  if (!/^[0-9a-fA-F]{6}$/.test(value)) return `rgba(255,255,255,${opacity})`
+  const red = Number.parseInt(value.slice(0, 2), 16)
+  const green = Number.parseInt(value.slice(2, 4), 16)
+  const blue = Number.parseInt(value.slice(4, 6), 16)
+  return `rgba(${red}, ${green}, ${blue}, ${opacity})`
+}
+
+function effectiveTextStyle(item: EditingTextItem): TextVisualStyle | null {
   return (
-    track.items.find(
-      (entry): entry is EditingTextItem =>
-        isTextItem(entry) &&
-        entry.enabled &&
-        props.playheadMs >= entry.timeline_start_ms &&
-        props.playheadMs < entry.timeline_end_ms,
-    ) ?? null
+    item.text.style ??
+    props.textStyles.find((entry) => entry.id === item.text.style_id) ??
+    props.textStyles.find((entry) => entry.id === props.defaultStyleId) ??
+    props.textStyles[0] ??
+    null
   )
+}
+
+function textLayerStyle(item: EditingTextItem): CSSProperties {
+  const style = effectiveTextStyle(item)
+  if (!style) return {}
+  const localMs = props.playheadMs - item.timeline_start_ms
+  const transform = evaluateTransform(item.transform, localMs)
+  const scaleFactor = frameScale.value
+  const anchorTransform =
+    style.position.anchor === 'left'
+      ? 'translate(0, -50%)'
+      : style.position.anchor === 'right'
+        ? 'translate(-100%, -50%)'
+        : 'translate(-50%, -50%)'
+  const shadow = style.shadow
+  const shadowValue =
+    shadow.opacity > 0
+      ? `${shadow.offset_x_px * scaleFactor}px ${shadow.offset_y_px * scaleFactor}px ${shadow.blur_px * scaleFactor}px ${hexToRgba(shadow.color, shadow.opacity)}`
+      : 'none'
+  return {
+    left: `${style.position.x_pct}%`,
+    top: `${style.position.y_pct}%`,
+    maxWidth: `${style.safe_area.width_pct}%`,
+    transform: `translate(${transform.x * scaleFactor}px, ${transform.y * scaleFactor}px) ${anchorTransform} rotate(${transform.rotation}deg) scale(${transform.scale})`,
+    opacity: String(transform.opacity),
+    color: hexToRgba(style.fill.color, style.fill.opacity),
+    fontSize: `${Math.max(10, Math.round(style.font.size_px * scaleFactor))}px`,
+    fontWeight: String(style.font.weight),
+    fontStyle: style.font.italic ? 'italic' : 'normal',
+    fontFamily: style.font.family,
+    WebkitTextStroke: `${style.stroke.width_px * scaleFactor}px ${hexToRgba(style.stroke.color, style.stroke.opacity)}`,
+    textShadow: shadowValue,
+    background: hexToRgba(style.background.color, style.background.opacity),
+    padding: `${style.background.padding_px * scaleFactor}px`,
+    textAlign: style.alignment,
+    lineHeight: String(style.line_height),
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    willChange: 'transform, opacity',
+  }
+}
+
+const textLayers = computed<TextLayer[]>(() => {
+  const sequence = props.sequence
+  if (!sequence) return []
+  const tracks = sequence.tracks
+    .filter((track) => track.type === 'subtitle' && !track.state.hidden)
+    .sort((a, b) => a.index - b.index)
+  const layers: TextLayer[] = []
+  for (const track of tracks) {
+    for (const entry of track.items) {
+      if (
+        !isTextItem(entry) ||
+        !entry.enabled ||
+        props.playheadMs < entry.timeline_start_ms ||
+        props.playheadMs >= entry.timeline_end_ms
+      ) {
+        continue
+      }
+      layers.push({
+        key: `${track.id}-${entry.id}`,
+        content: entry.text.content,
+        style: textLayerStyle(entry),
+        zIndex: 1000 + track.index * 10,
+      })
+    }
+  }
+  return layers
 })
 
 const progressPercent = computed(() => {
@@ -160,39 +221,6 @@ watch(
     playbackError.value = ''
   },
 )
-
-// --- Subtitle style -------------------------------------------------------
-
-const overlayStyle = computed<CSSProperties>(() => {
-  const overlay = activeOverlay.value
-  const style =
-    props.textStyles.find((entry) => entry.id === overlay?.text.style_id) ??
-    props.textStyles.find((entry) => entry.id === props.defaultStyleId) ??
-    props.textStyles[0]
-  if (!style) return {}
-  const anchorTransform =
-    style.position.anchor === 'left'
-      ? 'translate(0, -50%)'
-      : style.position.anchor === 'right'
-        ? 'translate(-100%, -50%)'
-        : 'translate(-50%, -50%)'
-  return {
-    left: `${style.position.x_pct}%`,
-    top: `${style.position.y_pct}%`,
-    transform: anchorTransform,
-    color: style.fill.color,
-    opacity: String(style.fill.opacity),
-    fontSize: `${Math.max(12, Math.round(style.font.size_px * frameScale.value))}px`,
-    fontWeight: String(style.font.weight),
-    fontStyle: style.font.italic ? 'italic' : 'normal',
-    fontFamily: style.font.family,
-    textShadow: `${style.stroke.width_px}px 0 ${style.stroke.color}, -${style.stroke.width_px}px 0 ${style.stroke.color}, 0 ${style.stroke.width_px}px ${style.stroke.color}, 0 -${style.stroke.width_px}px ${style.stroke.color}`,
-    background: `rgba(0, 0, 0, ${style.background.opacity})`,
-    padding: `${style.background.padding_px}px`,
-    textAlign: style.alignment as CSSProperties['textAlign'],
-    lineHeight: String(style.line_height),
-  }
-})
 
 // --- Transport ------------------------------------------------------------
 
@@ -265,7 +293,7 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
     <header class="preview-head">
       <div>
         <h2>时间线预览</h2>
-        <p>按时间线连续播放：画面来自 V1，声音来自 A1。</p>
+        <p>多轨合成 · 实时预览画面、文字、转场与关键帧</p>
       </div>
       <span class="preview-badge">
         <el-icon>
@@ -285,28 +313,31 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
         @click="handleFrameClick"
         @contextmenu.stop.prevent="openPreviewMenu"
       >
-        <video
-          v-for="(_slot, index) in videoSlots"
-          :key="`video-${index}`"
-          :ref="(el) => setVideoEl(index, el)"
+        <div
+          v-for="(slot, index) in videoSlots"
+          v-show="slot.visible"
+          :key="`video-slot-${slot.id}`"
           class="video-layer"
-          :class="{ 'video-layer--visible': index === visibleVideoIndex }"
-          muted
-          playsinline
-          preload="auto"
-          @loadedmetadata="handleVideoMetadata(index)"
-          @canplay="handleVideoCanPlay(index)"
-          @error="handleVideoError(index)"
-        ></video>
+          :style="{ zIndex: slot.zIndex, ...slot.transitionStyle }"
+        >
+          <div class="video-transform" :style="slot.transformStyle">
+            <video
+              :ref="(el) => setVideoEl(index, el)"
+              class="video-element"
+              muted
+              playsinline
+              preload="auto"
+              @loadedmetadata="handleVideoMetadata(index)"
+              @canplay="handleVideoCanPlay(index)"
+              @error="handleVideoError(index)"
+            ></video>
+          </div>
+        </div>
 
-        <div v-if="loadingFrame" class="frame-hint">正在加载画面…</div>
+        <div v-if="loadingFrame && !timelineEmpty" class="frame-hint">正在加载画面…</div>
 
         <div v-else-if="mediaUnavailable && activeItem" class="frame-hint">
           当前画面素材离线，播放会跳过画面。
-        </div>
-
-        <div v-else-if="videoTrackHidden" class="frame-hint frame-hint--top">
-          V1 已隐藏，画面不显示
         </div>
 
         <div v-if="timelineEmpty" class="frame-empty">
@@ -314,15 +345,16 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
             <el-icon :size="22"><VideoPlay /></el-icon>
           </span>
           <h3>时间线还是空的</h3>
-          <p>从左侧素材池把视频拖到 V1，或用“加入时间线”。</p>
+          <p>从左侧素材池把视频拖到任意视频轨，或用“加入时间线”。</p>
         </div>
 
         <div
-          v-if="activeOverlay"
-          class="subtitle-overlay"
-          :style="overlayStyle"
+          v-for="layer in textLayers"
+          :key="layer.key"
+          class="text-overlay"
+          :style="{ zIndex: layer.zIndex, ...layer.style }"
         >
-          {{ activeOverlay.text.content }}
+          {{ layer.content }}
         </div>
 
         <button
@@ -384,7 +416,7 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
         {{ activeItemName(activeItem) }}
       </span>
       <span v-if="timelineEmpty" class="foot-empty">时间线为空</span>
-      <span class="foot-note">V1 画面 · A1 声音 · 连续播放</span>
+      <span class="foot-note">多轨合成 · 连续播放</span>
     </footer>
 
     <EditorContextMenu
@@ -460,17 +492,19 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
 .video-layer {
   position: absolute;
   inset: 0;
+  pointer-events: none;
+}
+
+.video-transform {
+  position: absolute;
+  inset: 0;
+}
+
+.video-element {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 90ms linear;
-}
-
-.video-layer--visible {
-  opacity: var(--video-opacity, 1);
 }
 
 .frame-hint {
@@ -565,12 +599,8 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
   transform: translate(-50%, -50%) scale(1.05);
 }
 
-.subtitle-overlay {
+.text-overlay {
   position: absolute;
-  z-index: 4;
-  max-width: 82%;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
   pointer-events: none;
 }
 

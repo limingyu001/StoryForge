@@ -35,6 +35,7 @@ class StoredFile:
     file_name: str
     relative_path: str
     size: int
+    media_type: str = "video"
 
 
 class LocalStorageService:
@@ -69,10 +70,16 @@ class LocalStorageService:
         root: Path,
         max_upload_size_bytes: int,
         allowed_extensions: set[str],
+        audio_extensions: set[str] | None = None,
     ) -> None:
         self.root = root.resolve()
         self.max_upload_size_bytes = max_upload_size_bytes
-        self.allowed_extensions = {extension.lower() for extension in allowed_extensions}
+        self.audio_extensions = {
+            extension.lower() for extension in (audio_extensions or set())
+        }
+        self.allowed_extensions = {
+            extension.lower() for extension in allowed_extensions
+        } | self.audio_extensions
 
     def ensure_root(self) -> Path:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -123,9 +130,19 @@ class LocalStorageService:
         file_name = self._sanitize_filename(base_name)
         header = await upload.read(32)
         if not header:
-            raise UnsupportedMediaTypeError("文件为空，无法作为视频素材")
-        if not self._looks_like_video(header, suffix):
-            raise UnsupportedMediaTypeError("文件内容与视频格式不匹配")
+            raise UnsupportedMediaTypeError("文件为空，无法作为素材")
+        media_type = "audio" if suffix in self.audio_extensions else "video"
+        valid = (
+            self._looks_like_audio(header, suffix)
+            if media_type == "audio"
+            else self._looks_like_video(header, suffix)
+        )
+        if not valid:
+            raise UnsupportedMediaTypeError(
+                "文件内容与音频格式不匹配"
+                if media_type == "audio"
+                else "文件内容与视频格式不匹配"
+            )
         await upload.seek(0)
 
         project_dir = self.create_project_structure(project_id)
@@ -155,6 +172,7 @@ class LocalStorageService:
             file_name=file_name,
             relative_path=f"source/{destination.name}",
             size=size,
+            media_type=media_type,
         )
 
     # --- Analysis run storage ------------------------------------------------
@@ -211,6 +229,14 @@ class LocalStorageService:
             shutil.rmtree(run_dir / relative_dir, ignore_errors=True)
 
     # --- Editing workspace storage ------------------------------------------
+
+    def renders_dir(self, project_id: str) -> Path:
+        return self._project_dir(project_id) / "renders"
+
+    def render_job_dir(self, project_id: str, job_id: str) -> Path:
+        if not re.fullmatch(r"rnd_[a-f0-9]{12}", job_id):
+            raise StorageError("渲染任务编号无效")
+        return self.renders_dir(project_id) / job_id
 
     def editing_dir(self, project_id: str) -> Path:
         return self._project_dir(project_id) / "editing"
@@ -323,4 +349,29 @@ class LocalStorageService:
             return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"AVI "
         if suffix in {".mkv", ".webm"}:
             return header.startswith(b"\x1aE\xdf\xa3")
+        return False
+
+    @staticmethod
+    def _looks_like_audio(header: bytes, suffix: str) -> bool:
+        if suffix == ".mp3":
+            return header.startswith(b"ID3") or (
+                len(header) >= 2
+                and header[0] == 0xFF
+                and (header[1] & 0xE0) == 0xE0
+            )
+        if suffix == ".wav":
+            return (
+                len(header) >= 12
+                and header[:4] == b"RIFF"
+                and header[8:12] == b"WAVE"
+            )
+        if suffix in {".m4a", ".aac"}:
+            return len(header) >= 8 and (
+                header[4:8] == b"ftyp"
+                or (header[0] == 0xFF and (header[1] & 0xF0) == 0xF0)
+            )
+        if suffix == ".flac":
+            return header.startswith(b"fLaC")
+        if suffix == ".ogg":
+            return header.startswith(b"OggS")
         return False

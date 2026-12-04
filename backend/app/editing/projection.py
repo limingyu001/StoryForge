@@ -99,6 +99,7 @@ def build_item_read(item: EditingItem) -> EditingItemRead:
         shot_id=item.shot_id,
         linked_group_id=item.linked_group_id,
         effects=effects,
+        transform=item.transform.model_dump(mode="json"),
     )
     if item.kind == "clip":
         return EditingItemRead(
@@ -115,6 +116,11 @@ def build_item_read(item: EditingItem) -> EditingItemRead:
             content=item.text.content,
             role=item.text.role,
             style_id=item.text.style_id,
+            style=(
+                item.text.style.model_dump(mode="json")
+                if item.text.style is not None
+                else None
+            ),
             language=item.text.language,
             speaker=item.text.speaker,
             source_ref=(

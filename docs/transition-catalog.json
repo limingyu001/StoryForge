@@ -1,0 +1,186 @@
+{
+  "version": "1.0",
+  "types": [
+    {
+      "type": "cross_dissolve",
+      "label": "交叉叠化",
+      "track_types": [
+        "video"
+      ],
+      "renderer": {
+        "kind": "dissolve"
+      },
+      "default_duration_ms": 500,
+      "min_duration_ms": 100,
+      "max_duration_ms": 5000,
+      "default_alignment": "center",
+      "alignments": [
+        "center",
+        "start",
+        "end"
+      ],
+      "params": [
+        {
+          "name": "curve",
+          "label": "曲线",
+          "type": "enum",
+          "options": [
+            "linear",
+            "ease_in_out"
+          ],
+          "default": "linear"
+        }
+      ]
+    },
+    {
+      "type": "slide",
+      "label": "滑动",
+      "track_types": [
+        "video"
+      ],
+      "renderer": {
+        "kind": "slide"
+      },
+      "default_duration_ms": 500,
+      "min_duration_ms": 100,
+      "max_duration_ms": 5000,
+      "default_alignment": "center",
+      "alignments": [
+        "center",
+        "start",
+        "end"
+      ],
+      "params": [
+        {
+          "name": "direction",
+          "label": "方向",
+          "type": "enum",
+          "options": [
+            "left",
+            "right",
+            "up",
+            "down"
+          ],
+          "default": "left"
+        },
+        {
+          "name": "fade",
+          "label": "同时淡化",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
+      "type": "wipe",
+      "label": "擦除",
+      "track_types": [
+        "video"
+      ],
+      "renderer": {
+        "kind": "wipe"
+      },
+      "default_duration_ms": 600,
+      "min_duration_ms": 100,
+      "max_duration_ms": 5000,
+      "default_alignment": "center",
+      "alignments": [
+        "center",
+        "start",
+        "end"
+      ],
+      "params": [
+        {
+          "name": "direction",
+          "label": "方向",
+          "type": "enum",
+          "options": [
+            "left",
+            "right",
+            "up",
+            "down"
+          ],
+          "default": "right"
+        },
+        {
+          "name": "softness_px",
+          "label": "边缘柔化",
+          "type": "number",
+          "min": 0,
+          "max": 128,
+          "default": 16
+        }
+      ]
+    },
+    {
+      "type": "zoom_dissolve",
+      "label": "缩放叠化",
+      "track_types": [
+        "video"
+      ],
+      "renderer": {
+        "kind": "zoom_dissolve"
+      },
+      "default_duration_ms": 700,
+      "min_duration_ms": 100,
+      "max_duration_ms": 5000,
+      "default_alignment": "center",
+      "alignments": [
+        "center",
+        "start",
+        "end"
+      ],
+      "params": [
+        {
+          "name": "zoom_from",
+          "label": "起始缩放",
+          "type": "number",
+          "min": 0.5,
+          "max": 2.0,
+          "default": 1.15
+        },
+        {
+          "name": "curve",
+          "label": "曲线",
+          "type": "enum",
+          "options": [
+            "linear",
+            "ease_in_out"
+          ],
+          "default": "ease_in_out"
+        }
+      ]
+    },
+    {
+      "type": "audio_crossfade",
+      "label": "音频交叉淡化",
+      "track_types": [
+        "audio"
+      ],
+      "renderer": {
+        "kind": "audio_crossfade"
+      },
+      "default_duration_ms": 250,
+      "min_duration_ms": 50,
+      "max_duration_ms": 10000,
+      "default_alignment": "center",
+      "alignments": [
+        "center",
+        "start",
+        "end"
+      ],
+      "params": [
+        {
+          "name": "curve",
+          "label": "曲线",
+          "type": "enum",
+          "options": [
+            "linear",
+            "equal_power"
+          ],
+          "default": "equal_power"
+        }
+      ]
+    }
+  ]
+}

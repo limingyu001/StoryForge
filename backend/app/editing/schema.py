@@ -24,7 +24,7 @@ from app.editing.ids import (
     new_id,
 )
 
-CURRENT_SCHEMA_VERSION = "1.1"
+CURRENT_SCHEMA_VERSION = "1.2"
 
 AssetId = Annotated[str, StringConstraints(pattern=ASSET_ID_PATTERN)]
 SequenceId = Annotated[str, StringConstraints(pattern=SEQUENCE_ID_PATTERN)]
@@ -49,15 +49,27 @@ RunId = Annotated[str, StringConstraints(pattern=r"^run_[a-f0-9]{12}$")]
 
 AnalysisStatus = Literal["missing", "queued", "running", "ready", "failed"]
 TrackType = Literal["video", "audio", "subtitle"]
-AssetType = Literal["video"]
+AssetType = Literal["video", "audio"]
 SourceKind = Literal["uploaded", "generated", "linked"]
 TextRole = Literal["subtitle", "title", "lower_third", "caption", "note"]
 StoryboardStatus = Literal["draft", "approved", "rejected", "archived"]
 ShotStatus = Literal["draft", "approved", "rejected"]
-TransitionType = Literal["cross_dissolve", "audio_crossfade"]
 TransitionAlignment = Literal["center", "start", "end"]
 MarkerColor = Literal["yellow", "green", "blue", "red", "purple"]
 EffectParamMode = Literal["static", "keyframes"]
+TransformProperty = Literal["x", "y", "scale", "rotation", "opacity"]
+KeyframeEasing = Literal["linear", "ease_in", "ease_out", "ease_in_out"]
+AnchorPoint = Literal["center", "top_left", "top_right", "bottom_left", "bottom_right"]
+
+HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")]
+
+TRANSFORM_KEYFRAME_LIMITS: dict[str, tuple[float, float]] = {
+    "x": (-100_000.0, 100_000.0),
+    "y": (-100_000.0, 100_000.0),
+    "scale": (0.01, 10.0),
+    "rotation": (-3600.0, 3600.0),
+    "opacity": (0.0, 1.0),
+}
 
 
 class EditingModel(BaseModel):
@@ -188,10 +200,106 @@ class TextSourceRef(EditingModel):
     segment_id: SegmentId
 
 
+class TransformKeyframe(EditingModel):
+    at_ms: int = Field(ge=0)
+    value: float
+    easing: KeyframeEasing = "linear"
+
+
+class ItemTransform(EditingModel):
+    x: float = Field(default=0.0, ge=-100_000, le=100_000)
+    y: float = Field(default=0.0, ge=-100_000, le=100_000)
+    scale: float = Field(default=1.0, ge=0.01, le=10.0)
+    rotation: float = Field(default=0.0, ge=-3600, le=3600)
+    opacity: float = Field(default=1.0, ge=0.0, le=1.0)
+    anchor: AnchorPoint = "center"
+    keyframes: dict[TransformProperty, list[TransformKeyframe]] = Field(
+        default_factory=dict
+    )
+
+    @model_validator(mode="after")
+    def check_keyframes(self) -> "ItemTransform":
+        for prop, frames in self.keyframes.items():
+            if len(frames) > 200:
+                raise ValueError(f"{prop} 关键帧不能超过 200 个")
+            previous: int | None = None
+            low, high = TRANSFORM_KEYFRAME_LIMITS[prop]
+            for frame in frames:
+                if previous is not None and frame.at_ms <= previous:
+                    raise ValueError(f"{prop} 关键帧必须按 at_ms 严格递增")
+                if frame.value < low or frame.value > high:
+                    raise ValueError(f"{prop} 关键帧值超出范围")
+                previous = frame.at_ms
+        return self
+
+
+class TextStyleFont(EditingModel):
+    family: str = "Noto Sans SC"
+    size_px: int = Field(default=54, ge=1)
+    weight: int = Field(default=600, ge=100, le=900)
+    italic: bool = False
+
+
+class TextStyleFill(EditingModel):
+    color: HexColor = "#FFFFFF"
+    opacity: float = Field(default=1.0, ge=0, le=1)
+
+
+class TextStyleStroke(EditingModel):
+    color: HexColor = "#000000"
+    width_px: int = Field(default=4, ge=0)
+    opacity: float = Field(default=0.9, ge=0, le=1)
+
+
+class TextStyleShadow(EditingModel):
+    color: HexColor = "#000000"
+    opacity: float = Field(default=0.0, ge=0, le=1)
+    blur_px: float = Field(default=6.0, ge=0, le=64)
+    offset_x_px: float = Field(default=0.0, ge=-64, le=64)
+    offset_y_px: float = Field(default=2.0, ge=-64, le=64)
+
+
+class TextStyleBackground(EditingModel):
+    color: HexColor = "#000000"
+    opacity: float = Field(default=0.0, ge=0, le=1)
+    padding_px: int = Field(default=0, ge=0)
+
+
+class TextStylePosition(EditingModel):
+    x_pct: float = Field(default=50, ge=0, le=100)
+    y_pct: float = Field(default=82, ge=0, le=100)
+    anchor: Literal["center", "left", "right"] = "center"
+
+
+class TextStyleSafeArea(EditingModel):
+    width_pct: float = Field(default=90, gt=0, le=100)
+    height_pct: float = Field(default=90, gt=0, le=100)
+
+
+class TextVisualStyle(EditingModel):
+    font: TextStyleFont = Field(default_factory=TextStyleFont)
+    fill: TextStyleFill = Field(default_factory=TextStyleFill)
+    stroke: TextStyleStroke = Field(default_factory=TextStyleStroke)
+    shadow: TextStyleShadow = Field(default_factory=TextStyleShadow)
+    background: TextStyleBackground = Field(default_factory=TextStyleBackground)
+    position: TextStylePosition = Field(default_factory=TextStylePosition)
+    alignment: str = "center"
+    line_height: float = Field(default=1.25, gt=0)
+    max_chars_per_line: int = Field(default=18, ge=1)
+    safe_area: TextStyleSafeArea = Field(default_factory=TextStyleSafeArea)
+    animation: dict[str, Any] | None = None
+
+
+class TextStyle(TextVisualStyle):
+    id: TextStyleId
+    name: str = Field(min_length=1, max_length=80)
+
+
 class TextItemText(EditingModel):
     content: str = Field(min_length=1)
     role: TextRole = "subtitle"
     style_id: TextStyleId | None = None
+    style: TextVisualStyle | None = None
     language: str = "zh-CN"
     speaker: str | None = None
     source_ref: TextSourceRef | None = None
@@ -219,6 +327,7 @@ class ClipItem(EditingModel):
     speed: float = Field(default=1.0, gt=0)
     enabled: bool = True
     source: ClipSource
+    transform: ItemTransform = Field(default_factory=ItemTransform)
     linked_group_id: LinkedGroupId | None = None
     shot_id: ShotId | None = None
     effects: list[EffectInstance] = Field(default_factory=list)
@@ -236,6 +345,7 @@ class TextItem(EditingModel):
     speed: float = Field(default=1.0, gt=0)
     enabled: bool = True
     text: TextItemText
+    transform: ItemTransform = Field(default_factory=ItemTransform)
     linked_group_id: LinkedGroupId | None = None
     shot_id: ShotId | None = None
     effects: list[EffectInstance] = Field(default_factory=list)
@@ -275,7 +385,7 @@ class Transition(EditingModel):
     track_id: TrackId
     from_item_id: ItemId
     to_item_id: ItemId
-    type: TransitionType
+    type: str = Field(min_length=1, max_length=64)
     duration_ms: int = Field(gt=0)
     alignment: TransitionAlignment = "center"
     params: dict[str, Any] = Field(default_factory=dict)
@@ -377,56 +487,6 @@ class Storyboard(EditingModel):
         return self
 
 
-class TextStyleFont(EditingModel):
-    family: str = "Noto Sans SC"
-    size_px: int = Field(default=54, ge=1)
-    weight: int = Field(default=600, ge=100, le=900)
-    italic: bool = False
-
-
-class TextStyleFill(EditingModel):
-    color: str = "#FFFFFF"
-    opacity: float = Field(default=1.0, ge=0, le=1)
-
-
-class TextStyleStroke(EditingModel):
-    color: str = "#000000"
-    width_px: int = Field(default=4, ge=0)
-    opacity: float = Field(default=0.9, ge=0, le=1)
-
-
-class TextStyleBackground(EditingModel):
-    color: str = "#000000"
-    opacity: float = Field(default=0.0, ge=0, le=1)
-    padding_px: int = Field(default=0, ge=0)
-
-
-class TextStylePosition(EditingModel):
-    x_pct: float = Field(default=50, ge=0, le=100)
-    y_pct: float = Field(default=82, ge=0, le=100)
-    anchor: Literal["center", "left", "right"] = "center"
-
-
-class TextStyleSafeArea(EditingModel):
-    width_pct: float = Field(default=90, gt=0, le=100)
-    height_pct: float = Field(default=90, gt=0, le=100)
-
-
-class TextStyle(EditingModel):
-    id: TextStyleId
-    name: str = Field(min_length=1, max_length=80)
-    font: TextStyleFont = Field(default_factory=TextStyleFont)
-    fill: TextStyleFill = Field(default_factory=TextStyleFill)
-    stroke: TextStyleStroke = Field(default_factory=TextStyleStroke)
-    background: TextStyleBackground = Field(default_factory=TextStyleBackground)
-    position: TextStylePosition = Field(default_factory=TextStylePosition)
-    alignment: str = "center"
-    line_height: float = Field(default=1.25, gt=0)
-    max_chars_per_line: int = Field(default=18, ge=1)
-    safe_area: TextStyleSafeArea = Field(default_factory=TextStyleSafeArea)
-    animation: dict[str, Any] | None = None
-
-
 class TranscriptSegment(EditingModel):
     id: SegmentId
     start_ms: int = Field(ge=0)
@@ -486,6 +546,7 @@ def build_default_text_style(style_id: str | None = None) -> TextStyle:
         font=TextStyleFont(),
         fill=TextStyleFill(),
         stroke=TextStyleStroke(),
+        shadow=TextStyleShadow(),
         background=TextStyleBackground(),
         position=TextStylePosition(),
         alignment="center",

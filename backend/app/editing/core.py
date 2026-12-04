@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import shutil
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -24,7 +25,7 @@ from app.editing.bootstrap import build_document, sync_assets
 from app.editing.change_log import ChangeLog, diff_documents
 from app.editing.ids import new_id
 from app.editing.idempotency import IdempotencyLedger
-from app.editing.migrations import migrate_v1_0_to_v1_1
+from app.editing.migrations import migrate_document
 from app.editing.projection import find_sequence
 from app.editing.schema import (
     ClipItem,
@@ -127,8 +128,23 @@ class EditingCore:
             runs.setdefault(run.media_id, run)
         return runs
 
+    def _media_paths(
+        self, project_id: str, media_files: list[Any]
+    ) -> dict[str, Path]:
+        paths: dict[str, Path] = {}
+        for media in media_files:
+            try:
+                paths[media.id] = self.storage.get_media_path(
+                    project_id, media.file_path
+                )
+            except Exception:
+                continue
+        return paths
+
     @staticmethod
-    def _migration_backup_path(project_id: str, storage: LocalStorageService):
+    def _migration_backup_path(
+        project_id: str, storage: LocalStorageService, from_version: str
+    ):
         stamp = (
             utc_now_iso()
             .replace("-", "")
@@ -138,17 +154,21 @@ class EditingCore:
             .replace("Z", "")
         )
         base = storage.editing_dir(project_id)
-        candidate = base / f"project.json.pre-1.1.{stamp}"
+        candidate = base / f"project.json.pre-{from_version}.{stamp}"
         index = 1
         while candidate.exists():
-            candidate = base / f"project.json.pre-1.1.{stamp}-{index}"
+            candidate = base / f"project.json.pre-{from_version}.{stamp}-{index}"
             index += 1
         return candidate
 
-    def _backup_before_migration(self, project_id: str, source) -> None:
+    def _backup_before_migration(
+        self, project_id: str, source, from_version: str
+    ) -> None:
         if source is None or not source.is_file():
             return
-        target = self._migration_backup_path(project_id, self.storage)
+        target = self._migration_backup_path(
+            project_id, self.storage, from_version
+        )
         shutil.copy2(source, target)
 
     def _snapshot_recovered_document(
@@ -187,12 +207,17 @@ class EditingCore:
         self.store.cleanup_temp_files(project.id)
         active_runs = self._active_runs(db, project.id)
         media_files = list(project.media_files)
+        media_paths = self._media_paths(project.id, media_files)
 
         if not self.store.document_exists(project.id):
             entry = self.snapshots.latest_entry(project.id)
             if entry is None:
                 document = build_document(
-                    project, media_files, active_runs, self.config
+                    project,
+                    media_files,
+                    active_runs,
+                    self.config,
+                    media_paths=media_paths,
                 )
                 validate_document(
                     document,
@@ -224,23 +249,35 @@ class EditingCore:
                     document = self.store.recovered_document(document)
 
         migrated = False
-        if document.schema_version == "1.0":
+        source_version = document.schema_version
+        if source_version in {"1.0", "1.1"}:
             try:
                 if recovered_from is None:
                     self._backup_before_migration(
-                        project.id, self.storage.editing_document_path(project.id)
+                        project.id,
+                        self.storage.editing_document_path(project.id),
+                        source_version,
                     )
                 elif recovered_from == "backup":
                     self._backup_before_migration(
-                        project.id, self.storage.editing_backup_path(project.id)
+                        project.id,
+                        self.storage.editing_backup_path(project.id),
+                        source_version,
                     )
-                document = migrate_v1_0_to_v1_1(document)
+                document = migrate_document(document)
                 migrated = True
             except Exception as exc:
                 logger.exception("Schema migration failed for %s", project.id)
                 raise EditingSchemaMigrationFailedError(str(exc)) from exc
 
-        changed = sync_assets(document, project, media_files, active_runs)
+        changed = sync_assets(
+            document,
+            project,
+            media_files,
+            active_runs,
+            media_paths=media_paths,
+            ffprobe_bin=getattr(self.config, "ffprobe_bin", None),
+        )
         try:
             validate_document(
                 document,
@@ -274,7 +311,9 @@ class EditingCore:
 
         if loaded.migrated:
             op = "migrate_schema"
-            summary = "工程文件迁移到 schema 1.1"
+            summary = (
+                f"工程文件迁移到 schema {loaded.document.schema_version}"
+            )
         elif loaded.recovered_from:
             op = "recover"
             summary = f"从 {loaded.recovered_from} 恢复工程文件"
@@ -641,45 +680,136 @@ class EditingCore:
             raise EditingNotFoundError("linked_group", group_id)
         return group
 
+    TRACK_TYPE_ORDER = {"video": 0, "audio": 1, "subtitle": 2}
+    TRACK_TYPE_PREFIX = {"video": "V", "audio": "A", "subtitle": "S"}
+
+    @staticmethod
+    def _track_has_room(
+        track: EditingTrack, start_ms: int, duration_ms: int
+    ) -> bool:
+        end_ms = start_ms + max(0, duration_ms)
+        for item in track.items:
+            if start_ms < item_timeline_end_ms(item) and item.timeline_start_ms < end_ms:
+                return False
+        return True
+
+    @classmethod
+    def _sort_tracks(cls, sequence: EditingSequence) -> None:
+        sequence.tracks.sort(
+            key=lambda track: (
+                cls.TRACK_TYPE_ORDER.get(track.type, 99),
+                track.index,
+                track.id,
+            )
+        )
+
+    @classmethod
+    def _create_track(
+        cls,
+        sequence: EditingSequence,
+        track_type: str,
+        *,
+        name: str | None = None,
+        index: int | None = None,
+    ) -> EditingTrack:
+        existing = [track for track in sequence.tracks if track.type == track_type]
+        if index is None:
+            index = max((track.index for track in existing), default=-1) + 1
+        if any(track.index == index for track in existing):
+            raise EditingValidationError(
+                [f"同类型轨道 index 重复：{track_type}/{index}"],
+                message="轨道 index 已存在",
+            )
+        resolved_name = name or (
+            f"{cls.TRACK_TYPE_PREFIX.get(track_type, 'T')}{index + 1}"
+        )
+        track = EditingTrack(
+            id=new_id("trk"),
+            type=track_type,
+            name=resolved_name,
+            index=index,
+        )
+        sequence.tracks.append(track)
+        cls._sort_tracks(sequence)
+        return track
+
+    @classmethod
+    def _reindex_tracks(cls, sequence: EditingSequence) -> None:
+        for track_type in cls.TRACK_TYPE_ORDER:
+            tracks = sorted(
+                (track for track in sequence.tracks if track.type == track_type),
+                key=lambda track: (track.index, track.id),
+            )
+            for index, track in enumerate(tracks):
+                track.index = index
+
+    @classmethod
+    def _resolve_track(
+        cls,
+        sequence: EditingSequence,
+        track_type: str,
+        track_id: str | None,
+        start_ms: int,
+        duration_ms: int,
+    ) -> EditingTrack:
+        type_label = {
+            "video": "视频",
+            "audio": "音频",
+            "subtitle": "字幕",
+        }.get(track_type, track_type)
+        if track_id is not None:
+            track = cls._find_track(sequence, track_id)
+            if track.type != track_type:
+                raise EditingValidationError(
+                    [f"只允许在{type_label}轨添加该类片段"],
+                    message=f"目标轨道不支持添加{type_label}片段",
+                )
+            cls._ensure_track_unlocked(track)
+            return track
+
+        candidates = sorted(
+            (track for track in sequence.tracks if track.type == track_type),
+            key=lambda track: (track.index, track.id),
+        )
+        usable = [track for track in candidates if not track.state.locked]
+        for track in usable:
+            if cls._track_has_room(track, start_ms, duration_ms):
+                return track
+        if candidates and not usable:
+            raise EditingTrackLockedError()
+        return cls._create_track(sequence, track_type)
+
     @staticmethod
     def _resolve_video_track(
-        sequence: EditingSequence, track_id: str | None
+        sequence: EditingSequence,
+        track_id: str | None,
+        start_ms: int = 0,
+        duration_ms: int = 0,
     ) -> EditingTrack:
-        if track_id is None:
-            track = next(
-                (item for item in sequence.tracks if item.type == "video"), None
-            )
-            if track is None:
-                raise EditingNotFoundError("track", "video")
-            return track
-        track = EditingCore._find_track(sequence, track_id)
-        if track.type != "video":
-            raise EditingValidationError(
-                ["只允许在视频轨添加视频片段"], message="目标轨道不支持添加视频片段"
-            )
-        return track
+        return EditingCore._resolve_track(
+            sequence, "video", track_id, start_ms, duration_ms
+        )
 
     @staticmethod
     def _resolve_subtitle_track(
-        sequence: EditingSequence, track_id: str | None
+        sequence: EditingSequence,
+        track_id: str | None,
+        start_ms: int = 0,
+        duration_ms: int = 0,
     ) -> EditingTrack:
-        if track_id is None:
-            track = next(
-                (item for item in sequence.tracks if item.type == "subtitle"), None
-            )
-            if track is None:
-                raise EditingNotFoundError("track", "subtitle")
-            return track
-        track = EditingCore._find_track(sequence, track_id)
-        if track.type != "subtitle":
-            raise EditingValidationError(
-                ["字幕只能放在字幕轨"], message="目标轨道不支持添加字幕"
-            )
-        return track
+        return EditingCore._resolve_track(
+            sequence, "subtitle", track_id, start_ms, duration_ms
+        )
 
     @staticmethod
-    def _audio_track(sequence: EditingSequence) -> EditingTrack | None:
-        return next((item for item in sequence.tracks if item.type == "audio"), None)
+    def _audio_track(
+        sequence: EditingSequence,
+        start_ms: int = 0,
+        duration_ms: int = 0,
+    ) -> EditingTrack:
+        return EditingCore._resolve_track(
+            sequence, "audio", None, start_ms, duration_ms
+        )
 
     @staticmethod
     def _ensure_sequence_unlocked(sequence: EditingSequence) -> None:

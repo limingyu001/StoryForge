@@ -41,7 +41,7 @@ import {
   getProjectMediaCount,
   getProjectMediaSize,
 } from '@/utils/format'
-import { validateVideoFile, VIDEO_ACCEPT } from '@/utils/upload'
+import { validateVideoFile, MEDIA_ACCEPT } from '@/utils/upload'
 
 type PreviewMode = 'source' | 'render'
 type PipelineState = 'done' | 'current' | 'idle'
@@ -478,7 +478,7 @@ async function handleUpload(uploadFile: UploadFile) {
     selectedMediaId.value = media.id
     previewMode.value = 'source'
     await loadProjectAnalysis(project.value.id)
-    ElMessage.success('视频已经放进这个项目了')
+    ElMessage.success('素材已经放进这个项目了')
   } catch (uploadError) {
     ElMessage.error(extractErrorMessage(uploadError))
   }
@@ -574,7 +574,7 @@ function retryLoad() {
               创建于 {{ formatDateTime(project.created_at) }}
             </span>
             <span class="meta-divider" aria-hidden="true"></span>
-            <span>{{ mediaCount }} 个视频</span>
+            <span>{{ mediaCount }} 个素材</span>
             <span class="meta-divider" aria-hidden="true"></span>
             <span>{{ formatBytes(totalSize) }}</span>
           </div>
@@ -594,13 +594,13 @@ function retryLoad() {
             class="upload-action"
             :auto-upload="false"
             :show-file-list="false"
-            :accept="VIDEO_ACCEPT"
+            :accept="MEDIA_ACCEPT"
             :disabled="store.uploading"
             :on-change="handleUpload"
           >
             <el-button type="primary" :loading="store.uploading">
               <el-icon><Upload /></el-icon>
-              上传视频
+              上传素材
             </el-button>
           </el-upload>
           <el-button class="ghost-button" @click="copyProjectId">
@@ -644,7 +644,7 @@ function retryLoad() {
                   v-model="selectedMediaId"
                   class="source-select"
                   size="small"
-                  placeholder="选择视频"
+                  placeholder="选择素材"
                 >
                   <el-option
                     v-for="media in project.media_files"
@@ -653,13 +653,13 @@ function retryLoad() {
                     :value="media.id"
                   />
                 </el-select>
-                <span class="source-count">{{ mediaCount }} 个视频</span>
+                <span class="source-count">{{ mediaCount }} 个素材</span>
               </div>
             </div>
 
             <div v-if="store.uploading" class="upload-strip">
               <div class="upload-strip-copy">
-                <span>正在上传视频</span>
+                <span>正在上传素材</span>
                 <span>{{ store.uploadProgress }}%</span>
               </div>
               <el-progress
@@ -692,13 +692,13 @@ function retryLoad() {
                 <el-upload
                   :auto-upload="false"
                   :show-file-list="false"
-                  :accept="VIDEO_ACCEPT"
+                  :accept="MEDIA_ACCEPT"
                   :disabled="store.uploading"
                   :on-change="handleUpload"
                 >
                   <el-button type="primary" :loading="store.uploading">
                     <el-icon><Upload /></el-icon>
-                    选择视频
+                    选择素材
                   </el-button>
                 </el-upload>
               </div>
@@ -765,7 +765,8 @@ function retryLoad() {
                     <span class="media-badge">{{ formatFileExtension(row.media.file_name) }}</span>
                     <span class="media-copy">
                       <strong :title="row.media.file_name">{{ row.media.file_name }}</strong>
-                      <span v-if="row.run">
+                      <span v-if="row.media.file_type === 'audio'">音频素材，无需内容分析</span>
+                      <span v-else-if="row.run">
                         {{ row.run.progress }}%<template v-if="isRunActive(row.run)">
                           ，{{ row.run.message || runMeta(row.run).label }}</template>
                       </span>
@@ -781,6 +782,10 @@ function retryLoad() {
                     {{ runMeta(row.run).label }}
                   </span>
 
+                  <span v-if="row.media.file_type === 'audio'" class="run-status">
+                    音频
+                  </span>
+                  <template v-else>
                   <el-button
                     v-if="!row.run"
                     size="small"
@@ -827,6 +832,7 @@ function retryLoad() {
                   >
                     再试一次
                   </el-button>
+                  </template>
                 </div>
               </div>
 
@@ -1056,7 +1062,7 @@ function retryLoad() {
                   <el-icon v-else class="media-film"><Film /></el-icon>
                 </button>
               </div>
-              <p v-else class="media-empty">还没有上传视频</p>
+              <p v-else class="media-empty">还没有上传素材</p>
             </div>
 
             <p class="info-foot">视频保存在本地项目文件夹里，网页只负责读取和展示。</p>

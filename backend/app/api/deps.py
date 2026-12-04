@@ -4,6 +4,7 @@ from app.agents.director.llm import default_llm
 from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.editing.service import EditingService
+from app.rendering.service import RenderService
 from app.services.analysis_engine import AnalysisEngineRunner
 from app.services.analysis_ingest import AnalysisIngestService
 from app.services.analysis_service import AnalysisService
@@ -22,7 +23,14 @@ def get_storage_service() -> LocalStorageService:
         root=settings.storage_root,
         max_upload_size_bytes=settings.max_upload_size_bytes,
         allowed_extensions=settings.allowed_video_extension_set,
+        audio_extensions=settings.allowed_audio_extension_set,
     )
+
+
+@lru_cache
+def get_render_service() -> RenderService:
+    settings = get_settings()
+    return RenderService(storage=get_storage_service(), config=settings)
 
 
 @lru_cache

@@ -23,7 +23,7 @@ class MediaService:
             project_id=project.id,
             file_name=stored.file_name,
             file_path=stored.relative_path,
-            file_type="video",
+            file_type=stored.media_type,
             file_size=stored.size,
         )
         try:

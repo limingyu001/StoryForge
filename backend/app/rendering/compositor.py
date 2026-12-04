@@ -1,0 +1,634 @@
+from __future__ import annotations
+
+import math
+import wave
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+from PIL import Image
+
+from app.editing.animation import evaluate_transform
+from app.editing.schema import (
+    ClipItem,
+    EditingAsset,
+    EditingDocument,
+    EditingSequence,
+    EditingTrack,
+    TextItem,
+    TextVisualStyle,
+    item_timeline_end_ms,
+    sequence_duration_ms,
+)
+from app.editing.transition_catalog import renderer_kind
+from app.rendering.media import ClipFrameDecoder, VideoEncoder, decode_audio
+from app.rendering.text_render import TextBlock, render_text_block, render_text_layer
+
+ProgressCallback = Callable[[float, str], None]
+
+
+def _clamp(value: float, minimum: float, maximum: float) -> float:
+    return max(minimum, min(maximum, value))
+
+
+def _asset_duration_ms(asset: EditingAsset | None) -> int | None:
+    if asset is None:
+        return None
+    if asset.analysis.duration_ms is not None:
+        return asset.analysis.duration_ms
+    if asset.source.probe is not None:
+        return asset.source.probe.duration_ms
+    return None
+
+
+def _effect_number(item: ClipItem, effect_type: str, param: str, fallback: float) -> float:
+    for effect in item.effects:
+        if not effect.enabled or effect.type != effect_type:
+            continue
+        value = effect.params.get(param)
+        if value is not None and isinstance(value.value, (int, float)):
+            return float(value.value)
+    return fallback
+
+
+def _transition_window(
+    transition, cut_ms: int
+) -> tuple[int, int]:
+    duration = max(1, transition.duration_ms)
+    if transition.alignment == "center":
+        before = after = duration / 2
+    elif transition.alignment == "end":
+        before, after = duration, 0
+    else:
+        before, after = 0, duration
+    return max(0, int(round(cut_ms - before))), int(round(cut_ms + after))
+
+
+def _curve_progress(curve: str, progress: float) -> float:
+    p = _clamp(progress, 0.0, 1.0)
+    if curve == "ease_in_out":
+        return p * p * (3 - 2 * p)
+    return p
+
+
+def _scale_alpha(image: Image.Image, opacity: float) -> Image.Image:
+    if opacity >= 0.999:
+        return image
+    alpha = image.getchannel("A").point(lambda value: int(value * opacity))
+    result = image.copy()
+    result.putalpha(alpha)
+    return result
+
+
+def _zoom_image(image: Image.Image, scale: float, width: int, height: int) -> Image.Image:
+    if abs(scale - 1.0) < 0.001:
+        return image
+    resized = image.resize(
+        (max(1, int(width * scale)), max(1, int(height * scale))),
+        Image.Resampling.BICUBIC,
+    )
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    canvas.alpha_composite(
+        resized,
+        (
+            int(round((width - resized.width) / 2)),
+            int(round((height - resized.height) / 2)),
+        ),
+    )
+    return canvas
+
+
+class TimelineRenderer:
+    def __init__(
+        self,
+        document: EditingDocument,
+        *,
+        project_id: str,
+        storage,
+        config: Any,
+    ) -> None:
+        self.document = document
+        self.project_id = project_id
+        self.storage = storage
+        self.config = config
+        self.sequence: EditingSequence = document.sequences[0]
+        self.width = self.sequence.format.width
+        self.height = self.sequence.format.height
+        self.fps = max(1, self.sequence.format.fps)
+        self.sample_rate = self.sequence.format.sample_rate
+        self.duration_ms = sequence_duration_ms(self.sequence)
+        self.assets: dict[str, EditingAsset] = {
+            asset.id: asset for asset in document.assets.items
+        }
+        self.styles: dict[str, TextVisualStyle] = {
+            style.id: style for style in document.text_styles
+        }
+        self.decoders: dict[str, ClipFrameDecoder] = {}
+        self.decoder_last_used: dict[str, int] = {}
+        self.text_blocks: dict[str, TextBlock] = {}
+
+    # --- Lookups ---------------------------------------------------------
+
+    def asset_path(self, item: ClipItem) -> Path | None:
+        asset = self.assets.get(item.source.asset_id)
+        if asset is None or not asset.source.relative_path:
+            return None
+        try:
+            path = self.storage.get_media_path(
+                self.project_id, asset.source.relative_path
+            )
+        except Exception:
+            return None
+        return path if path.is_file() else None
+
+    def clip_at(self, track: EditingTrack, time_ms: float) -> ClipItem | None:
+        for item in track.items:
+            if not isinstance(item, ClipItem) or not item.enabled:
+                continue
+            if item.timeline_start_ms <= time_ms < item_timeline_end_ms(item):
+                return item
+        return None
+
+    def active_transition(self, track: EditingTrack, time_ms: float):
+        for transition in self.sequence.transitions:
+            if transition.track_id != track.id:
+                continue
+            from_item = next(
+                (
+                    item
+                    for item in track.items
+                    if isinstance(item, ClipItem) and item.id == transition.from_item_id
+                ),
+                None,
+            )
+            to_item = next(
+                (
+                    item
+                    for item in track.items
+                    if isinstance(item, ClipItem) and item.id == transition.to_item_id
+                ),
+                None,
+            )
+            if from_item is None or to_item is None:
+                continue
+            start, end = _transition_window(
+                transition, to_item.timeline_start_ms
+            )
+            if start <= time_ms < end:
+                return transition, from_item, to_item, start, end
+        return None
+
+    def source_ms(self, item: ClipItem, time_ms: float) -> float:
+        speed = item.speed if item.speed > 0 else 1.0
+        desired = item.source.in_ms + (time_ms - item.timeline_start_ms) * speed
+        asset = self.assets.get(item.source.asset_id)
+        duration = _asset_duration_ms(asset)
+        if desired < 0:
+            return 0.0
+        if duration is not None:
+            return min(float(desired), float(max(0, duration - 20)))
+        return float(desired)
+
+    def decoder_for(self, item: ClipItem, source_ms: float, frame_index: int):
+        path = self.asset_path(item)
+        if path is None:
+            return None
+        decoder = self.decoders.get(item.id)
+        if decoder is None:
+            decoder = ClipFrameDecoder(
+                path,
+                start_ms=int(source_ms),
+                fps=self.fps,
+                width=self.width,
+                height=self.height,
+                config=self.config,
+            )
+            self.decoders[item.id] = decoder
+        self.decoder_last_used[item.id] = frame_index
+        return decoder
+
+    def cleanup_decoders(self, frame_index: int) -> None:
+        stale = [
+            item_id
+            for item_id, last_used in self.decoder_last_used.items()
+            if frame_index - last_used > self.fps * 5
+        ]
+        for item_id in stale:
+            decoder = self.decoders.pop(item_id, None)
+            if decoder is not None:
+                decoder.close()
+            self.decoder_last_used.pop(item_id, None)
+
+    # --- Video -----------------------------------------------------------
+
+    def apply_video_transform(
+        self, frame: Image.Image, item: ClipItem, local_ms: float
+    ) -> Image.Image:
+        values = evaluate_transform(item.transform, local_ms)
+        opacity = _clamp(
+            values["opacity"]
+            * _effect_number(item, "opacity", "opacity", 1.0),
+            0.0,
+            1.0,
+        )
+        image = frame
+        if abs(values["scale"] - 1.0) > 0.001:
+            image = _zoom_image(image, values["scale"], self.width, self.height)
+        if abs(values["rotation"]) > 0.01:
+            rotated = image.rotate(
+                values["rotation"],
+                resample=Image.Resampling.BICUBIC,
+                expand=True,
+            )
+            canvas = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+            canvas.alpha_composite(
+                rotated,
+                (
+                    int(round((self.width - rotated.width) / 2)),
+                    int(round((self.height - rotated.height) / 2)),
+                ),
+            )
+            image = canvas
+        image = _scale_alpha(image, opacity)
+        if abs(values["x"]) < 0.01 and abs(values["y"]) < 0.01:
+            return image
+        canvas = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+        canvas.alpha_composite(
+            image,
+            (
+                int(round(values["x"])),
+                int(round(values["y"])),
+            ),
+        )
+        return canvas
+
+    def transition_image(
+        self,
+        kind: str,
+        outgoing: Image.Image,
+        incoming: Image.Image,
+        progress: float,
+        params: dict[str, Any],
+    ) -> Image.Image:
+        p = _clamp(progress, 0.0, 1.0)
+        if kind == "dissolve":
+            p = _curve_progress(str(params.get("curve", "linear")), p)
+            return Image.blend(outgoing, incoming, p)
+        if kind == "slide":
+            direction = str(params.get("direction", "left"))
+            fade = bool(params.get("fade", False))
+            out_img = _scale_alpha(outgoing, 1 - p) if fade else outgoing
+            in_img = _scale_alpha(incoming, p) if fade else incoming
+            canvas = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+            if direction == "right":
+                out_offset = (int(p * self.width), 0)
+                in_offset = (int(-(1 - p) * self.width), 0)
+            elif direction == "up":
+                out_offset = (0, int(-p * self.height))
+                in_offset = (0, int((1 - p) * self.height))
+            elif direction == "down":
+                out_offset = (0, int(p * self.height))
+                in_offset = (0, int(-(1 - p) * self.height))
+            else:
+                out_offset = (int(-p * self.width), 0)
+                in_offset = (int((1 - p) * self.width), 0)
+            canvas.alpha_composite(out_img, out_offset)
+            canvas.alpha_composite(in_img, in_offset)
+            return canvas
+        if kind == "wipe":
+            direction = str(params.get("direction", "right"))
+            softness = max(1.0, float(params.get("softness_px", 16)))
+            if direction in {"left", "right"}:
+                positions = np.arange(self.width, dtype=np.float32)
+                if direction == "left":
+                    alpha = np.clip((p * self.width - positions) / softness, 0, 1)
+                else:
+                    alpha = np.clip(
+                        (positions - (1 - p) * self.width) / softness, 0, 1
+                    )
+                mask_array = np.tile(alpha * 255, (self.height, 1))
+            else:
+                positions = np.arange(self.height, dtype=np.float32)
+                if direction == "up":
+                    alpha = np.clip((p * self.height - positions) / softness, 0, 1)
+                else:
+                    alpha = np.clip(
+                        (positions - (1 - p) * self.height) / softness, 0, 1
+                    )
+                mask_array = np.tile((alpha * 255)[:, None], (1, self.width))
+            mask = Image.fromarray(mask_array.astype(np.uint8), "L")
+            return Image.composite(incoming, outgoing, mask)
+        if kind == "zoom_dissolve":
+            p = _curve_progress(str(params.get("curve", "ease_in_out")), p)
+            zoom_from = float(params.get("zoom_from", 1.15))
+            out_img = _zoom_image(outgoing, 1 + p * 0.04, self.width, self.height)
+            in_img = _zoom_image(
+                incoming, zoom_from + (1 - zoom_from) * p, self.width, self.height
+            )
+            out_img = _scale_alpha(out_img, 1 - p)
+            in_img = _scale_alpha(in_img, p)
+            return Image.alpha_composite(out_img, in_img)
+        return Image.blend(outgoing, incoming, p)
+
+    def video_track_frame(
+        self, track: EditingTrack, time_ms: float, frame_index: int
+    ) -> Image.Image | None:
+        if track.type != "video" or track.state.hidden:
+            return None
+        transition = self.active_transition(track, time_ms)
+        if transition is not None:
+            transition_obj, from_item, to_item, start, end = transition
+            progress = (time_ms - start) / max(1, end - start)
+            from_decoder = self.decoder_for(
+                from_item,
+                self.source_ms(from_item, time_ms),
+                frame_index,
+            )
+            to_decoder = self.decoder_for(
+                to_item,
+                self.source_ms(to_item, time_ms),
+                frame_index,
+            )
+            if from_decoder is None and to_decoder is None:
+                return None
+            from_frame = (
+                from_decoder.frame_at(self.source_ms(from_item, time_ms))
+                if from_decoder is not None
+                else None
+            )
+            to_frame = (
+                to_decoder.frame_at(self.source_ms(to_item, time_ms))
+                if to_decoder is not None
+                else None
+            )
+            outgoing = (
+                self.apply_video_transform(
+                    from_frame, from_item, time_ms - from_item.timeline_start_ms
+                )
+                if from_frame is not None
+                else Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+            )
+            incoming = (
+                self.apply_video_transform(
+                    to_frame, to_item, time_ms - to_item.timeline_start_ms
+                )
+                if to_frame is not None
+                else Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+            )
+            kind = renderer_kind(transition_obj.type) or transition_obj.type
+            return self.transition_image(
+                kind,
+                outgoing,
+                incoming,
+                progress,
+                transition_obj.params or {},
+            )
+
+        item = self.clip_at(track, time_ms)
+        if item is None:
+            return None
+        decoder = self.decoder_for(
+            item, self.source_ms(item, time_ms), frame_index
+        )
+        if decoder is None:
+            return None
+        frame = decoder.frame_at(self.source_ms(item, time_ms))
+        if frame is None:
+            return None
+        return self.apply_video_transform(
+            frame, item, time_ms - item.timeline_start_ms
+        )
+
+    # --- Text ------------------------------------------------------------
+
+    def text_style(self, item: TextItem) -> TextVisualStyle | None:
+        return (
+            item.text.style
+            or self.styles.get(item.text.style_id or "")
+            or self.styles.get(self.document.settings.default_text_style_id or "")
+            or next(iter(self.styles.values()), None)
+        )
+
+    def text_frame(self, time_ms: float) -> Image.Image | None:
+        canvas = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+        rendered = False
+        tracks = sorted(
+            (
+                track
+                for track in self.sequence.tracks
+                if track.type == "subtitle" and not track.state.hidden
+            ),
+            key=lambda track: track.index,
+        )
+        for track in tracks:
+            for item in track.items:
+                if not isinstance(item, TextItem) or not item.enabled:
+                    continue
+                if not (
+                    item.timeline_start_ms
+                    <= time_ms
+                    < item.timeline_start_ms + item.duration_ms
+                ):
+                    continue
+                style = self.text_style(item)
+                if style is None:
+                    continue
+                block = self.text_blocks.get(item.id)
+                if block is None:
+                    block = render_text_block(item, style, self.width, self.height)
+                    self.text_blocks[item.id] = block
+                layer = render_text_layer(
+                    item,
+                    style,
+                    self.width,
+                    self.height,
+                    time_ms - item.timeline_start_ms,
+                    block,
+                )
+                canvas = Image.alpha_composite(canvas, layer)
+                rendered = True
+        return canvas if rendered else None
+
+    # --- Audio -----------------------------------------------------------
+
+    def transition_handles(self, track: EditingTrack, item: ClipItem) -> tuple[int, int]:
+        left = 0
+        right = 0
+        for transition in self.sequence.transitions:
+            if transition.track_id != track.id:
+                continue
+            start, end = _transition_window(
+                transition,
+                next(
+                    (
+                        candidate.timeline_start_ms
+                        for candidate in track.items
+                        if isinstance(candidate, ClipItem)
+                        and candidate.id == transition.to_item_id
+                    ),
+                    0,
+                ),
+            )
+            if transition.to_item_id == item.id:
+                left = max(left, int(round(item.timeline_start_ms - start)))
+            if transition.from_item_id == item.id:
+                right = max(right, int(round(end - item_timeline_end_ms(item))))
+        return left, right
+
+    def render_audio(self, output_path: Path, duration_ms: int) -> bool:
+        tracks = [
+            track
+            for track in self.sequence.tracks
+            if track.type == "audio" and not track.state.muted
+        ]
+        if not tracks:
+            return False
+        total_samples = max(
+            1, int(round(duration_ms / 1000 * self.sample_rate))
+        )
+        mix = np.zeros((total_samples, 2), dtype=np.float32)
+        for track in tracks:
+            for item in track.items:
+                if not isinstance(item, ClipItem) or not item.enabled:
+                    continue
+                path = self.asset_path(item)
+                if path is None:
+                    continue
+                asset = self.assets.get(item.source.asset_id)
+                asset_duration = _asset_duration_ms(asset)
+                left_handle, right_handle = self.transition_handles(track, item)
+                source_start = max(0, item.source.in_ms - left_handle)
+                source_end = item.source.out_ms + right_handle
+                if asset_duration is not None:
+                    source_end = min(source_end, asset_duration)
+                decode_duration = max(0, source_end - source_start)
+                if decode_duration <= 0:
+                    continue
+                samples = decode_audio(
+                    path,
+                    start_ms=source_start,
+                    duration_ms=decode_duration,
+                    sample_rate=self.sample_rate,
+                    config=self.config,
+                )
+                if samples.size == 0:
+                    continue
+                place_ms = max(0, item.timeline_start_ms - left_handle)
+                offset = int(round(place_ms / 1000 * self.sample_rate))
+                length = min(samples.shape[0], total_samples - offset)
+                if length <= 0:
+                    continue
+                gain = _effect_number(item, "audio_gain", "gain_db", 0.0)
+                base_gain = _clamp(10 ** (gain / 20), 0, 1)
+                envelope = np.full(length, base_gain, dtype=np.float32)
+                item_start = item.timeline_start_ms
+                for transition in self.sequence.transitions:
+                    if transition.track_id != track.id:
+                        continue
+                    if item.id not in {
+                        transition.from_item_id,
+                        transition.to_item_id,
+                    }:
+                        continue
+                    start, end = _transition_window(
+                        transition, to_start(track, transition.to_item_id)
+                    )
+                    if start >= end:
+                        continue
+                    curve = str(transition.params.get("curve", "equal_power"))
+                    times = (
+                        np.arange(
+                            offset,
+                            offset + length,
+                            dtype=np.float32,
+                        )
+                        / self.sample_rate
+                        * 1000
+                    )
+                    progress = np.clip((times - start) / max(1, end - start), 0, 1)
+                    if curve == "equal_power":
+                        factors = np.sqrt(progress) if item.id == transition.to_item_id else np.sqrt(1 - progress)
+                    else:
+                        factors = progress if item.id == transition.to_item_id else 1 - progress
+                    in_window = (times >= start) & (times < end)
+                    envelope = np.where(in_window, envelope * factors, envelope)
+                mix[offset : offset + length] += samples[:length] * envelope[:, None]
+
+        audio = np.clip(mix, -1.0, 1.0)
+        pcm = (audio * 32767.0).astype("<i2")
+        with wave.open(str(output_path), "wb") as handle:
+            handle.setnchannels(2)
+            handle.setsampwidth(2)
+            handle.setframerate(self.sample_rate)
+            handle.writeframes(pcm.tobytes())
+        return True
+
+    # --- Render loop -----------------------------------------------------
+
+    def render(self, output_path: Path, progress: ProgressCallback) -> None:
+        duration_ms = max(0, self.duration_ms)
+        if duration_ms <= 0:
+            raise RuntimeError("时间线为空，无法导出")
+        total_frames = max(1, int(math.ceil(duration_ms / 1000 * self.fps)))
+        audio_path = output_path.with_suffix(".wav")
+        has_audio = self.render_audio(audio_path, duration_ms)
+        if has_audio:
+            progress(0.02, "混音完成，开始逐帧合成")
+        log_path = output_path.with_suffix(".ffmpeg.log")
+        encoder = VideoEncoder(
+            output_path,
+            width=self.width,
+            height=self.height,
+            fps=self.fps,
+            audio_path=audio_path if has_audio else None,
+            log_path=log_path,
+            config=self.config,
+        )
+        try:
+            for frame_index in range(total_frames):
+                time_ms = frame_index * 1000 / self.fps
+                canvas = Image.new(
+                    "RGBA", (self.width, self.height), (0, 0, 0, 0)
+                )
+                video_tracks = sorted(
+                    (
+                        track
+                        for track in self.sequence.tracks
+                        if track.type == "video" and not track.state.hidden
+                    ),
+                    key=lambda track: track.index,
+                )
+                for track in video_tracks:
+                    layer = self.video_track_frame(track, time_ms, frame_index)
+                    if layer is not None:
+                        canvas = Image.alpha_composite(canvas, layer)
+                text_layer = self.text_frame(time_ms)
+                if text_layer is not None:
+                    canvas = Image.alpha_composite(canvas, text_layer)
+                base = Image.new("RGB", (self.width, self.height), (0, 0, 0))
+                base.paste(canvas, mask=canvas.getchannel("A"))
+                encoder.write(base)
+                if frame_index % 5 == 0:
+                    progress(
+                        0.05
+                        + 0.9 * (frame_index + 1) / total_frames,
+                        f"合成第 {frame_index + 1}/{total_frames} 帧",
+                    )
+                if frame_index % 30 == 0:
+                    self.cleanup_decoders(frame_index)
+        finally:
+            for decoder in self.decoders.values():
+                decoder.close()
+            self.decoders.clear()
+        encoder.close()
+        if audio_path.exists():
+            audio_path.unlink(missing_ok=True)
+        log_path.unlink(missing_ok=True)
+        progress(1.0, "导出完成")
+
+
+def to_start(track: EditingTrack, item_id: str) -> int:
+    for item in track.items:
+        if item.id == item_id:
+            return item.timeline_start_ms
+    return 0

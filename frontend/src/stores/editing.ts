@@ -3,17 +3,26 @@ import { computed, ref, watch } from 'vue'
 
 import { extractErrorMessage, API_BASE_URL } from '@/api/client'
 import {
+  getRender,
+  listRenders,
+  startRender as startRenderRequest,
+} from '@/api/rendering'
+import {
   addEffect as addEffectRequest,
   addItem,
   addMarker as addMarkerRequest,
+  addTrack as addTrackRequest,
   addTransition as addTransitionRequest,
   batchDeleteItems as batchDeleteItemsRequest,
   batchMoveItems as batchMoveItemsRequest,
   deleteItem,
+  deleteTrack as deleteTrackRequest,
   getEditingProject,
   getEffectCatalog,
+  getTransitionCatalog,
   getWorkspace,
   linkGroup as linkGroupRequest,
+  moveItemToTrack as moveItemToTrackRequest,
   parseEditingError,
   removeEffect as removeEffectRequest,
   removeMarker as removeMarkerRequest,
@@ -44,13 +53,26 @@ import type {
   EditingTransition,
   EditingWorkspaceState,
   EffectCatalogEntry,
+  ItemTransform,
+  KeyframeEasing,
+  RenderJob,
   RippleMode,
   RippleScope,
   SaveState,
+  TextVisualStyle,
+  TransformProperty,
+  TransitionCatalogEntry,
+  TrackType,
   UpdateItemPayload,
   UpdateMarkerPayload,
   UpdateTransitionPayload,
 } from '@/types/editing'
+import {
+  evaluateTransform,
+  identityTransform,
+  removeKeyframe as removeKeyframeUtil,
+  upsertKeyframe,
+} from '@/utils/keyframes'
 
 const MIN_PX_PER_SECOND = 20
 const MAX_PX_PER_SECOND = 240
@@ -114,6 +136,9 @@ export const useEditingStore = defineStore('editing', () => {
   const rippleScope = ref<RippleScope>('linked')
   const linkAudio = ref(true)
   const effectCatalog = ref<EffectCatalogEntry[]>([])
+  const transitionCatalog = ref<TransitionCatalogEntry[]>([])
+  const renderJobs = ref<RenderJob[]>([])
+  const currentRender = ref<RenderJob | null>(null)
   const workspaceReady = ref(false)
 
   let pendingKey: PendingKey | null = null
@@ -310,6 +335,16 @@ export const useEditingStore = defineStore('editing', () => {
     }
   }
 
+  async function loadTransitionCatalog(): Promise<void> {
+    if (!projectId.value) return
+    try {
+      const catalog = await getTransitionCatalog(projectId.value)
+      transitionCatalog.value = catalog.types
+    } catch {
+      transitionCatalog.value = []
+    }
+  }
+
   async function loadEditor(id: string): Promise<boolean> {
     projectId.value = id
     loading.value = true
@@ -359,7 +394,9 @@ export const useEditingStore = defineStore('editing', () => {
       lastWarnings.value = data.warnings
       saveState.value = 'saved'
       await loadEffectCatalog()
+      await loadTransitionCatalog()
       await loadWorkspace()
+      await refreshRenders()
       workspaceReady.value = true
       return true
     } catch (raw) {
@@ -513,6 +550,14 @@ export const useEditingStore = defineStore('editing', () => {
   function setPlayhead(ms: number): void {
     const next = Math.max(0, Math.round(ms))
     playheadMs.value = next
+    const current = selectedItem.value
+    if (
+      current &&
+      next >= current.timeline_start_ms &&
+      next < current.timeline_end_ms
+    ) {
+      return
+    }
     const hit = allItems.value.find(
       (item) => next >= item.timeline_start_ms && next < item.timeline_end_ms,
     )
@@ -563,12 +608,17 @@ export const useEditingStore = defineStore('editing', () => {
       shotId?: string | null
       sourceInMs?: number
       sourceOutMs?: number
+      trackId?: string | null
     },
   ): Promise<boolean> {
     const current = sequence.value
     if (!current) return Promise.resolve(false)
-    const signature = `add:${assetId}:${timelineStartMs ?? 'end'}:${options?.sourceInMs ?? 0}:${options?.sourceOutMs ?? 'end'}`
-    const linkAudioValue = options?.linkAudio ?? linkAudio.value
+    const asset = assetsById.value[assetId]
+    const signature = `add:${assetId}:${timelineStartMs ?? 'end'}:${options?.sourceInMs ?? 0}:${options?.sourceOutMs ?? 'end'}:${options?.trackId ?? 'auto'}`
+    const linkAudioValue =
+      asset?.type === 'audio'
+        ? false
+        : (options?.linkAudio ?? linkAudio.value)
 
     return perform(
       signature,
@@ -576,6 +626,7 @@ export const useEditingStore = defineStore('editing', () => {
         addItem(projectId.value, current.id, {
           kind: 'clip',
           asset_id: assetId,
+          track_id: options?.trackId ?? null,
           timeline_start_ms: timelineStartMs ?? null,
           source_in_ms: options?.sourceInMs ?? null,
           source_out_ms: options?.sourceOutMs ?? null,
@@ -612,6 +663,105 @@ export const useEditingStore = defineStore('editing', () => {
         idempotency_key: key,
       }),
     )
+  }
+
+  function visualStyleFrom(style: TextVisualStyle): TextVisualStyle {
+    return {
+      font: { ...style.font },
+      fill: { ...style.fill },
+      stroke: { ...style.stroke },
+      shadow: { ...style.shadow },
+      background: { ...style.background },
+      position: { ...style.position },
+      alignment: style.alignment,
+      line_height: style.line_height,
+      max_chars_per_line: style.max_chars_per_line,
+      safe_area: { ...style.safe_area },
+      animation: style.animation ? { ...style.animation } : null,
+    }
+  }
+
+  function createText(content = '新文字'): Promise<boolean> {
+    const current = sequence.value
+    if (!current) return Promise.resolve(false)
+    const styleSource =
+      defaultTextStyle.value ??
+      project.value?.text_styles[0] ??
+      null
+    const textStyle = styleSource ? visualStyleFrom(styleSource) : null
+    if (textStyle) {
+      textStyle.position = { x_pct: 50, y_pct: 50, anchor: 'center' }
+      textStyle.font = { ...textStyle.font, size_px: 72, weight: 700 }
+    }
+    const signature = `text-add:${Math.round(playheadMs.value)}:${content}`
+    return perform(
+      signature,
+      (key) =>
+        addItem(projectId.value, current.id, {
+          kind: 'text',
+          content,
+          role: 'title',
+          duration_ms: 3000,
+          timeline_start_ms: Math.round(playheadMs.value),
+          text_style: textStyle,
+          transform: identityTransform(),
+          style_id: styleSource?.id ?? null,
+          expected_revision: current.revision,
+          idempotency_key: key,
+        }),
+      (response) => {
+        if (response.created_item) {
+          selectedItemId.value = response.created_item.id
+          selectedItemIds.value = [response.created_item.id]
+          playheadMs.value = response.created_item.timeline_start_ms
+        }
+      },
+    )
+  }
+
+  function updateTransform(
+    itemId: string,
+    patch: Partial<ItemTransform>,
+  ): Promise<boolean> {
+    const item = allItems.value.find((entry) => entry.id === itemId)
+    if (!item) return Promise.resolve(false)
+    return updateClip(itemId, {
+      transform: { ...item.transform, ...patch },
+    })
+  }
+
+  function addTransformKeyframe(
+    itemId: string,
+    property: TransformProperty,
+    atMs: number,
+    value?: number,
+    easing: KeyframeEasing = 'linear',
+  ): Promise<boolean> {
+    const item = allItems.value.find((entry) => entry.id === itemId)
+    if (!item) return Promise.resolve(false)
+    const localMs = Math.max(0, Math.round(atMs - item.timeline_start_ms))
+    const current = evaluateTransform(item.transform, localMs)
+    const next = upsertKeyframe(
+      item.transform,
+      property,
+      localMs,
+      value ?? current[property],
+      easing,
+    )
+    return updateClip(itemId, { transform: next })
+  }
+
+  function removeTransformKeyframe(
+    itemId: string,
+    property: TransformProperty,
+    atMs: number,
+  ): Promise<boolean> {
+    const item = allItems.value.find((entry) => entry.id === itemId)
+    if (!item) return Promise.resolve(false)
+    const localMs = Math.max(0, Math.round(atMs - item.timeline_start_ms))
+    return updateClip(itemId, {
+      transform: removeKeyframeUtil(item.transform, property, localMs),
+    })
   }
 
   function splitItemAt(itemId: string, atMs: number, linked = true): Promise<boolean> {
@@ -726,6 +876,53 @@ export const useEditingStore = defineStore('editing', () => {
     return perform(signature, (key) =>
       updateTrack(projectId.value, current.id, trackId, {
         state,
+        expected_revision: current.revision,
+        idempotency_key: key,
+      }),
+    )
+  }
+
+  function addTrack(type: TrackType, name?: string): Promise<boolean> {
+    const current = sequence.value
+    if (!current) return Promise.resolve(false)
+    const signature = `track-add:${type}:${name ?? ''}`
+    return perform(signature, (key) =>
+      addTrackRequest(projectId.value, current.id, {
+        type,
+        name: name ?? null,
+        expected_revision: current.revision,
+        idempotency_key: key,
+      }),
+    )
+  }
+
+  function deleteTrack(trackId: string): Promise<boolean> {
+    const current = sequence.value
+    if (!current) return Promise.resolve(false)
+    const signature = `track-delete:${trackId}`
+    return perform(signature, (key) =>
+      deleteTrackRequest(
+        projectId.value,
+        current.id,
+        trackId,
+        current.revision,
+        key,
+      ),
+    )
+  }
+
+  function moveItemToTrack(
+    itemId: string,
+    trackId: string,
+    timelineStartMs?: number,
+  ): Promise<boolean> {
+    const current = sequence.value
+    if (!current) return Promise.resolve(false)
+    const signature = `move-track:${itemId}:${trackId}:${timelineStartMs ?? 'keep'}`
+    return perform(signature, (key) =>
+      moveItemToTrackRequest(projectId.value, current.id, itemId, {
+        track_id: trackId,
+        timeline_start_ms: timelineStartMs ?? null,
         expected_revision: current.revision,
         idempotency_key: key,
       }),
@@ -858,6 +1055,43 @@ export const useEditingStore = defineStore('editing', () => {
         key,
       ),
     )
+  }
+
+  async function refreshRenders(): Promise<void> {
+    if (!projectId.value) return
+    try {
+      renderJobs.value = await listRenders(projectId.value)
+    } catch {
+      renderJobs.value = []
+    }
+  }
+
+  async function startRenderJob(): Promise<RenderJob | null> {
+    if (!projectId.value) return null
+    error.value = ''
+    try {
+      const job = await startRenderRequest(projectId.value)
+      currentRender.value = job
+      renderJobs.value = [job, ...renderJobs.value.filter((entry) => entry.job_id !== job.job_id)]
+      return job
+    } catch (raw) {
+      error.value = extractErrorMessage(raw)
+      return null
+    }
+  }
+
+  async function pollRenderJob(jobId: string): Promise<RenderJob | null> {
+    if (!projectId.value) return null
+    try {
+      const job = await getRender(projectId.value, jobId)
+      currentRender.value = job
+      const index = renderJobs.value.findIndex((entry) => entry.job_id === jobId)
+      if (index >= 0) renderJobs.value[index] = job
+      else renderJobs.value = [job, ...renderJobs.value]
+      return job
+    } catch {
+      return null
+    }
   }
 
   function addMarkerAt(timeMs: number, name = '标记'): Promise<boolean> {
@@ -1025,6 +1259,8 @@ export const useEditingStore = defineStore('editing', () => {
     error.value = ''
     saveState.value = 'idle'
     workspaceReady.value = false
+    renderJobs.value = []
+    currentRender.value = null
   }
 
   // Workspace can only be saved after the first load has applied its state.
@@ -1058,6 +1294,9 @@ export const useEditingStore = defineStore('editing', () => {
     rippleScope,
     linkAudio,
     effectCatalog,
+    transitionCatalog,
+    renderJobs,
+    currentRender,
     sequence,
     assetsById,
     textStylesById,
@@ -1085,13 +1324,20 @@ export const useEditingStore = defineStore('editing', () => {
     setZoom,
     fitToSequence,
     addClip,
+    createText,
     updateClip,
+    updateTransform,
+    addTransformKeyframe,
+    removeTransformKeyframe,
     splitSelected,
     splitItemAt,
     deleteSelected,
     deleteItems,
     moveItems,
     updateTrackState,
+    addTrack,
+    deleteTrack,
+    moveItemToTrack,
     unlinkSelected,
     linkSelectedTo,
     addEffect,
@@ -1100,6 +1346,9 @@ export const useEditingStore = defineStore('editing', () => {
     addTransition,
     updateTransition,
     removeTransition,
+    refreshRenders,
+    startRenderJob,
+    pollRenderJob,
     addMarkerAtPlayhead,
     addMarkerAt,
     updateMarker,

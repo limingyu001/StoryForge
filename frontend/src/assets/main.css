@@ -409,13 +409,9 @@ svg {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
+
+/* StoryForge deliberately ignores the OS reduce-motion preference for now. */
+.el-scrollbar-mask-fade-enter-active,
+.el-scrollbar-mask-fade-leave-active {
+  transition: opacity 140ms ease !important;
 }

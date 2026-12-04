@@ -15,7 +15,9 @@ import {
   type EditingTrack,
   type EditingTrackState,
   type EditingTransition,
+  type TrackType,
 } from '@/types/editing'
+import { transformKeyframeTimes } from '@/utils/keyframes'
 import { cachedThumbnail, loadThumbnail } from '@/utils/thumbnail'
 import { formatDuration, msToPx, pxToMs, snapToFrame } from '@/utils/time'
 
@@ -42,7 +44,7 @@ const emit = defineEmits<{
   (event: 'select-marker', markerId: string): void
   (event: 'set-playhead', ms: number): void
   (event: 'scroll', ms: number): void
-  (event: 'add-asset', payload: { assetId: string; timelineStartMs: number }): void
+  (event: 'add-asset', payload: { assetId: string; timelineStartMs: number; trackId?: string }): void
   (
     event: 'move-items',
     payload: {
@@ -72,6 +74,9 @@ const emit = defineEmits<{
     },
   ): void
   (event: 'update-track', payload: { trackId: string; state: EditingTrackState }): void
+  (event: 'add-track', type: TrackType): void
+  (event: 'delete-track', trackId: string): void
+  (event: 'move-item-to-track', payload: { itemId: string; trackId: string }): void
 }>()
 
 type DragMode = 'move' | 'trim-left' | 'trim-right'
@@ -140,6 +145,8 @@ const MIN_TIMELINE_SECONDS = 30
 const DRAG_THRESHOLD_PX = 3
 
 const scrollEl = ref<HTMLDivElement | null>(null)
+const headsEl = ref<HTMLDivElement | null>(null)
+const headScrollTop = ref(0)
 const ghosts = reactive<Record<string, ItemGhost>>({})
 
 let dragState: DragState | null = null
@@ -156,6 +163,19 @@ let playheadDragging = false
 let wheelTarget: HTMLDivElement | null = null
 
 const fps = computed(() => props.sequence.format.fps)
+
+const displayTracks = computed<EditingTrack[]>(() => {
+  const video = props.sequence.tracks
+    .filter((track) => track.type === 'video')
+    .sort((a, b) => b.index - a.index)
+  const audio = props.sequence.tracks
+    .filter((track) => track.type === 'audio')
+    .sort((a, b) => a.index - b.index)
+  const subtitle = props.sequence.tracks
+    .filter((track) => track.type === 'subtitle')
+    .sort((a, b) => a.index - b.index)
+  return [...video, ...audio, ...subtitle]
+})
 const timelineSeconds = computed(() =>
   Math.max(props.sequence.duration_ms / 1000, MIN_TIMELINE_SECONDS),
 )
@@ -224,7 +244,7 @@ function itemWarning(item: EditingItem): string | null {
 function clipAssetUrl(item: EditingItem): string {
   if (!isClipItem(item) || !props.projectId) return ''
   const asset = props.assetsById[item.source.asset_id]
-  if (!asset?.media_id) return ''
+  if (!asset?.media_id || asset.type === 'audio') return ''
   return getMediaContentUrl(props.projectId, asset.media_id)
 }
 
@@ -255,6 +275,23 @@ function isItemSelected(item: EditingItem): boolean {
   return item.id === props.selectedItemId
 }
 
+function compatibleTrackType(
+  item: EditingItem,
+  currentTrack: EditingTrack,
+): TrackType {
+  if (isTextItem(item)) return 'subtitle'
+  const asset = props.assetsById[item.source.asset_id]
+  if (asset?.type === 'audio') return 'audio'
+  return currentTrack.type === 'audio' ? 'audio' : 'video'
+}
+
+function moveTargets(item: EditingItem, currentTrack: EditingTrack): EditingTrack[] {
+  const type = compatibleTrackType(item, currentTrack)
+  return displayTracks.value.filter(
+    (track) => track.type === type && track.id !== currentTrack.id,
+  )
+}
+
 function itemClass(item: EditingItem): Record<string, boolean> {
   return {
     'clip--selected': isItemSelected(item),
@@ -273,13 +310,41 @@ function trackItems(track: EditingTrack): EditingItem[] {
   return track.items
 }
 
+const TRANSITION_LABELS: Record<string, string> = {
+  cross_dissolve: '叠化',
+  slide: '滑动',
+  wipe: '擦除',
+  zoom_dissolve: '缩放',
+  audio_crossfade: '音频淡化',
+}
+
 function trackTransitions(track: EditingTrack) {
   return props.sequence.transitions
     .filter((transition) => transition.track_id === track.id)
     .map((transition) => {
       const toItem = track.items.find((item) => item.id === transition.to_item_id)
-      return { transition, left: msToPx(toItem?.timeline_start_ms ?? 0, props.pxPerSecond) }
+      const cut = toItem?.timeline_start_ms ?? 0
+      const before =
+        transition.alignment === 'center'
+          ? transition.duration_ms / 2
+          : transition.alignment === 'end'
+            ? transition.duration_ms
+            : 0
+      const left = Math.max(0, cut - before)
+      return {
+        transition,
+        left: msToPx(left, props.pxPerSecond),
+        width: Math.max(msToPx(transition.duration_ms, props.pxPerSecond), 8),
+        label: TRANSITION_LABELS[transition.type] ?? transition.type,
+        audio: track.type === 'audio',
+      }
     })
+}
+
+function itemKeyframeTimes(item: EditingItem): number[] {
+  return transformKeyframeTimes(item.transform).map(
+    (localMs) => item.timeline_start_ms + localMs,
+  )
 }
 
 function timeAt(clientX: number): number {
@@ -353,6 +418,19 @@ function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack)
       disabled: props.disabled || locked,
     },
   ]
+  if (!multi) {
+    const targets = moveTargets(item, track)
+    if (targets.length) {
+      items.push({ id: 'divider-move', divider: true })
+      for (const target of targets) {
+        items.push({
+          id: `move:${target.id}`,
+          label: `移动到 ${target.name}`,
+          disabled: props.disabled || target.state.locked,
+        })
+      }
+    }
+  }
   if (item.linked_group_id) {
     items.push(
       { id: 'divider-link', divider: true },
@@ -374,12 +452,20 @@ function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack)
       emit('delete-item', item.id)
     } else if (id === 'unlink') {
       emit('unlink-item', item.id)
+    } else if (id.startsWith('move:')) {
+      emit('move-item-to-track', {
+        itemId: item.id,
+        trackId: id.slice('move:'.length),
+      })
     }
   })
 }
 
 function openTrackMenu(event: MouseEvent, track: EditingTrack): void {
   const state = track.state
+  const peers = props.sequence.tracks.filter((entry) => entry.type === track.type)
+  const canDelete =
+    !props.disabled && !track.items.length && peers.length > 1
   openMenu(
     event,
     [
@@ -388,10 +474,28 @@ function openTrackMenu(event: MouseEvent, track: EditingTrack): void {
       { id: 'solo', label: state.solo ? '取消独奏' : '独奏轨道', disabled: props.disabled },
       { id: 'divider-visibility', divider: true },
       { id: 'hidden', label: state.hidden ? '显示轨道' : '隐藏轨道', disabled: props.disabled },
+      { id: 'divider-tracks', divider: true },
+      { id: 'add-video', label: '添加视频轨', disabled: props.disabled },
+      { id: 'add-audio', label: '添加音频轨', disabled: props.disabled },
+      { id: 'add-subtitle', label: '添加字幕轨', disabled: props.disabled },
+      {
+        id: 'delete-track',
+        label: '删除这条空轨道',
+        danger: true,
+        disabled: !canDelete,
+      },
     ],
     (id) => {
       if (id === 'locked' || id === 'muted' || id === 'solo' || id === 'hidden') {
         toggleTrackState(track, id as keyof EditingTrackState)
+      } else if (id === 'add-video') {
+        emit('add-track', 'video')
+      } else if (id === 'add-audio') {
+        emit('add-track', 'audio')
+      } else if (id === 'add-subtitle') {
+        emit('add-track', 'subtitle')
+      } else if (id === 'delete-track') {
+        emit('delete-track', track.id)
       }
     },
   )
@@ -405,6 +509,10 @@ function openLaneMenu(event: MouseEvent): void {
       { id: 'seek', label: '把播放头移到这里', hint: '点击' },
       { id: 'marker', label: '在这里添加标记', hint: 'M', disabled: props.disabled },
       { id: 'divider-actions', divider: true },
+      { id: 'add-video', label: '添加视频轨', disabled: props.disabled },
+      { id: 'add-audio', label: '添加音频轨', disabled: props.disabled },
+      { id: 'add-subtitle', label: '添加字幕轨', disabled: props.disabled },
+      { id: 'divider-more', divider: true },
       { id: 'undo', label: '撤销上一步操作', hint: 'Ctrl+Z', disabled: props.disabled },
       { id: 'fit', label: '让整条时间线适配窗口' },
       { id: 'shortcuts', label: '快捷键说明', hint: '?' },
@@ -412,6 +520,9 @@ function openLaneMenu(event: MouseEvent): void {
     (id) => {
       if (id === 'seek') emit('set-playhead', atMs)
       else if (id === 'marker') emit('add-marker-at', atMs)
+      else if (id === 'add-video') emit('add-track', 'video')
+      else if (id === 'add-audio') emit('add-track', 'audio')
+      else if (id === 'add-subtitle') emit('add-track', 'subtitle')
       else if (id === 'undo') emit('undo')
       else if (id === 'fit') emit('fit-timeline')
       else if (id === 'shortcuts') emit('show-shortcuts')
@@ -553,7 +664,7 @@ function onLanePointerDown(event: PointerEvent): void {
   if (props.disabled || event.button !== 0) return
   if (
     event.target instanceof HTMLElement &&
-    event.target.closest('.clip, .marker-dot, .transition-dot, .playhead')
+    event.target.closest('.clip, .marker-dot, .transition-bar, .playhead')
   ) {
     return
   }
@@ -654,6 +765,7 @@ function applyScroll(): void {
 function onScroll(): void {
   const element = scrollEl.value
   if (!element) return
+  headScrollTop.value = element.scrollTop
   emit('scroll', pxToMs(element.scrollLeft, props.pxPerSecond))
 }
 
@@ -1014,14 +1126,28 @@ function onDragOver(event: DragEvent): void {
   }
 }
 
-function onDrop(event: DragEvent): void {
+function onDrop(event: DragEvent, track?: EditingTrack): void {
   event.preventDefault()
   if (props.disabled || !event.dataTransfer) return
   const assetId = event.dataTransfer.getData('application/x-storyforge-asset')
   if (!assetId) return
+  const startMs = frameTimeAt(event.clientX)
+  let trackId = track?.id
+  if (track) {
+    const asset = props.assetsById[assetId]
+    const expected = asset?.type === 'audio' ? 'audio' : 'video'
+    if (track.type !== expected) return
+    const duration = asset?.duration_ms ?? 5000
+    const hasRoom = track.items.every((item) => {
+      const end = ghostStart(item) + ghostDuration(item)
+      return startMs >= end || startMs + duration <= item.timeline_start_ms
+    })
+    if (!hasRoom) trackId = undefined
+  }
   emit('add-asset', {
     assetId,
-    timelineStartMs: frameTimeAt(event.clientX),
+    timelineStartMs: startMs,
+    trackId,
   })
 }
 
@@ -1060,11 +1186,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="timeline-shell" :class="{ 'timeline-shell--disabled': disabled }">
-    <div class="track-heads">
+    <div ref="headsEl" class="track-heads">
+      <div class="track-heads-inner" :style="{ transform: `translateY(-${headScrollTop}px)` }">
       <div class="ruler-spacer"></div>
       <div class="marker-spacer">标记</div>
       <div
-        v-for="track in sequence.tracks"
+        v-for="track in displayTracks"
         :key="`head-${track.id}`"
         class="track-head"
         :class="[`track-head--${track.type}`, { 'track-head--locked': track.state.locked }]"
@@ -1109,6 +1236,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
+      </div>
     </div>
 
     <div
@@ -1147,7 +1275,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div
-          v-for="track in sequence.tracks"
+          v-for="track in displayTracks"
           :key="track.id"
           class="lane"
           :class="[
@@ -1160,6 +1288,8 @@ onBeforeUnmount(() => {
           ]"
           @pointerdown="onLanePointerDown"
           @contextmenu.stop.prevent="openLaneMenu($event)"
+          @dragover="onDragOver"
+          @drop.stop="onDrop($event, track)"
         >
           <div
             v-if="!track.items.length"
@@ -1167,10 +1297,10 @@ onBeforeUnmount(() => {
           >
             {{
               track.type === 'video'
-                ? '时间线还是空的。把左边的素材拖到 V1。'
+                ? '把视频素材拖到这条视频轨。'
                 : track.type === 'audio'
-                  ? '视频加入时间线后会自动生成音频片段。'
-                  : '字幕会出现在这里。'
+                  ? '把音频素材或联动音频拖到这条音轨。'
+                  : '自定义文字或生成的字幕会出现在这里。'
             }}
           </div>
 
@@ -1198,6 +1328,17 @@ onBeforeUnmount(() => {
             <span class="clip-time">
               {{ item.kind === 'text' ? '字幕 · ' : '' }}{{ formatDuration(ghostDuration(item)) }}
             </span>
+            <template v-if="item.id === selectedItemId">
+              <span
+                v-for="keyframeMs in itemKeyframeTimes(item)"
+                :key="`kf-${item.id}-${keyframeMs}`"
+                class="keyframe-dot"
+                :style="{ left: `${msToPx(keyframeMs - item.timeline_start_ms, pxPerSecond)}px` }"
+                title="关键帧"
+                @pointerdown.stop
+                @click.stop="emit('set-playhead', keyframeMs)"
+              ></span>
+            </template>
             <span
               v-if="itemWarning(item)"
               class="clip-warning"
@@ -1213,15 +1354,18 @@ onBeforeUnmount(() => {
             v-for="entry in trackTransitions(track)"
             :key="entry.transition.id"
             type="button"
-            class="transition-dot"
-            :class="{ 'transition-dot--selected': entry.transition.id === selectedTransitionId }"
-            :style="{ left: `${entry.left}px` }"
-            title="转场"
+            class="transition-bar"
+            :class="{
+              'transition-bar--selected': entry.transition.id === selectedTransitionId,
+              'transition-bar--audio': entry.audio,
+            }"
+            :style="{ left: `${entry.left}px`, width: `${entry.width}px` }"
+            :title="`${entry.label} · ${formatDuration(entry.transition.duration_ms)}`"
             @pointerdown.stop
             @click.stop="emit('select-transition', entry.transition.id)"
             @contextmenu.stop.prevent="openTransitionMenu($event, entry.transition)"
           >
-            ◇
+            <span>{{ entry.label }}</span>
           </button>
         </div>
 
@@ -1277,8 +1421,13 @@ onBeforeUnmount(() => {
 .track-heads {
   width: 94px;
   flex: 0 0 94px;
+  overflow: hidden;
   border-right: 1px solid var(--line);
   background: #fbfcfa;
+}
+
+.track-heads-inner {
+  will-change: transform;
 }
 
 .ruler-spacer {
@@ -1355,8 +1504,7 @@ onBeforeUnmount(() => {
 }
 
 .timeline-scroll {
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: auto;
   flex: 1;
   min-width: 0;
 }
@@ -1367,7 +1515,9 @@ onBeforeUnmount(() => {
 }
 
 .ruler {
-  position: relative;
+  position: sticky;
+  top: 0;
+  z-index: 8;
   height: 30px;
   border-bottom: 1px solid var(--line);
   background: #ffffff;
@@ -1395,7 +1545,9 @@ onBeforeUnmount(() => {
 }
 
 .marker-lane {
-  position: relative;
+  position: sticky;
+  top: 30px;
+  z-index: 7;
   height: 28px;
   border-bottom: 1px solid var(--line);
   background: #fbfcfa;
@@ -1628,26 +1780,55 @@ onBeforeUnmount(() => {
   right: 0;
 }
 
-.transition-dot {
+.transition-bar {
   position: absolute;
-  top: 44px;
+  top: 3px;
   z-index: 5;
-  width: 18px;
-  height: 18px;
-  padding: 0;
+  height: 15px;
+  min-width: 8px;
+  padding: 0 3px;
+  overflow: hidden;
   border: 1px solid var(--steel);
-  border-radius: 50%;
+  border-radius: 4px;
   color: var(--steel);
-  font-size: 10px;
-  line-height: 1;
+  font-size: 8px;
+  line-height: 13px;
+  white-space: nowrap;
   cursor: pointer;
-  background: #ffffff;
-  transform: translateX(-50%);
+  background: rgba(108, 147, 179, 0.16);
 }
 
-.transition-dot--selected {
+.transition-bar span {
+  pointer-events: none;
+}
+
+.transition-bar--selected {
   color: #ffffff;
   background: var(--steel);
+}
+
+.transition-bar--audio {
+  border-color: var(--ember);
+  color: var(--ember);
+  background: rgba(76, 140, 116, 0.14);
+}
+
+.transition-bar--audio.transition-bar--selected {
+  color: #ffffff;
+  background: var(--ember);
+}
+
+.keyframe-dot {
+  position: absolute;
+  bottom: 2px;
+  z-index: 6;
+  width: 7px;
+  height: 7px;
+  border: 1px solid #ffffff;
+  background: var(--butter);
+  transform: translateX(-50%) rotate(45deg);
+  cursor: pointer;
+  box-shadow: 0 0 0 1px rgba(38, 50, 45, 0.25);
 }
 
 .playhead {

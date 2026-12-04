@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.core.exceptions import EditingSnapshotCorruptError
 from app.editing.atomic import atomic_write_bytes, atomic_write_json, read_json_file
 from app.editing.ids import new_id
-from app.editing.migrations import migrate_v1_0_to_v1_1
+from app.editing.migrations import migrate_document
 from app.editing.schema import EditingDocument
 from app.editing.time import utc_now_iso
 from app.storage.local import LocalStorageService
@@ -236,7 +236,7 @@ class SnapshotStore:
             document = EditingDocument.model_validate(json.loads(data.decode("utf-8")))
             if document.project_id != project_id:
                 raise EditingSnapshotCorruptError("快照 project_id 不一致")
-            return migrate_v1_0_to_v1_1(document)
+            return migrate_document(document)
         except EditingSnapshotCorruptError:
             raise
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValidationError, ValueError) as exc:

@@ -5,6 +5,7 @@ import { ElMessage, type UploadFile } from 'element-plus'
 import {
   ArrowLeft,
   Delete,
+  EditPen,
   FullScreen,
   Link,
   Plus,
@@ -12,6 +13,7 @@ import {
   RefreshLeft,
   Scissor,
   Upload,
+  VideoCamera,
   ZoomIn,
   ZoomOut,
 } from '@element-plus/icons-vue'
@@ -22,9 +24,10 @@ import AssetPool from '@/components/editor/AssetPool.vue'
 import ClipInspector from '@/components/editor/ClipInspector.vue'
 import EffectInspector from '@/components/editor/EffectInspector.vue'
 import PreviewStage from '@/components/editor/PreviewStage.vue'
+import RenderDialog from '@/components/editor/RenderDialog.vue'
 import ShortcutsDialog from '@/components/editor/ShortcutsDialog.vue'
 import StoryboardPanel from '@/components/editor/StoryboardPanel.vue'
-import SubtitleInspector from '@/components/editor/SubtitleInspector.vue'
+import TextInspector from '@/components/editor/TextInspector.vue'
 import TimelineCanvas from '@/components/editor/TimelineCanvas.vue'
 import TrackInspector from '@/components/editor/TrackInspector.vue'
 import TranscriptPanel from '@/components/editor/TranscriptPanel.vue'
@@ -32,7 +35,7 @@ import TransitionInspector from '@/components/editor/TransitionInspector.vue'
 import VersionPanel from '@/components/editor/VersionPanel.vue'
 import { useEditingStore } from '@/stores/editing'
 import { formatTimecode, msToPx, pxToMs } from '@/utils/time'
-import { validateVideoFile, VIDEO_ACCEPT } from '@/utils/upload'
+import { validateVideoFile, MEDIA_ACCEPT } from '@/utils/upload'
 
 type LeftTab = 'assets' | 'storyboard' | 'transcript'
 type RightTab = 'clip' | 'effect' | 'subtitle' | 'transition' | 'track' | 'versions'
@@ -66,6 +69,7 @@ const uploadProgress = ref(0)
 const leftTab = ref<LeftTab>('assets')
 const rightTab = ref<RightTab>('clip')
 const shortcutsVisible = ref(false)
+const renderVisible = ref(false)
 
 const selectedTrackLocked = computed(
   () => store.selectedTrack?.state.locked ?? false,
@@ -108,6 +112,9 @@ watch(
   () => selectedItem.value?.kind,
   (kind) => {
     if (kind === 'text') rightTab.value = 'subtitle'
+    else if (kind === 'clip' && rightTab.value === 'subtitle') {
+      rightTab.value = 'clip'
+    }
   },
 )
 
@@ -157,12 +164,49 @@ async function addAsset(payload: { assetId: string; linkAudio: boolean }): Promi
   }
 }
 
-function handleDropAdd(payload: { assetId: string; timelineStartMs: number }): void {
+function handleDropAdd(payload: {
+  assetId: string
+  timelineStartMs: number
+  trackId?: string
+}): void {
   void store
-    .addClip(payload.assetId, payload.timelineStartMs, { linkAudio: store.linkAudio })
+    .addClip(payload.assetId, payload.timelineStartMs, {
+      linkAudio: store.linkAudio,
+      trackId: payload.trackId ?? null,
+    })
     .then((ok) => {
       if (!ok) notifyFailure()
     })
+}
+
+async function handleCreateText(): Promise<void> {
+  const ok = await store.createText()
+  if (ok) {
+    rightTab.value = 'subtitle'
+    ElMessage.success('已添加文字，可在右侧编辑内容与样式')
+  } else {
+    notifyFailure()
+  }
+}
+
+async function handleAddTrack(type: 'video' | 'audio' | 'subtitle'): Promise<void> {
+  const ok = await store.addTrack(type)
+  if (ok) ElMessage.success('轨道已添加')
+  else notifyFailure()
+}
+
+async function handleDeleteTrack(trackId: string): Promise<void> {
+  const ok = await store.deleteTrack(trackId)
+  if (ok) ElMessage.success('轨道已删除')
+  else notifyFailure()
+}
+
+async function handleMoveItemToTrack(payload: {
+  itemId: string
+  trackId: string
+}): Promise<void> {
+  const ok = await store.moveItemToTrack(payload.itemId, payload.trackId)
+  if (!ok) notifyFailure()
 }
 
 async function handleMoveItems(payload: {
@@ -348,9 +392,9 @@ async function handleUploadFile(file: File): Promise<void> {
     })
     const reloaded = await store.reload()
     if (reloaded) {
-      ElMessage.success('视频已上传，素材池已刷新')
+      ElMessage.success('素材已上传，素材池已刷新')
     } else {
-      ElMessage.warning('视频已上传，但素材池刷新失败，请点“刷新素材”重试')
+      ElMessage.warning('素材已上传，但素材池刷新失败，请点“刷新素材”重试')
     }
   } catch (raw) {
     ElMessage.error(extractErrorMessage(raw))
@@ -479,16 +523,24 @@ function handleKeydown(event: KeyboardEvent): void {
           </div>
         </div>
         <div class="head-actions">
+          <el-button
+            :disabled="disabled || !sequence?.duration_ms"
+            title="把当前时间线导出为 MP4"
+            @click="renderVisible = true"
+          >
+            <el-icon><VideoCamera /></el-icon>
+            导出成片
+          </el-button>
           <el-upload
             :auto-upload="false"
             :show-file-list="false"
-            :accept="VIDEO_ACCEPT"
+            :accept="MEDIA_ACCEPT"
             :disabled="uploading || store.saving"
             :on-change="handleUploadChange"
           >
             <el-button type="primary" :loading="uploading">
               <el-icon><Upload /></el-icon>
-              上传视频
+              上传素材
             </el-button>
           </el-upload>
         </div>
@@ -617,6 +669,28 @@ function handleKeydown(event: KeyboardEvent): void {
                   标记
                 </el-button>
                 <el-button
+                  size="small"
+                  :disabled="disabled"
+                  title="在播放头处添加一条自定义文字"
+                  @click="handleCreateText"
+                >
+                  <el-icon><EditPen /></el-icon>
+                  文字
+                </el-button>
+                <el-dropdown :disabled="disabled" @command="handleAddTrack">
+                  <el-button size="small" :disabled="disabled" title="添加视频/音频/字幕轨道">
+                    <el-icon><Plus /></el-icon>
+                    轨道
+                  </el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="video">添加视频轨</el-dropdown-item>
+                      <el-dropdown-item command="audio">添加音频轨</el-dropdown-item>
+                      <el-dropdown-item command="subtitle">添加字幕轨</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+                <el-button
                   v-if="store.selectedGroup"
                   size="small"
                   :disabled="disabled"
@@ -718,6 +792,9 @@ function handleKeydown(event: KeyboardEvent): void {
               @undo="handleUndo"
               @zoom-at="handleZoomAt"
               @playhead-drag-start="handlePlayheadDragStart"
+              @add-track="handleAddTrack"
+              @delete-track="handleDeleteTrack"
+              @move-item-to-track="handleMoveItemToTrack"
             />
           </section>
         </div>
@@ -743,7 +820,7 @@ function handleKeydown(event: KeyboardEvent): void {
               :class="{ active: rightTab === 'subtitle' }"
               @click="rightTab = 'subtitle'"
             >
-              字幕
+              文字
             </button>
             <button
               type="button"
@@ -782,7 +859,7 @@ function handleKeydown(event: KeyboardEvent): void {
             @unlink="handleUnlink"
           />
           <EffectInspector v-else-if="rightTab === 'effect'" />
-          <SubtitleInspector v-else-if="rightTab === 'subtitle'" />
+          <TextInspector v-else-if="rightTab === 'subtitle'" />
           <TransitionInspector v-else-if="rightTab === 'transition'" />
           <TrackInspector v-else-if="rightTab === 'track'" />
           <VersionPanel v-else />
@@ -791,6 +868,7 @@ function handleKeydown(event: KeyboardEvent): void {
     </template>
 
     <ShortcutsDialog v-model="shortcutsVisible" />
+    <RenderDialog v-model="renderVisible" />
   </div>
 </template>
 
@@ -1068,6 +1146,7 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 .timeline-panel :deep(.timeline-shell) {
+  max-height: min(380px, 48vh);
   border: 0;
   border-radius: 0;
 }

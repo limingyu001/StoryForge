@@ -92,6 +92,14 @@ def test_overlapping_add_is_rejected(
     asset_id, sequence_id, audio_track_id = _bootstrap(
         editing_service, sqlite_factory, project_id
     )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        loaded = editing_service.ensure_document(db, project)
+        video_track_id = next(
+            track.id
+            for track in loaded.document.sequences[0].tracks
+            if track.type == "video"
+        )
 
     _call(
         editing_service,
@@ -103,6 +111,7 @@ def test_overlapping_add_is_rejected(
             sequence_id,
             AddClipRequest(
                 asset_id=asset_id,
+                track_id=video_track_id,
                 source_out_ms=10000,
                 expected_revision=1,
             ),
@@ -120,6 +129,7 @@ def test_overlapping_add_is_rejected(
                 sequence_id,
                 AddClipRequest(
                     asset_id=asset_id,
+                    track_id=video_track_id,
                     timeline_start_ms=5000,
                     source_out_ms=2000,
                     expected_revision=2,

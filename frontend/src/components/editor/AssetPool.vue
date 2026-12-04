@@ -11,7 +11,7 @@ import type { AnalysisStatus, EditingAsset, EditingProject } from '@/types/editi
 import { formatBytes } from '@/utils/format'
 import { cachedThumbnail, loadThumbnail } from '@/utils/thumbnail'
 import { formatDuration } from '@/utils/time'
-import { validateVideoFile, VIDEO_ACCEPT } from '@/utils/upload'
+import { validateVideoFile, MEDIA_ACCEPT } from '@/utils/upload'
 
 const props = defineProps<{
   project: EditingProject | null
@@ -50,6 +50,7 @@ function thumbnailFor(asset: EditingAsset): string {
 }
 
 function ensureThumbnail(asset: EditingAsset): void {
+  if (asset.type === 'audio') return
   const url = mediaUrl(asset)
   if (!url || thumbnails.value[url]) return
   const cached = cachedThumbnail(url)
@@ -102,7 +103,10 @@ function handleMenuSelect(id: string): void {
   if (id === 'add') {
     emit('add', {
       assetId: asset.id,
-      linkAudio: asset.has_audio === false ? false : props.linkAudio,
+      linkAudio:
+        asset.type === 'audio' || asset.has_audio === false
+          ? false
+          : props.linkAudio,
     })
   } else if (id === 'refresh') {
     emit('refresh')
@@ -130,7 +134,8 @@ const STATUS_TONES: Record<AnalysisStatus, string> = {
   failed: 'error',
 }
 
-function statusLabel(status: AnalysisStatus): string {
+function statusLabel(status: AnalysisStatus, asset?: EditingAsset): string {
+  if (asset?.type === 'audio') return '音频'
   return STATUS_LABELS[status]
 }
 
@@ -179,13 +184,13 @@ function handleChange(uploadFile: UploadFile): void {
     <header class="pool-head">
       <div>
         <h2>素材池</h2>
-        <p>{{ assets.length }} 段视频</p>
+        <p>{{ assets.length }} 个素材</p>
       </div>
       <div class="pool-actions">
         <el-upload
           :auto-upload="false"
           :show-file-list="false"
-          :accept="VIDEO_ACCEPT"
+          :accept="MEDIA_ACCEPT"
           :disabled="uploading || busy"
           :on-change="handleChange"
         >
@@ -253,8 +258,12 @@ function handleChange(uploadFile: UploadFile): void {
               loading="lazy"
               draggable="false"
             />
-            <span v-else class="asset-thumb-fallback">视频</span>
-            <span class="asset-thumb-play" aria-hidden="true">▶</span>
+            <span v-else class="asset-thumb-fallback">
+              {{ asset.type === 'audio' ? '音频' : '视频' }}
+            </span>
+            <span class="asset-thumb-play" aria-hidden="true">
+              {{ asset.type === 'audio' ? '♪' : '▶' }}
+            </span>
             <span v-if="asset.availability === 'offline'" class="asset-thumb-offline">离线</span>
           </div>
           <div class="asset-copy">
@@ -262,7 +271,7 @@ function handleChange(uploadFile: UploadFile): void {
             <span>{{ durationLabel(asset) }} · {{ sizeLabel(asset) }}</span>
           </div>
           <span class="asset-status" :class="`asset-status--${statusTone(asset.analysis_status)}`">
-            {{ statusLabel(asset.analysis_status) }}
+            {{ statusLabel(asset.analysis_status, asset) }}
           </span>
         </div>
 
@@ -285,7 +294,10 @@ function handleChange(uploadFile: UploadFile): void {
             :disabled="asset.availability === 'offline' || busy"
             @click.stop="emit('add', {
               assetId: asset.id,
-              linkAudio: asset.has_audio === false ? false : linkAudio,
+              linkAudio:
+                asset.type === 'audio' || asset.has_audio === false
+                  ? false
+                  : linkAudio,
             })"
           >
             加入时间线
@@ -295,7 +307,7 @@ function handleChange(uploadFile: UploadFile): void {
     </div>
 
     <footer class="pool-foot">
-      拖动素材到 V1，或点“加入时间线”追加到末尾。
+      拖动素材到任意兼容轨道，或点“加入时间线”追加到末尾。
     </footer>
 
     <EditorContextMenu

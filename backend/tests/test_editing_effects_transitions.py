@@ -4,7 +4,6 @@ import pytest
 
 from app.core.exceptions import (
     EditingEffectUnsupportedError,
-    EditingInsufficientHandleError,
     EditingKeyframesNotSupportedError,
 )
 from app.editing.schema import EffectParam
@@ -260,7 +259,7 @@ def test_transition_lifecycle_and_handle_check(
     assert removed.sequence.transitions == []
 
 
-def test_transition_rejects_insufficient_handle(
+def test_transition_accepts_insufficient_handle_with_warning(
     sqlite_factory, storage, project_media, analysis_run, editing_service
 ) -> None:
     project_id, _ = project_media
@@ -294,33 +293,34 @@ def test_transition_rejects_insufficient_handle(
             sequence_id,
             AddItemRequest(
                 asset_id=asset_id,
-                source_in_ms=59900,
+                source_in_ms=55000,
                 source_out_ms=60000,
                 link_audio=False,
                 expected_revision=seq_rev + 1,
             ),
         ),
     )
-    with pytest.raises(EditingInsufficientHandleError):
-        _call(
-            editing_service,
-            sqlite_factory,
-            project_id,
-            lambda db, project: editing_service.add_transition(
-                db,
-                project,
-                sequence_id,
-                AddTransitionRequest(
-                    track_id=first.sequence.tracks[0].id,
-                    from_item_id=first.created_item.id,
-                    to_item_id=second.created_item.id,
-                    type="cross_dissolve",
-                    duration_ms=500,
-                    alignment="center",
-                    expected_revision=seq_rev + 2,
-                ),
+    added = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_transition(
+            db,
+            project,
+            sequence_id,
+            AddTransitionRequest(
+                track_id=first.sequence.tracks[0].id,
+                from_item_id=first.created_item.id,
+                to_item_id=second.created_item.id,
+                type="cross_dissolve",
+                duration_ms=500,
+                alignment="center",
+                expected_revision=seq_rev + 2,
             ),
-        )
+        ),
+    )
+    assert added.sequence.transitions
+    assert any("冻结画面" in warning for warning in added.warnings)
 
 
 def test_delete_item_removes_related_transition(

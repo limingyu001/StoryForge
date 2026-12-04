@@ -7,12 +7,16 @@ from pydantic import BaseModel, Field, model_validator
 from app.editing.schema import (
     CandidateRef,
     EffectParam,
+    ItemTransform,
+    TextRole,
     TextStyleBackground,
     TextStyleFill,
     TextStyleFont,
     TextStylePosition,
     TextStyleSafeArea,
+    TextStyleShadow,
     TextStyleStroke,
+    TextVisualStyle,
     TrackState,
 )
 
@@ -37,8 +41,10 @@ class AddItemRequest(BaseModel):
     link_audio: bool = True
     shot_id: str | None = Field(default=None, max_length=40)
     content: str | None = None
-    role: Literal["subtitle"] = "subtitle"
+    role: TextRole = "subtitle"
     style_id: str | None = Field(default=None, max_length=40)
+    text_style: TextVisualStyle | None = None
+    transform: ItemTransform | None = None
     duration_ms: int | None = Field(default=None, gt=0)
     language: str | None = None
     speaker: str | None = None
@@ -52,8 +58,6 @@ class AddItemRequest(BaseModel):
         if self.kind == "text":
             if not self.content or not self.content.strip():
                 raise ValueError("text 片段必须提供 content")
-            if self.duration_ms is None:
-                raise ValueError("text 片段必须提供 duration_ms")
         return self
 
 
@@ -86,8 +90,10 @@ class UpdateItemRequest(BaseModel):
     source_out_ms: int | None = None
     enabled: bool | None = None
     content: str | None = None
-    role: Literal["subtitle"] | None = None
+    role: TextRole | None = None
     style_id: str | None = None
+    text_style: TextVisualStyle | None = None
+    transform: ItemTransform | None = None
     duration_ms: int | None = Field(default=None, gt=0)
     speaker: str | None = None
     shot_id: str | None = None
@@ -107,6 +113,8 @@ class UpdateItemRequest(BaseModel):
             self.content,
             self.role,
             self.style_id,
+            self.text_style,
+            self.transform,
             self.duration_ms,
             self.speaker,
             self.shot_id,
@@ -140,6 +148,21 @@ class UpdateTrackRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=200)
 
 
+class AddTrackRequest(BaseModel):
+    type: TrackType
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    index: int | None = Field(default=None, ge=0)
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class MoveToTrackRequest(BaseModel):
+    track_id: str = Field(min_length=1, max_length=40)
+    timeline_start_ms: int | None = Field(default=None, ge=0)
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
 # --- Effects / transitions / markers --------------------------------------
 
 
@@ -167,22 +190,30 @@ class AddTransitionRequest(BaseModel):
     track_id: str
     from_item_id: str
     to_item_id: str
-    type: Literal["cross_dissolve", "audio_crossfade"]
-    duration_ms: int = Field(default=500, gt=0)
-    alignment: Literal["center", "start", "end"] = "center"
+    type: str | None = Field(default=None, min_length=1, max_length=64)
+    duration_ms: int | None = Field(default=None, gt=0)
+    alignment: Literal["center", "start", "end"] | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
     expected_revision: int = Field(ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
 
 
 class UpdateTransitionRequest(BaseModel):
+    type: str | None = Field(default=None, min_length=1, max_length=64)
     duration_ms: int | None = Field(default=None, gt=0)
     alignment: Literal["center", "start", "end"] | None = None
+    params: dict[str, Any] | None = None
     expected_revision: int = Field(ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
     def check_has_change(self) -> "UpdateTransitionRequest":
-        if self.duration_ms is None and self.alignment is None:
+        if (
+            self.type is None
+            and self.duration_ms is None
+            and self.alignment is None
+            and self.params is None
+        ):
             raise ValueError("至少需要提供一个要修改的字段")
         return self
 
@@ -319,6 +350,7 @@ class UpdateTextStyleRequest(BaseModel):
     font: TextStyleFont | None = None
     fill: TextStyleFill | None = None
     stroke: TextStyleStroke | None = None
+    shadow: TextStyleShadow | None = None
     background: TextStyleBackground | None = None
     position: TextStylePosition | None = None
     alignment: str | None = None
@@ -352,6 +384,31 @@ class SaveWorkspaceRequest(BaseModel):
 # --- Response DTOs --------------------------------------------------------
 
 
+class TransitionCatalogRead(BaseModel):
+    version: str
+    types: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class RenderJobRead(BaseModel):
+    job_id: str
+    status: Literal["queued", "running", "completed", "failed"]
+    progress: float = 0.0
+    message: str = ""
+    error: str | None = None
+    output: str | None = None
+    revision: int
+    width: int
+    height: int
+    fps: int
+    duration_ms: int
+    created_at: str
+    updated_at: str
+
+
+class RenderListRead(BaseModel):
+    jobs: list[RenderJobRead] = Field(default_factory=list)
+
+
 class EditingResolutionRead(BaseModel):
     width: int
     height: int
@@ -369,7 +426,7 @@ class EditingSettingsRead(BaseModel):
 
 class EditingAssetRead(BaseModel):
     id: str
-    type: Literal["video"]
+    type: Literal["video", "audio"]
     name: str
     media_id: str | None = None
     size_bytes: int | None = None
@@ -394,6 +451,7 @@ class EditingTextRead(BaseModel):
     content: str
     role: str
     style_id: str | None = None
+    style: dict[str, Any] | None = None
     language: str = "zh-CN"
     speaker: str | None = None
     source_ref: dict[str, str] | None = None
@@ -420,6 +478,7 @@ class EditingItemRead(BaseModel):
     shot_id: str | None = None
     linked_group_id: str | None = None
     effects: list[EditingEffectRead] = Field(default_factory=list)
+    transform: dict[str, Any] = Field(default_factory=dict)
 
 
 class EditingTrackStateRead(BaseModel):

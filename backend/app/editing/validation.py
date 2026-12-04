@@ -10,12 +10,19 @@ from app.core.exceptions import (
     StorageError,
 )
 from app.editing.effect_catalog import target_kind_for, validate_effect_instance
+from app.editing.transition_catalog import (
+    get_spec,
+    validate_transition_duration,
+    validate_transition_params,
+)
 from app.editing.schema import (
+    TRANSFORM_KEYFRAME_LIMITS,
     ClipItem,
     EditingAsset,
     EditingDocument,
     EditingSequence,
     EditingTrack,
+    ItemTransform,
     TextItem,
     item_timeline_duration_ms,
     item_timeline_end_ms,
@@ -58,16 +65,42 @@ def _iter_items(sequence: EditingSequence) -> Iterable[tuple[EditingTrack, objec
             yield track, item
 
 
+def _validate_transform(
+    transform: ItemTransform,
+    duration_ms: int,
+    item_id: str,
+) -> list[str]:
+    errors: list[str] = []
+    for prop, frames in transform.keyframes.items():
+        if prop not in TRANSFORM_KEYFRAME_LIMITS:
+            errors.append(f"未知的变换关键帧属性：{item_id}/{prop}")
+            continue
+        low, high = TRANSFORM_KEYFRAME_LIMITS[prop]
+        if len(frames) > 200:
+            errors.append(f"变换关键帧过多：{item_id}/{prop}")
+        previous: int | None = None
+        for frame in frames:
+            if previous is not None and frame.at_ms <= previous:
+                errors.append(f"变换关键帧必须严格递增：{item_id}/{prop}")
+            if frame.at_ms > duration_ms:
+                errors.append(f"变换关键帧超出片段时长：{item_id}/{prop}")
+            if frame.value < low or frame.value > high:
+                errors.append(f"变换关键帧值越界：{item_id}/{prop}")
+            previous = frame.at_ms
+    return errors
+
+
 def _transition_handles(
     from_item: ClipItem,
     to_item: ClipItem,
-    asset_duration: int | None,
+    from_asset_duration: int | None,
+    to_asset_duration: int | None,
     duration_ms: int,
     alignment: str,
 ) -> list[str]:
-    if asset_duration is None:
+    if from_asset_duration is None or to_asset_duration is None:
         return []
-    from_right = asset_duration - from_item.source.out_ms
+    from_right = from_asset_duration - from_item.source.out_ms
     to_left = to_item.source.in_ms
     issues: list[str] = []
     if alignment == "center":
@@ -119,8 +152,8 @@ def _collect_errors(
     asset_map: dict[str, EditingAsset] = {}
     for asset in document.assets.items:
         register(asset.id, "素材")
-        if asset.type != "video":
-            errors.append(f"P1 只支持视频素材：{asset.id}")
+        if asset.type not in {"video", "audio"}:
+            errors.append(f"不支持的素材类型：{asset.id}")
         if not asset.source.media_id:
             errors.append(f"视频素材缺少 media_id：{asset.id}")
         if not _is_safe_relative_path(asset.source.relative_path):
@@ -235,6 +268,14 @@ def _collect_errors(
                     errors.append(f"同轨片段重叠：{track.id}")
                 previous_start = item.timeline_start_ms
                 previous_end = item_timeline_end_ms(item)
+                if isinstance(item, (ClipItem, TextItem)):
+                    errors.extend(
+                        _validate_transform(
+                            item.transform,
+                            item_timeline_duration_ms(item),
+                            item.id,
+                        )
+                    )
 
                 target = target_kind_for(track.type, item.kind)
                 for effect in item.effects:
@@ -251,13 +292,14 @@ def _collect_errors(
                     asset = asset_map.get(item.source.asset_id)
                     if asset is None:
                         errors.append(f"片段引用的素材不存在：{item.id}")
+                    else:
+                        if track.type == "video" and asset.type == "audio":
+                            errors.append(f"音频素材不能放在视频轨：{item.id}")
                     if item.shot_id is not None and item.shot_id not in shot_map:
                         errors.append(f"片段引用的镜头不存在：{item.id}")
                 elif item.kind == "text":
                     if track.type != "subtitle":
                         errors.append(f"字幕片段只能放在字幕轨：{item.id}")
-                    if item.text.role != "subtitle":
-                        errors.append(f"P1 只支持 subtitle 文本片段：{item.id}")
                     if item.linked_group_id is not None:
                         errors.append(f"字幕片段不能加入联动组：{item.id}")
                     if item.duration_ms <= 0:
@@ -335,28 +377,37 @@ def _collect_errors(
                 errors.append(f"转场两端必须在同一轨道：{transition.id}")
             if item_timeline_end_ms(from_item) != to_item.timeline_start_ms:
                 errors.append(f"转场两端必须首尾相接：{transition.id}")
-            if track.type == "video" and transition.type != "cross_dissolve":
-                errors.append(f"视频轨只支持 cross_dissolve：{transition.id}")
-            if track.type == "audio" and transition.type != "audio_crossfade":
-                errors.append(f"音频轨只支持 audio_crossfade：{transition.id}")
-            if track.type == "subtitle":
-                errors.append(f"字幕轨不支持转场：{transition.id}")
+            spec = get_spec(transition.type)
+            if spec is None:
+                errors.append(f"不支持的转场类型：{transition.type}")
+            else:
+                if track.type not in spec["track_types"]:
+                    errors.append(
+                        f"转场 {transition.type} 不能用在 {track.type} 轨：{transition.id}"
+                    )
+                if transition.alignment not in spec["alignments"]:
+                    errors.append(f"转场对齐方式不合法：{transition.id}")
+                errors.extend(
+                    validate_transition_duration(
+                        transition.type, transition.duration_ms
+                    )
+                )
+                errors.extend(
+                    validate_transition_params(
+                        transition.type, transition.params
+                    )
+                )
+            if from_item.kind != "clip" or to_item.kind != "clip":
+                errors.append(f"转场两端必须是片段：{transition.id}")
+            if (
+                transition.duration_ms > item_timeline_duration_ms(from_item)
+                or transition.duration_ms > item_timeline_duration_ms(to_item)
+            ):
+                errors.append(f"转场时长不能超过相邻片段时长：{transition.id}")
             pair = (transition.from_item_id, transition.to_item_id)
             if pair in transition_pairs:
                 errors.append(f"同一对切点只能有一个转场：{transition.id}")
             transition_pairs.add(pair)
-            if from_item.kind == "clip" and to_item.kind == "clip":
-                asset = asset_map.get(from_item.source.asset_id)
-                duration = _asset_duration_ms(asset) if asset is not None else None
-                errors.extend(
-                    _transition_handles(
-                        from_item,
-                        to_item,
-                        duration,
-                        transition.duration_ms,
-                        transition.alignment,
-                    )
-                )
 
         # --- Markers -----------------------------------------------------
         for marker in sequence.markers:
@@ -464,8 +515,18 @@ def _collect_warnings(
                             f"片段「{asset.name}」的素材出点超出已知时长，可能使用了旧数据"
                         )
                 else:
-                    style = style_map.get(item.text.style_id or "") or default_style
-                    if style is not None:
+                    style = (
+                        item.text.style
+                        or style_map.get(item.text.style_id or "")
+                        or default_style
+                    )
+                    if (
+                        style is not None
+                        and (
+                            item.text.role == "subtitle"
+                            or item.text.source_ref is not None
+                        )
+                    ):
                         if len(item.text.content) > style.max_chars_per_line:
                             warnings.append(
                                 f"字幕 {item.id} 单行超过 {style.max_chars_per_line} 个字"
@@ -483,7 +544,36 @@ def _collect_warnings(
                             half_safe_x <= style.position.x_pct <= 100 - half_safe_x
                             and half_safe_y <= style.position.y_pct <= 100 - half_safe_y
                         ):
-                            warnings.append(f"字幕样式 {style.id} 超出安全区")
+                            style_label = getattr(style, "id", "独立样式")
+                            warnings.append(f"字幕样式 {style_label} 超出安全区")
+
+        located = {
+            item.id: item
+            for track in sequence.tracks
+            for item in track.items
+        }
+        for transition in sequence.transitions:
+            from_item = located.get(transition.from_item_id)
+            to_item = located.get(transition.to_item_id)
+            if (
+                not isinstance(from_item, ClipItem)
+                or not isinstance(to_item, ClipItem)
+            ):
+                continue
+            from_asset = asset_map.get(from_item.source.asset_id)
+            to_asset = asset_map.get(to_item.source.asset_id)
+            issues = _transition_handles(
+                from_item,
+                to_item,
+                _asset_duration_ms(from_asset) if from_asset else None,
+                _asset_duration_ms(to_asset) if to_asset else None,
+                transition.duration_ms,
+                transition.alignment,
+            )
+            if issues:
+                warnings.append(
+                    f"转场 {transition.id} 的素材余量不足，预览/导出将冻结画面"
+                )
 
         for marker in sequence.markers:
             duration = max(

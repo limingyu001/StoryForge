@@ -1,21 +1,49 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete, Plus } from '@element-plus/icons-vue'
 
 import { isClipItem } from '@/types/editing'
 import { useEditingStore } from '@/stores/editing'
+import type {
+  TransitionCatalogEntry,
+  TransitionParamDefinition,
+} from '@/types/editing'
 import { formatDuration } from '@/utils/time'
 
 const editing = useEditingStore()
-
-const duration = ref(500)
-const alignment = ref<'center' | 'start' | 'end'>('center')
 
 const selectedTransition = computed(() => editing.selectedTransition)
 const selectedItem = computed(() => editing.selectedItem)
 const selectedTrack = computed(() => editing.selectedTrack)
 const sequence = computed(() => editing.sequence)
+
+const type = ref('cross_dissolve')
+const duration = ref(500)
+const alignment = ref<'center' | 'start' | 'end'>('center')
+const params = reactive<Record<string, unknown>>({})
+
+const activeTrack = computed(() => {
+  const transition = selectedTransition.value
+  if (transition) {
+    return sequence.value?.tracks.find((track) => track.id === transition.track_id) ?? null
+  }
+  return selectedTrack.value
+})
+
+const catalog = computed<TransitionCatalogEntry[]>(
+  () => editing.transitionCatalog,
+)
+
+const availableTypes = computed(() => {
+  const trackType = activeTrack.value?.type
+  if (!trackType) return catalog.value
+  return catalog.value.filter((entry) => entry.track_types.includes(trackType))
+})
+
+const currentSpec = computed(
+  () => catalog.value.find((entry) => entry.type === type.value) ?? null,
+)
 
 const nextItem = computed(() => {
   const item = selectedItem.value
@@ -23,7 +51,7 @@ const nextItem = computed(() => {
   if (!item || !track) return null
   return (
     track.items
-      .filter((entry) => entry.timeline_start_ms > item.timeline_start_ms)
+      .filter((entry) => entry.timeline_start_ms >= item.timeline_end_ms)
       .sort((a, b) => a.timeline_start_ms - b.timeline_start_ms)[0] ?? null
   )
 })
@@ -37,13 +65,27 @@ const canAdd = computed(
         isClipItem(selectedItem.value) &&
         isClipItem(nextItem.value) &&
         selectedItem.value.timeline_end_ms === nextItem.value.timeline_start_ms &&
-        selectedTrack.value.type !== 'subtitle',
+        selectedTrack.value.type !== 'subtitle' &&
+        availableTypes.value.length,
     ),
 )
 
-const transitionType = computed<'cross_dissolve' | 'audio_crossfade'>(() =>
-  selectedTrack.value?.type === 'audio' ? 'audio_crossfade' : 'cross_dissolve',
-)
+const durationMin = computed(() => currentSpec.value?.min_duration_ms ?? 1)
+const durationMax = computed(() => currentSpec.value?.max_duration_ms ?? 10000)
+const alignmentOptions = computed(() => currentSpec.value?.alignments ?? ['center', 'start', 'end'])
+
+const alignmentLabels: Record<string, string> = {
+  center: '居中跨切点',
+  start: '从切点以后',
+  end: '在切点之前结束',
+}
+
+function labelFor(transitionType: string): string {
+  return (
+    catalog.value.find((entry) => entry.type === transitionType)?.label ??
+    transitionType
+  )
+}
 
 function itemName(itemId: string): string {
   const item = sequence.value?.tracks
@@ -54,6 +96,73 @@ function itemName(itemId: string): string {
   return editing.assetsById[item.source.asset_id]?.name ?? itemId
 }
 
+function defaultAlignment(spec: TransitionCatalogEntry | null): 'center' | 'start' | 'end' {
+  return spec?.default_alignment ?? 'center'
+}
+
+function fillDefaults(spec: TransitionCatalogEntry | null): void {
+  for (const key of Object.keys(params)) delete params[key]
+  if (!spec) return
+  for (const definition of spec.params) params[definition.name] = definition.default
+}
+
+function chooseType(value: string): void {
+  type.value = value
+  const spec = catalog.value.find((entry) => entry.type === value) ?? null
+  if (spec) {
+    duration.value = Math.min(
+      spec.max_duration_ms,
+      Math.max(spec.min_duration_ms, spec.default_duration_ms),
+    )
+    alignment.value = defaultAlignment(spec)
+  }
+  fillDefaults(spec)
+}
+
+watch(
+  () => selectedTransition.value?.id,
+  () => {
+    const transition = selectedTransition.value
+    if (!transition) {
+      const first = availableTypes.value[0]
+      if (first) chooseType(first.type)
+      return
+    }
+    type.value = transition.type
+    duration.value = transition.duration_ms
+    alignment.value = transition.alignment
+    for (const key of Object.keys(params)) delete params[key]
+    for (const [key, value] of Object.entries(transition.params ?? {})) {
+      params[key] = value
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => availableTypes.value.map((entry) => entry.type).join(','),
+  () => {
+    if (selectedTransition.value) return
+    if (!availableTypes.value.some((entry) => entry.type === type.value)) {
+      const first = availableTypes.value[0]
+      if (first) chooseType(first.type)
+    }
+  },
+)
+
+watch(
+  () => currentSpec.value,
+  (spec) => {
+    if (!spec || selectedTransition.value) return
+    for (const definition of spec.params) {
+      if (params[definition.name] === undefined) {
+        params[definition.name] = definition.default
+      }
+    }
+  },
+  { immediate: true },
+)
+
 async function add(): Promise<void> {
   const from = selectedItem.value
   const to = nextItem.value
@@ -63,27 +172,61 @@ async function add(): Promise<void> {
     track_id: track.id,
     from_item_id: from.id,
     to_item_id: to.id,
-    type: transitionType.value,
-    duration_ms: Math.max(1, Math.round(duration.value)),
+    type: type.value,
+    duration_ms: Math.max(durationMin.value, Math.min(durationMax.value, Math.round(duration.value))),
     alignment: alignment.value,
+    params: { ...params },
   })
   if (ok) ElMessage.success('转场已添加')
   else if (editing.error) ElMessage.error(editing.error)
 }
 
-async function updateDuration(value: number): Promise<void> {
+async function updateType(value: string): Promise<void> {
   const transition = selectedTransition.value
-  if (!transition) return
+  if (!transition) {
+    chooseType(value)
+    return
+  }
+  const spec = catalog.value.find((entry) => entry.type === value) ?? null
+  const defaults = spec
+    ? Object.fromEntries(spec.params.map((definition) => [definition.name, definition.default]))
+    : {}
+  type.value = value
+  fillDefaults(spec)
   const ok = await editing.updateTransition(transition.id, {
-    duration_ms: Math.max(1, Math.round(value)),
+    type: value,
+    params: defaults,
   })
   if (!ok && editing.error) ElMessage.error(editing.error)
 }
 
-async function updateAlignment(value: 'center' | 'start' | 'end'): Promise<void> {
+async function commitDuration(): Promise<void> {
   const transition = selectedTransition.value
   if (!transition) return
-  const ok = await editing.updateTransition(transition.id, { alignment: value })
+  const value = Math.max(
+    durationMin.value,
+    Math.min(durationMax.value, Math.round(duration.value)),
+  )
+  duration.value = value
+  const ok = await editing.updateTransition(transition.id, { duration_ms: value })
+  if (!ok && editing.error) ElMessage.error(editing.error)
+}
+
+async function commitAlignment(): Promise<void> {
+  const transition = selectedTransition.value
+  if (!transition) return
+  const ok = await editing.updateTransition(transition.id, {
+    alignment: alignment.value,
+  })
+  if (!ok && editing.error) ElMessage.error(editing.error)
+}
+
+async function commitParams(): Promise<void> {
+  const transition = selectedTransition.value
+  if (!transition) return
+  const ok = await editing.updateTransition(transition.id, {
+    params: { ...params },
+  })
   if (!ok && editing.error) ElMessage.error(editing.error)
 }
 
@@ -94,6 +237,15 @@ async function remove(): Promise<void> {
   if (ok) ElMessage.success('转场已删除')
   else if (editing.error) ElMessage.error(editing.error)
 }
+
+function paramValue(definition: TransitionParamDefinition): unknown {
+  return params[definition.name] ?? definition.default
+}
+
+function setParam(definition: TransitionParamDefinition, value: unknown): void {
+  params[definition.name] = value
+  void commitParams()
+}
 </script>
 
 <template>
@@ -101,13 +253,13 @@ async function remove(): Promise<void> {
     <header class="panel-head">
       <div>
         <h2>转场</h2>
-        <p>切点上的叠化 / 音频交叉淡化</p>
+        <p>按标准转场清单渲染：叠化、滑动、擦除、缩放叠化与音频淡化</p>
       </div>
     </header>
 
     <div v-if="selectedTransition" class="transition-current">
       <div class="transition-title">
-        <strong>{{ selectedTransition.type }}</strong>
+        <strong>{{ labelFor(selectedTransition.type) }}</strong>
         <el-button size="small" type="danger" text @click="remove">
           <el-icon><Delete /></el-icon>
           删除
@@ -120,32 +272,84 @@ async function remove(): Promise<void> {
       </p>
       <div class="transition-controls">
         <label>
-          时长 ms
-          <el-input-number
-            size="small"
-            :model-value="selectedTransition.duration_ms"
-            :min="1"
-            :step="100"
-            :controls="false"
-            @change="updateDuration(Number($event ?? 500))"
-          />
+          类型
+          <el-select size="small" :model-value="type" @change="updateType($event as string)">
+            <el-option
+              v-for="entry in availableTypes"
+              :key="entry.type"
+              :label="entry.label"
+              :value="entry.type"
+            />
+          </el-select>
         </label>
         <label>
           对齐
-          <el-select
-            size="small"
-            :model-value="selectedTransition.alignment"
-            @change="updateAlignment($event as 'center' | 'start' | 'end')"
-          >
-            <el-option label="居中" value="center" />
-            <el-option label="从切点开始" value="start" />
-            <el-option label="到切点结束" value="end" />
+          <el-select v-model="alignment" size="small" @change="commitAlignment">
+            <el-option
+              v-for="option in alignmentOptions"
+              :key="option"
+              :label="alignmentLabels[option] ?? option"
+              :value="option"
+            />
           </el-select>
         </label>
       </div>
-      <span class="transition-length">
-        占用 {{ formatDuration(selectedTransition.duration_ms) }}
-      </span>
+      <div class="transition-controls">
+        <label>
+          时长 ms（{{ durationMin }}–{{ durationMax }}）
+          <el-input-number
+            v-model="duration"
+            size="small"
+            :min="durationMin"
+            :max="durationMax"
+            :step="50"
+            :controls="false"
+            @change="commitDuration"
+          />
+        </label>
+        <span class="transition-length">
+          占用 {{ formatDuration(duration) }}
+        </span>
+      </div>
+      <div v-if="currentSpec?.params.length" class="transition-params">
+        <label v-for="definition in currentSpec.params" :key="definition.name">
+          {{ definition.label ?? definition.name }}
+          <el-select
+            v-if="definition.type === 'enum'"
+            :model-value="paramValue(definition)"
+            size="small"
+            @change="setParam(definition, $event)"
+          >
+            <el-option
+              v-for="option in definition.options ?? []"
+              :key="option"
+              :label="option"
+              :value="option"
+            />
+          </el-select>
+          <el-switch
+            v-else-if="definition.type === 'boolean'"
+            :model-value="Boolean(paramValue(definition))"
+            size="small"
+            @change="setParam(definition, $event)"
+          />
+          <el-input-number
+            v-else-if="definition.type === 'number'"
+            :model-value="Number(paramValue(definition))"
+            size="small"
+            :min="definition.min"
+            :max="definition.max"
+            :controls="false"
+            @change="setParam(definition, Number($event))"
+          />
+          <el-input
+            v-else
+            :model-value="String(paramValue(definition))"
+            size="small"
+            @change="setParam(definition, $event)"
+          />
+        </label>
+      </div>
     </div>
 
     <div v-else class="transition-add">
@@ -156,25 +360,73 @@ async function remove(): Promise<void> {
         <strong>{{ itemName(nextItem?.id ?? '') }}</strong>
         的切点添加转场。
       </p>
-      <p v-else>选中两个首尾相接的片段，或点时间线上的转场图标。</p>
+      <p v-else>选中同一轨道上首尾相接的两个片段，或点时间线上的转场条。</p>
       <div class="transition-controls">
         <label>
-          时长 ms
-          <el-input-number
-            v-model="duration"
-            size="small"
-            :min="1"
-            :step="100"
-            :controls="false"
-          />
+          类型
+          <el-select :model-value="type" size="small" @change="chooseType($event as string)">
+            <el-option
+              v-for="entry in availableTypes"
+              :key="entry.type"
+              :label="entry.label"
+              :value="entry.type"
+            />
+          </el-select>
         </label>
         <label>
           对齐
           <el-select v-model="alignment" size="small">
-            <el-option label="居中" value="center" />
-            <el-option label="从切点开始" value="start" />
-            <el-option label="到切点结束" value="end" />
+            <el-option
+              v-for="option in alignmentOptions"
+              :key="option"
+              :label="alignmentLabels[option] ?? option"
+              :value="option"
+            />
           </el-select>
+        </label>
+      </div>
+      <div class="transition-controls">
+        <label>
+          时长 ms（{{ durationMin }}–{{ durationMax }}）
+          <el-input-number
+            v-model="duration"
+            size="small"
+            :min="durationMin"
+            :max="durationMax"
+            :step="50"
+            :controls="false"
+          />
+        </label>
+      </div>
+      <div v-if="currentSpec?.params.length" class="transition-params">
+        <label v-for="definition in currentSpec.params" :key="definition.name">
+          {{ definition.label ?? definition.name }}
+          <el-select
+            v-if="definition.type === 'enum'"
+            v-model="params[definition.name]"
+            size="small"
+          >
+            <el-option
+              v-for="option in definition.options ?? []"
+              :key="option"
+              :label="option"
+              :value="option"
+            />
+          </el-select>
+          <el-switch
+            v-else-if="definition.type === 'boolean'"
+            v-model="params[definition.name]"
+            size="small"
+          />
+          <el-input-number
+            v-else-if="definition.type === 'number'"
+            v-model="params[definition.name]"
+            size="small"
+            :min="definition.min"
+            :max="definition.max"
+            :controls="false"
+          />
+          <el-input v-else v-model="params[definition.name]" size="small" />
         </label>
       </div>
       <el-button
@@ -185,10 +437,10 @@ async function remove(): Promise<void> {
         @click="add"
       >
         <el-icon><Plus /></el-icon>
-        添加 {{ transitionType === 'cross_dissolve' ? '叠化' : '音频交叉淡化' }}
+        添加 {{ labelFor(type) }}
       </el-button>
       <p class="transition-note">
-        转场需要素材余量；余量不足时请缩短转场或换切点。
+        不同素材之间也可以转场；素材余量不足时会冻结画面，并在工程警告中提示。
       </p>
     </div>
 
@@ -202,7 +454,7 @@ async function remove(): Promise<void> {
         :class="{ 'transition-row--active': transition.id === editing.selectedTransitionId }"
         @click="editing.selectTransition(transition.id)"
       >
-        <span>{{ transition.type === 'cross_dissolve' ? '叠化' : '音频交叉' }}</span>
+        <span>{{ labelFor(transition.type) }}</span>
         <span>{{ formatDuration(transition.duration_ms) }}</span>
         <span>{{ itemName(transition.from_item_id) }} → {{ itemName(transition.to_item_id) }}</span>
       </button>
@@ -219,7 +471,7 @@ async function remove(): Promise<void> {
   min-height: 0;
   flex-direction: column;
   gap: 8px;
-  overflow: hidden;
+  overflow: auto;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: #ffffff;
@@ -267,20 +519,40 @@ async function remove(): Promise<void> {
 
 .transition-controls {
   display: flex;
+  align-items: flex-end;
   gap: 8px;
   margin: 6px 0;
 }
 
-.transition-controls label {
+.transition-controls label,
+.transition-params label {
   display: flex;
   flex: 1;
+  min-width: 0;
   flex-direction: column;
   gap: 2px;
   color: var(--faint);
   font-size: 8px;
 }
 
+.transition-controls :deep(.el-select),
+.transition-controls :deep(.el-input-number),
+.transition-params :deep(.el-select),
+.transition-params :deep(.el-input-number),
+.transition-params :deep(.el-input) {
+  width: 100%;
+}
+
+.transition-params {
+  display: grid;
+  gap: 5px;
+  margin: 6px 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .transition-length {
+  flex: 0 0 auto;
+  padding-bottom: 5px;
   color: var(--faint);
   font-size: 9px;
 }
@@ -324,7 +596,7 @@ async function remove(): Promise<void> {
   text-align: left;
   cursor: pointer;
   background: #fbfcfa;
-  grid-template-columns: 48px 44px minmax(0, 1fr);
+  grid-template-columns: 64px 48px minmax(0, 1fr);
 }
 
 .transition-row span:last-child {

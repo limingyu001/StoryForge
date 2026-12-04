@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { Delete, Link, Scissor } from '@element-plus/icons-vue'
 
+import TransformInspector from '@/components/editor/TransformInspector.vue'
 import {
   isClipItem,
   isTextItem,
@@ -113,6 +114,12 @@ const kindLabel = computed(() => {
         </template>
       </dl>
 
+      <TransformInspector
+        v-if="isClipItem(item) && trackType === 'video'"
+        :item="item"
+        :disabled="disabled"
+      />
+
       <div class="inspector-actions">
         <el-button type="primary" :disabled="!canSplit" @click="emit('split')">
           <el-icon><Scissor /></el-icon>
@@ -144,7 +151,7 @@ const kindLabel = computed(() => {
   display: flex;
   min-height: 0;
   flex-direction: column;
-  overflow: hidden;
+  overflow: auto;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: #ffffff;

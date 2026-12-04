@@ -105,6 +105,11 @@ def test_error_structures(api_client, project_media, analysis_run) -> None:
     initial = api_client.get(_editing_url(project_id)).json()
     asset_id = initial["assets"][0]["id"]
     sequence_id = initial["sequences"][0]["id"]
+    video_track_id = next(
+        track["id"]
+        for track in initial["sequences"][0]["tracks"]
+        if track["type"] == "video"
+    )
     base = f"{_editing_url(project_id)}/sequences/{sequence_id}/items"
 
     missing_sequence = api_client.post(
@@ -130,6 +135,7 @@ def test_error_structures(api_client, project_media, analysis_run) -> None:
         base,
         json={
             "asset_id": asset_id,
+            "track_id": video_track_id,
             "source_out_ms": 10000,
             "expected_revision": 1,
         },
@@ -140,6 +146,7 @@ def test_error_structures(api_client, project_media, analysis_run) -> None:
         base,
         json={
             "asset_id": asset_id,
+            "track_id": video_track_id,
             "timeline_start_ms": 5000,
             "source_out_ms": 2000,
             "expected_revision": 2,

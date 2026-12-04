@@ -3,13 +3,14 @@ export type AnalysisStatus = 'missing' | 'queued' | 'running' | 'ready' | 'faile
 export type SaveState = 'idle' | 'saving' | 'saved' | 'conflict' | 'error'
 export type RecoveredFrom = 'backup' | 'snapshot' | null
 export type ItemKind = 'clip' | 'text'
+export type TextRole = 'subtitle' | 'title' | 'lower_third' | 'caption' | 'note'
 export type TrackType = 'video' | 'audio' | 'subtitle'
 export type RippleMode = 'lift' | 'ripple'
 export type RippleScope = 'linked' | 'track' | 'all_tracks'
 
 export interface EditingAsset {
   id: string
-  type: 'video'
+  type: 'video' | 'audio'
   name: string
   media_id: string | null
   size_bytes: number | null
@@ -30,6 +31,31 @@ export interface EditingClipSource {
   out_ms: number
 }
 
+export type TransformProperty = 'x' | 'y' | 'scale' | 'rotation' | 'opacity'
+export type KeyframeEasing = 'linear' | 'ease_in' | 'ease_out' | 'ease_in_out'
+export type AnchorPoint =
+  | 'center'
+  | 'top_left'
+  | 'top_right'
+  | 'bottom_left'
+  | 'bottom_right'
+
+export interface TransformKeyframe {
+  at_ms: number
+  value: number
+  easing: KeyframeEasing
+}
+
+export interface ItemTransform {
+  x: number
+  y: number
+  scale: number
+  rotation: number
+  opacity: number
+  anchor: AnchorPoint
+  keyframes: Partial<Record<TransformProperty, TransformKeyframe[]>>
+}
+
 export interface EditingItemBase {
   id: string
   kind: ItemKind
@@ -42,6 +68,7 @@ export interface EditingItemBase {
   shot_id: string | null
   linked_group_id: string | null
   effects: EditingEffect[]
+  transform: ItemTransform
 }
 
 export interface EditingClipItem extends EditingItemBase {
@@ -49,10 +76,31 @@ export interface EditingClipItem extends EditingItemBase {
   source: EditingClipSource
 }
 
+export interface TextVisualStyle {
+  font: { family: string; size_px: number; weight: number; italic: boolean }
+  fill: { color: string; opacity: number }
+  stroke: { color: string; width_px: number; opacity: number }
+  shadow: {
+    color: string
+    opacity: number
+    blur_px: number
+    offset_x_px: number
+    offset_y_px: number
+  }
+  background: { color: string; opacity: number; padding_px: number }
+  position: { x_pct: number; y_pct: number; anchor: 'center' | 'left' | 'right' }
+  alignment: 'left' | 'center' | 'right'
+  line_height: number
+  max_chars_per_line: number
+  safe_area: { width_pct: number; height_pct: number }
+  animation: Record<string, unknown> | null
+}
+
 export interface EditingTextContent {
   content: string
   role: string
   style_id: string | null
+  style: TextVisualStyle | null
   language: string
   speaker: string | null
   source_ref: { transcript_id: string; segment_id: string } | null
@@ -121,10 +169,10 @@ export interface EditingTransition {
   track_id: string
   from_item_id: string
   to_item_id: string
-  type: 'cross_dissolve' | 'audio_crossfade'
+  type: string
   duration_ms: number
   alignment: 'center' | 'start' | 'end'
-  params?: Record<string, unknown>
+  params: Record<string, unknown>
 }
 
 export interface EditingLinkedGroup {
@@ -210,19 +258,9 @@ export interface EditingStoryboard {
   updated_at?: string
 }
 
-export interface EditingTextStyle {
+export interface EditingTextStyle extends TextVisualStyle {
   id: string
   name: string
-  font: { family: string; size_px: number; weight: number; italic: boolean }
-  fill: { color: string; opacity: number }
-  stroke: { color: string; width_px: number; opacity: number }
-  background: { color: string; opacity: number; padding_px: number }
-  position: { x_pct: number; y_pct: number; anchor: 'center' | 'left' | 'right' }
-  alignment: string
-  line_height: number
-  max_chars_per_line: number
-  safe_area: { width_pct: number; height_pct: number }
-  animation: Record<string, unknown> | null
 }
 
 export interface EditingTranscriptSegment {
@@ -413,6 +451,56 @@ export interface EffectCatalogResponse {
   types: EffectCatalogEntry[]
 }
 
+export interface TransitionParamDefinition {
+  name: string
+  label?: string
+  type: 'number' | 'enum' | 'boolean' | 'string'
+  default: number | string | boolean
+  min?: number
+  max?: number
+  options?: string[]
+}
+
+export interface TransitionCatalogEntry {
+  type: string
+  label: string
+  track_types: TrackType[]
+  renderer: { kind: string }
+  default_duration_ms: number
+  min_duration_ms: number
+  max_duration_ms: number
+  default_alignment: 'center' | 'start' | 'end'
+  alignments: Array<'center' | 'start' | 'end'>
+  params: TransitionParamDefinition[]
+}
+
+export interface TransitionCatalogResponse {
+  version: string
+  types: TransitionCatalogEntry[]
+}
+
+export type RenderStatus = 'queued' | 'running' | 'completed' | 'failed'
+
+export interface RenderJob {
+  job_id: string
+  status: RenderStatus
+  progress: number
+  message: string
+  error: string | null
+  output: string | null
+  revision: number
+  width: number
+  height: number
+  fps: number
+  duration_ms: number
+  created_at: string
+  updated_at: string
+}
+
+export interface RenderListResponse {
+  jobs: RenderJob[]
+}
+
 // --- Request payloads -----------------------------------------------------
 
 export interface AddItemPayload {
@@ -425,8 +513,10 @@ export interface AddItemPayload {
   link_audio?: boolean
   shot_id?: string | null
   content?: string | null
-  role?: 'subtitle'
+  role?: TextRole
   style_id?: string | null
+  text_style?: TextVisualStyle | null
+  transform?: ItemTransform | null
   duration_ms?: number | null
   language?: string | null
   speaker?: string | null
@@ -461,8 +551,10 @@ export interface UpdateItemPayload {
   source_out_ms?: number | null
   enabled?: boolean | null
   content?: string | null
-  role?: 'subtitle' | null
+  role?: TextRole | null
   style_id?: string | null
+  text_style?: TextVisualStyle | null
+  transform?: ItemTransform | null
   duration_ms?: number | null
   speaker?: string | null
   shot_id?: string | null
@@ -486,6 +578,21 @@ export type SplitClipPayload = SplitItemPayload
 
 export interface UpdateTrackPayload {
   state: EditingTrackState
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface AddTrackPayload {
+  type: TrackType
+  name?: string | null
+  index?: number | null
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface MoveToTrackPayload {
+  track_id: string
+  timeline_start_ms?: number | null
   expected_revision: number
   idempotency_key?: string | null
 }
@@ -514,16 +621,19 @@ export interface AddTransitionPayload {
   track_id: string
   from_item_id: string
   to_item_id: string
-  type: 'cross_dissolve' | 'audio_crossfade'
-  duration_ms: number
-  alignment: 'center' | 'start' | 'end'
+  type?: string | null
+  duration_ms?: number | null
+  alignment?: 'center' | 'start' | 'end' | null
+  params?: Record<string, unknown>
   expected_revision: number
   idempotency_key?: string | null
 }
 
 export interface UpdateTransitionPayload {
+  type?: string | null
   duration_ms?: number | null
   alignment?: 'center' | 'start' | 'end' | null
+  params?: Record<string, unknown> | null
   expected_revision: number
   idempotency_key?: string | null
 }
@@ -636,6 +746,7 @@ export interface UpdateTextStylePayload {
   font?: EditingTextStyle['font']
   fill?: EditingTextStyle['fill']
   stroke?: EditingTextStyle['stroke']
+  shadow?: EditingTextStyle['shadow']
   background?: EditingTextStyle['background']
   position?: EditingTextStyle['position']
   alignment?: string
