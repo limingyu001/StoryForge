@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import health, projects
+from app.api.routes import director, health, projects
 from app.core.config import get_settings
 from app.core.exceptions import (
     MediaNotFoundError,
@@ -96,6 +96,7 @@ async def storage_error_handler(request: Request, exc: StorageError) -> JSONResp
 
 app.include_router(health.router, prefix=settings.api_prefix)
 app.include_router(projects.router, prefix=settings.api_prefix)
+app.include_router(director.router, prefix=settings.api_prefix)
 
 
 @app.get("/", include_in_schema=False)

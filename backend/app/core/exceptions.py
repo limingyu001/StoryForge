@@ -24,3 +24,13 @@ class UploadTooLargeError(StoryForgeError):
 
 class StorageError(StoryForgeError):
     """Raised for invalid or unavailable storage paths."""
+
+
+class DirectorJobNotFoundError(StoryForgeError):
+    def __init__(self, job_id: str) -> None:
+        super().__init__(f"导演作业 {job_id} 不存在")
+        self.job_id = job_id
+
+
+class DirectorJobConflictError(StoryForgeError):
+    """Raised when an action is not legal for the job's current state."""

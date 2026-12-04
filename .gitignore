@@ -49,3 +49,11 @@ desktop.ini
 .idea/
 .vscode/
 *.swp
+
+# --- Local asset library (large binaries, not versioned) ---
+# 460MB of fonts / music / SVG templates. Use Git LFS or object storage
+# if sharing is needed; never add these to plain Git history.
+materials/
+
+# --- Assistant workspace memory ---
+.workbuddy/
