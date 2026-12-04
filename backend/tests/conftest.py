@@ -103,7 +103,14 @@ def sample_input(sample_index: dict) -> DirectorInput:
 @pytest.fixture
 def db_session():
     with SessionLocal() as session:
-        for model in (DirectorEventRecord, DirectorJob, MediaFile, Project):
+        for model in (
+            DirectorEventRecord,
+            DirectorJob,
+            AnalysisDocument,
+            AnalysisRun,
+            MediaFile,
+            Project,
+        ):
             session.query(model).delete()
         session.commit()
         yield session

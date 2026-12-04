@@ -125,6 +125,20 @@ class CheckpointStore:
         for path in self.acts_dir.glob("*.json"):
             path.unlink(missing_ok=True)
 
+    def reset(self) -> None:
+        """Drop stage checkpoints before a brand-new job.
+
+        Checkpoints are project-scoped (they exist so a crashed job can
+        resume). A new input hash must never inherit the previous job's
+        structure/acts, so the service resets them when it creates a new job.
+        Published artifacts (``director_plan.json`` etc.) are left alone; they
+        are overwritten on completion and remain useful for inspection.
+        """
+
+        for name in ("structure.json", "shots.raw.json", "validation.json"):
+            self._resolve(name, checkpoint=True).unlink(missing_ok=True)
+        self.clear_acts()
+
     def write_prompt_snapshot(self, seq: int, payload: Any) -> Path:
         self.prompts_dir.mkdir(parents=True, exist_ok=True)
         path = self.prompts_dir / f"{int(seq)}.json"

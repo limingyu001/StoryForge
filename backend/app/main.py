@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.deps import get_analysis_service
+from app.api.deps import get_analysis_service, get_director_service
 from app.api.routes import (
     analysis,
     director,
@@ -53,6 +53,11 @@ async def lifespan(app: FastAPI):
     get_analysis_service().recover_on_startup()
     logger.info("Storage root: %s", settings.storage_root)
     yield
+    director_service = get_director_service()
+    director_service.shutdown()
+    # A closed ThreadPoolExecutor cannot be reused. Clearing the dependency
+    # cache keeps repeated app lifespans (mainly the test suite) working.
+    get_director_service.cache_clear()
     get_analysis_service().shutdown()
 
 

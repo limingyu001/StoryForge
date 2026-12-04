@@ -13,13 +13,43 @@ from app.agents.director.contracts import Constraints, Intent, Policy
 class DirectorJobCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    index: dict[str, Any]
+    # Omit ``index`` to let the backend build one from the project's persisted
+    # analysis runs. The frontend uses this path: the director first reads what
+    # material exists, then plans the storyboard.
+    index: dict[str, Any] | None = None
     intent: Intent = Field(default_factory=Intent)
     constraints: Constraints = Field(default_factory=Constraints)
     policy: Policy = Field(default_factory=Policy)
     # v1 runs synchronously when requested; set false to create a queued job
     # and drive it with POST /jobs/{id}/run (or a future worker).
     execute: bool = True
+    # When true and execute is true, the model run happens on a worker thread
+    # and the HTTP request returns immediately (status starts queued/loading).
+    background: bool = False
+
+
+class DirectorProgressRead(BaseModel):
+    """Live, DB-derived progress for a running director job.
+
+    Act-level numbers come from the checkpoint directory, so no schema
+    migration is needed and polls stay cheap.
+    """
+
+    job_id: str
+    status: str
+    elapsed_seconds: int = 0
+    media_count: int = 0
+    scene_count: int = 0
+    moment_count: int = 0
+    utterance_count: int = 0
+    source_duration_ms: int = 0
+    structure_ready: bool = False
+    acts_done: int = 0
+    acts_total: int = 0
+    shots_done: int = 0
+    validation_ready: bool = False
+    current_act: str | None = None
+    updated_at: datetime | None = None
 
 
 class DirectorReview(BaseModel):

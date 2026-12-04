@@ -19,7 +19,12 @@ from app.core.exceptions import (
     ProjectNotFoundError,
 )
 from app.db.session import get_db
-from app.schemas.director import DirectorJobCreate, DirectorJobRead, DirectorReview
+from app.schemas.director import (
+    DirectorJobCreate,
+    DirectorJobRead,
+    DirectorProgressRead,
+    DirectorReview,
+)
 from app.services.director_service import DirectorService
 
 router = APIRouter(prefix="/projects/{project_id}/director", tags=["director"])
@@ -40,7 +45,7 @@ def _guard(call: Callable[[], T]) -> T:
     "",
     response_model=DirectorJobRead,
     status_code=status.HTTP_201_CREATED,
-    summary="创建导演作业（默认立即执行）",
+    summary="创建导演作业（index 可省略，由后端从项目素材与分析结果汇总）",
 )
 def create_job(
     project_id: str,
@@ -70,6 +75,20 @@ def get_job(
 ) -> DirectorJobRead:
     job = _guard(lambda: service.get_job(db, project_id, job_id))
     return DirectorJobRead.from_job(job)
+
+
+@router.get(
+    "/jobs/{job_id}/progress",
+    response_model=DirectorProgressRead,
+    summary="读取作业实时进度（素材数、幕进度、已产出镜头数）",
+)
+def get_progress(
+    project_id: str,
+    job_id: str,
+    db: Session = Depends(get_db),
+    service: DirectorService = Depends(get_director_service),
+) -> DirectorProgressRead:
+    return _guard(lambda: service.get_progress(db, project_id, job_id))
 
 
 @router.post("/jobs/{job_id}/run", response_model=DirectorJobRead)

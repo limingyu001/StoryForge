@@ -1,3 +1,4 @@
+import json
 from functools import lru_cache
 from pathlib import Path
 
@@ -59,6 +60,21 @@ class Settings(BaseSettings):
     editing_default_color_space: str = "sdr_rec709"
     editing_default_language: str = "zh-CN"
 
+    # --- Director agent ---
+    # ``stub`` keeps the offline deterministic director used by the test suite;
+    # ``openai`` talks to any OpenAI-compatible chat-completions endpoint.
+    director_llm_backend: str = "openai"
+    director_llm_base_url: str = (
+        "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    )
+    director_llm_model: str = "qwen3.8-flash"
+    # Empty means: reuse ``analysis_api_keys_file -> dashscope.api_key``.
+    director_llm_api_key: str = ""
+    director_llm_timeout_seconds: int = Field(default=120, ge=10)
+    director_llm_max_tokens: int = Field(default=8192, ge=256)
+    director_llm_cost_per_1k_tokens: float = Field(default=0.002, ge=0)
+    director_max_workers: int = Field(default=2, ge=1, le=8)
+
     # --- Embedding / vector storage ---
     vector_backend: str = "pgvector"
     embedding_provider: str = "dashscope"
@@ -101,6 +117,30 @@ class Settings(BaseSettings):
         if not value.is_absolute():
             return (BACKEND_DIR / value).resolve()
         return value.resolve()
+
+    @property
+    def resolved_director_llm_api_key(self) -> str:
+        """Explicit env wins; otherwise reuse the analysis DashScope key.
+
+        The key is only ever handed to the configured model endpoint. It is
+        never logged or written into a response.
+        """
+
+        if self.director_llm_api_key.strip():
+            return self.director_llm_api_key.strip()
+        try:
+            payload = json.loads(
+                self.analysis_api_keys_file.read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(payload, dict):
+            return ""
+        dashscope = payload.get("dashscope")
+        if not isinstance(dashscope, dict):
+            return ""
+        key = dashscope.get("api_key")
+        return key.strip() if isinstance(key, str) else ""
 
     @property
     def embedding_endpoint(self) -> str:

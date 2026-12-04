@@ -233,7 +233,7 @@ index_status:  pending → indexing → ready / failed
 
 ## 6. 当前不包含
 
-- 导演 Agent 核心流程、Agent 工具定义与编排
+- 导演 Agent 的正式工具定义与 LangGraph 编排（v1 已实现状态机、真实模型调用与前端方案展示）
 - 项目级合并 overall
 - Celery/Redis、任务取消、自动重试、分布式 Worker
 - Rerank、混合检索、查询改写、对话式检索 UI
@@ -243,7 +243,7 @@ index_status:  pending → indexing → ready / failed
 - 多轨混音表、音频波形、多码率/多分辨率导出
 - slip/slide/roll、曲线级关键帧编辑、转场拖拽调时长
 - 评论/审阅/审批流、版本 diff 可视化
-- 自动故事板候选检索、导演/剪辑 Agent
+- 自动故事板候选检索、剪辑 Agent（把导演方案自动铺到时间线）
 - 多用户、登录、权限和项目归属
 - 删除项目、改名校验、批量上传、断点续传
 - Alembic 数据库迁移、对象存储、Linux 部署适配

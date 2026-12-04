@@ -22,6 +22,13 @@ import {
   startAnalysis as startAnalysisRequest,
 } from '@/api/analysis'
 import { extractErrorMessage } from '@/api/client'
+import {
+  createDirectorJob,
+  getDirectorJob,
+  getDirectorPlan,
+  getDirectorProgress,
+  listDirectorJobs,
+} from '@/api/director'
 import { getMediaContentUrl, getProject } from '@/api/projects'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useProjectStore } from '@/stores/projects'
@@ -31,7 +38,18 @@ import type {
   AnalysisScene,
   AnalysisWarning,
 } from '@/types/analysis'
+import type {
+  DirectorAct,
+  DirectorJob,
+  DirectorJobStatus,
+  DirectorPlan,
+  DirectorProgress,
+  DirectorRole,
+  DirectorShot,
+  DirectorStructure,
+} from '@/types/director'
 import { STATUS_META, type ProjectStatus } from '@/types/project'
+import { formatDuration } from '@/utils/time'
 import {
   formatBytes,
   formatDateTime,
@@ -65,7 +83,7 @@ const STATUS_ORDER: ProjectStatus[] = [
   'completed',
 ]
 
-const promptIdeas = ['60 秒电影感预告', '保留对白，压缩节奏', '突出情绪高光与卡点']
+const promptIdeas = ['电影感预告', '保留对白，压缩节奏', '突出情绪高光与卡点']
 
 const RUN_STATUS_META: Record<string, { label: string; tone: RunTone }> = {
   queued: { label: '排队中', tone: 'neutral' },
@@ -77,6 +95,106 @@ const RUN_STATUS_META: Record<string, { label: string; tone: RunTone }> = {
 }
 
 const POLL_INTERVAL_MS = 2500
+const DIRECTOR_POLL_INTERVAL_MS = 2000
+
+const DURATION_OPTIONS = [
+  { label: '30 秒', value: 30_000 },
+  { label: '1 分钟', value: 60_000 },
+  { label: '3 分钟', value: 180_000 },
+  { label: '5 分钟', value: 300_000 },
+  { label: '10 分钟', value: 600_000 },
+]
+
+const DIRECTOR_ACTIVE_STATUSES: DirectorJobStatus[] = [
+  'queued',
+  'loading',
+  'briefing',
+  'planning',
+  'scripting',
+  'validating',
+  'repairing',
+]
+
+const DIRECTOR_STATUS_LABELS: Record<DirectorJobStatus, string> = {
+  queued: '排队中',
+  loading: '读取素材',
+  briefing: '理解需求',
+  planning: '规划故事板',
+  scripting: '生成分镜',
+  validating: '校验方案',
+  repairing: '修正镜头',
+  awaiting_review: '等待确认',
+  completed: '方案已生成',
+  failed: '生成失败',
+  cancelled: '已取消',
+}
+
+const DIRECTOR_PROGRESS_HINTS: Partial<Record<DirectorJobStatus, string>> = {
+  queued: '马上开始，先把手上的镜头收个尾。',
+  loading: '正在读取项目里的素材和内容分析结果。',
+  briefing: '正在把你的要求整理成可以执行的剪辑目标。',
+  planning: '正在根据素材决定故事板结构和每一幕讲什么。',
+  scripting: '正在逐幕安排具体镜头、入出点和字幕。',
+  validating: '正在检查时长、素材区间和证据引用。',
+  repairing: '有些镜头不合适，正在按问题清单修正。',
+  awaiting_review: '方案已生成，等待你确认。',
+}
+
+const DIRECTOR_ERROR_HINTS: Record<string, string> = {
+  E101: '素材分析结果不可用，先重新分析视频。',
+  E102: '素材时长不够，换一个更短的成片时长，或者补充素材。',
+  E201: '故事板规划失败，可以稍后重试。',
+  E202: '分镜生成失败，可以稍后重试。',
+  E301: '方案已按规则兜底，建议人工检查一遍。',
+  E401: '这次生成超出了成本上限。',
+  E501: '方案多次没有通过，把想保留和想避开的内容写具体一点。',
+  E601: '生成超时，可以重试一次。',
+}
+
+const STRUCTURE_LABELS: Record<DirectorStructure, string> = {
+  chaptered: '分章结构',
+  chronological: '按时间顺序',
+  three_act: '三幕结构',
+  hook_first: '钩子前置',
+  montage: '蒙太奇',
+}
+
+const ROLE_LABELS: Record<DirectorRole, string> = {
+  hook: '开场钩子',
+  build: '发展',
+  turn: '转折',
+  payoff: '高潮',
+  outro: '收尾',
+}
+
+const DIRECTOR_STAGE_STEPS = [
+  { key: 'read', label: '读取素材' },
+  { key: 'plan', label: '规划故事板' },
+  { key: 'script', label: '生成分镜' },
+  { key: 'validate', label: '校验方案' },
+]
+
+const DIRECTOR_STAGE_INDEX: Record<DirectorJobStatus, number> = {
+  queued: 0,
+  loading: 0,
+  briefing: 1,
+  planning: 1,
+  scripting: 2,
+  validating: 3,
+  repairing: 3,
+  awaiting_review: 3,
+  completed: 4,
+  failed: -1,
+  cancelled: -1,
+}
+
+const DIRECTOR_THINKING_TIPS = [
+  '正在通读素材清单和场景摘要…',
+  '正在判断每个素材适合承担什么叙事作用…',
+  '正在把需求拆成开场、发展、高潮和收尾…',
+  '正在给每一幕分配时长…',
+  '正在检查故事线是否连贯…',
+]
 
 const store = useProjectStore()
 const route = useRoute()
@@ -93,6 +211,20 @@ const selectedMediaId = ref('')
 const agentPrompt = ref('')
 const playbackError = ref('')
 const videoRef = ref<HTMLVideoElement | null>(null)
+
+const targetDurationMs = ref(60_000)
+const directorJob = ref<DirectorJob | null>(null)
+const directorPlan = ref<DirectorPlan | null>(null)
+const directorLaunching = ref(false)
+const directorError = ref('')
+const directorPlanVisible = ref(false)
+const directorProgress = ref<DirectorProgress | null>(null)
+const directorElapsed = ref(0)
+let directorPollTimer: number | null = null
+let directorPolling = false
+let directorElapsedTimer: number | null = null
+let directorElapsedBase = 0
+let directorElapsedAt = 0
 
 const analysisRuns = ref<Record<string, AnalysisRun>>({})
 const analysisIndex = ref<AnalysisIndex | null>(null)
@@ -116,11 +248,22 @@ watch(
     analysisIndexRunId.value = ''
     analysisError.value = ''
     stopPolling()
+    stopDirectorPolling()
+    stopDirectorElapsed()
+    directorJob.value = null
+    directorPlan.value = null
+    directorProgress.value = null
+    resetDirectorElapsed()
+    directorLaunching.value = false
+    directorError.value = ''
+    directorPlanVisible.value = false
+    targetDurationMs.value = 60_000
 
     const loaded = await store.loadProject(id)
     if (!loaded) return
     selectedMediaId.value = getPrimaryVideo(loaded)?.id ?? ''
     await loadProjectAnalysis(id)
+    await loadDirectorState(id)
   },
   { immediate: true },
 )
@@ -132,7 +275,11 @@ watch(selectedMediaId, () => {
   void loadSelectedIndex()
 })
 
-onBeforeUnmount(stopPolling)
+onBeforeUnmount(() => {
+  stopPolling()
+  stopDirectorPolling()
+  stopDirectorElapsed()
+})
 
 const mediaCount = computed(() =>
   project.value ? getProjectMediaCount(project.value) : 0,
@@ -171,17 +318,136 @@ const mediaRows = computed(() =>
 const analysisActive = computed(() =>
   Object.values(analysisRuns.value).some(isRunActive),
 )
-const allMediaAnalyzed = computed(() => {
-  const files = project.value?.media_files ?? []
-  return files.length > 0 && files.every((media) => analysisRuns.value[media.id]?.index_available)
-})
-const agentEnabled = computed(
-  () =>
-    allMediaAnalyzed.value ||
-    project.value?.status === 'editing' ||
-    project.value?.status === 'rendering' ||
-    project.value?.status === 'completed',
+const videoMedia = computed(
+  () => project.value?.media_files.filter((media) => media.file_type === 'video') ?? [],
 )
+const allVideosAnalyzed = computed(() => {
+  const files = videoMedia.value
+  return (
+    files.length > 0 &&
+    files.every((media) => analysisRuns.value[media.id]?.index_available)
+  )
+})
+const agentEnabled = computed(() => allVideosAnalyzed.value)
+
+const directorBusy = computed(
+  () =>
+    directorLaunching.value ||
+    (directorJob.value !== null &&
+      DIRECTOR_ACTIVE_STATUSES.includes(directorJob.value.status)),
+)
+const directorStatusLabel = computed(() => {
+  if (directorLaunching.value) return '启动中'
+  if (!directorJob.value) return '待命'
+  return DIRECTOR_STATUS_LABELS[directorJob.value.status] ?? directorJob.value.status
+})
+const directorProgressHint = computed(() => {
+  const status = directorJob.value?.status
+  return status ? DIRECTOR_PROGRESS_HINTS[status] ?? '' : ''
+})
+const directorStateTone = computed(() => {
+  const status = directorJob.value?.status
+  if (!status) return 'idle'
+  if (status === 'failed') return 'error'
+  if (status === 'completed') return 'done'
+  if (status === 'awaiting_review') return 'review'
+  if (DIRECTOR_ACTIVE_STATUSES.includes(status)) return 'active'
+  return 'idle'
+})
+const directorStageIndex = computed(() =>
+  directorJob.value ? DIRECTOR_STAGE_INDEX[directorJob.value.status] : -1,
+)
+type DirectorStepState = 'done' | 'current' | 'pending'
+const directorSteps = computed<
+  Array<{ key: string; label: string; state: DirectorStepState }>
+>(() =>
+  DIRECTOR_STAGE_STEPS.map((step, index) => {
+    const status = directorJob.value?.status
+    let state: DirectorStepState = 'pending'
+    if (status === 'completed' || index < directorStageIndex.value) {
+      state = 'done'
+    } else if (index === directorStageIndex.value) {
+      state = 'current'
+    }
+    return { ...step, state }
+  }),
+)
+const directorPercent = computed(() => {
+  const status = directorJob.value?.status
+  if (!status) return 0
+  if (status === 'completed') return 100
+  const progress = directorProgress.value
+  if (status === 'scripting' || status === 'repairing') {
+    const total = progress?.acts_total || 1
+    const done = progress?.acts_done || 0
+    return Math.min(82, 35 + Math.round((done / total) * 47))
+  }
+  const stagePercent: Record<DirectorJobStatus, number> = {
+    queued: 3,
+    loading: 8,
+    briefing: 15,
+    planning: 32,
+    scripting: 35,
+    validating: 88,
+    repairing: 82,
+    awaiting_review: 96,
+    completed: 100,
+    failed: 0,
+    cancelled: 0,
+  }
+  return stagePercent[status]
+})
+const directorProgressLine = computed(() => {
+  const progress = directorProgress.value
+  const status = directorJob.value?.status
+  if (!progress || !status) return directorProgressHint.value
+
+  if (status === 'queued' || status === 'loading' || status === 'briefing') {
+    const parts = [`已读取 ${progress.media_count} 个素材`]
+    if (progress.scene_count) parts.push(`${progress.scene_count} 个场景`)
+    if (progress.source_duration_ms) {
+      parts.push(`总长 ${formatDuration(progress.source_duration_ms)}`)
+    }
+    return parts.join(' · ')
+  }
+  if (status === 'planning') {
+    return `已读取 ${progress.media_count} 个素材 · ${progress.scene_count} 个场景 · 正在规划 ${progress.acts_total} 幕`
+  }
+  if (status === 'scripting' || status === 'repairing') {
+    const current =
+      progress.current_act?.replace(/^act_/, '') ||
+      String(Math.min(progress.acts_done + 1, progress.acts_total))
+    return `第 ${current}/${progress.acts_total} 幕 · 已产出 ${progress.shots_done} 个镜头`
+  }
+  if (status === 'validating') {
+    return `已生成 ${progress.shots_done} 个镜头，正在校验时长与证据`
+  }
+  return directorProgressHint.value
+})
+const directorThinkingTip = computed(() => {
+  const status = directorJob.value?.status
+  if (status !== 'loading' && status !== 'briefing' && status !== 'planning') {
+    return ''
+  }
+  return DIRECTOR_THINKING_TIPS[
+    Math.floor(directorElapsed.value / 4) % DIRECTOR_THINKING_TIPS.length
+  ]
+})
+
+const structureLabel = computed(() =>
+  directorPlan.value ? STRUCTURE_LABELS[directorPlan.value.story.structure] : '',
+)
+interface PlanActView extends DirectorAct {
+  shots: DirectorShot[]
+}
+const planActs = computed<PlanActView[]>(() => {
+  const plan = directorPlan.value
+  if (!plan) return []
+  return plan.story.acts.map((act) => ({
+    ...act,
+    shots: plan.shots.filter((shot) => shot.act_id === act.act_id),
+  }))
+})
 
 const FRIENDLY_WARNINGS: Record<string, string> = {
   frame_chunks_truncated: '视频比较长，有一部分画面没有放进检索。',
@@ -507,13 +773,184 @@ function usePrompt(prompt: string) {
   agentPrompt.value = prompt
 }
 
-function previewAgentLaunch() {
-  if (!agentPrompt.value.trim()) return
+function stopDirectorPolling() {
+  if (directorPollTimer !== null) {
+    window.clearInterval(directorPollTimer)
+    directorPollTimer = null
+  }
+  stopDirectorElapsed()
+}
+
+function stopDirectorElapsed() {
+  if (directorElapsedTimer !== null) {
+    window.clearInterval(directorElapsedTimer)
+    directorElapsedTimer = null
+  }
+}
+
+function resetDirectorElapsed() {
+  directorElapsedBase = 0
+  directorElapsedAt = Date.now()
+  directorElapsed.value = 0
+}
+
+function syncDirectorElapsed(seconds: number) {
+  directorElapsedBase = Math.max(0, Math.floor(seconds))
+  directorElapsedAt = Date.now()
+  directorElapsed.value = directorElapsedBase
+}
+
+function startDirectorElapsed() {
+  stopDirectorElapsed()
+  directorElapsedAt = Date.now()
+  directorElapsedTimer = window.setInterval(() => {
+    directorElapsed.value =
+      directorElapsedBase + Math.floor((Date.now() - directorElapsedAt) / 1000)
+  }, 1000)
+}
+
+async function refreshDirectorProgress() {
+  if (!project.value || !directorJob.value) return
+  try {
+    const progress = await getDirectorProgress(
+      project.value.id,
+      directorJob.value.id,
+    )
+    directorProgress.value = progress
+    syncDirectorElapsed(progress.elapsed_seconds)
+  } catch {
+    // Progress is best effort; a transient failure must not stop job polling.
+  }
+}
+
+function directorFailureMessage(job: DirectorJob): string {
+  if (job.error_code && DIRECTOR_ERROR_HINTS[job.error_code]) {
+    return DIRECTOR_ERROR_HINTS[job.error_code]
+  }
+  return job.error_message || '方案生成失败，请稍后重试。'
+}
+
+async function loadDirectorPlan(job: DirectorJob) {
+  if (!project.value) return
+  try {
+    directorPlan.value = await getDirectorPlan(project.value.id, job.id)
+  } catch (error) {
+    directorError.value = extractErrorMessage(error)
+  }
+}
+
+function startDirectorPolling() {
+  stopDirectorPolling()
+  if (!project.value || !directorJob.value) return
+  directorPollTimer = window.setInterval(() => {
+    void pollDirector()
+  }, DIRECTOR_POLL_INTERVAL_MS)
+  startDirectorElapsed()
+  void pollDirector()
+}
+
+async function pollDirector() {
+  if (directorPolling || !project.value || !directorJob.value) return
+  directorPolling = true
+  try {
+    const job = await getDirectorJob(project.value.id, directorJob.value.id)
+    directorJob.value = job
+    await refreshDirectorProgress()
+    if (job.status === 'completed') {
+      stopDirectorPolling()
+      directorError.value = ''
+      await loadDirectorPlan(job)
+      ElMessage.success(
+        job.degraded ? '方案生成了，不过用了规则兜底，建议检查一下。' : '导演方案已经生成。',
+      )
+    } else if (job.status === 'failed') {
+      stopDirectorPolling()
+      directorError.value = directorFailureMessage(job)
+    } else if (job.status === 'cancelled' || job.status === 'awaiting_review') {
+      stopDirectorPolling()
+    }
+  } catch (error) {
+    stopDirectorPolling()
+    directorError.value = extractErrorMessage(error)
+  } finally {
+    directorPolling = false
+  }
+}
+
+async function loadDirectorState(id: string) {
+  try {
+    const jobs = await listDirectorJobs(id)
+    const latest = jobs[0]
+    if (!latest) return
+    directorJob.value = latest
+    if (latest.status === 'completed' && latest.has_plan) {
+      await loadDirectorPlan(latest)
+    } else if (DIRECTOR_ACTIVE_STATUSES.includes(latest.status)) {
+      startDirectorPolling()
+    }
+  } catch {
+    // A project without director history is the normal first-run path.
+  }
+}
+
+async function launchDirector() {
+  if (!project.value || directorBusy.value) return
+  const text = agentPrompt.value.trim()
+  if (!text) return
   if (!agentEnabled.value) {
     ElMessage.warning('先完成所有视频的内容分析，导演 Agent 才能开始工作。')
     return
   }
-  ElMessage.info('导演 Agent 还在准备中，很快就能用了。')
+
+  directorLaunching.value = true
+  directorError.value = ''
+  directorPlan.value = null
+  directorPlanVisible.value = false
+  directorProgress.value = null
+  resetDirectorElapsed()
+  try {
+    const job = await createDirectorJob(project.value.id, {
+      intent: {
+        raw_text: text,
+        target_duration_ms: targetDurationMs.value,
+        platform: 'generic',
+        aspect_ratio: '16:9',
+        language: 'zh',
+        music: 'auto',
+      },
+      policy: {
+        hitl: false,
+        dry_run: false,
+        narrative_preset: 'auto',
+        short_source_action: 'clamp_to_source',
+      },
+      execute: true,
+      background: true,
+    })
+    directorJob.value = job
+    if (job.status === 'completed' && job.has_plan) {
+      await loadDirectorPlan(job)
+    } else if (job.status === 'failed') {
+      directorError.value = directorFailureMessage(job)
+    } else {
+      startDirectorPolling()
+    }
+  } catch (error) {
+    directorError.value = extractErrorMessage(error)
+  } finally {
+    directorLaunching.value = false
+  }
+}
+
+function mediaName(mediaId: string): string {
+  return (
+    project.value?.media_files.find((media) => media.id === mediaId)?.file_name ??
+    mediaId
+  )
+}
+
+function roleLabel(role: DirectorRole): string {
+  return ROLE_LABELS[role] ?? role
 }
 
 function goEditor() {
@@ -1111,14 +1548,14 @@ function retryLoad() {
               <div>
                 <h2>导演 Agent</h2>
               </div>
-              <span class="agent-state">
+              <span class="agent-state" :class="`agent-state--${directorStateTone}`">
                 <span class="agent-signal" aria-hidden="true"></span>
-                还在准备
+                {{ directorStatusLabel }}
               </span>
             </div>
 
             <p class="agent-desc">
-              以后可以直接告诉它你想要的感觉和节奏，它会帮你把素材排成一个小故事。
+              它会先读取项目里的素材和内容分析，再根据你想要的感觉、节奏和时长，安排故事板与分镜。
             </p>
             <p v-if="!agentEnabled" class="agent-hint">
               先完成所有视频的内容分析，它才能读到这些素材。
@@ -1143,20 +1580,103 @@ function retryLoad() {
               :rows="4"
               maxlength="500"
               resize="none"
-              placeholder="比如：剪成 60 秒的轻快预告，保留对白，前面慢一点，后面快起来。"
+              placeholder="比如：做成轻快的城市夜行预告，保留对白，开头慢一点，后面跟着音乐快起来。"
             />
+
+            <div class="agent-duration">
+              <span>成片时长</span>
+              <el-select
+                v-model="targetDurationMs"
+                size="small"
+                class="agent-duration-select"
+                :disabled="directorBusy"
+              >
+                <el-option
+                  v-for="option in DURATION_OPTIONS"
+                  :key="option.value"
+                  :label="option.label"
+                  :value="option.value"
+                />
+              </el-select>
+              <span class="agent-duration-hint">素材不够时自动缩短</span>
+            </div>
 
             <div class="agent-actions">
               <span class="prompt-count">{{ agentPrompt.length }} / 500</span>
               <el-button
                 type="primary"
                 class="agent-launch"
-                :disabled="!agentPrompt.trim() || !agentEnabled"
-                @click="previewAgentLaunch"
+                :loading="directorLaunching"
+                :disabled="!agentPrompt.trim() || !agentEnabled || directorBusy"
+                @click="launchDirector"
               >
-                <el-icon><MagicStick /></el-icon>
-                启动导演 Agent
+                <el-icon v-if="!directorLaunching"><MagicStick /></el-icon>
+                {{ directorBusy ? '正在生成…' : '启动导演 Agent' }}
               </el-button>
+            </div>
+
+            <p v-if="directorError" class="agent-error">{{ directorError }}</p>
+
+            <div v-if="directorJob && directorBusy" class="agent-progress">
+              <div class="agent-progress-head">
+                <strong>{{ directorStatusLabel }}</strong>
+                <span class="agent-progress-elapsed">
+                  已用时 {{ formatDuration(directorElapsed * 1000) }}
+                </span>
+              </div>
+              <el-progress
+                class="agent-progress-bar"
+                :percentage="directorPercent"
+                :show-text="false"
+                :stroke-width="5"
+                :striped="true"
+                :striped-flow="true"
+                color="#4c8c74"
+              />
+              <p class="agent-progress-line">{{ directorProgressLine }}</p>
+              <div class="agent-steps">
+                <span
+                  v-for="step in directorSteps"
+                  :key="step.key"
+                  class="agent-step"
+                  :class="`agent-step--${step.state}`"
+                >
+                  <i class="agent-step-dot" aria-hidden="true"></i>
+                  {{ step.label }}
+                </span>
+              </div>
+              <p v-if="directorThinkingTip" class="agent-thinking">
+                {{ directorThinkingTip }}
+              </p>
+            </div>
+
+            <div v-if="directorPlan" class="agent-result">
+              <div class="agent-result-head">
+                <span>方案已生成</span>
+                <span
+                  v-if="directorPlan.status === 'degraded'"
+                  class="agent-result-degraded"
+                >
+                  规则兜底
+                </span>
+              </div>
+              <strong class="agent-result-title">
+                {{ directorPlan.story.logline || directorPlan.brief.raw_text || '未命名方案' }}
+              </strong>
+              <p class="agent-result-meta">
+                已读 {{ videoMedia.length }} 个素材 · {{ structureLabel }} ·
+                {{ directorPlan.story.acts.length }} 幕 ·
+                {{ directorPlan.shots.length }} 个镜头 ·
+                {{ formatDuration(directorPlan.render_spec.total_duration_ms) }}
+              </p>
+              <div class="agent-result-actions">
+                <el-button size="small" @click="directorPlanVisible = true">
+                  查看完整方案
+                </el-button>
+                <el-button size="small" type="primary" @click="goEditor">
+                  进入剪辑工作台
+                </el-button>
+              </div>
             </div>
           </section>
         </aside>
@@ -1167,6 +1687,99 @@ function retryLoad() {
         <span>项目 {{ projectCode }}，更新于 {{ formatDateTime(project.updated_at) }}</span>
       </footer>
     </template>
+
+    <el-dialog
+      v-model="directorPlanVisible"
+      title="导演方案"
+      width="820px"
+      class="director-dialog"
+    >
+      <template v-if="directorPlan">
+        <div class="director-summary">
+          <div class="director-summary-top">
+            <h3>{{ directorPlan.story.logline || directorPlan.brief.raw_text || '未命名方案' }}</h3>
+            <span
+              v-if="directorPlan.status === 'degraded'"
+              class="director-badge"
+            >
+              规则兜底
+            </span>
+          </div>
+          <p class="director-meta">
+            {{ structureLabel }} · {{ directorPlan.story.acts.length }} 幕 ·
+            {{ directorPlan.shots.length }} 个镜头 ·
+            {{ formatDuration(directorPlan.render_spec.total_duration_ms) }} ·
+            {{ directorPlan.provenance.model }}
+          </p>
+          <p v-if="directorPlan.degraded_reason" class="director-degraded">
+            {{ directorPlan.degraded_reason }}
+          </p>
+        </div>
+
+        <div
+          v-if="directorPlan.self_check.warnings.length"
+          class="director-warnings"
+        >
+          <p
+            v-for="warning in directorPlan.self_check.warnings"
+            :key="warning"
+          >
+            {{ warning }}
+          </p>
+        </div>
+
+        <div class="director-acts">
+          <section
+            v-for="act in planActs"
+            :key="act.act_id"
+            class="director-act"
+          >
+            <header class="director-act-head">
+              <div>
+                <span class="director-act-id">{{ act.act_id }}</span>
+                <strong>{{ act.purpose || '未命名段落' }}</strong>
+              </div>
+              <span>{{ formatDuration(act.target_ms) }} · {{ act.shots.length }} 镜</span>
+            </header>
+
+            <ol v-if="act.shots.length" class="director-shots">
+              <li
+                v-for="(shot, index) in act.shots"
+                :key="shot.shot_id"
+                class="director-shot"
+              >
+                <span class="director-shot-index">{{ String(index + 1).padStart(2, '0') }}</span>
+                <div class="director-shot-main">
+                  <div class="director-shot-line">
+                    <span class="director-shot-role">{{ roleLabel(shot.role) }}</span>
+                    <strong>{{ shot.purpose || shot.shot_id }}</strong>
+                    <span class="director-shot-confidence">
+                      把握 {{ Math.round(shot.confidence * 100) }}%
+                    </span>
+                  </div>
+                  <p class="director-shot-source">
+                    {{ mediaName(shot.source.media_id) }} ·
+                    {{ formatDuration(shot.source.in_ms) }}–{{ formatDuration(shot.source.out_ms) }}
+                    <template v-if="shot.transition_in !== 'cut'">
+                      · {{ shot.transition_in }} {{ shot.transition_ms }}ms
+                    </template>
+                  </p>
+                  <p v-if="shot.subtitle?.text" class="director-shot-subtitle">
+                    字幕「{{ shot.subtitle.text }}」
+                  </p>
+                </div>
+              </li>
+            </ol>
+            <p v-else class="director-shot-empty">这一幕还没有可用镜头。</p>
+          </section>
+        </div>
+      </template>
+
+      <template #footer>
+        <el-button @click="directorPlanVisible = false">关掉</el-button>
+        <el-button type="primary" @click="goEditor">去剪辑工作台</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -2310,6 +2923,55 @@ function retryLoad() {
   background: var(--faint);
 }
 
+.agent-state--active {
+  color: var(--ember);
+  background: var(--ember-soft);
+}
+
+.agent-state--active .agent-signal {
+  background: var(--ember);
+  animation: agent-pulse 1.4s ease-in-out infinite;
+}
+
+.agent-state--done {
+  color: #2f7d5f;
+  background: #e7f4ed;
+}
+
+.agent-state--done .agent-signal {
+  background: #4c8c74;
+}
+
+.agent-state--error {
+  color: #b54a3a;
+  background: #fbeae7;
+}
+
+.agent-state--error .agent-signal {
+  background: #c7604f;
+}
+
+.agent-state--review {
+  color: #a97623;
+  background: #fbf1df;
+}
+
+.agent-state--review .agent-signal {
+  background: #d6a84f;
+}
+
+@keyframes agent-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.78);
+  }
+}
+
 .agent-desc {
   margin-top: 10px;
   color: var(--muted);
@@ -2379,6 +3041,347 @@ function retryLoad() {
   height: 34px;
   padding: 0 11px;
   border-radius: 10px;
+  font-size: 11px;
+}
+
+.agent-duration {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.agent-duration-select {
+  width: 108px;
+}
+
+.agent-duration-hint {
+  margin-left: auto;
+  color: var(--faint);
+}
+
+.agent-error {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  color: #b54a3a;
+  background: #fbeae7;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.agent-progress {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #fbfcfa;
+}
+
+.agent-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-progress-head strong {
+  font-size: 11px;
+}
+
+.agent-progress-elapsed {
+  color: var(--faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-progress-bar {
+  margin-top: 8px;
+}
+
+.agent-progress-line {
+  margin-top: 7px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.agent-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  margin-top: 8px;
+}
+
+.agent-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.agent-step-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--line);
+}
+
+.agent-step--done {
+  color: #4c8c74;
+}
+
+.agent-step--done .agent-step-dot {
+  background: #4c8c74;
+}
+
+.agent-step--current {
+  color: var(--ember);
+  font-weight: 600;
+}
+
+.agent-step--current .agent-step-dot {
+  background: var(--ember);
+  animation: agent-pulse 1.2s ease-in-out infinite;
+}
+
+.agent-thinking {
+  margin-top: 7px;
+  color: #a97623;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.agent-result {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border: 1px solid #d8e9e0;
+  border-radius: 12px;
+  background: #f4faf6;
+}
+
+.agent-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--ember);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.agent-result-degraded {
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #a97623;
+  background: #fbf1df;
+}
+
+.agent-result-title {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.agent-result-meta {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.agent-result-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.director-dialog :deep(.el-dialog__body) {
+  max-height: 68vh;
+  padding-top: 4px;
+  overflow: auto;
+}
+
+.director-summary {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.director-summary-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.director-summary-top h3 {
+  font-family: var(--font-display);
+  font-size: 18px;
+  line-height: 1.4;
+}
+
+.director-badge {
+  flex: 0 0 auto;
+  margin-top: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #a97623;
+  background: #fbf1df;
+  font-size: 10px;
+}
+
+.director-meta {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.director-degraded {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  color: #a97623;
+  background: #fbf1df;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.director-warnings {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: #7c6a45;
+  background: #fbfcfa;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.director-warnings p + p {
+  margin-top: 4px;
+}
+
+.director-acts {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+.director-act {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fcfdfc;
+}
+
+.director-act-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed var(--line);
+}
+
+.director-act-head > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.director-act-id {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 6px;
+  color: var(--faint);
+  background: var(--surface-soft);
+  font-size: 10px;
+}
+
+.director-act-head strong {
+  font-size: 12px;
+}
+
+.director-act-head > span {
+  flex: 0 0 auto;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.director-shots {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.director-shot {
+  display: flex;
+  gap: 9px;
+}
+
+.director-shot-index {
+  flex: 0 0 24px;
+  padding-top: 2px;
+  color: var(--faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.director-shot-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.director-shot-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.director-shot-role {
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--ember);
+  background: var(--ember-soft);
+  font-size: 9px;
+}
+
+.director-shot-line strong {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.director-shot-confidence {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.director-shot-source {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.director-shot-subtitle {
+  margin-top: 2px;
+  color: #2f7d5f;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.director-shot-empty {
+  margin-top: 8px;
+  color: var(--faint);
   font-size: 11px;
 }
 
@@ -2580,6 +3583,12 @@ function retryLoad() {
 
   .agent-launch {
     width: 100%;
+  }
+}
+
+@media (max-width: 900px) {
+  .director-dialog {
+    width: 94vw !important;
   }
 }
 </style>

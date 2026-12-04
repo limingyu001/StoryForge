@@ -1,6 +1,6 @@
 # StoryForge
 
-StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经支持多视频/音频/字幕轨、自定义文字、元素变换与关键帧、标准转场参数清单、连续多轨预览，以及后端 FFmpeg 逐帧合成导出 MP4。导演 Agent、剪辑 Agent 仍是下一阶段的接入位置。
+StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经支持多视频/音频/字幕轨、自定义文字、元素变换与关键帧、标准转场参数清单、连续多轨预览，以及后端 FFmpeg 逐帧合成导出 MP4。导演 Agent 已接入：后端先从数据库汇总项目素材与内容分析，再调用真实模型生成故事板与镜头级方案，前端可以选择成片时长、启动作业、查看进度并审阅完整分镜。剪辑 Agent 仍是下一阶段的接入位置。
 
 分析引擎保持独立进程：后端编排任务、记录进度、落盘两份 JSON、切块、Embedding 和检索；引擎只负责「视频 → 两份 JSON + 中间产物」，不连接数据库。
 
@@ -9,7 +9,9 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - 深色风格的 Vue 3 项目工作台（首页项目列表、创建项目、项目详情）
 - 上传视频并创建项目；也可以在详情页补充素材
 - 项目详情中的原始素材预览、项目元信息、处理流程、分析进度/摘要/场景面板、成片预览占位区
-- 导演 Agent 需求输入框和启动入口（仅预留，未接入 Agent）
+- 导演 Agent：后端从 `analysis_documents` 汇总全局 index（素材清单、场景、高光、台词），调用 DashScope `qwen3.8-flash` 生成故事板与镜头表；前端选择成片时长、启动、轮询进度、查看方案与警告
+- 导演作业后台执行：`background=true` 时立即返回，状态按 `queued/loading/briefing/planning/scripting/validating/repairing` 推进；同一项目同时只允许一个作业。前端每 2 秒读取进度，显示已用时、动态进度条、阶段步骤、已读取素材/场景数，以及“第几幕 / 已产出多少镜头”
+- 导演方案审阅：前端按幕展示 logline、结构、镜头数、总时长、降级原因、自检 warnings 和每个镜头的素材区间/角色/置信度
 - FastAPI 项目 CRUD 基础接口、视频上传、受控媒体流、健康检查
 - SQLAlchemy + PostgreSQL 的 `projects` / `media_files` 两张表
 - 每个项目独立的文件目录，统一由后端存储服务管理
@@ -40,7 +42,7 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - 工程文件原子写、`.bak` 与快照恢复；响应 DTO 不暴露 `relative_path` / `provenance` / 快照路径等服务器字段
 - UI 动画：当前版本忽略系统“减少动态效果”偏好，强制播放动画
 
-以下内容 **明确未实现**：导演 Agent 核心流程与工具定义、剪辑 Agent、LangGraph、项目级合并 overall、多序列、效果参数关键帧、图片/文字卡、评论审阅、自动故事板候选检索、多用户与权限系统、多码率/多分辨率导出。
+以下内容 **明确未实现**：剪辑 Agent（把导演方案自动铺到时间线）、LangGraph、项目级合并 overall、多序列、效果参数关键帧、图片/文字卡、评论审阅、自动故事板候选检索、多用户与权限系统、多码率/多分辨率导出。
 
 ## 技术栈
 
@@ -274,6 +276,7 @@ npm run dev
 16. 导出：点标题栏「导出成片」→「开始导出」，后台逐帧合成并显示进度；完成后下载 MP4。静音/隐藏轨道会反映到成片。
 17. 效果/标记：右栏「效果」加 `opacity`/`audio_gain`；播放头放在标尺上按 `M` 加标记。
 18. 版本/界面恢复：右栏「版本」创建命名版本并恢复；播放头、缩放、横向滚动与选中状态会写入 `editing/workspace/<client_id>.json`，刷新后恢复。
+19. 导演 Agent：完成所有视频分析后，在项目详情右栏填写需求、选择成片时长并「启动导演 Agent」。后端先从数据库汇总素材与分析结果，再调用 `DIRECTOR_LLM_MODEL` 生成方案；右侧状态会按读取素材 → 规划故事板 → 生成分镜推进，完成后可「查看完整方案」。真实模型一次运行通常需要数分钟，页面刷新后会自动恢复轮询。
 
 如果不想重新跑分析，可用已有样例 JSON 回填演示项目：
 
@@ -303,6 +306,14 @@ cd backend
 | `ANALYSIS_MAX_CONCURRENCY` | `1` | 分析 Worker 数；默认串行 |
 | `ANALYSIS_KEEP_RUNS` | `2` | 每个视频保留最近几次 run 的中间产物 |
 | `ANALYSIS_AUTO_START` | `false` | 预留；当前上传后不自动分析 |
+| `DIRECTOR_LLM_BACKEND` | `openai` | `openai` 走 OpenAI 兼容接口；`stub` 为离线确定性导演（测试用） |
+| `DIRECTOR_LLM_BASE_URL` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 模型兼容接口地址 |
+| `DIRECTOR_LLM_MODEL` | `qwen3.8-flash` | 导演模型名 |
+| `DIRECTOR_LLM_API_KEY` | 空 | 为空时复用 `analysis_engine/api_keys.json -> dashscope.api_key` |
+| `DIRECTOR_LLM_TIMEOUT_SECONDS` | `120` | 单次模型调用超时 |
+| `DIRECTOR_LLM_MAX_TOKENS` | `8192` | 单次模型输出上限 |
+| `DIRECTOR_LLM_COST_PER_1K_TOKENS` | `0.002` | 仅用于导演内部成本上限估算，不是真实账单 |
+| `DIRECTOR_MAX_WORKERS` | `2` | 后台导演作业线程数 |
 | `VECTOR_BACKEND` | `pgvector` | 向量存储后端 |
 | `EMBEDDING_PROVIDER` | `dashscope` | `dashscope` 或测试用 `fake` |
 | `EMBEDDING_MODEL` | `qwen3.7-text-embedding-flash` | Embedding 模型 |
@@ -335,6 +346,14 @@ cd backend
 | `GET` | `/projects/{project_id}` | 项目详情（含 `media_files`） |
 | `POST` | `/projects/{project_id}/upload` | `multipart/form-data` 上传视频，字段名 `file` |
 | `GET` | `/projects/{project_id}/media/{media_id}/content` | 受控读取素材内容，支持 HTTP Range，用于播放器预览 |
+| `POST` | `/projects/{project_id}/director` | 创建导演作业；省略 `index` 时后端从项目素材与 active 分析结果汇总；`background=true` 立即返回并后台执行 |
+| `GET` | `/projects/{project_id}/director/jobs` | 项目导演作业列表（按开始时间倒序） |
+| `GET` | `/projects/{project_id}/director/jobs/{job_id}` | 作业状态、阶段、成本与错误 |
+| `GET` | `/projects/{project_id}/director/jobs/{job_id}/progress` | 实时进度：素材/场景数、已用时、已完成幕数、已产出镜头数；前端每 2 秒轮询 |
+| `POST` | `/projects/{project_id}/director/jobs/{job_id}/run` | 执行或续跑一个 queued/failed 作业 |
+| `GET` | `/projects/{project_id}/director/jobs/{job_id}/plan` | 读取 `DirectorPlan` JSON（未生成时 404） |
+| `POST` | `/projects/{project_id}/director/jobs/{job_id}/cancel` | 取消未结束的作业 |
+| `POST` | `/projects/{project_id}/director/jobs/{job_id}/review` | `{approve, feedback}`，用于 `policy.hitl=true` 的人工确认 |
 | `POST` | `/projects/{project_id}/media/{media_id}/analysis?force=false` | 启动分析，202 + run；已有 active run 时普通启动 409 |
 | `GET` | `/analysis/runs/{run_id}` | 查询状态、阶段、进度、warnings/error |
 | `GET` | `/projects/{project_id}/analysis` | 每个视频的最新 run 列表 |

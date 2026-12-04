@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal
 
+from pydantic import ValidationError
+
 from app.agents.director.checkpoints import CheckpointStore
 from app.agents.director.contracts import (
     PLAN_SCHEMA_VERSION,
@@ -37,6 +39,7 @@ from app.agents.director.contracts import (
     Shot,
     Source,
     Story,
+    STRUCTURES,
     SubtitleCue,
     TextPlan,
 )
@@ -140,6 +143,7 @@ class DirectorOrchestrator:
         existing_plan: DirectorPlan | None = None,
         cancel_check: Callable[[], bool] | None = None,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        on_transition: Callable[[DirectorState], None] | None = None,
     ) -> None:
         self.inp = inp
         self.store = store
@@ -162,6 +166,7 @@ class DirectorOrchestrator:
         self.existing_plan = existing_plan
         self.cancel_check = cancel_check or (lambda: False)
         self.timeout_s = timeout_s
+        self.on_transition = on_transition
         self.started_at = time.monotonic()
 
         self.input_hash = compute_input_hash(inp, self.view)
@@ -173,6 +178,7 @@ class DirectorOrchestrator:
         self.error_code: str | None = None
         self.error_message: str | None = None
         self.warnings: list[str] = []
+        self._degradation_reasons: list[str] = []
         self.validation_errors: list[str] = []
         self.plan: DirectorPlan | None = existing_plan
         self.published = False
@@ -205,6 +211,11 @@ class DirectorOrchestrator:
             transition.target.value,
         )
         self.state = transition.target
+        if self.on_transition is not None:
+            try:
+                self.on_transition(self.state)
+            except Exception:  # pragma: no cover - progress reporting is best effort
+                logger.exception("director %s: on_transition failed", self.inp.job_id)
         return transition
 
     def _check_interrupt(self) -> None:
@@ -362,6 +373,77 @@ class DirectorOrchestrator:
         }
         return mapping.get(preset, "chaptered")
 
+    def _coerce_story(self, payload: Any) -> Story | None:
+        """Normalise a model-authored story skeleton.
+
+        Unknown extra keys are ignored, fabricated media/scene IDs are dropped,
+        and an invalid structure falls back to the configured preset. Returning
+        ``None`` means the deterministic act layout should be used.
+        """
+
+        if not isinstance(payload, dict):
+            return None
+        raw_acts = payload.get("acts")
+        if not isinstance(raw_acts, list) or not raw_acts:
+            return None
+
+        structure = payload.get("structure")
+        if structure not in STRUCTURES:
+            structure = self._preset_structure()
+
+        valid_media = set(self.view.media_ids())
+        valid_scenes = self.view.scene_ids
+        default_target = max(
+            1,
+            self.inp.intent.target_duration_ms // max(1, len(raw_acts)),
+        )
+
+        acts: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for number, item in enumerate(raw_acts, start=1):
+            if not isinstance(item, dict):
+                continue
+            act_id = str(item.get("act_id") or f"act_{number}").strip()
+            if not act_id or act_id in seen:
+                act_id = f"act_{number}"
+            seen.add(act_id)
+            try:
+                target_ms = int(item.get("target_ms") or 0)
+            except (TypeError, ValueError):
+                target_ms = 0
+            if target_ms <= 0:
+                target_ms = default_target
+            media_ids = [
+                str(media_id)
+                for media_id in item.get("media_ids") or []
+                if str(media_id) in valid_media
+            ] or sorted(valid_media)
+            scene_ids = [
+                str(scene_id)
+                for scene_id in item.get("scene_ids") or []
+                if str(scene_id) in valid_scenes
+            ]
+            acts.append(
+                {
+                    "act_id": act_id,
+                    "purpose": str(item.get("purpose") or ""),
+                    "target_ms": target_ms,
+                    "media_ids": media_ids,
+                    "scene_ids": scene_ids,
+                }
+            )
+
+        if not acts:
+            return None
+        try:
+            return Story(
+                structure=structure,
+                logline=str(payload.get("logline") or "")[:200],
+                acts=[Act(**act) for act in acts],
+            )
+        except ValidationError:
+            return None
+
     def _do_planning(self) -> None:
         self._check_interrupt()
         context = self._planning_context()
@@ -378,18 +460,124 @@ class DirectorOrchestrator:
             self.store.write_checkpoint("structure.json", payload)
             self.store.clear_acts()
 
-        story = Story.model_validate(payload)
+        story = self._coerce_story(payload)
+        if story is None:
+            logger.warning(
+                "director %s: planning output unusable, using deterministic acts",
+                self.inp.job_id,
+            )
+            self.warnings.append("模型给出的幕结构不合法，已按素材时间线均分")
+            self._degradation_reasons.append("叙事结构由规则兜底")
+            story = Story.model_validate(context)
         self._story = story
         self.store.write_checkpoint("structure.json", story.model_dump(mode="json"))
         self._emit(DirectorEvent.STRUCTURE_READY, {"acts": len(story.acts)})
 
+    def _context_json(self) -> dict[str, Any]:
+        """The material inventory + analysis the model reasons over.
+
+        Kept as the raw index so scene summaries, highlights and overviews are
+        available to the model; the validator still reads ``IndexView``.
+        """
+
+        index = self.inp.index
+        return {
+            "generated_at_utc": index.get("generated_at_utc", ""),
+            "truncated": index.get("truncated", False),
+            "media": index.get("media", []),
+            "overviews": index.get("overviews", {}),
+            "scenes": index.get("scenes", []),
+            "key_moments": index.get("key_moments", []),
+            "utterances": index.get("utterances", []),
+        }
+
+    @staticmethod
+    def _dump(value: Any, limit: int = 60_000) -> str:
+        text = json.dumps(value, ensure_ascii=False)
+        return text if len(text) <= limit else text[:limit] + "…(truncated)"
+
+    def _act_evidence(self, act: Act) -> dict[str, Any]:
+        allowed = set(act.media_ids) or set(self.view.media_ids())
+        index = self.inp.index
+        media = [
+            item
+            for item in index.get("media", [])
+            if isinstance(item, dict) and item.get("media_id") in allowed
+        ]
+        scenes = [
+            item
+            for item in index.get("scenes", [])
+            if isinstance(item, dict) and item.get("media_id") in allowed
+        ]
+        moments = [
+            item
+            for item in index.get("key_moments", [])
+            if isinstance(item, dict) and item.get("media_id") in allowed
+        ]
+        utterances = [
+            item
+            for item in index.get("utterances", [])
+            if isinstance(item, dict) and item.get("media_id") in allowed
+        ]
+        overviews = {
+            media_id: overview
+            for media_id, overview in (index.get("overviews") or {}).items()
+            if media_id in allowed
+        }
+        return {
+            "media": media,
+            "overviews": overviews,
+            "scenes": scenes,
+            "key_moments": moments,
+            "utterances": utterances,
+        }
+
+    @staticmethod
+    def _shot_schema(act_id: str) -> str:
+        return (
+            '{"shot_id":"shot_temp","act_id":"' + act_id + '",'
+            '"source":{"media_id":"media_x","in_ms":0,"out_ms":3000},'
+            '"role":"hook|build|turn|payoff|outro","purpose":"一句话说明这场戏",'
+            '"evidence_refs":{"scene_ids":["media_x:scene_0001"],"moment_ids":[],"utterance_ids":[]},'
+            '"speed":1.0,"transition_in":"cut|fade|dissolve|whip","transition_ms":0,'
+            '"framing":{"mode":"original|crop_center|kenburns","scale":1.0},'
+            '"subtitle":null,'
+            '"audio":{"keep_native":true,"native_gain_db":0,"music_cue_id":null,"duck_db":-8},'
+            '"confidence":0.8,"uncertain_reason":null}'
+        )
+
+    def _shot_rules(self) -> str:
+        constraints = self.inp.constraints
+        return (
+            f"单镜头时长必须在 {constraints.min_shot_ms}-{constraints.max_shot_ms}ms；"
+            "source.in_ms/out_ms 是该素材内的局部毫秒，必须满足 "
+            "0 <= in_ms < out_ms <= 该素材 duration_ms；"
+            "每个镜头 evidence_refs 至少一个非空，且 ID 必须原样来自下方 scenes/key_moments/utterances；"
+            "source.media_id 必须是该幕 media 清单中的一个；"
+            "transition_in 为 cut 时 transition_ms 必须为 0，否则 0-800；"
+            f"speed 必须在 0.5-2.0；confidence 在 0-1，低于 0.5 必须给 uncertain_reason；"
+            f"全片镜头数不超过 {constraints.max_shots}，单幕不超过 {constraints.max_shots_per_act}。"
+            "禁止编造任何 ID 或时间区间。"
+        )
+
     def _planning_prompt(self, context: dict[str, Any]) -> str:
         return (
-            "把 index 概括为 4-6 幕章节结构。只输出 JSON："
-            '{"structure": "...", "logline": "...", "acts": [...]}。'
-            f" 目标时长 {self.inp.intent.target_duration_ms}ms，"
-            f"素材清单 {json.dumps(self.view.media_ids(), ensure_ascii=False)}，"
-            f"参考结构 {json.dumps(context, ensure_ascii=False)[:4000]}"
+            "你是视频剪辑导演。第一步：阅读项目的素材清单与内容分析结果，"
+            "判断每个素材适合承担什么叙事作用；第二步：为用户需求规划故事板结构。\n"
+            f"用户需求：{self.inp.intent.raw_text or '（未填写，自行判断）'}\n"
+            f"目标时长：{self.inp.intent.target_duration_ms}ms；"
+            f"目标幕数：{self.inp.constraints.target_acts}（允许 ±1）\n"
+            f"结构预设：{self._preset_structure()}\n"
+            f"素材与分析索引（JSON）：{self._dump(self._context_json())}\n"
+            "只输出一个 JSON 对象，格式：\n"
+            '{"structure":"chaptered|chronological|three_act|hook_first|montage",'
+            '"logline":"一句话故事线",'
+            '"acts":[{"act_id":"act_1","purpose":"这一幕讲什么",'
+            '"target_ms":100000,"media_ids":["media_x"],'
+            '"scene_ids":["media_x:scene_0001"]}]}\n'
+            "要求：act_id 从 act_1 连续编号；acts[].target_ms 之和接近目标时长；"
+            "每幕 media_ids 必须来自素材清单；scene_ids 必须原样引用索引里的 scene_id；"
+            "先决定每一幕使用哪些素材的哪些场景，再分配时长。"
         )
 
     def _generate_act_shots(self) -> dict[str, list[dict[str, Any]]]:
@@ -488,9 +676,28 @@ class DirectorOrchestrator:
                 self._scripting_prompt(act),
                 context,
             )
-            shots = payload.get("shots") if isinstance(payload, dict) else None
-            if not isinstance(shots, list):
-                shots = self._act_shots.get(act.act_id, [])
+            raw_shots = payload.get("shots") if isinstance(payload, dict) else None
+            shots = self._coerce_shots(raw_shots, act.act_id)
+            if not isinstance(raw_shots, list):
+                # The model ignored the contract entirely; keep the job
+                # progressable with the deterministic shot set.
+                shots = self._coerce_shots(
+                    self._act_shots.get(act.act_id, []), act.act_id
+                )
+                self.warnings.append(
+                    f"{act.act_id} 没有返回镜头列表，已使用规则生成的分镜"
+                )
+                self._degradation_reasons.append(f"{act.act_id} 分镜由规则兜底")
+            elif len(shots) < len(raw_shots):
+                # An explicit empty list stays empty so validating enters the
+                # repair loop (or the deterministic fallback) as designed.
+                dropped = len(raw_shots) - len(shots)
+                self.warnings.append(
+                    f"{act.act_id} 有 {dropped} 个镜头不符合契约，已剔除"
+                )
+                self._degradation_reasons.append(
+                    f"{act.act_id} 的部分镜头被剔除"
+                )
             self.store.write_act(act.act_id, {"shots": shots})
             self._emit(DirectorEvent.ACT_DONE, {"act_id": act.act_id})
 
@@ -500,11 +707,46 @@ class DirectorOrchestrator:
         )
         self._emit(DirectorEvent.ALL_ACTS_DONE, {"shots": len(self.plan.shots)})
 
+    def _coerce_shots(
+        self, raw: Any, act_id: str
+    ) -> list[dict[str, Any]]:
+        """Validate model shots against the wire contract.
+
+        Invalid entries are dropped rather than crashing assembly. The caller
+        records a degradation warning, and the validator/repair loop can still
+        converge (or the deterministic fallback takes over).
+        """
+
+        if not isinstance(raw, list):
+            return []
+        valid: list[dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            candidate = dict(item)
+            candidate["shot_id"] = str(candidate.get("shot_id") or "shot_temp")
+            # The model is generating this act; pin the act id so a copy/paste
+            # mistake does not leak shots into another act.
+            candidate["act_id"] = act_id
+            try:
+                valid.append(Shot.model_validate(candidate).model_dump(mode="json"))
+            except ValidationError:
+                continue
+        return valid
+
     def _scripting_prompt(self, act: Act) -> str:
+        evidence = self._act_evidence(act)
+        story = self._story.model_dump(mode="json") if self._story else {}
         return (
-            f"为幕 {act.act_id} 生成镜头表，只输出 JSON：{{\"shots\": [...]}}。"
-            f" 目标 {act.target_ms}ms，允许素材 {json.dumps(act.media_ids, ensure_ascii=False)}，"
-            "每个 shot 必须带 evidence_refs 指向 index 中真实存在的 scene_id。"
+            f"现在为第 {act.act_id} 幕生成镜头表。这一幕的目标时长是 {act.target_ms}ms，"
+            f"这一幕主要讲述：{act.purpose or '承接素材时间线'}。\n"
+            f"故事结构：{self._dump(story, 8000)}\n"
+            f"本幕可用的素材与证据（JSON）：{self._dump(evidence)}。\n"
+            f"镜头规则：{self._shot_rules()}\n"
+            "先根据证据决定这一场戏怎么讲，再给出具体 in/out。"
+            "所有镜头按成片顺序排列；本幕镜头总屏幕时长应接近 target_ms（±15%）。\n"
+            "只输出一个 JSON 对象：{\"shots\":[shot, ...]}。每个 shot 的字段与示例：\n"
+            f"{self._shot_schema(act.act_id)}"
         )
 
     def _assemble(self) -> DirectorPlan:
@@ -513,12 +755,28 @@ class DirectorOrchestrator:
         for act in self._story.acts:
             payload = self.store.read_act(act.act_id) or {}
             all_shots.extend(payload.get("shots", []))
+
+        # Cached act checkpoints may predate a contract change: validate before
+        # assembly so a corrupt checkpoint degrades instead of raising a 500.
+        validated: list[Shot] = []
+        for raw in all_shots:
+            if not isinstance(raw, dict):
+                continue
+            candidate = dict(raw)
+            candidate["shot_id"] = str(candidate.get("shot_id") or "shot_temp")
+            try:
+                validated.append(Shot.model_validate(candidate))
+            except ValidationError:
+                continue
+        dropped = len(all_shots) - len(validated)
+        if dropped:
+            self.warnings.append(f"有 {dropped} 个缓存镜头不符合契约，已跳过")
         # Global re-numbering after all acts are merged (docs 2.1).
         renumbered: list[dict[str, Any]] = []
-        for index, raw in enumerate(all_shots, start=1):
-            shot = dict(raw)
-            shot["shot_id"] = f"shot_{index:04d}"
-            renumbered.append(shot)
+        for index, shot in enumerate(validated, start=1):
+            data = shot.model_dump(mode="json")
+            data["shot_id"] = f"shot_{index:04d}"
+            renumbered.append(data)
 
         brief = self._brief or Brief(**self.inp.intent.model_dump())
         cues: list[MusicCue] = []
@@ -557,11 +815,15 @@ class DirectorOrchestrator:
                     )
                 )
 
+        degraded_reason = (
+            "；".join(dict.fromkeys(self._degradation_reasons)) or None
+        )
         plan = DirectorPlan(
             schema_version=PLAN_SCHEMA_VERSION,
             job_id=self.inp.job_id,
             project_id=self.inp.project_id,
-            status="ok",
+            status="degraded" if degraded_reason else "ok",
+            degraded_reason=degraded_reason,
             brief=brief,
             story=self._story,
             shots=[Shot.model_validate(s) for s in renumbered],
@@ -627,24 +889,42 @@ class DirectorOrchestrator:
 
     def _do_repairing(self) -> None:
         assert self._story is not None and self._last_report is not None
-        broken = self._last_report.acts_with_errors()
+        acts_by_id = {act.act_id: act for act in self._story.acts}
+        broken = self._last_report.acts_with_errors() & set(acts_by_id)
         if not broken:
-            broken = {act.act_id for act in self._story.acts}
-        prompt = (
-            "上一次方案校验未通过，请只修复下列幕的镜头并输出 JSON："
-            f'\n{issues_for_prompt(self._last_report)}'
-        )
+            broken = set(acts_by_id)
+        issues = issues_for_prompt(self._last_report)
         for act_id in sorted(broken):
             self._check_interrupt()
-            corrected = self._act_shots.get(act_id, [])
+            act = acts_by_id[act_id]
+            current = (
+                [
+                    shot.model_dump(mode="json")
+                    for shot in (self.plan.shots if self.plan else [])
+                    if shot.act_id == act_id
+                ]
+                or self._act_shots.get(act_id, [])
+            )
+            prompt = (
+                f"上一次第 {act_id} 幕的镜头表未通过校验。请只修复这一幕，"
+                "并根据错误重新选择素材区间。\n"
+                f"校验错误：\n{issues}\n"
+                f"本幕目标时长：{act.target_ms}ms；这一幕讲述：{act.purpose or '承接素材时间线'}\n"
+                f"当前镜头（JSON）：{self._dump(current, 12000)}\n"
+                f"本幕可用素材与证据（JSON）：{self._dump(self._act_evidence(act), 20000)}\n"
+                f"镜头规则：{self._shot_rules()}\n"
+                "只输出一个 JSON 对象：{\"shots\":[shot, ...]}，字段与示例：\n"
+                f"{self._shot_schema(act_id)}"
+            )
             payload = self._call_llm(
                 "repairing",
                 prompt,
-                {"act_id": act_id, "shots": corrected},
+                {"act_id": act_id, "shots": current},
             )
-            shots = payload.get("shots") if isinstance(payload, dict) else None
-            if not isinstance(shots, list):
-                shots = corrected
+            raw_shots = payload.get("shots") if isinstance(payload, dict) else None
+            shots = self._coerce_shots(raw_shots, act_id)
+            if not isinstance(raw_shots, list):
+                shots = current
             self.store.write_act(act_id, {"shots": shots})
         self.plan = self._assemble()
         self._emit(DirectorEvent.REPAIRED, {"acts": sorted(broken)})

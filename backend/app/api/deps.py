@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from app.agents.director.llm import default_llm
+from app.agents.director.llm import build_director_llm
 from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.editing.service import EditingService
@@ -45,7 +45,13 @@ def get_media_service() -> MediaService:
 
 @lru_cache
 def get_director_service() -> DirectorService:
-    return DirectorService(storage=get_storage_service(), llm=default_llm())
+    settings = get_settings()
+    return DirectorService(
+        storage=get_storage_service(),
+        llm=build_director_llm(settings),
+        session_factory=SessionLocal,
+        max_workers=settings.director_max_workers,
+    )
 
 
 @lru_cache

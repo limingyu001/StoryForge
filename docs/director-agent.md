@@ -1,6 +1,6 @@
-# 导演 Agent 设计（v1 · 待评审，未实现）
+# 导演 Agent 设计（v1 · 已实现并接入前端）
 
-本文只定义**导演 Agent 自身**的契约与状态机，**不含实现代码**。
+实现位置：`backend/app/agents/director/`（状态机、契约、校验、兜底、模型适配）、`backend/app/services/director_index.py`（从数据库汇总项目素材与分析结果）、`backend/app/services/director_service.py`（持久化、后台执行、进度）与 `frontend/src/views/ProjectDetailView.vue`（启动、轮询、方案展示）。前端只提交需求与目标时长，`index` 由后端从项目当前 active 分析结果生成。
 
 链路：`素材理解 → index → 导演（本文）→ 详细剪辑脚本 → 剪辑`。导演只接收上游交付的 index，只向剪辑 Agent 交付一份 `director_plan.json`；上下游各自如何产出与执行，不在本文范围。
 

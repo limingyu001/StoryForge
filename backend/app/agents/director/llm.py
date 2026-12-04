@@ -125,11 +125,15 @@ class OpenAICompatibleLLM:
         default_factory=lambda: os.getenv("DIRECTOR_LLM_MODEL", "gpt-4o-mini")
     )
     timeout_s: int = 120
+    max_tokens: int | None = 8192
     cost_per_1k_tokens: float = 0.01
 
     def complete(self, *, stage: str, prompt: str, context: dict[str, Any]) -> LLMResult:
         if not self.api_key:
-            raise DirectorJobError("E201", "未配置 DIRECTOR_LLM_API_KEY")
+            raise DirectorJobError(
+                "E201",
+                "未配置 DIRECTOR_LLM_API_KEY（或 analysis_engine/api_keys.json 缺少 dashscope.api_key）",
+            )
         body = json.dumps(
             {
                 "model": self.model,
@@ -139,12 +143,14 @@ class OpenAICompatibleLLM:
                     {
                         "role": "system",
                         "content": (
-                            "你是视频剪辑导演 Agent。只输出 JSON，不要输出解释文字。"
-                            "所有 ID 必须来自给定 index，禁止编造。"
+                            "你是视频剪辑导演 Agent。先根据素材清单和内容分析结果规划故事板，"
+                            "再生成可直接执行的镜头表。只输出 JSON，不要输出解释文字。"
+                            "所有 ID 必须原样来自给定 index，禁止编造。"
                         ),
                     },
                     {"role": "user", "content": prompt},
                 ],
+                **({"max_tokens": self.max_tokens} if self.max_tokens else {}),
             }
         ).encode("utf-8")
         request = urllib.request.Request(
@@ -182,13 +188,42 @@ class OpenAICompatibleLLM:
 
 
 def default_llm() -> DirectorLLM:
-    """Factory used by the API layer. Defaults to offline stub.
+    """Environment-only factory, kept for tests and ad-hoc scripts.
 
     Set ``DIRECTOR_LLM_BACKEND=openai`` together with ``DIRECTOR_LLM_API_KEY``
-    to switch to a real model; fail-fast if credentials are missing.
+    to switch to a real model. The API layer uses :func:`build_director_llm`,
+    which also knows how to reuse the analysis DashScope key.
     """
 
     backend = os.getenv("DIRECTOR_LLM_BACKEND", "stub").strip().lower()
     if backend == "openai":
         return OpenAICompatibleLLM()
     return StubLLM()
+
+
+def build_director_llm(settings: Any) -> DirectorLLM:
+    """Build the director's model adapter from :class:`app.core.config.Settings`.
+
+    ``Settings`` is passed as ``Any`` to keep this module importable without
+    pulling the FastAPI configuration layer into the agent package.
+    """
+
+    backend = str(getattr(settings, "director_llm_backend", "stub")).strip().lower()
+    if backend not in {"openai", "openai_compatible", "dashscope"}:
+        return StubLLM()
+    return OpenAICompatibleLLM(
+        base_url=str(
+            getattr(
+                settings,
+                "director_llm_base_url",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            )
+        ),
+        api_key=str(getattr(settings, "resolved_director_llm_api_key", "") or ""),
+        model=str(getattr(settings, "director_llm_model", "qwen3.8-flash")),
+        timeout_s=int(getattr(settings, "director_llm_timeout_seconds", 120)),
+        max_tokens=int(getattr(settings, "director_llm_max_tokens", 8192)),
+        cost_per_1k_tokens=float(
+            getattr(settings, "director_llm_cost_per_1k_tokens", 0.002)
+        ),
+    )
