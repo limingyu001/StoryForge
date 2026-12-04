@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
+import { getMediaContentUrl } from '@/api/projects'
+import EditorContextMenu, {
+  type ContextMenuItem,
+} from '@/components/editor/EditorContextMenu.vue'
 import {
   isClipItem,
   isTextItem,
@@ -10,16 +14,20 @@ import {
   type EditingSequence,
   type EditingTrack,
   type EditingTrackState,
+  type EditingTransition,
 } from '@/types/editing'
+import { cachedThumbnail, loadThumbnail } from '@/utils/thumbnail'
 import { formatDuration, msToPx, pxToMs, snapToFrame } from '@/utils/time'
 
 const props = defineProps<{
+  projectId: string
   sequence: EditingSequence
   assetsById: Record<string, EditingAsset>
   playheadMs: number
   pxPerSecond: number
   scrollMs: number
   selectedItemId: string | null
+  selectedItemIds: string[]
   selectedTransitionId: string | null
   disabled: boolean
   warnings: string[]
@@ -27,12 +35,32 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'select-item', itemId: string): void
+  (event: 'select-item-only', itemId: string): void
+  (event: 'toggle-select', itemId: string): void
+  (event: 'select-items', payload: { itemIds: string[]; additive: boolean }): void
   (event: 'select-transition', transitionId: string): void
   (event: 'select-marker', markerId: string): void
   (event: 'set-playhead', ms: number): void
   (event: 'scroll', ms: number): void
   (event: 'add-asset', payload: { assetId: string; timelineStartMs: number }): void
-  (event: 'move-item', payload: { itemId: string; timelineStartMs: number }): void
+  (
+    event: 'move-items',
+    payload: {
+      moves: Array<{ itemId: string; timelineStartMs: number }>
+    },
+  ): void
+  (event: 'delete-item', itemId: string): void
+  (event: 'split-item-at', payload: { itemId: string; atMs: number }): void
+  (event: 'unlink-item', itemId: string): void
+  (event: 'delete-marker', markerId: string): void
+  (event: 'delete-transition', transitionId: string): void
+  (event: 'add-marker-at', ms: number): void
+  (event: 'fit-timeline'): void
+  (event: 'show-shortcuts'): void
+  (event: 'undo'): void
+  (event: 'zoom-at', payload: { anchorMs: number; viewportX: number; pxPerSecond: number }): void
+  (event: 'playhead-drag-start'): void
+  (event: 'playhead-drag-end'): void
   (
     event: 'trim-item',
     payload: {
@@ -55,6 +83,14 @@ interface ItemGhost {
   outMs?: number
 }
 
+interface MovingItem {
+  id: string
+  item: EditingItem
+  track: EditingTrack
+  start: number
+  duration: number
+}
+
 interface DragState {
   mode: DragMode
   item: EditingItem
@@ -69,7 +105,35 @@ interface DragState {
   maxDelta: number
   snapStart: number
   snapEnd: number
+  moving: MovingItem[]
 }
+
+interface MarqueeState {
+  active: boolean
+  startX: number
+  startY: number
+  currentX: number
+  currentY: number
+  baseline: string[]
+  lastSignature: string
+}
+
+const marquee = reactive<MarqueeState>({
+  active: false,
+  startX: 0,
+  startY: 0,
+  currentX: 0,
+  currentY: 0,
+  baseline: [],
+  lastSignature: '',
+})
+
+const marqueeStyle = computed(() => ({
+  left: `${Math.min(marquee.startX, marquee.currentX)}px`,
+  top: `${Math.min(marquee.startY, marquee.currentY)}px`,
+  width: `${Math.abs(marquee.currentX - marquee.startX)}px`,
+  height: `${Math.abs(marquee.currentY - marquee.startY)}px`,
+}))
 
 const RULER_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300]
 const MIN_TIMELINE_SECONDS = 30
@@ -80,6 +144,16 @@ const ghosts = reactive<Record<string, ItemGhost>>({})
 
 let dragState: DragState | null = null
 let ghostTimer: number | undefined
+
+const clipThumbnails = ref<Record<string, string>>({})
+const menuVisible = ref(false)
+const menuX = ref(0)
+const menuY = ref(0)
+const menuItems = ref<ContextMenuItem[]>([])
+const menuAction = ref<((id: string) => void) | null>(null)
+
+let playheadDragging = false
+let wheelTarget: HTMLDivElement | null = null
 
 const fps = computed(() => props.sequence.format.fps)
 const timelineSeconds = computed(() =>
@@ -147,9 +221,43 @@ function itemWarning(item: EditingItem): string | null {
   )
 }
 
+function clipAssetUrl(item: EditingItem): string {
+  if (!isClipItem(item) || !props.projectId) return ''
+  const asset = props.assetsById[item.source.asset_id]
+  if (!asset?.media_id) return ''
+  return getMediaContentUrl(props.projectId, asset.media_id)
+}
+
+function clipThumbnail(item: EditingItem): string {
+  const url = clipAssetUrl(item)
+  return url ? clipThumbnails.value[url] ?? '' : ''
+}
+
+function ensureClipThumbnails(): void {
+  for (const track of props.sequence.tracks) {
+    for (const item of track.items) {
+      const url = clipAssetUrl(item)
+      if (!url || clipThumbnails.value[url]) continue
+      const cached = cachedThumbnail(url)
+      if (cached) {
+        clipThumbnails.value[url] = cached
+        continue
+      }
+      void loadThumbnail(url).then((data) => {
+        if (data) clipThumbnails.value[url] = data
+      })
+    }
+  }
+}
+
+function isItemSelected(item: EditingItem): boolean {
+  if (props.selectedItemIds.length) return props.selectedItemIds.includes(item.id)
+  return item.id === props.selectedItemId
+}
+
 function itemClass(item: EditingItem): Record<string, boolean> {
   return {
-    'clip--selected': item.id === props.selectedItemId,
+    'clip--selected': isItemSelected(item),
     'clip--linked':
       Boolean(selectedGroupId.value) && item.linked_group_id === selectedGroupId.value,
     'clip--muted': !item.enabled,
@@ -157,6 +265,7 @@ function itemClass(item: EditingItem): Record<string, boolean> {
       (track) => track.type === 'audio' && track.items.some((entry) => entry.id === item.id),
     ),
     'clip--text': item.kind === 'text',
+    'clip--image': isClipItem(item) && Boolean(clipThumbnail(item)),
   }
 }
 
@@ -185,18 +294,352 @@ function frameTimeAt(clientX: number): number {
   return snapToFrame(timeAt(clientX), fps.value)
 }
 
+function clampPlayhead(ms: number): number {
+  return Math.max(
+    0,
+    Math.min(Math.round(ms), Math.round(timelineSeconds.value * 1000)),
+  )
+}
+
+// --- Context menus -------------------------------------------------------
+
+function openMenu(
+  event: MouseEvent,
+  items: ContextMenuItem[],
+  action: (id: string) => void,
+): void {
+  event.preventDefault()
+  event.stopPropagation()
+  menuItems.value = items
+  menuAction.value = action
+  menuX.value = event.clientX
+  menuY.value = event.clientY
+  menuVisible.value = true
+}
+
+function closeMenu(): void {
+  menuVisible.value = false
+  menuAction.value = null
+}
+
+function handleMenuSelect(id: string): void {
+  const action = menuAction.value
+  closeMenu()
+  action?.(id)
+}
+
+function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack): void {
+  const inside =
+    props.playheadMs > item.timeline_start_ms &&
+    props.playheadMs < item.timeline_end_ms
+  const locked = track.state.locked
+  const multi =
+    props.selectedItemIds.length > 1 && props.selectedItemIds.includes(item.id)
+  const items: ContextMenuItem[] = [
+    { id: 'seek-start', label: '把播放头放到片段起点' },
+    {
+      id: 'split',
+      label: '在播放头处分割',
+      hint: 'S',
+      disabled: props.disabled || locked || !inside,
+    },
+    {
+      id: 'delete',
+      label: multi
+        ? `删除选中的 ${props.selectedItemIds.length} 个片段`
+        : '删除片段',
+      hint: 'Delete',
+      danger: true,
+      disabled: props.disabled || locked,
+    },
+  ]
+  if (item.linked_group_id) {
+    items.push(
+      { id: 'divider-link', divider: true },
+      {
+        id: 'unlink',
+        label: '解除音视频联动',
+        hint: 'L',
+        disabled: props.disabled,
+      },
+    )
+  }
+  openMenu(event, items, (id) => {
+    if (id === 'seek-start') {
+      emit('select-item-only', item.id)
+      emit('set-playhead', item.timeline_start_ms)
+    } else if (id === 'split') {
+      emit('split-item-at', { itemId: item.id, atMs: props.playheadMs })
+    } else if (id === 'delete') {
+      emit('delete-item', item.id)
+    } else if (id === 'unlink') {
+      emit('unlink-item', item.id)
+    }
+  })
+}
+
+function openTrackMenu(event: MouseEvent, track: EditingTrack): void {
+  const state = track.state
+  openMenu(
+    event,
+    [
+      { id: 'locked', label: state.locked ? '解锁轨道' : '锁定轨道', disabled: props.disabled },
+      { id: 'muted', label: state.muted ? '取消静音' : '静音轨道', disabled: props.disabled },
+      { id: 'solo', label: state.solo ? '取消独奏' : '独奏轨道', disabled: props.disabled },
+      { id: 'divider-visibility', divider: true },
+      { id: 'hidden', label: state.hidden ? '显示轨道' : '隐藏轨道', disabled: props.disabled },
+    ],
+    (id) => {
+      if (id === 'locked' || id === 'muted' || id === 'solo' || id === 'hidden') {
+        toggleTrackState(track, id as keyof EditingTrackState)
+      }
+    },
+  )
+}
+
+function openLaneMenu(event: MouseEvent): void {
+  const atMs = clampPlayhead(frameTimeAt(event.clientX))
+  openMenu(
+    event,
+    [
+      { id: 'seek', label: '把播放头移到这里', hint: '点击' },
+      { id: 'marker', label: '在这里添加标记', hint: 'M', disabled: props.disabled },
+      { id: 'divider-actions', divider: true },
+      { id: 'undo', label: '撤销上一步操作', hint: 'Ctrl+Z', disabled: props.disabled },
+      { id: 'fit', label: '让整条时间线适配窗口' },
+      { id: 'shortcuts', label: '快捷键说明', hint: '?' },
+    ],
+    (id) => {
+      if (id === 'seek') emit('set-playhead', atMs)
+      else if (id === 'marker') emit('add-marker-at', atMs)
+      else if (id === 'undo') emit('undo')
+      else if (id === 'fit') emit('fit-timeline')
+      else if (id === 'shortcuts') emit('show-shortcuts')
+    },
+  )
+}
+
+function openMarkerMenu(event: MouseEvent, marker: EditingMarker): void {
+  openMenu(
+    event,
+    [
+      { id: 'seek', label: '把播放头移到标记' },
+      {
+        id: 'delete',
+        label: '删除标记',
+        danger: true,
+        disabled: props.disabled,
+      },
+    ],
+    (id) => {
+      if (id === 'seek') emit('set-playhead', marker.time_ms)
+      else if (id === 'delete') emit('delete-marker', marker.id)
+    },
+  )
+}
+
+function openTransitionMenu(event: MouseEvent, transition: EditingTransition): void {
+  openMenu(
+    event,
+    [
+      {
+        id: 'delete',
+        label: '删除转场',
+        danger: true,
+        disabled: props.disabled,
+      },
+    ],
+    (id) => {
+      if (id === 'delete') emit('delete-transition', transition.id)
+    },
+  )
+}
+
+// --- Playhead drag -------------------------------------------------------
+
+function onPlayheadDragMove(event: PointerEvent): void {
+  if (!playheadDragging) return
+  emit('set-playhead', clampPlayhead(frameTimeAt(event.clientX)))
+}
+
+function endPlayheadDrag(): void {
+  if (!playheadDragging) return
+  playheadDragging = false
+  document.body.style.removeProperty('user-select')
+  window.removeEventListener('pointermove', onPlayheadDragMove)
+  window.removeEventListener('pointerup', endPlayheadDrag)
+  window.removeEventListener('pointercancel', endPlayheadDrag)
+  emit('playhead-drag-end')
+}
+
+function startPlayheadDrag(event: PointerEvent): void {
+  if (props.disabled || event.button !== 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  playheadDragging = true
+  document.body.style.userSelect = 'none'
+  window.addEventListener('pointermove', onPlayheadDragMove)
+  window.addEventListener('pointerup', endPlayheadDrag)
+  window.addEventListener('pointercancel', endPlayheadDrag)
+  emit('playhead-drag-start')
+  emit('set-playhead', clampPlayhead(frameTimeAt(event.clientX)))
+}
+
+// --- Zoom ----------------------------------------------------------------
+
+function onWheel(event: WheelEvent): void {
+  const element = scrollEl.value
+  if (!element || event.deltaY === 0) return
+
+  const delta =
+    event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
+
+  if (!event.ctrlKey && !event.metaKey) {
+    // Plain wheel moves the timeline horizontally, like a NLE.
+    event.preventDefault()
+    element.scrollLeft += delta
+    return
+  }
+
+  if (props.disabled) return
+  event.preventDefault()
+  const rect = element.getBoundingClientRect()
+  const viewportX = Math.min(
+    Math.max(0, event.clientX - rect.left),
+    element.clientWidth,
+  )
+  const anchorMs = props.scrollMs + pxToMs(viewportX, props.pxPerSecond)
+  // Exponent-based so mouse notches and trackpad pinch events both feel right.
+  const factor = Math.min(1.25, Math.max(0.8, Math.pow(1.0016, -delta)))
+  emit('zoom-at', {
+    anchorMs,
+    viewportX,
+    pxPerSecond: props.pxPerSecond * factor,
+  })
+}
+
 function snapDelta(dx: number): number {
   const rawMs = pxToMs(dx, props.pxPerSecond)
   const frame = Math.round((rawMs * fps.value) / 1000)
   return Math.round((frame * 1000) / fps.value)
 }
 
+function clipsInRect(
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+): string[] {
+  const container = scrollEl.value
+  if (!container) return []
+  const ids: string[] = []
+  container.querySelectorAll<HTMLElement>('.clip[data-item-id]').forEach((element) => {
+    const rect = element.getBoundingClientRect()
+    if (
+      rect.right < left ||
+      rect.left > right ||
+      rect.bottom < top ||
+      rect.top > bottom
+    ) {
+      return
+    }
+    const itemId = element.dataset.itemId
+    if (itemId) ids.push(itemId)
+  })
+  return ids
+}
+
 function onLanePointerDown(event: PointerEvent): void {
-  if (props.disabled) return
-  emit(
-    'set-playhead',
-    Math.min(frameTimeAt(event.clientX), Math.round(timelineSeconds.value * 1000)),
-  )
+  if (props.disabled || event.button !== 0) return
+  if (
+    event.target instanceof HTMLElement &&
+    event.target.closest('.clip, .marker-dot, .transition-dot, .playhead')
+  ) {
+    return
+  }
+  event.preventDefault()
+
+  const startX = event.clientX
+  const startY = event.clientY
+  const additive = event.ctrlKey || event.metaKey
+  const baseline = additive ? [...props.selectedItemIds] : []
+  const startTime = clampPlayhead(frameTimeAt(startX))
+  let moved = false
+
+  marquee.active = false
+  marquee.startX = startX
+  marquee.startY = startY
+  marquee.currentX = startX
+  marquee.currentY = startY
+  marquee.baseline = baseline
+  marquee.lastSignature = '__initial__'
+  document.body.style.userSelect = 'none'
+
+  const finish = (upEvent?: PointerEvent): void => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onCancel)
+    document.body.style.removeProperty('user-select')
+    if (moved && upEvent) {
+      marquee.currentX = upEvent.clientX
+      marquee.currentY = upEvent.clientY
+    }
+    marquee.active = false
+    if (!moved && !additive) {
+      emit('set-playhead', startTime)
+    }
+  }
+
+  const onMove = (moveEvent: PointerEvent): void => {
+    if (
+      !moved &&
+      Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4
+    ) {
+      return
+    }
+    moved = true
+    marquee.active = true
+    marquee.currentX = moveEvent.clientX
+    marquee.currentY = moveEvent.clientY
+
+    const left = Math.min(startX, moveEvent.clientX)
+    const right = Math.max(startX, moveEvent.clientX)
+    const top = Math.min(startY, moveEvent.clientY)
+    const bottom = Math.max(startY, moveEvent.clientY)
+    const next = Array.from(
+      new Set([...baseline, ...clipsInRect(left, top, right, bottom)]),
+    )
+    const signature = next.join(',')
+    if (signature === marquee.lastSignature) return
+    marquee.lastSignature = signature
+    emit('select-items', { itemIds: next, additive: false })
+  }
+
+  const onUp = (upEvent: PointerEvent): void => {
+    if (moved) {
+      marquee.currentX = upEvent.clientX
+      marquee.currentY = upEvent.clientY
+      const left = Math.min(startX, upEvent.clientX)
+      const right = Math.max(startX, upEvent.clientX)
+      const top = Math.min(startY, upEvent.clientY)
+      const bottom = Math.max(startY, upEvent.clientY)
+      emit('select-items', {
+        itemIds: Array.from(
+          new Set([...baseline, ...clipsInRect(left, top, right, bottom)]),
+        ),
+        additive: false,
+      })
+    }
+    finish(upEvent)
+  }
+
+  const onCancel = (): void => {
+    finish()
+  }
+
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onCancel)
 }
 
 function applyScroll(): void {
@@ -215,7 +658,7 @@ function onScroll(): void {
 }
 
 function onMarkerLaneClick(event: PointerEvent): void {
-  if (props.disabled) return
+  if (props.disabled || event.button !== 0) return
   emit('set-playhead', frameTimeAt(event.clientX))
 }
 
@@ -240,6 +683,52 @@ function teardownDragListeners(): void {
   document.body.style.removeProperty('user-select')
 }
 
+function itemTimelineDuration(item: EditingItem): number {
+  if (isTextItem(item)) return item.duration_ms
+  const speed = item.speed > 0 ? item.speed : 1
+  return Math.max(
+    0,
+    Math.round((item.source.out_ms - item.source.in_ms) / speed),
+  )
+}
+
+function findItemWithTrack(
+  itemId: string,
+): { item: EditingItem; track: EditingTrack } | null {
+  for (const track of props.sequence.tracks) {
+    const item = track.items.find((entry) => entry.id === itemId)
+    if (item) return { item, track }
+  }
+  return null
+}
+
+function collectMovingItems(baseIds: string[]): MovingItem[] {
+  const ids = new Set(baseIds)
+  for (const itemId of [...ids]) {
+    const found = findItemWithTrack(itemId)
+    if (!found?.item.linked_group_id) continue
+    const group = props.sequence.linked_groups.find(
+      (entry) => entry.id === found.item.linked_group_id,
+    )
+    if (!group) continue
+    for (const memberId of group.item_ids) ids.add(memberId)
+  }
+
+  const moving: MovingItem[] = []
+  for (const itemId of ids) {
+    const found = findItemWithTrack(itemId)
+    if (!found) continue
+    moving.push({
+      id: itemId,
+      item: found.item,
+      track: found.track,
+      start: found.item.timeline_start_ms,
+      duration: itemTimelineDuration(found.item),
+    })
+  }
+  return moving
+}
+
 function startDrag(
   event: PointerEvent,
   item: EditingItem,
@@ -247,54 +736,118 @@ function startDrag(
   mode: DragMode,
 ): void {
   if (props.disabled || event.button !== 0 || track.state.locked) return
+
+  if (event.ctrlKey || event.metaKey) {
+    event.preventDefault()
+    event.stopPropagation()
+    emit('toggle-select', item.id)
+    return
+  }
+
   event.preventDefault()
   event.stopPropagation()
-  emit('select-item', item.id)
+
+  const multiSelected =
+    props.selectedItemIds.length > 1 && props.selectedItemIds.includes(item.id)
+  if (!multiSelected) emit('select-item', item.id)
+
+  const moving =
+    mode === 'move'
+      ? collectMovingItems(multiSelected ? props.selectedItemIds : [item.id])
+      : [
+          {
+            id: item.id,
+            item,
+            track,
+            start: item.timeline_start_ms,
+            duration: itemTimelineDuration(item),
+          },
+        ]
+  const movingIds = new Set(moving.map((entry) => entry.id))
 
   const frameMs = 1000 / fps.value
-  const siblings = track.items.filter((entry) => entry.id !== item.id)
-  const previous = siblings
-    .filter((entry) => entry.timeline_start_ms < item.timeline_start_ms)
-    .reduce<EditingItem | null>(
-      (acc, entry) =>
-        acc === null || entry.timeline_end_ms > acc.timeline_end_ms ? entry : acc,
-      null,
-    )
-  const next = siblings
-    .filter((entry) => entry.timeline_start_ms > item.timeline_start_ms)
-    .reduce<EditingItem | null>(
-      (acc, entry) =>
-        acc === null || entry.timeline_start_ms < acc.timeline_start_ms ? entry : acc,
-      null,
-    )
-  const minStart = previous ? previous.timeline_end_ms : 0
-  const originDuration = isTextItem(item)
-    ? item.duration_ms
-    : item.timeline_end_ms - item.timeline_start_ms
-  const maxStart = next
-    ? Math.max(minStart, next.timeline_start_ms - originDuration)
-    : Number.POSITIVE_INFINITY
+  const originDuration = itemTimelineDuration(item)
+  const originIn = isClipItem(item) ? item.source.in_ms : 0
+  const originOut = isClipItem(item) ? item.source.out_ms : 0
+  const assetDuration = isClipItem(item)
+    ? props.assetsById[item.source.asset_id]?.duration_ms ?? null
+    : null
 
   let minDelta = Number.NEGATIVE_INFINITY
   let maxDelta = Number.POSITIVE_INFINITY
-  const originIn = isClipItem(item) ? item.source.in_ms : 0
-  const originOut = isClipItem(item) ? item.source.out_ms : 0
-  const assetDuration =
-    isClipItem(item)
-      ? props.assetsById[item.source.asset_id]?.duration_ms ?? null
-      : null
+  let snapStart = 0
+  let snapEnd = Number.POSITIVE_INFINITY
 
   if (mode === 'move') {
-    minDelta = minStart - item.timeline_start_ms
-    maxDelta = maxStart - item.timeline_start_ms
+    for (const entry of moving) {
+      const siblings = entry.track.items.filter(
+        (candidate) =>
+          candidate.id !== entry.id && !movingIds.has(candidate.id),
+      )
+      const previous = siblings
+        .filter(
+          (candidate) => candidate.timeline_start_ms < entry.start,
+        )
+        .reduce<EditingItem | null>(
+          (acc, candidate) =>
+            acc === null || candidate.timeline_end_ms > acc.timeline_end_ms
+              ? candidate
+              : acc,
+          null,
+        )
+      const next = siblings
+        .filter((candidate) => candidate.timeline_start_ms > entry.start)
+        .reduce<EditingItem | null>(
+          (acc, candidate) =>
+            acc === null || candidate.timeline_start_ms < acc.timeline_start_ms
+              ? candidate
+              : acc,
+          null,
+        )
+      const minStart = previous ? previous.timeline_end_ms : 0
+      const maxStart = next
+        ? Math.max(minStart, next.timeline_start_ms - entry.duration)
+        : Number.POSITIVE_INFINITY
+      minDelta = Math.max(minDelta, minStart - entry.start, -entry.start)
+      maxDelta = Math.min(maxDelta, maxStart - entry.start)
+      if (entry.id === item.id) {
+        snapStart = minStart
+        snapEnd = maxStart
+      }
+    }
+    if (maxDelta < minDelta) {
+      minDelta = 0
+      maxDelta = 0
+    }
   } else if (mode === 'trim-left') {
+    const siblings = track.items.filter((entry) => entry.id !== item.id)
+    const previous = siblings
+      .filter((entry) => entry.timeline_start_ms < item.timeline_start_ms)
+      .reduce<EditingItem | null>(
+        (acc, entry) =>
+          acc === null || entry.timeline_end_ms > acc.timeline_end_ms ? entry : acc,
+        null,
+      )
+    const minStart = previous ? previous.timeline_end_ms : 0
     minDelta = Math.max(
       -item.timeline_start_ms,
       minStart - item.timeline_start_ms,
       isClipItem(item) ? -item.source.in_ms : Number.NEGATIVE_INFINITY,
     )
     maxDelta = originDuration - frameMs
+    snapStart = minStart
+    snapEnd = Number.POSITIVE_INFINITY
   } else {
+    const siblings = track.items.filter((entry) => entry.id !== item.id)
+    const next = siblings
+      .filter((entry) => entry.timeline_start_ms > item.timeline_start_ms)
+      .reduce<EditingItem | null>(
+        (acc, entry) =>
+          acc === null || entry.timeline_start_ms < acc.timeline_start_ms
+            ? entry
+            : acc,
+        null,
+      )
     minDelta = frameMs - originDuration
     const gapLimit = next
       ? next.timeline_start_ms - item.timeline_start_ms - originDuration
@@ -302,6 +855,8 @@ function startDrag(
     const assetLimit =
       assetDuration === null ? Number.POSITIVE_INFINITY : assetDuration - originOut
     maxDelta = Math.min(gapLimit, assetLimit)
+    snapStart = 0
+    snapEnd = Number.POSITIVE_INFINITY
   }
 
   dragState = {
@@ -316,8 +871,9 @@ function startDrag(
     moved: false,
     minDelta,
     maxDelta,
-    snapStart: minStart,
-    snapEnd: maxStart,
+    snapStart,
+    snapEnd,
+    moving,
   }
 
   window.addEventListener('pointermove', onDragMove)
@@ -337,13 +893,24 @@ function onDragMove(event: PointerEvent): void {
   delta = Math.max(state.minDelta, Math.min(state.maxDelta, delta))
 
   if (state.mode === 'move') {
-    let start = state.originStart + delta
+    let primaryStart = state.originStart + delta
     const snapMs = pxToMs(8, props.pxPerSecond)
-    if (Math.abs(start - state.snapStart) <= snapMs) start = state.snapStart
-    if (Number.isFinite(state.snapEnd) && Math.abs(start - state.snapEnd) <= snapMs) {
-      start = state.snapEnd
+    if (Math.abs(primaryStart - state.snapStart) <= snapMs) {
+      primaryStart = state.snapStart
     }
-    ghosts[state.item.id] = { ...ghosts[state.item.id], start: Math.max(0, start) }
+    if (
+      Number.isFinite(state.snapEnd) &&
+      Math.abs(primaryStart - state.snapEnd) <= snapMs
+    ) {
+      primaryStart = state.snapEnd
+    }
+    delta = primaryStart - state.originStart
+    for (const entry of state.moving) {
+      ghosts[entry.id] = {
+        ...ghosts[entry.id],
+        start: Math.max(0, entry.start + delta),
+      }
+    }
   } else if (state.mode === 'trim-left') {
     const nextDuration = state.originDuration - delta
     ghosts[state.item.id] = {
@@ -374,8 +941,14 @@ function onDragEnd(): void {
   const ghost = ghosts[state.item.id] ?? {}
   if (state.mode === 'move') {
     const start = ghost.start ?? state.originStart
-    if (start !== state.originStart) {
-      emit('move-item', { itemId: state.item.id, timelineStartMs: start })
+    const delta = start - state.originStart
+    if (delta !== 0) {
+      emit('move-items', {
+        moves: state.moving.map((entry) => ({
+          itemId: entry.id,
+          timelineStartMs: Math.max(0, entry.start + delta),
+        })),
+      })
     }
   } else if (state.mode === 'trim-left') {
     const start = ghost.start ?? state.originStart
@@ -458,6 +1031,12 @@ watch(
 )
 
 watch(
+  () => props.sequence,
+  () => ensureClipThumbnails(),
+  { immediate: true },
+)
+
+watch(
   () => [props.scrollMs, props.pxPerSecond],
   () => {
     void nextTick(applyScroll)
@@ -466,10 +1045,15 @@ watch(
 
 onMounted(() => {
   void nextTick(applyScroll)
+  wheelTarget = scrollEl.value
+  wheelTarget?.addEventListener('wheel', onWheel, { passive: false })
 })
 
 onBeforeUnmount(() => {
   teardownDragListeners()
+  endPlayheadDrag()
+  wheelTarget?.removeEventListener('wheel', onWheel)
+  wheelTarget = null
   if (ghostTimer !== undefined) window.clearTimeout(ghostTimer)
 })
 </script>
@@ -484,6 +1068,7 @@ onBeforeUnmount(() => {
         :key="`head-${track.id}`"
         class="track-head"
         :class="[`track-head--${track.type}`, { 'track-head--locked': track.state.locked }]"
+        @contextmenu.stop.prevent="openTrackMenu($event, track)"
       >
         <span class="track-name">{{ track.name }}</span>
         <span class="track-type">
@@ -534,7 +1119,7 @@ onBeforeUnmount(() => {
       @drop="onDrop"
     >
       <div class="timeline-content" :style="{ width: `${contentWidth}px` }">
-        <div class="ruler" @pointerdown="onLanePointerDown">
+        <div class="ruler" @pointerdown="onLanePointerDown" @contextmenu.stop.prevent="openLaneMenu($event)">
           <span
             v-for="tick in ticks"
             :key="tick.seconds"
@@ -545,7 +1130,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
 
-        <div class="marker-lane" @pointerdown="onMarkerLaneClick">
+        <div class="marker-lane" @pointerdown="onMarkerLaneClick" @contextmenu.stop.prevent="openLaneMenu($event)">
           <button
             v-for="marker in sequence.markers"
             :key="marker.id"
@@ -555,6 +1140,7 @@ onBeforeUnmount(() => {
             :style="{ left: `${msToPx(marker.time_ms, pxPerSecond)}px` }"
             :title="marker.name"
             @pointerdown.stop="selectMarker(marker)"
+            @contextmenu.stop.prevent="openMarkerMenu($event, marker)"
           >
             <span>{{ marker.name }}</span>
           </button>
@@ -573,6 +1159,7 @@ onBeforeUnmount(() => {
             },
           ]"
           @pointerdown="onLanePointerDown"
+          @contextmenu.stop.prevent="openLaneMenu($event)"
         >
           <div
             v-if="!track.items.length"
@@ -593,8 +1180,16 @@ onBeforeUnmount(() => {
             class="clip"
             :class="itemClass(item)"
             :style="itemStyle(item)"
+            :data-item-id="item.id"
             @pointerdown.stop="startDrag($event, item, track, 'move')"
+            @contextmenu.stop.prevent="openClipMenu($event, item, track)"
           >
+            <div
+              v-if="clipThumbnail(item)"
+              class="clip-thumb"
+              :style="{ backgroundImage: `url('${clipThumbnail(item)}')` }"
+              aria-hidden="true"
+            ></div>
             <span
               class="clip-handle clip-handle--left"
               @pointerdown.stop="startDrag($event, item, track, 'trim-left')"
@@ -624,14 +1219,34 @@ onBeforeUnmount(() => {
             title="转场"
             @pointerdown.stop
             @click.stop="emit('select-transition', entry.transition.id)"
+            @contextmenu.stop.prevent="openTransitionMenu($event, entry.transition)"
           >
             ◇
           </button>
         </div>
 
-        <div class="playhead" :style="{ left: `${playheadX}px` }"></div>
+        <div
+          class="playhead"
+          :style="{ left: `${playheadX}px` }"
+          @pointerdown.stop="startPlayheadDrag"
+        >
+          <span class="playhead-grip" aria-hidden="true"></span>
+        </div>
       </div>
     </div>
+
+    <EditorContextMenu
+      :visible="menuVisible"
+      :x="menuX"
+      :y="menuY"
+      :items="menuItems"
+      @select="handleMenuSelect"
+      @close="closeMenu"
+    />
+
+    <Teleport to="body">
+      <div v-if="marquee.active" class="marquee-box" :style="marqueeStyle"></div>
+    </Teleport>
   </div>
 </template>
 
@@ -643,6 +1258,16 @@ onBeforeUnmount(() => {
   border: 1px solid var(--line);
   border-radius: 12px;
   background: #f5f7f3;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.marquee-box {
+  position: fixed;
+  z-index: 2500;
+  border: 1px solid var(--steel);
+  background: rgba(108, 147, 179, 0.14);
+  pointer-events: none;
 }
 
 .timeline-shell--disabled .clip {
@@ -895,6 +1520,46 @@ onBeforeUnmount(() => {
   background: #f4f8fc;
 }
 
+.clip-thumb {
+  position: absolute;
+  inset: 0;
+  opacity: 0.5;
+  background-repeat: repeat-x;
+  background-position: left center;
+  background-size: auto 100%;
+  pointer-events: none;
+}
+
+.clip--image {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: #1d2522;
+}
+
+.clip--image::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(15, 22, 18, 0.18), rgba(15, 22, 18, 0.58));
+  content: '';
+  pointer-events: none;
+}
+
+.clip--audio.clip--image::after {
+  background: linear-gradient(180deg, rgba(30, 58, 80, 0.2), rgba(30, 58, 80, 0.62));
+}
+
+.clip--image .clip-title,
+.clip--image .clip-time {
+  position: relative;
+  z-index: 1;
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+
+.clip--image .clip-time {
+  color: rgba(255, 255, 255, 0.78);
+}
+
 .clip--text {
   border-color: #ecdcbd;
   background: #fffaf0;
@@ -933,6 +1598,7 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 4px;
   right: 6px;
+  z-index: 2;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -943,6 +1609,7 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 0;
   bottom: 0;
+  z-index: 2;
   width: 8px;
   cursor: ew-resize;
   background: transparent;
@@ -990,17 +1657,40 @@ onBeforeUnmount(() => {
   z-index: 6;
   width: 1px;
   background: var(--steel);
-  pointer-events: none;
+  cursor: ew-resize;
 }
 
+/* Wider invisible hit area so the 1px line is easy to grab. */
 .playhead::before {
   position: absolute;
   top: 0;
-  left: -4px;
-  width: 9px;
-  height: 8px;
-  border-radius: 2px;
-  background: var(--steel);
+  bottom: 0;
+  left: -5px;
+  width: 11px;
   content: '';
+}
+
+.playhead-grip {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 9px;
+  height: 14px;
+  border-radius: 2px 2px 4px 4px;
+  background: var(--steel);
+  box-shadow: 0 1px 4px rgba(38, 50, 45, 0.28);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.playhead-grip::after {
+  position: absolute;
+  bottom: -4px;
+  left: 50%;
+  border-top: 4px solid var(--steel);
+  border-right: 4px solid transparent;
+  border-left: 4px solid transparent;
+  content: '';
+  transform: translateX(-50%);
 }
 </style>

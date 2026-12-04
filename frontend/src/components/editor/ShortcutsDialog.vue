@@ -1,0 +1,172 @@
+<script setup lang="ts">
+const visible = defineModel<boolean>({ default: false })
+
+interface ShortcutItem {
+  keys: string[]
+  description: string
+}
+
+interface ShortcutGroup {
+  title: string
+  items: ShortcutItem[]
+}
+
+const groups: ShortcutGroup[] = [
+  {
+    title: '播放',
+    items: [
+      { keys: ['空格'], description: '播放 / 暂停整条时间线' },
+      { keys: ['拖动蓝线'], description: '拖动播放头，把画面定位到任意帧' },
+    ],
+  },
+  {
+    title: '剪辑',
+    items: [
+      { keys: ['S'], description: '在播放头位置分割主选中片段' },
+      { keys: ['Delete', 'Backspace'], description: '删除所有选中片段（多选时一次删除）' },
+      { keys: ['L'], description: '解除主选中视频与音频的联动' },
+      { keys: ['M'], description: '在播放头位置添加标记' },
+      { keys: ['Ctrl', 'Z'], description: '撤销上一步操作（批量操作也只撤一次）' },
+    ],
+  },
+  {
+    title: '时间线',
+    items: [
+      { keys: ['滚轮'], description: '鼠标在轨道区时横向滚动时间轴' },
+      { keys: ['Ctrl', '滚轮'], description: '鼠标在轨道区时缩放时间线，其他区域保持浏览器缩放' },
+      { keys: ['Ctrl', '点击'], description: '把片段加入或移出多选' },
+      { keys: ['拖动空白'], description: '在轨道空白处拖出选框，框选片段；按住 Ctrl 追加选择' },
+      { keys: ['拖动片段'], description: '拖动任一选中片段，整组按相同偏移移动' },
+      { keys: ['右键'], description: '在片段、轨道头、标尺、标记、素材上打开对应菜单' },
+      { keys: [''], description: '片段菜单支持定位、分割、删除、解除联动；轨道菜单支持锁定、静音、独奏、隐藏' },
+    ],
+  },
+  {
+    title: '界面',
+    items: [
+      { keys: ['Esc'], description: '关闭右键菜单 / 快捷键说明 / 取消选中' },
+      { keys: ['?'], description: '打开这份快捷键说明' },
+    ],
+  },
+]
+</script>
+
+<template>
+  <el-dialog
+    v-model="visible"
+    title="快捷键与操作说明"
+    width="600px"
+    append-to-body
+    class="shortcuts-dialog"
+  >
+    <div class="shortcut-groups">
+      <section v-for="group in groups" :key="group.title" class="shortcut-group">
+        <h3>{{ group.title }}</h3>
+        <dl class="shortcut-list">
+          <div v-for="item in group.items" :key="`${group.title}-${item.description}`" class="shortcut-row">
+            <dt>
+              <template v-if="item.keys[0]">
+                <kbd v-for="(key, index) in item.keys" :key="`${key}-${index}`">
+                  {{ key }}
+                </kbd>
+              </template>
+              <span v-else class="shortcut-dot">·</span>
+            </dt>
+            <dd>{{ item.description }}</dd>
+          </div>
+        </dl>
+      </section>
+    </div>
+    <p class="shortcut-note">
+      macOS 上 Ctrl 亦可使用 ⌘。输入框、文本框和字幕编辑区保留系统默认快捷键。
+    </p>
+    <template #footer>
+      <el-button type="primary" @click="visible = false">知道了</el-button>
+    </template>
+  </el-dialog>
+</template>
+
+<style scoped>
+.shortcut-groups {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: 1fr 1fr;
+}
+
+.shortcut-group h3 {
+  margin-bottom: 7px;
+  color: var(--ember-bright);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed var(--line);
+}
+
+.shortcut-row dt {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+
+.shortcut-row dd {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: right;
+}
+
+kbd {
+  display: inline-flex;
+  min-width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  background: #fbfcfa;
+  box-shadow: 0 1px 0 var(--line);
+}
+
+.shortcut-dot {
+  padding-left: 4px;
+  color: var(--faint);
+}
+
+.shortcut-note {
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+@media (max-width: 640px) {
+  .shortcut-groups {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

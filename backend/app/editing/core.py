@@ -512,7 +512,11 @@ class EditingCore:
                 warnings.append(warning)
 
         backup_current = loaded.recovered_from is None and not loaded.bootstrapped
-        self.store.write(document, backup_current=backup_current)
+        self.store.write(
+            document,
+            backup_current=backup_current,
+            record_undo=backup_current,
+        )
 
         before = loaded.before or {}
         after = document.model_dump(mode="json")

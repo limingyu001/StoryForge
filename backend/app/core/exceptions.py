@@ -103,6 +103,14 @@ class EditingProjectBusyError(EditingError):
         super().__init__("项目正在被另一个写入占用，请稍后重试")
 
 
+class EditingUndoUnavailableError(EditingError):
+    code = "EDITING_UNDO_UNAVAILABLE"
+    http_status = 409
+
+    def __init__(self, message: str = "没有可撤销的操作") -> None:
+        super().__init__(message)
+
+
 class EditingRevisionConflictError(EditingError):
     code = "EDITING_REVISION_CONFLICT"
     http_status = 409

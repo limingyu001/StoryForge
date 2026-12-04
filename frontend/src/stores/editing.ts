@@ -7,6 +7,8 @@ import {
   addItem,
   addMarker as addMarkerRequest,
   addTransition as addTransitionRequest,
+  batchDeleteItems as batchDeleteItemsRequest,
+  batchMoveItems as batchMoveItemsRequest,
   deleteItem,
   getEditingProject,
   getEffectCatalog,
@@ -18,6 +20,7 @@ import {
   removeTransition as removeTransitionRequest,
   saveWorkspace,
   splitItem,
+  undoEditing,
   unlinkGroup as unlinkGroupRequest,
   updateEffect as updateEffectRequest,
   updateItem,
@@ -100,6 +103,7 @@ export const useEditingStore = defineStore('editing', () => {
   const error = ref('')
   const conflict = ref<ParsedEditingError | null>(null)
   const selectedItemId = ref<string | null>(null)
+  const selectedItemIds = ref<string[]>([])
   const selectedAssetId = ref<string | null>(null)
   const selectedTransitionId = ref<string | null>(null)
   const playheadMs = ref(0)
@@ -155,6 +159,13 @@ export const useEditingStore = defineStore('editing', () => {
     return allItems.value.find((item) => item.id === selectedItemId.value) ?? null
   })
 
+  const selectedItems = computed<EditingItem[]>(() => {
+    const byId = new Map(allItems.value.map((item) => [item.id, item]))
+    return selectedItemIds.value
+      .map((itemId) => byId.get(itemId))
+      .filter((item): item is EditingItem => Boolean(item))
+  })
+
   const selectedTrack = computed(() => {
     if (!selectedItemId.value || !sequence.value) return null
     return (
@@ -205,6 +216,20 @@ export const useEditingStore = defineStore('editing', () => {
     if (pendingKey?.key === key) pendingKey = null
   }
 
+  function pruneSelection(): void {
+    const existing = new Set(allItems.value.map((item) => item.id))
+    const next = selectedItemIds.value.filter((itemId) => existing.has(itemId))
+    if (next.length !== selectedItemIds.value.length) {
+      selectedItemIds.value = next
+    }
+    if (selectedItemId.value && !existing.has(selectedItemId.value)) {
+      selectedItemId.value = next.at(-1) ?? null
+    }
+    if (!selectedItemIds.value.length && selectedItemId.value) {
+      selectedItemIds.value = [selectedItemId.value]
+    }
+  }
+
   function applyMutation(response: EditingMutationResponse): void {
     if (!project.value) return
     const index = project.value.sequences.findIndex(
@@ -219,6 +244,7 @@ export const useEditingStore = defineStore('editing', () => {
     if (response.recovered_from) {
       project.value.recovered_from = response.recovered_from
     }
+    pruneSelection()
   }
 
   async function perform(
@@ -301,8 +327,18 @@ export const useEditingStore = defineStore('editing', () => {
       const items = data.sequences.flatMap((entry) =>
         entry.tracks.flatMap((track) => track.items),
       )
-      if (selectedItemId.value && !items.some((item) => item.id === selectedItemId.value)) {
-        selectedItemId.value = null
+      const validItemIds = new Set(items.map((item) => item.id))
+      selectedItemIds.value = selectedItemIds.value.filter((itemId) =>
+        validItemIds.has(itemId),
+      )
+      if (selectedItemId.value && !validItemIds.has(selectedItemId.value)) {
+        selectedItemId.value = selectedItemIds.value.at(-1) ?? null
+      }
+      if (
+        selectedItemId.value &&
+        !selectedItemIds.value.includes(selectedItemId.value)
+      ) {
+        selectedItemIds.value = [selectedItemId.value]
       }
       if (
         selectedAssetId.value &&
@@ -342,17 +378,124 @@ export const useEditingStore = defineStore('editing', () => {
     return loadEditor(projectId.value)
   }
 
+  type UndoOutcome = 'ok' | 'empty' | 'error'
+
+  /**
+   * Restore the document before the last edit. The backend owns the history
+   * so deletes, splits and linked A/V edits are restored exactly, including
+   * their original ids and linked groups.
+   */
+  async function undo(): Promise<UndoOutcome> {
+    if (!project.value || saving.value) return 'error'
+    saving.value = true
+    saveState.value = 'saving'
+    error.value = ''
+
+    try {
+      const data = await undoEditing(projectId.value)
+      project.value = data
+      pendingKey = null
+      pruneSelection()
+
+      if (
+        selectedAssetId.value &&
+        !data.assets.some((asset) => asset.id === selectedAssetId.value)
+      ) {
+        selectedAssetId.value = data.assets[0]?.id ?? null
+      }
+      if (
+        selectedTransitionId.value &&
+        !data.sequences.some((entry) =>
+          entry.transitions.some(
+            (transition) => transition.id === selectedTransitionId.value,
+          ),
+        )
+      ) {
+        selectedTransitionId.value = null
+      }
+
+      const duration = data.sequences[0]?.duration_ms ?? 0
+      playheadMs.value = Math.min(playheadMs.value, duration)
+      lastWarnings.value = data.warnings
+      saveState.value = 'saved'
+      scheduleWorkspaceSave()
+      return 'ok'
+    } catch (raw) {
+      const parsed = parseEditingError(raw)
+      if (parsed.code === 'EDITING_UNDO_UNAVAILABLE') {
+        saveState.value = 'saved'
+        return 'empty'
+      }
+      const issueText = parsed.issues.length ? `（${parsed.issues.join('；')}）` : ''
+      error.value = `${parsed.message}${issueText}`
+      saveState.value = 'error'
+      return 'error'
+    } finally {
+      saving.value = false
+    }
+  }
+
   function selectItem(itemId: string | null): void {
     if (!itemId) {
       selectedItemId.value = null
+      selectedItemIds.value = []
       return
     }
     const item = allItems.value.find((entry) => entry.id === itemId)
     if (!item) return
     selectedItemId.value = item.id
+    selectedItemIds.value = [item.id]
     selectedTransitionId.value = null
     if (item.kind === 'clip') selectedAssetId.value = item.source.asset_id
     playheadMs.value = item.timeline_start_ms
+  }
+
+  /** Select a clip without moving the playhead (used by context menus). */
+  function selectItemOnly(itemId: string | null): void {
+    if (!itemId) {
+      selectedItemId.value = null
+      selectedItemIds.value = []
+      return
+    }
+    const item = allItems.value.find((entry) => entry.id === itemId)
+    if (!item) return
+    selectedItemId.value = item.id
+    selectedItemIds.value = [item.id]
+    selectedTransitionId.value = null
+    if (item.kind === 'clip') selectedAssetId.value = item.source.asset_id
+  }
+
+  function selectItems(itemIds: string[], additive = false): void {
+    const valid = new Set(allItems.value.map((item) => item.id))
+    const incoming = Array.from(new Set(itemIds)).filter((itemId) => valid.has(itemId))
+    const next = additive
+      ? Array.from(new Set([...selectedItemIds.value, ...incoming]))
+      : incoming
+    selectedItemIds.value = next
+    selectedItemId.value = next.at(-1) ?? null
+    selectedTransitionId.value = null
+    const primary = selectedItem.value
+    if (primary && primary.kind === 'clip') {
+      selectedAssetId.value = primary.source.asset_id
+    }
+  }
+
+  function toggleItemSelection(itemId: string): void {
+    const item = allItems.value.find((entry) => entry.id === itemId)
+    if (!item) return
+    selectedTransitionId.value = null
+    if (selectedItemIds.value.includes(itemId)) {
+      const next = selectedItemIds.value.filter((entry) => entry !== itemId)
+      selectedItemIds.value = next
+      selectedItemId.value = next.at(-1) ?? null
+    } else {
+      selectedItemIds.value = [...selectedItemIds.value, itemId]
+      selectedItemId.value = itemId
+    }
+    const primary = selectedItem.value
+    if (primary && primary.kind === 'clip') {
+      selectedAssetId.value = primary.source.asset_id
+    }
   }
 
   function selectAsset(assetId: string | null): void {
@@ -361,7 +504,10 @@ export const useEditingStore = defineStore('editing', () => {
 
   function selectTransition(transitionId: string | null): void {
     selectedTransitionId.value = transitionId
-    if (transitionId) selectedItemId.value = null
+    if (transitionId) {
+      selectedItemId.value = null
+      selectedItemIds.value = []
+    }
   }
 
   function setPlayhead(ms: number): void {
@@ -372,10 +518,20 @@ export const useEditingStore = defineStore('editing', () => {
     )
     if (hit) {
       selectedItemId.value = hit.id
+      selectedItemIds.value = [hit.id]
       if (hit.kind === 'clip') selectedAssetId.value = hit.source.asset_id
     } else {
       selectedItemId.value = null
+      selectedItemIds.value = []
     }
+  }
+
+  /**
+   * Move the playhead without touching the selection. Playback uses this so a
+   * running timeline does not steal the clip the user is inspecting.
+   */
+  function setPlayheadQuiet(ms: number): void {
+    playheadMs.value = Math.max(0, Math.round(ms))
   }
 
   function setScrollMs(value: number): void {
@@ -431,6 +587,7 @@ export const useEditingStore = defineStore('editing', () => {
       (response) => {
         if (response.created_item) {
           selectedItemId.value = response.created_item.id
+          selectedItemIds.value = [response.created_item.id]
           playheadMs.value = response.created_item.timeline_start_ms
           if (response.created_item.kind === 'clip') {
             selectedAssetId.value = response.created_item.source.asset_id
@@ -457,22 +614,22 @@ export const useEditingStore = defineStore('editing', () => {
     )
   }
 
-  function splitSelected(linked = true): Promise<boolean> {
+  function splitItemAt(itemId: string, atMs: number, linked = true): Promise<boolean> {
     const current = sequence.value
-    const item = selectedItem.value
+    const item = allItems.value.find((entry) => entry.id === itemId)
     if (!current || !item) return Promise.resolve(false)
 
-    const atMs = playheadMs.value
-    if (atMs <= item.timeline_start_ms || atMs >= item.timeline_end_ms) {
+    const splitAt = Math.round(atMs)
+    if (splitAt <= item.timeline_start_ms || splitAt >= item.timeline_end_ms) {
       return Promise.resolve(false)
     }
-    const signature = `split:${item.id}:${atMs}`
+    const signature = `split:${item.id}:${splitAt}`
 
     return perform(
       signature,
       (key) =>
         splitItem(projectId.value, current.id, item.id, {
-          at_ms: atMs,
+          at_ms: splitAt,
           linked,
           expected_revision: current.revision,
           idempotency_key: key,
@@ -480,10 +637,17 @@ export const useEditingStore = defineStore('editing', () => {
       (response) => {
         if (response.created_item) {
           selectedItemId.value = response.created_item.id
+          selectedItemIds.value = [response.created_item.id]
           playheadMs.value = response.created_item.timeline_start_ms
         }
       },
     )
+  }
+
+  function splitSelected(linked = true): Promise<boolean> {
+    const item = selectedItem.value
+    if (!item) return Promise.resolve(false)
+    return splitItemAt(item.id, playheadMs.value, linked)
   }
 
   function deleteSelected(): Promise<boolean> {
@@ -506,8 +670,52 @@ export const useEditingStore = defineStore('editing', () => {
         ),
       () => {
         selectedItemId.value = null
+        selectedItemIds.value = []
         selectedTransitionId.value = null
       },
+    )
+  }
+
+  function deleteItems(itemIds: string[]): Promise<boolean> {
+    const current = sequence.value
+    const ids = Array.from(new Set(itemIds))
+    if (!current || !ids.length) return Promise.resolve(false)
+    const signature = `batch-delete:${ids.join(',')}:${rippleMode.value}:${rippleScope.value}`
+
+    return perform(
+      signature,
+      (key) =>
+        batchDeleteItemsRequest(projectId.value, current.id, {
+          item_ids: ids,
+          mode: rippleMode.value,
+          ripple_scope: rippleScope.value,
+          expected_revision: current.revision,
+          idempotency_key: key,
+        }),
+      () => {
+        selectedItemId.value = null
+        selectedItemIds.value = []
+        selectedTransitionId.value = null
+      },
+    )
+  }
+
+  function moveItems(
+    moves: Array<{ itemId: string; timelineStartMs: number }>,
+  ): Promise<boolean> {
+    const current = sequence.value
+    if (!current || !moves.length) return Promise.resolve(false)
+    const signature = `batch-move:${JSON.stringify(moves)}`
+
+    return perform(signature, (key) =>
+      batchMoveItemsRequest(projectId.value, current.id, {
+        moves: moves.map((move) => ({
+          item_id: move.itemId,
+          timeline_start_ms: move.timelineStartMs,
+        })),
+        expected_revision: current.revision,
+        idempotency_key: key,
+      }),
     )
   }
 
@@ -652,11 +860,11 @@ export const useEditingStore = defineStore('editing', () => {
     )
   }
 
-  function addMarkerAtPlayhead(name = '标记'): Promise<boolean> {
+  function addMarkerAt(timeMs: number, name = '标记'): Promise<boolean> {
     const current = sequence.value
     if (!current) return Promise.resolve(false)
     const payload: AddMarkerPayload = {
-      time_ms: Math.round(playheadMs.value),
+      time_ms: Math.max(0, Math.round(timeMs)),
       name,
       color: 'yellow',
       expected_revision: current.revision,
@@ -668,6 +876,10 @@ export const useEditingStore = defineStore('editing', () => {
         idempotency_key: key,
       }),
     )
+  }
+
+  function addMarkerAtPlayhead(name = '标记'): Promise<boolean> {
+    return addMarkerAt(playheadMs.value, name)
   }
 
   function updateMarker(
@@ -714,7 +926,7 @@ export const useEditingStore = defineStore('editing', () => {
         ripple_mode: rippleMode.value,
       },
       selection: {
-        item_ids: selectedItemId.value ? [selectedItemId.value] : [],
+        item_ids: [...selectedItemIds.value],
         asset_ids: selectedAssetId.value ? [selectedAssetId.value] : [],
       },
     }
@@ -738,9 +950,12 @@ export const useEditingStore = defineStore('editing', () => {
         const duration = sequence.value?.duration_ms ?? 0
         playheadMs.value = Math.max(0, Math.min(state.playhead.time_ms, duration))
       }
-      const itemId = state.selection?.item_ids?.[0]
-      if (itemId && allItems.value.some((item) => item.id === itemId)) {
-        selectedItemId.value = itemId
+      const itemIds = (state.selection?.item_ids ?? []).filter((itemId) =>
+        allItems.value.some((item) => item.id === itemId),
+      )
+      if (itemIds.length) {
+        selectedItemIds.value = Array.from(new Set(itemIds))
+        selectedItemId.value = selectedItemIds.value.at(-1) ?? null
       }
       const assetId = state.selection?.asset_ids?.[0]
       if (assetId && assetsById.value[assetId]) {
@@ -782,7 +997,16 @@ export const useEditingStore = defineStore('editing', () => {
   }
 
   watch(
-    [playheadMs, pxPerSecond, scrollMs, selectedItemId, selectedAssetId, rippleMode, selectedTransitionId],
+    [
+      playheadMs,
+      pxPerSecond,
+      scrollMs,
+      selectedItemId,
+      selectedItemIds,
+      selectedAssetId,
+      rippleMode,
+      selectedTransitionId,
+    ],
     () => {
       if (workspaceReady.value) scheduleWorkspaceSave()
     },
@@ -791,6 +1015,7 @@ export const useEditingStore = defineStore('editing', () => {
   function resetForProject(): void {
     project.value = null
     selectedItemId.value = null
+    selectedItemIds.value = []
     selectedAssetId.value = null
     selectedTransitionId.value = null
     playheadMs.value = 0
@@ -822,6 +1047,7 @@ export const useEditingStore = defineStore('editing', () => {
     error,
     conflict,
     selectedItemId,
+    selectedItemIds,
     selectedAssetId,
     selectedTransitionId,
     playheadMs,
@@ -838,6 +1064,7 @@ export const useEditingStore = defineStore('editing', () => {
     defaultTextStyle,
     allItems,
     selectedItem,
+    selectedItems,
     selectedTrack,
     selectedAsset,
     selectedGroup,
@@ -845,17 +1072,25 @@ export const useEditingStore = defineStore('editing', () => {
     readOnly,
     loadEditor,
     reload,
+    undo,
     selectItem,
+    selectItemOnly,
+    selectItems,
+    toggleItemSelection,
     selectAsset,
     selectTransition,
     setPlayhead,
+    setPlayheadQuiet,
     setScrollMs,
     setZoom,
     fitToSequence,
     addClip,
     updateClip,
     splitSelected,
+    splitItemAt,
     deleteSelected,
+    deleteItems,
+    moveItems,
     updateTrackState,
     unlinkSelected,
     linkSelectedTo,
@@ -866,6 +1101,7 @@ export const useEditingStore = defineStore('editing', () => {
     updateTransition,
     removeTransition,
     addMarkerAtPlayhead,
+    addMarkerAt,
     updateMarker,
     removeMarker,
     loadWorkspace,

@@ -21,6 +21,7 @@ from app.core.exceptions import (
 from app.editing.ids import new_id
 from app.editing.schema import EditingDocument, LastWrite
 from app.editing.time import utc_now_iso
+from app.editing.undo_history import UndoHistory
 from app.storage.local import LocalStorageService
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,7 @@ class EditingStore:
         self.max_document_bytes = max_document_bytes
         self._thread_locks: dict[str, threading.RLock] = {}
         self._thread_locks_guard = threading.Lock()
+        self.undo = UndoHistory(storage)
 
     # --- Locking ---------------------------------------------------------
 
@@ -157,8 +159,13 @@ class EditingStore:
         document: EditingDocument,
         *,
         backup_current: bool = True,
+        record_undo: bool = False,
     ) -> None:
-        """Atomically replace project.json; keep the previous copy as .bak."""
+        """Atomically replace project.json; keep the previous copy as .bak.
+
+        ``record_undo`` copies the pre-write document into ``editing/undo/``
+        so the last user mutation can be restored by the undo endpoint.
+        """
         data = (
             json.dumps(
                 document.model_dump(mode="json"),
@@ -177,17 +184,26 @@ class EditingStore:
         backup_path = self.storage.editing_backup_path(document.project_id)
         tmp_path = editing_dir / f"{_TMP_PREFIX}{uuid.uuid4().hex}"
 
+        undo_path = None
         try:
             with open(tmp_path, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
 
+            if record_undo:
+                undo_path = self.undo.record(document.project_id, main_path)
+
             if backup_current and main_path.is_file() and main_path.stat().st_size > 0:
                 # A failed backup aborts the write before the main file changes.
                 shutil.copy2(main_path, backup_path)
 
             _replace_with_retry(tmp_path, main_path)
+        except Exception:
+            # The mutation never landed; do not leave an undo point that would
+            # restore a state which was never replaced.
+            self.undo.discard(undo_path)
+            raise
         finally:
             tmp_path.unlink(missing_ok=True)
 

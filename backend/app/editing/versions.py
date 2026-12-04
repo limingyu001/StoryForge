@@ -163,7 +163,11 @@ class VersionMixin:
                 storage=self.storage,
                 expected_project_id=project.id,
             )
-            self.store.write(restored, backup_current=backup_current)
+            self.store.write(
+                restored,
+                backup_current=backup_current,
+                record_undo=backup_current,
+            )
             after = restored.model_dump(mode="json")
             ops, changed = diff_documents(before, after)
             restored_from = {

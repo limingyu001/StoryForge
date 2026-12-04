@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, type CSSProperties } from 'vue'
-import { VideoPlay } from '@element-plus/icons-vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
+import { VideoPause, VideoPlay } from '@element-plus/icons-vue'
 
-import { getMediaContentUrl } from '@/api/projects'
+import EditorContextMenu, {
+  type ContextMenuItem,
+} from '@/components/editor/EditorContextMenu.vue'
+import { useTimelinePlayer } from '@/composables/useTimelinePlayer'
 import {
-  isClipItem,
   isTextItem,
   type EditingAsset,
-  type EditingItem,
+  type EditingClipItem,
   type EditingSequence,
   type EditingTextItem,
   type EditingTextStyle,
@@ -16,11 +18,8 @@ import { formatTimecode } from '@/utils/time'
 
 const props = defineProps<{
   projectId: string
-  item: EditingItem | null
-  asset: EditingAsset | null
   playheadMs: number
   fps: number
-  trackType: 'video' | 'audio' | 'subtitle' | null
   sequence: EditingSequence | null
   assetsById: Record<string, EditingAsset>
   textStyles: EditingTextStyle[]
@@ -29,71 +28,81 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'update-playhead', ms: number): void
+  (event: 'seek-playhead', ms: number): void
+  (event: 'show-shortcuts'): void
 }>()
 
-const videoRef = ref<HTMLVideoElement | null>(null)
-const audioRef = ref<HTMLAudioElement | null>(null)
 const playbackError = ref('')
 
-const backgroundClip = computed(() => {
-  if (!props.sequence) return null
-  const track = props.sequence.tracks.find((entry) => entry.type === 'video')
-  if (!track) return null
-  return (
-    track.items.find(
-      (entry): entry is Extract<EditingItem, { kind: 'clip' }> =>
-        isClipItem(entry) &&
-        props.playheadMs >= entry.timeline_start_ms &&
-        props.playheadMs < entry.timeline_end_ms,
-    ) ?? null
-  )
+const {
+  isPlaying,
+  videoSlots,
+  visibleVideoIndex,
+  setVideoEl,
+  handleVideoMetadata,
+  handleVideoCanPlay,
+  handleVideoError,
+  activeVideoItem,
+  durationMs,
+  play,
+  pause,
+  toggle,
+} = useTimelinePlayer({
+  projectId: () => props.projectId,
+  sequence: () => props.sequence,
+  assetsById: () => props.assetsById,
+  playheadMs: () => props.playheadMs,
+  onPlayhead: (ms) => emit('update-playhead', ms),
+  onError: (message) => {
+    playbackError.value = message
+  },
 })
 
-const playbackItem = computed<EditingItem | null>(() => {
-  const item = props.item
-  if (item && isClipItem(item)) return item
-  if (item && isTextItem(item)) return backgroundClip.value
-  if (item) return item
-  return null
-})
-
-const playbackAsset = computed<EditingAsset | null>(() => {
-  const item = playbackItem.value
-  if (!item || !isClipItem(item)) return null
+const activeItem = computed(() => activeVideoItem())
+const activeAsset = computed<EditingAsset | null>(() => {
+  const item = activeItem.value
+  if (!item) return null
   return props.assetsById[item.source.asset_id] ?? null
 })
+const duration = computed(() => Math.max(0, durationMs()))
+const canPlay = computed(() => duration.value > 0)
 
-const mediaId = computed(() => playbackAsset.value?.media_id ?? '')
-const mediaUrl = computed(() =>
-  mediaId.value ? getMediaContentUrl(props.projectId, mediaId.value) : '',
-)
-const offline = computed(() => playbackAsset.value?.availability === 'offline')
-
-const isAudio = computed(
-  () => props.item !== null && props.trackType === 'audio',
+const videoTrackHidden = computed(
+  () =>
+    props.sequence?.tracks.find((track) => track.type === 'video')?.state
+      .hidden ?? false,
 )
 
-const playbackTrack = computed(() => {
-  const item = playbackItem.value
-  if (!item || !props.sequence) return null
-  return (
-    props.sequence.tracks.find((track) =>
-      track.items.some((entry) => entry.id === item.id),
-    ) ?? null
-  )
+const subtitleTrack = computed(
+  () => props.sequence?.tracks.find((track) => track.type === 'subtitle') ?? null,
+)
+const subtitleTrackHidden = computed(
+  () => subtitleTrack.value?.state.hidden ?? false,
+)
+
+const timelineEmpty = computed(
+  () =>
+    !props.sequence ||
+    props.sequence.tracks.every((track) => track.items.length === 0),
+)
+
+const mediaUnavailable = computed(() => {
+  const asset = activeAsset.value
+  if (!activeItem.value) return false
+  return !asset || asset.availability === 'offline' || !asset.media_id
 })
 
-const subtitleTrackHidden = computed(
+const loadingFrame = computed(
   () =>
-    props.sequence?.tracks.find((track) => track.type === 'subtitle')?.state
-      .hidden ?? false,
+    Boolean(activeItem.value) &&
+    !videoTrackHidden.value &&
+    !mediaUnavailable.value &&
+    visibleVideoIndex.value < 0,
 )
 
 const activeOverlay = computed<EditingTextItem | null>(() => {
   if (subtitleTrackHidden.value) return null
-  if (props.item && isTextItem(props.item)) return props.item
-  if (!props.sequence) return null
-  const track = props.sequence.tracks.find((entry) => entry.type === 'subtitle')
+  const track = subtitleTrack.value
   if (!track) return null
   return (
     track.items.find(
@@ -105,6 +114,54 @@ const activeOverlay = computed<EditingTextItem | null>(() => {
     ) ?? null
   )
 })
+
+const progressPercent = computed(() => {
+  if (duration.value <= 0) return 0
+  return Math.min(100, Math.max(0, (props.playheadMs / duration.value) * 100))
+})
+
+// --- Frame sizing ---------------------------------------------------------
+
+const frameRef = ref<HTMLDivElement | null>(null)
+const frameWidth = ref(0)
+let frameObserver: ResizeObserver | null = null
+
+const frameStyle = computed<CSSProperties>(() => {
+  const width = props.sequence?.format.width ?? 1920
+  const height = props.sequence?.format.height ?? 1080
+  return { aspectRatio: `${width} / ${height}` }
+})
+
+const frameScale = computed(() => {
+  const designWidth = props.sequence?.format.width ?? 1920
+  if (frameWidth.value > 0) return frameWidth.value / designWidth
+  return 0.45
+})
+
+onMounted(() => {
+  const element = frameRef.value
+  if (!element) return
+  frameWidth.value = element.clientWidth
+  frameObserver = new ResizeObserver((entries) => {
+    const entry = entries[0]
+    if (entry) frameWidth.value = entry.contentRect.width
+  })
+  frameObserver.observe(element)
+})
+
+onBeforeUnmount(() => {
+  frameObserver?.disconnect()
+  frameObserver = null
+})
+
+watch(
+  () => activeItem.value?.id,
+  () => {
+    playbackError.value = ''
+  },
+)
+
+// --- Subtitle style -------------------------------------------------------
 
 const overlayStyle = computed<CSSProperties>(() => {
   const overlay = activeOverlay.value
@@ -125,7 +182,7 @@ const overlayStyle = computed<CSSProperties>(() => {
     transform: anchorTransform,
     color: style.fill.color,
     opacity: String(style.fill.opacity),
-    fontSize: `${Math.max(13, Math.round(style.font.size_px * 0.42))}px`,
+    fontSize: `${Math.max(12, Math.round(style.font.size_px * frameScale.value))}px`,
     fontWeight: String(style.font.weight),
     fontStyle: style.font.italic ? 'italic' : 'normal',
     fontFamily: style.font.family,
@@ -137,231 +194,207 @@ const overlayStyle = computed<CSSProperties>(() => {
   }
 })
 
-const emptyState = computed(() => {
-  if (!props.item) {
-    return { title: '还没有选中片段', body: '点一个片段看看它的素材。' }
-  }
-  if (props.item && isTextItem(props.item) && !backgroundClip.value) {
-    return { title: '', body: '' }
-  }
-  if (offline.value) {
-    return { title: '素材离线', body: '素材离线，暂时不能预览。' }
-  }
-  if (!mediaId.value && !activeOverlay.value) {
-    return { title: '没有可播放的视频', body: '这个素材缺少视频文件。' }
-  }
-  return { title: '', body: '' }
-})
+// --- Transport ------------------------------------------------------------
 
-function mediaElement(): HTMLMediaElement | null {
-  return isAudio.value ? audioRef.value : videoRef.value
+let resumeAfterScrub = false
+
+function beginScrub(): void {
+  resumeAfterScrub = isPlaying.value
+  if (isPlaying.value) pause()
 }
 
-function targetSourceMs(item: EditingItem): number {
-  if (!isClipItem(item)) return 0
-  const playhead = props.playheadMs
-  const inside =
-    playhead >= item.timeline_start_ms && playhead <= item.timeline_end_ms
-  const target = inside
-    ? item.source.in_ms + (playhead - item.timeline_start_ms)
-    : item.source.in_ms
-  return Math.min(item.source.out_ms, Math.max(item.source.in_ms, target))
+function handleScrubInput(event: Event): void {
+  const target = event.target as HTMLInputElement | null
+  if (!target) return
+  emit('seek-playhead', Number(target.value))
 }
 
-function seekFromState(): void {
-  const element = mediaElement()
-  const item = playbackItem.value
-  if (!element || !item || !isClipItem(item)) return
-  if (element.readyState < 1) return
-  const target = targetSourceMs(item) / 1000
-  if (Math.abs(element.currentTime - target) > 0.05) {
-    element.currentTime = target
-  }
+function endScrub(): void {
+  if (resumeAfterScrub) play()
+  resumeAfterScrub = false
 }
 
-function handleLoadedMetadata(): void {
-  const element = mediaElement()
-  const item = playbackItem.value
-  if (!element || !item || !isClipItem(item)) return
-  element.currentTime = targetSourceMs(item) / 1000
+function handleFrameClick(): void {
+  if (canPlay.value) toggle()
 }
 
-function handleTimeUpdate(): void {
-  const element = mediaElement()
-  const item = playbackItem.value
-  if (!element || !item || !isClipItem(item)) return
-  const sourceMs = element.currentTime * 1000
-  if (sourceMs >= item.source.out_ms - 1) {
-    element.pause()
-    if (sourceMs > item.source.out_ms) {
-      element.currentTime = item.source.out_ms / 1000
-    }
-    emit('update-playhead', item.timeline_end_ms)
-    return
-  }
-  const playhead = item.timeline_start_ms + (sourceMs - item.source.in_ms)
-  emit(
-    'update-playhead',
-    Math.max(item.timeline_start_ms, Math.min(item.timeline_end_ms, playhead)),
-  )
+const menuVisible = ref(false)
+const menuX = ref(0)
+const menuY = ref(0)
+const menuItems = ref<ContextMenuItem[]>([])
+
+function openPreviewMenu(event: MouseEvent): void {
+  event.preventDefault()
+  event.stopPropagation()
+  menuItems.value = [
+    { id: 'toggle', label: isPlaying.value ? '暂停播放' : '播放时间线', hint: '空格', disabled: !canPlay.value },
+    { id: 'restart', label: '回到时间线开头', disabled: !canPlay.value },
+    { id: 'divider-help', divider: true },
+    { id: 'shortcuts', label: '快捷键说明', hint: '?' },
+  ]
+  menuX.value = event.clientX
+  menuY.value = event.clientY
+  menuVisible.value = true
 }
 
-function handleError(): void {
-  playbackError.value = '浏览器可能放不了这个视频，试试 MP4（H.264）格式吧。'
+function closeMenu(): void {
+  menuVisible.value = false
 }
 
-async function togglePlayback(): Promise<void> {
-  const element = mediaElement()
-  const item = playbackItem.value
-  if (!element || !item || !isClipItem(item)) return
-  if (element.paused) {
-    if (element.currentTime * 1000 >= item.source.out_ms - 1) {
-      element.currentTime = item.source.in_ms / 1000
-    }
-    try {
-      await element.play()
-    } catch {
-      playbackError.value = '浏览器没能播放这段素材，可以试试 MP4（H.264）。'
-    }
-  } else {
-    element.pause()
+function handleMenuSelect(id: string): void {
+  if (id === 'toggle') {
+    if (canPlay.value) toggle()
+  } else if (id === 'restart') {
+    pause()
+    emit('seek-playhead', 0)
+  } else if (id === 'shortcuts') {
+    emit('show-shortcuts')
   }
 }
 
-watch(
-  () => [
-    props.item?.id,
-    playbackItem.value?.id,
-    playbackItem.value && isClipItem(playbackItem.value)
-      ? playbackItem.value.source.in_ms
-      : null,
-    playbackItem.value && isClipItem(playbackItem.value)
-      ? playbackItem.value.source.out_ms
-      : null,
-    mediaId.value,
-    isAudio.value,
-  ],
-  () => {
-    playbackError.value = ''
-    void nextTick(() => {
-      mediaElement()?.pause()
-      seekFromState()
-    })
-  },
-)
+function activeItemName(item: EditingClipItem | null): string {
+  if (!item) return '空白画帧'
+  return props.assetsById[item.source.asset_id]?.name ?? '未知素材'
+}
 
-watch(
-  () => props.playheadMs,
-  (value) => {
-    const element = mediaElement()
-    const item = playbackItem.value
-    if (!element || !item || !isClipItem(item) || !element.paused) return
-    if (element.readyState < 1) return
-    const targetMs = item.source.in_ms + (value - item.timeline_start_ms)
-    if (targetMs < item.source.in_ms || targetMs > item.source.out_ms) return
-    const target = targetMs / 1000
-    if (Math.abs(element.currentTime - target) > 0.05) {
-      element.currentTime = target
-    }
-  },
-)
-
-defineExpose({ togglePlayback })
+defineExpose({ togglePlayback: toggle, pausePlayback: pause })
 </script>
 
 <template>
   <section class="preview-stage">
     <header class="preview-head">
       <div>
-        <h2>片段预览</h2>
-        <p>当前预览选中片段，不是整条时间线。</p>
+        <h2>时间线预览</h2>
+        <p>按时间线连续播放：画面来自 V1，声音来自 A1。</p>
       </div>
-      <span v-if="item" class="preview-badge">
-        <el-icon><VideoPlay /></el-icon>
-        {{ item.kind === 'text' ? '字幕' : isAudio ? '音频' : '视频' }}
-        · {{ formatTimecode(item.timeline_start_ms, fps) }}
+      <span class="preview-badge">
+        <el-icon>
+          <VideoPause v-if="isPlaying" />
+          <VideoPlay v-else />
+        </el-icon>
+        {{ isPlaying ? '播放中' : '已暂停' }}
+        · {{ formatTimecode(playheadMs, fps) }}
       </span>
     </header>
 
     <div class="video-stage">
-      <video
-        v-if="playbackItem && mediaUrl && !offline && !isAudio"
-        :key="mediaUrl"
-        ref="videoRef"
-        class="video-player"
-        :src="mediaUrl"
-        controls
-        preload="metadata"
-        playsinline
-        :muted="playbackTrack?.state.muted ?? false"
-        @loadedmetadata="handleLoadedMetadata"
-        @timeupdate="handleTimeUpdate"
-        @error="handleError"
-      ></video>
-
-      <div v-else-if="isAudio && mediaUrl && !offline" class="audio-stage">
-        <span class="audio-icon">
-          <el-icon :size="26"><VideoPlay /></el-icon>
-        </span>
-        <strong>{{ playbackAsset?.name }}</strong>
-        <p>音频片段预览，当前只播放这条素材的音轨。</p>
-        <audio
-          :key="mediaUrl"
-          ref="audioRef"
-          class="audio-player"
-          :src="mediaUrl"
-          controls
-          preload="metadata"
-          :muted="playbackTrack?.state.muted ?? false"
-          @loadedmetadata="handleLoadedMetadata"
-          @timeupdate="handleTimeUpdate"
-          @error="handleError"
-        ></audio>
-      </div>
-
       <div
-        v-else-if="item && item.kind === 'text' && !backgroundClip"
-        class="text-only-stage"
+        ref="frameRef"
+        class="preview-frame"
+        :style="frameStyle"
+        @click="handleFrameClick"
+        @contextmenu.stop.prevent="openPreviewMenu"
       >
-        <span class="text-stage-hint">字幕预览</span>
-      </div>
+        <video
+          v-for="(_slot, index) in videoSlots"
+          :key="`video-${index}`"
+          :ref="(el) => setVideoEl(index, el)"
+          class="video-layer"
+          :class="{ 'video-layer--visible': index === visibleVideoIndex }"
+          muted
+          playsinline
+          preload="auto"
+          @loadedmetadata="handleVideoMetadata(index)"
+          @canplay="handleVideoCanPlay(index)"
+          @error="handleVideoError(index)"
+        ></video>
 
-      <div v-else class="preview-empty">
-        <span class="empty-icon">
+        <div v-if="loadingFrame" class="frame-hint">正在加载画面…</div>
+
+        <div v-else-if="mediaUnavailable && activeItem" class="frame-hint">
+          当前画面素材离线，播放会跳过画面。
+        </div>
+
+        <div v-else-if="videoTrackHidden" class="frame-hint frame-hint--top">
+          V1 已隐藏，画面不显示
+        </div>
+
+        <div v-if="timelineEmpty" class="frame-empty">
+          <span class="empty-icon">
+            <el-icon :size="22"><VideoPlay /></el-icon>
+          </span>
+          <h3>时间线还是空的</h3>
+          <p>从左侧素材池把视频拖到 V1，或用“加入时间线”。</p>
+        </div>
+
+        <div
+          v-if="activeOverlay"
+          class="subtitle-overlay"
+          :style="overlayStyle"
+        >
+          {{ activeOverlay.text.content }}
+        </div>
+
+        <button
+          v-if="!isPlaying && canPlay && !timelineEmpty"
+          type="button"
+          class="frame-play"
+          aria-label="播放时间线"
+          @click.stop="play"
+        >
           <el-icon :size="22"><VideoPlay /></el-icon>
-        </span>
-        <h3>{{ emptyState.title }}</h3>
-        <p>{{ emptyState.body }}</p>
-      </div>
+        </button>
 
-      <div
-        v-if="playbackTrack?.state.hidden"
-        class="track-hidden"
+        <div v-if="playbackError" class="playback-error">{{ playbackError }}</div>
+      </div>
+    </div>
+
+    <div class="transport">
+      <button
+        type="button"
+        class="transport-play"
+        :disabled="!canPlay"
+        :aria-label="isPlaying ? '暂停' : '播放'"
+        :title="isPlaying ? '暂停（空格）' : '播放（空格）'"
+        @click="toggle"
       >
-        轨道已隐藏，预览不显示画面
-      </div>
+        <el-icon :size="16">
+          <VideoPause v-if="isPlaying" />
+          <VideoPlay v-else />
+        </el-icon>
+      </button>
 
-      <div
-        v-if="activeOverlay"
-        class="subtitle-overlay"
-        :style="overlayStyle"
-      >
-        {{ activeOverlay.text.content }}
-      </div>
+      <span class="transport-time">
+        {{ formatTimecode(playheadMs, fps) }}
+        <em>/ {{ formatTimecode(duration, fps) }}</em>
+      </span>
 
-      <div v-if="playbackError" class="playback-error">{{ playbackError }}</div>
+      <input
+        class="transport-scrub"
+        type="range"
+        min="0"
+        :max="Math.max(1, duration)"
+        step="1"
+        :value="playheadMs"
+        :disabled="!canPlay"
+        :style="{ '--progress': `${progressPercent}%` }"
+        aria-label="播放进度"
+        @pointerdown="beginScrub"
+        @input="handleScrubInput"
+        @pointerup="endScrub"
+        @pointercancel="endScrub"
+        @change="endScrub"
+      />
+
+      <span class="transport-note">空格 播放/暂停</span>
     </div>
 
     <footer class="preview-foot">
-      <span v-if="item && playbackAsset" class="foot-name" :title="playbackAsset.name">
-        {{ playbackAsset.name }}
+      <span class="foot-name" :title="activeItemName(activeItem)">
+        {{ activeItemName(activeItem) }}
       </span>
-      <span v-else-if="item && item.kind === 'text'" class="foot-empty">
-        字幕片段预览
-      </span>
-      <span v-else class="foot-empty">选中片段后在这里预览</span>
-      <span class="foot-note">只预览选中片段</span>
+      <span v-if="timelineEmpty" class="foot-empty">时间线为空</span>
+      <span class="foot-note">V1 画面 · A1 声音 · 连续播放</span>
     </footer>
+
+    <EditorContextMenu
+      :visible="menuVisible"
+      :x="menuX"
+      :y="menuY"
+      :items="menuItems"
+      @select="handleMenuSelect"
+      @close="closeMenu"
+    />
   </section>
 </template>
 
@@ -410,78 +443,68 @@ defineExpose({ togglePlayback })
 }
 
 .video-stage {
-  position: relative;
-  display: grid;
-  overflow: hidden;
-  min-height: 240px;
-  aspect-ratio: 16 / 9;
-  place-items: center;
-  background: #1d2522;
+  display: flex;
+  justify-content: center;
+  padding: 10px;
+  background: #121815;
 }
 
-.video-player {
+.preview-frame {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: #0c110f;
+  cursor: pointer;
+}
+
+.video-layer {
+  position: absolute;
+  inset: 0;
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
-  background: #1d2522;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 90ms linear;
 }
 
-.audio-stage {
+.video-layer--visible {
+  opacity: var(--video-opacity, 1);
+}
+
+.frame-hint {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 3;
+  padding: 5px 10px;
+  border-radius: 999px;
+  color: #c8d4ce;
+  font-size: 10px;
+  white-space: nowrap;
+  background: rgba(18, 24, 21, 0.72);
+  transform: translate(-50%, -50%);
+}
+
+.frame-hint--top {
+  top: 12px;
+  transform: translateX(-50%);
+}
+
+.frame-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   flex-direction: column;
-  gap: 8px;
-  padding: 28px 24px;
-  color: #d7e2dc;
+  justify-content: center;
+  padding: 24px;
   text-align: center;
 }
 
-.audio-icon {
-  display: grid;
-  width: 52px;
-  height: 52px;
-  place-items: center;
-  border-radius: 50%;
-  color: #1d2522;
-  background: var(--butter);
-}
-
-.audio-stage strong {
-  font-size: 15px;
-}
-
-.audio-stage p {
-  color: #98a8a0;
-  font-size: 11px;
-}
-
-.audio-player {
-  width: min(420px, 80%);
-  margin-top: 6px;
-}
-
-.text-only-stage {
-  display: grid;
-  width: 100%;
-  height: 100%;
-  place-items: center;
-  background: #26322d;
-}
-
-.text-stage-hint {
-  color: #98a8a0;
-  font-size: 11px;
-}
-
-.preview-empty {
-  display: flex;
-  align-items: center;
-  flex-direction: column;
-  padding: 28px 20px;
-  text-align: center;
-}
-
-.empty-icon {
+.frame-empty .empty-icon {
   display: grid;
   width: 46px;
   height: 46px;
@@ -492,17 +515,54 @@ defineExpose({ togglePlayback })
   background: #ffffff;
 }
 
-.preview-empty h3 {
-  color: var(--text-soft);
+.frame-empty h3 {
+  color: #e4ece7;
   font-family: var(--font-display);
   font-size: 16px;
   font-weight: 700;
 }
 
-.preview-empty p {
-  margin-top: 3px;
-  color: var(--faint);
+.frame-empty p {
+  max-width: 280px;
+  margin-top: 4px;
+  color: #98a8a0;
   font-size: 11px;
+  line-height: 1.6;
+}
+
+.frame-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 3;
+  display: grid;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  opacity: 0;
+  place-items: center;
+  color: #1d2522;
+  cursor: pointer;
+  background: rgba(233, 169, 78, 0.94);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease,
+    background 140ms ease;
+}
+
+.preview-frame:hover .frame-play {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.frame-play:hover {
+  background: var(--butter);
+  transform: translate(-50%, -50%) scale(1.05);
 }
 
 .subtitle-overlay {
@@ -514,30 +574,118 @@ defineExpose({ togglePlayback })
   pointer-events: none;
 }
 
-.track-hidden {
-  position: absolute;
-  top: 10px;
-  left: 50%;
-  z-index: 5;
-  padding: 4px 9px;
-  border-radius: 999px;
-  color: #d7e2dc;
-  font-size: 10px;
-  background: rgba(38, 50, 45, 0.72);
-  transform: translateX(-50%);
-}
-
 .playback-error {
   position: absolute;
   right: 12px;
   bottom: 12px;
   left: 12px;
+  z-index: 5;
   padding: 7px 10px;
   border-radius: 9px;
   color: #b55f54;
   font-size: 10px;
   text-align: center;
   background: #fdf4f2;
+}
+
+.transport {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  background: #fbfcfa;
+}
+
+.transport-play {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid #d8e4dc;
+  border-radius: 50%;
+  place-items: center;
+  color: var(--ember-bright);
+  cursor: pointer;
+  background: #ffffff;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.transport-play:hover:not(:disabled) {
+  border-color: var(--ember);
+  background: var(--ember-soft);
+}
+
+.transport-play:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
+}
+
+.transport-time {
+  flex: 0 0 auto;
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.transport-time em {
+  margin-left: 3px;
+  color: var(--faint);
+  font-style: normal;
+  font-weight: 400;
+}
+
+.transport-scrub {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 4px;
+  margin: 0;
+  border-radius: 999px;
+  outline: none;
+  cursor: pointer;
+  background: linear-gradient(
+    to right,
+    var(--ember) 0,
+    var(--ember) var(--progress, 0%),
+    #dfe8e2 var(--progress, 0%),
+    #dfe8e2 100%
+  );
+  appearance: none;
+}
+
+.transport-scrub::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  border: 2px solid #ffffff;
+  border-radius: 50%;
+  background: var(--ember);
+  box-shadow: 0 1px 4px rgba(38, 50, 45, 0.28);
+  appearance: none;
+}
+
+.transport-scrub::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 2px solid #ffffff;
+  border-radius: 50%;
+  background: var(--ember);
+  box-shadow: 0 1px 4px rgba(38, 50, 45, 0.28);
+}
+
+.transport-scrub:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.transport-note {
+  flex: 0 0 auto;
+  color: var(--faint);
+  font-size: 9px;
+  white-space: nowrap;
 }
 
 .preview-foot {
@@ -567,5 +715,11 @@ defineExpose({ togglePlayback })
   margin-left: auto;
   color: var(--faint);
   font-size: 9px;
+}
+
+@media (max-width: 760px) {
+  .transport-note {
+    display: none;
+  }
 }
 </style>

@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage, type UploadFile } from 'element-plus'
 import { Refresh, Upload } from '@element-plus/icons-vue'
 
+import { getMediaContentUrl } from '@/api/projects'
+import EditorContextMenu, {
+  type ContextMenuItem,
+} from '@/components/editor/EditorContextMenu.vue'
 import type { AnalysisStatus, EditingAsset, EditingProject } from '@/types/editing'
 import { formatBytes } from '@/utils/format'
+import { cachedThumbnail, loadThumbnail } from '@/utils/thumbnail'
 import { formatDuration } from '@/utils/time'
 import { validateVideoFile, VIDEO_ACCEPT } from '@/utils/upload'
 
@@ -26,6 +31,83 @@ const emit = defineEmits<{
 }>()
 
 const assets = computed<EditingAsset[]>(() => props.project?.assets ?? [])
+const thumbnails = ref<Record<string, string>>({})
+
+const menuVisible = ref(false)
+const menuX = ref(0)
+const menuY = ref(0)
+const menuItems = ref<ContextMenuItem[]>([])
+const menuAsset = ref<EditingAsset | null>(null)
+
+function mediaUrl(asset: EditingAsset): string {
+  if (!props.project?.project_id || !asset.media_id) return ''
+  return getMediaContentUrl(props.project.project_id, asset.media_id)
+}
+
+function thumbnailFor(asset: EditingAsset): string {
+  const url = mediaUrl(asset)
+  return url ? thumbnails.value[url] ?? '' : ''
+}
+
+function ensureThumbnail(asset: EditingAsset): void {
+  const url = mediaUrl(asset)
+  if (!url || thumbnails.value[url]) return
+  const cached = cachedThumbnail(url)
+  if (cached) {
+    thumbnails.value[url] = cached
+    return
+  }
+  void loadThumbnail(url).then((data) => {
+    if (data) thumbnails.value[url] = data
+  })
+}
+
+watch(
+  assets,
+  (list) => {
+    for (const asset of list) ensureThumbnail(asset)
+  },
+  { immediate: true },
+)
+
+function openAssetMenu(event: MouseEvent, asset: EditingAsset): void {
+  menuAsset.value = asset
+  menuItems.value = [
+    {
+      id: 'add',
+      label: '加入时间线末尾',
+      hint: '追加',
+      disabled:
+        asset.availability === 'offline' || props.busy,
+    },
+    {
+      id: 'refresh',
+      label: '刷新素材与分析状态',
+      disabled: props.busy,
+    },
+  ]
+  menuX.value = event.clientX
+  menuY.value = event.clientY
+  menuVisible.value = true
+}
+
+function closeMenu(): void {
+  menuVisible.value = false
+  menuAsset.value = null
+}
+
+function handleMenuSelect(id: string): void {
+  const asset = menuAsset.value
+  if (!asset) return
+  if (id === 'add') {
+    emit('add', {
+      assetId: asset.id,
+      linkAudio: asset.has_audio === false ? false : props.linkAudio,
+    })
+  } else if (id === 'refresh') {
+    emit('refresh')
+  }
+}
 const warnings = computed(() =>
   (props.project?.warnings ?? [])
     .filter((warning) => !warning.includes('还是空的'))
@@ -160,9 +242,21 @@ function handleChange(uploadFile: UploadFile): void {
         :draggable="canDrag(asset)"
         @dragstart="onDragStart($event, asset)"
         @click="emit('select', asset.id)"
+        @contextmenu.stop.prevent="openAssetMenu($event, asset)"
       >
         <div class="asset-top">
-          <span class="asset-badge">视频</span>
+          <div class="asset-thumb">
+            <img
+              v-if="thumbnailFor(asset)"
+              :src="thumbnailFor(asset)"
+              alt=""
+              loading="lazy"
+              draggable="false"
+            />
+            <span v-else class="asset-thumb-fallback">视频</span>
+            <span class="asset-thumb-play" aria-hidden="true">▶</span>
+            <span v-if="asset.availability === 'offline'" class="asset-thumb-offline">离线</span>
+          </div>
           <div class="asset-copy">
             <strong :title="asset.name">{{ asset.name }}</strong>
             <span>{{ durationLabel(asset) }} · {{ sizeLabel(asset) }}</span>
@@ -203,6 +297,15 @@ function handleChange(uploadFile: UploadFile): void {
     <footer class="pool-foot">
       拖动素材到 V1，或点“加入时间线”追加到末尾。
     </footer>
+
+    <EditorContextMenu
+      :visible="menuVisible"
+      :x="menuX"
+      :y="menuY"
+      :items="menuItems"
+      @select="handleMenuSelect"
+      @close="closeMenu"
+    />
   </aside>
 </template>
 
@@ -367,17 +470,56 @@ function handleChange(uploadFile: UploadFile): void {
   gap: 8px;
 }
 
-.asset-badge {
+.asset-thumb {
+  position: relative;
   display: grid;
-  width: 34px;
-  height: 30px;
+  width: 82px;
+  height: 50px;
   flex: 0 0 auto;
+  overflow: hidden;
   place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--muted);
+  border-radius: 9px;
+  color: #cbd6d0;
   font-size: 9px;
-  background: #ffffff;
+  background: #1d2522;
+}
+
+.asset-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.asset-thumb-fallback {
+  color: #98a8a0;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.asset-thumb-play {
+  position: absolute;
+  right: 5px;
+  bottom: 4px;
+  display: grid;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  place-items: center;
+  color: #1d2522;
+  font-size: 8px;
+  background: rgba(233, 169, 78, 0.9);
+  pointer-events: none;
+}
+
+.asset-thumb-offline {
+  position: absolute;
+  top: 4px;
+  left: 5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  color: #ffffff;
+  font-size: 8px;
+  background: rgba(181, 95, 84, 0.9);
 }
 
 .asset-copy {

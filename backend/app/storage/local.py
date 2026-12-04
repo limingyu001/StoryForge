@@ -238,6 +238,9 @@ class LocalStorageService:
     def editing_changes_path(self, project_id: str) -> Path:
         return self.editing_dir(project_id) / "changes.jsonl"
 
+    def editing_undo_dir(self, project_id: str) -> Path:
+        return self.editing_dir(project_id) / "undo"
+
     def editing_idempotency_path(self, project_id: str) -> Path:
         return self.editing_dir(project_id) / "idempotency.json"
 

@@ -436,6 +436,25 @@ export interface AddItemPayload {
 
 export type AddClipPayload = AddItemPayload
 
+export interface BatchMoveItemPayload {
+  item_id: string
+  timeline_start_ms: number
+}
+
+export interface BatchMovePayload {
+  moves: BatchMoveItemPayload[]
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface BatchDeletePayload {
+  item_ids: string[]
+  mode: RippleMode
+  ripple_scope: RippleScope
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
 export interface UpdateItemPayload {
   timeline_start_ms?: number | null
   source_in_ms?: number | null

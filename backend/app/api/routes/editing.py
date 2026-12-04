@@ -10,6 +10,8 @@ from app.editing.projection import build_projection
 from app.editing.service import EditingService
 from app.schemas.editing import (
     AddItemRequest,
+    BatchDeleteRequest,
+    BatchMoveRequest,
     EditingMutationRead,
     EditingProjectRead,
     LinkGroupRequest,
@@ -45,6 +47,24 @@ def get_editing_project(
         result.warnings.append(
             "变更流与工程版本不一致，建议刷新或查看最近变更"
         )
+    return result
+
+
+@router.post("/undo", response_model=EditingProjectRead)
+def undo_last_mutation(
+    project_id: str,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+    storage: LocalStorageService = Depends(get_storage_service),
+) -> EditingProjectRead:
+    project = project_service.get_project(db, project_id)
+    document, warnings = editing_service.undo(db, project)
+    editing_service.mark_project_editing(db, project)
+    result = build_projection(document, storage)
+    for warning in warnings:
+        if warning not in result.warnings:
+            result.warnings.append(warning)
     return result
 
 
@@ -138,6 +158,42 @@ def delete_item(
         mode=mode,
         ripple_scope=ripple_scope,
     )
+    editing_service.mark_project_editing(db, project)
+    return mutation_read(result)
+
+
+@router.post(
+    "/sequences/{sequence_id}/items/batch-move",
+    response_model=EditingMutationRead,
+)
+def batch_move_items(
+    project_id: str,
+    sequence_id: str,
+    payload: BatchMoveRequest,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> EditingMutationRead:
+    project = project_service.get_project(db, project_id)
+    result = editing_service.batch_move_items(db, project, sequence_id, payload)
+    editing_service.mark_project_editing(db, project)
+    return mutation_read(result)
+
+
+@router.post(
+    "/sequences/{sequence_id}/items/batch-delete",
+    response_model=EditingMutationRead,
+)
+def batch_delete_items(
+    project_id: str,
+    sequence_id: str,
+    payload: BatchDeleteRequest,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> EditingMutationRead:
+    project = project_service.get_project(db, project_id)
+    result = editing_service.batch_delete_items(db, project, sequence_id, payload)
     editing_service.mark_project_editing(db, project)
     return mutation_read(result)
 

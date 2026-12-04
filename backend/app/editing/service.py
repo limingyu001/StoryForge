@@ -4,6 +4,7 @@ from app.editing.core import EditingCore, LoadedDocument, MutationResult
 from app.editing.storyboard import StoryboardMixin
 from app.editing.subtitles import SubtitleMixin
 from app.editing.timeline import TimelineMixin
+from app.editing.undo import UndoMixin
 from app.editing.versions import VersionMixin
 from app.editing.workspace import WorkspaceMixin
 
@@ -13,6 +14,7 @@ class EditingService(
     SubtitleMixin,
     VersionMixin,
     WorkspaceMixin,
+    UndoMixin,
     TimelineMixin,
     EditingCore,
 ):

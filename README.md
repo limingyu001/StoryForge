@@ -1,6 +1,6 @@
 # StoryForge
 
-StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经推进到 P1，可以按故事板铺片、导入转录生成字幕、建立 A/V 联动音频、添加静态效果/转场/标记、保存命名版本，并恢复界面视图。导演 Agent、剪辑 Agent 和渲染执行器仍是下一阶段的接入位置。
+StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经推进到 P1，可以按故事板铺片、导入转录生成字幕、建立 A/V 联动音频、添加静态效果/转场/标记、保存命名版本，并恢复界面视图；P2 的整条时间线连续预览已经可用（V1 出画面、A1 出声）。导演 Agent、剪辑 Agent 和渲染执行器仍是下一阶段的接入位置。
 
 分析引擎保持独立进程：后端编排任务、记录进度、落盘两份 JSON、切块、Embedding 和检索；引擎只负责「视频 → 两份 JSON + 中间产物」，不连接数据库。
 
@@ -19,8 +19,12 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - DashScope `qwen3.7-text-embedding-flash`（1024 维）批量 Embedding、`embedding_cache` 缓存、pgvector HNSW 索引
 - 项目内多视频统一语义检索（调试接口），按 `media_id`、kind、时间范围过滤
 - 前端分析面板：逐视频状态、进度轮询、overall 摘要、场景列表、点击场景跳转视频时间
-- 剪辑工作台 P1：`project.json` 从 schema `1.0` 自动迁移到 `1.1`，素材池、单序列 V1/A1/S1、选中片段预览
-- 时间线片段操作：添加、移动、左右修剪、分割、删除（留空/波纹）、轨道锁定/静音/独奏/隐藏
+- 剪辑工作台 P1：`project.json` 从 schema `1.0` 自动迁移到 `1.1`，素材池、单序列 V1/A1/S1
+- 时间线连续预览：主时钟驱动播放头，V1 只负责画面、A1 负责声音，相邻片段双缓冲预载无缝切换，字幕按时码叠加，竖向素材按画幅高度居中适配
+- 时间线片段操作：添加、移动、左右修剪、分割、删除（留空/波纹）、轨道锁定/静音/独奏/隐藏；右键菜单、拖动播放头、快捷键说明
+- 时间线导航与多选：轨道区滚轮横向滚动、Ctrl+滚轮以指针为锚缩放；Ctrl+点击片段多选，轨道空白处拖动框选；多选后 Delete 批量删除、拖动整组移动，均只产生一个撤销点
+- 撤销：每次编辑前保存上一版工程，`Ctrl+Z` / 工具栏「撤销」恢复删除、分割、移动、A/V 联动、轨道状态等操作；历史上限 50 步，保存在 `editing/undo/`
+- 素材缩略图：素材池和 V1/A1 片段直接显示视频首帧预览（前端离屏解码生成，缓存复用）
 - 故事板与镜头：创建/编辑/批准、候选区间、从候选铺到 V1、`shot_id` 溯源、时间线对账
 - 转录与字幕：从 active 分析 run 导入 VAD 句段、编辑句段、生成 S1 字幕、字幕样式、导出 SRT
 - A/V 联动：视频片段同时创建 A1 音频、联动组的移动/修剪/分割/删除、解除后独立移动
@@ -30,7 +34,7 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - 乐观并发：写请求带 `expected_revision`，冲突返回 409；`idempotency.json` + `meta.last_write` 幂等重放
 - 工程文件原子写、`.bak` 与快照恢复；响应 DTO 不暴露 `relative_path` / `provenance` / 快照路径等服务器字段
 
-以下内容 **明确未实现**：导演 Agent 核心流程与工具定义、剪辑 Agent、LangGraph、项目级合并 overall、FFmpeg 剪辑/渲染、多序列、效果关键帧、独立音频上传/音乐库、图片/文字卡、整条时间线连续播放、评论审阅、自动故事板候选检索、渲染导出、多用户与权限系统。
+以下内容 **明确未实现**：导演 Agent 核心流程与工具定义、剪辑 Agent、LangGraph、项目级合并 overall、FFmpeg 剪辑/渲染、多序列、效果关键帧、独立音频上传/音乐库、图片/文字卡、评论审阅、自动故事板候选检索、渲染导出、多用户与权限系统。
 
 ## 技术栈
 
@@ -330,10 +334,13 @@ cd backend
 | `POST` | `/analysis/runs/{run_id}/reindex` | 只重跑切块/Embedding/入库，202 |
 | `POST` | `/projects/{project_id}/analysis/search` | 调试用向量检索（非 Agent 正式工具） |
 | `GET` | `/projects/{project_id}/editing` | 打开剪辑工作台；首次调用生成 `editing/project.json`，返回素材、序列、settings、warnings |
+| `POST` | `/projects/{project_id}/editing/undo` | 撤销上一步编辑，返回恢复后的完整工程；没有历史时 409 `EDITING_UNDO_UNAVAILABLE` |
 | `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items` | 添加视频片段；`expected_revision` 必填，可省略 `track_id`（默认 V1）和 `timeline_start_ms`（默认追加） |
 | `PATCH` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}` | 移动 / 左右修剪 / 启用片段；至少提交一个字段 |
 | `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}/split` | 在时间线绝对时间 `at_ms` 分割片段 |
 | `DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}?expected_revision=N&mode=lift&ripple_scope=linked` | 删除片段；`lift` 留空、`ripple` 前移，作用域 `linked`/`track`/`all_tracks` |
+| `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/batch-move` | 一次移动多个片段（可跨轨）；自动保持 A/V 联动组同步，校验终点重叠，单次 revision |
+| `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/batch-delete` | 一次删除多个片段；联动组自动展开，支持 `lift`/`ripple`，单次 revision |
 | `PATCH` | `/projects/{project_id}/editing/sequences/{sequence_id}/tracks/{track_id}` | 轨道锁定/静音/独奏/隐藏 |
 | `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/linked-groups` | 手动建立 A/V 联动 |
 | `DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/linked-groups/{group_id}` | 解除联动 |
@@ -453,6 +460,7 @@ storage/projects/project_<id>/editing/
 ├── .project.lock                # 进程内 + 跨进程文件锁
 ├── changes.jsonl                # 追加式变更流（10MB × 5 轮转）
 ├── idempotency.json             # 幂等账本
+├── undo/*.json                  # 每次用户编辑前的上一版工程，最多 50 份
 ├── workspace/<client_id>.json   # 视图状态，不进 revision
 └── snapshots/
     ├── index.json               # 版本/检查点索引
@@ -460,7 +468,7 @@ storage/projects/project_<id>/editing/
     └── checkpoints/ckp_*.json   # 不可变检查点
 ```
 
-- 写入顺序为：读 → 改 → Pydantic 校验 → 语义校验 → 临时文件 + fsync → 备份当前主文件 → 原子替换 → 追加 change feed → 幂等记账。主文件损坏时自动尝试 `.bak`，再尝试最新快照；恢复写回不会用损坏文件覆盖唯一好备份。
+- 写入顺序为：读 → 改 → Pydantic 校验 → 语义校验 → 临时文件 + fsync → 记录撤销点（用户编辑）→ 备份当前主文件 → 原子替换 → 追加 change feed → 幂等记账。撤销恢复完整文档并递增 revision，不进入 idempotency 重放。主文件损坏时自动尝试 `.bak`，再尝试最新快照；恢复写回不会用损坏文件覆盖唯一好备份。
 - 工程文档 schema 1.0 打开时自动迁移到 1.1：先写 `project.json.pre-1.1.*`，补齐默认文本样式和 P1 字段，revision +1；迁移失败保留原文件并返回 `EDITING_SCHEMA_MIGRATION_FAILED`。
 - `storage/projects/*`、`.env`、`node_modules/`、`.venv/` 等均已加入 `.gitignore`。
 
@@ -468,7 +476,7 @@ storage/projects/project_<id>/editing/
 
 - **按 `project_id` 获取上下文**：Agent 调用后端服务读取项目与素材元数据，而不是依赖本地绝对路径。
 - **`analysis/{media_id}/{run_id}/`**：每次分析的两份 JSON 与中间产物；数据库保留 JSONB payload 和语义块。
-- **`editing/`**：P1 已落地 schema 1.1 工程文档（素材库 + 故事板 + 转录 + 单序列 V1/A1/S1 + 效果/转场/标记），以及版本快照、change feed、幂等账本和 workspace。
+- **`editing/`**：P1 已落地 schema 1.1 工程文档（素材库 + 故事板 + 转录 + 单序列 V1/A1/S1 + 效果/转场/标记），以及版本快照、撤销历史、change feed、幂等账本和 workspace。
 - **`renders/`**：渲染成片的落盘位置；前端有「成片预览」占位页。
 - **`assets/frames/`、`assets/audio/`**：关键帧、音频等中间资产。
 - **`logs/analysis-{run_id}.log`**：每个分析 run 的引擎 stdout/stderr。

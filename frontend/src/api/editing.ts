@@ -7,6 +7,8 @@ import type {
   AddMarkerPayload,
   AddShotPayload,
   AddTransitionPayload,
+  BatchDeletePayload,
+  BatchMovePayload,
   BindStoryboardPayload,
   CreateCheckpointPayload,
   CreateStoryboardPayload,
@@ -69,6 +71,11 @@ function seqBase(projectId: string, sequenceId: string): string {
 
 export async function getEditingProject(projectId: string): Promise<EditingProject> {
   const { data } = await apiClient.get<EditingProject>(base(projectId))
+  return data
+}
+
+export async function undoEditing(projectId: string): Promise<EditingProject> {
+  const { data } = await apiClient.post<EditingProject>(`${base(projectId)}/undo`)
   return data
 }
 
@@ -148,6 +155,30 @@ export const deleteClip = (
   expectedRevision: number,
   idempotencyKey?: string,
 ) => deleteItem(projectId, sequenceId, itemId, expectedRevision, idempotencyKey)
+
+export async function batchMoveItems(
+  projectId: string,
+  sequenceId: string,
+  payload: BatchMovePayload,
+): Promise<EditingMutationResponse> {
+  const { data } = await apiClient.post<EditingMutationResponse>(
+    `${seqBase(projectId, sequenceId)}/items/batch-move`,
+    payload,
+  )
+  return data
+}
+
+export async function batchDeleteItems(
+  projectId: string,
+  sequenceId: string,
+  payload: BatchDeletePayload,
+): Promise<EditingMutationResponse> {
+  const { data } = await apiClient.post<EditingMutationResponse>(
+    `${seqBase(projectId, sequenceId)}/items/batch-delete`,
+    payload,
+  )
+  return data
+}
 
 export async function updateTrack(
   projectId: string,

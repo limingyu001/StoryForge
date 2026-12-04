@@ -5,6 +5,7 @@ from typing import Any
 from app.core.exceptions import (
     EditingEffectUnsupportedError,
     EditingInsufficientHandleError,
+    EditingItemOverlapError,
     EditingKeyframesNotSupportedError,
     EditingLinkedGroupInvalidError,
     EditingNotFoundError,
@@ -44,6 +45,8 @@ from app.schemas.editing import (
     AddItemRequest,
     AddMarkerRequest,
     AddTransitionRequest,
+    BatchDeleteRequest,
+    BatchMoveRequest,
     LinkGroupRequest,
     SplitClipRequest,
     UpdateEffectRequest,
@@ -817,6 +820,215 @@ class TimelineMixin:
             mode=mode,
             ripple_scope=ripple_scope,
         )
+
+    # --- Batch edit ------------------------------------------------------
+
+    def batch_move_items(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        request: BatchMoveRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+
+            explicit: dict[str, int] = {}
+            located: dict[str, tuple[Any, Any]] = {}
+            for move in request.moves:
+                if move.item_id in explicit:
+                    raise EditingValidationError(["片段不能重复移动"])
+                track, item = self._find_item(sequence, move.item_id)
+                self._ensure_track_unlocked(track)
+                explicit[move.item_id] = move.timeline_start_ms
+                located[move.item_id] = (track, item)
+
+            effective = dict(explicit)
+            group_deltas: dict[str, int] = {}
+            for item_id, new_start in explicit.items():
+                track, item = located[item_id]
+                if not item.linked_group_id:
+                    continue
+                delta = new_start - item.timeline_start_ms
+                previous = group_deltas.get(item.linked_group_id)
+                if previous is not None and previous != delta:
+                    raise EditingLinkedGroupInvalidError("联动片段必须保持相同的移动量")
+                group_deltas[item.linked_group_id] = delta
+                group = self._find_group(sequence, item.linked_group_id)
+                for member_id in group.item_ids:
+                    if member_id in effective:
+                        continue
+                    member_track, member = self._find_item(sequence, member_id)
+                    self._ensure_track_unlocked(member_track)
+                    member_start = member.timeline_start_ms + delta
+                    if member_start < 0:
+                        raise EditingValidationError(["联动片段起点不能为负"])
+                    effective[member_id] = member_start
+                    located[member_id] = (member_track, member)
+
+            affected_tracks = {track.id: track for track, _ in located.values()}
+            for track in affected_tracks.values():
+                intervals = []
+                for item in track.items:
+                    start = effective.get(item.id, item.timeline_start_ms)
+                    intervals.append(
+                        (start, start + item_timeline_duration_ms(item), item.id)
+                    )
+                intervals.sort(key=lambda entry: (entry[0], entry[2]))
+                for previous, current in zip(intervals, intervals[1:]):
+                    if current[0] < previous[1]:
+                        raise EditingItemOverlapError(
+                            path=(
+                                f"/tracks/{track.id}/items/"
+                                f"{current[2]}/timeline_start_ms"
+                            ),
+                            current_revision=sequence.revision,
+                        )
+
+            now = utc_now_iso()
+            updated = []
+            for item_id, new_start in effective.items():
+                _track, item = located[item_id]
+                if item.timeline_start_ms != new_start:
+                    item.timeline_start_ms = new_start
+                    item.updated_at = now
+                    item.provenance.updated_by = "user"
+                updated.append(item)
+            for track in affected_tracks.values():
+                self._sort_track(track)
+
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="batch_move_items",
+                summary=f"移动 {len(updated)} 个片段",
+                idempotency_key=request.idempotency_key,
+                updated_items=updated,
+                change_extra={"moved_count": len(updated)},
+            )
+
+    def batch_delete_items(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        request: BatchDeleteRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+
+            if len(set(request.item_ids)) != len(request.item_ids):
+                raise EditingValidationError(["片段不能重复删除"])
+
+            affected: dict[str, tuple[Any, Any]] = {}
+            for item_id in request.item_ids:
+                track, item = self._find_item(sequence, item_id)
+                self._ensure_track_unlocked(track)
+                member_ids = [item.id]
+                if item.linked_group_id:
+                    try:
+                        group = self._find_group(sequence, item.linked_group_id)
+                    except EditingNotFoundError:
+                        group = None
+                    if group is not None:
+                        member_ids = list(group.item_ids)
+                for member_id in member_ids:
+                    member_track, member = self._find_item(sequence, member_id)
+                    self._ensure_track_unlocked(member_track)
+                    affected[member_id] = (member_track, member)
+
+            deleted_ids = list(affected)
+            warnings: list[str] = []
+            remaining_transitions = []
+            for transition in sequence.transitions:
+                if (
+                    transition.from_item_id in affected
+                    or transition.to_item_id in affected
+                ):
+                    warnings.append(f"已删除引用片段的转场 {transition.id}")
+                else:
+                    remaining_transitions.append(transition)
+            sequence.transitions = remaining_transitions
+
+            deleted_by_track: dict[str, list[Any]] = {}
+            group_ids: set[str] = set()
+            for track, item in affected.values():
+                deleted_by_track.setdefault(track.id, []).append(item)
+                if item.linked_group_id:
+                    group_ids.add(item.linked_group_id)
+            for track, item in affected.values():
+                track.items = [entry for entry in track.items if entry.id != item.id]
+            if group_ids:
+                sequence.linked_groups = [
+                    entry
+                    for entry in sequence.linked_groups
+                    if entry.id not in group_ids
+                ]
+
+            now = utc_now_iso()
+            shifted = []
+            if request.mode == "ripple":
+                if request.ripple_scope == "all_tracks":
+                    scope_ids = {track.id for track in sequence.tracks}
+                else:
+                    scope_ids = set(deleted_by_track)
+                for track in sequence.tracks:
+                    if track.id not in scope_ids:
+                        continue
+                    deleted = deleted_by_track.get(track.id, [])
+                    if not deleted:
+                        continue
+                    for entry in track.items:
+                        shift = sum(
+                            item_timeline_duration_ms(item)
+                            for item in deleted
+                            if item_timeline_end_ms(item) <= entry.timeline_start_ms
+                        )
+                        if not shift:
+                            continue
+                        entry.timeline_start_ms = max(
+                            0, entry.timeline_start_ms - shift
+                        )
+                        entry.updated_at = now
+                        entry.provenance.updated_by = "user"
+                        shifted.append(entry)
+                    self._sort_track(track)
+
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="batch_delete_items",
+                summary=f"批量删除 {len(deleted_ids)} 个片段（{request.mode}）",
+                idempotency_key=request.idempotency_key,
+                deleted_item_ids=deleted_ids,
+                updated_items=shifted,
+                warnings_extra=warnings,
+                change_extra={
+                    "mode": request.mode,
+                    "ripple_scope": request.ripple_scope,
+                    "deleted_count": len(deleted_ids),
+                },
+            )
 
     # --- Tracks / linked groups -----------------------------------------
 

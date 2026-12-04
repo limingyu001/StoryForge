@@ -134,7 +134,7 @@ const kindLabel = computed(() => {
     </template>
 
     <footer class="inspector-foot">
-      快捷键：S 分割，Delete 删除，空格播放片段，M 加标记。
+      快捷键：S 分割，Delete 删除，空格播放/暂停，M 标记，L 解除联动，Ctrl+Z 撤销；按 ? 查看全部。
     </footer>
   </aside>
 </template>

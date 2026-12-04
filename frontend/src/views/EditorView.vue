@@ -8,6 +8,8 @@ import {
   FullScreen,
   Link,
   Plus,
+  QuestionFilled,
+  RefreshLeft,
   Scissor,
   Upload,
   ZoomIn,
@@ -20,6 +22,7 @@ import AssetPool from '@/components/editor/AssetPool.vue'
 import ClipInspector from '@/components/editor/ClipInspector.vue'
 import EffectInspector from '@/components/editor/EffectInspector.vue'
 import PreviewStage from '@/components/editor/PreviewStage.vue'
+import ShortcutsDialog from '@/components/editor/ShortcutsDialog.vue'
 import StoryboardPanel from '@/components/editor/StoryboardPanel.vue'
 import SubtitleInspector from '@/components/editor/SubtitleInspector.vue'
 import TimelineCanvas from '@/components/editor/TimelineCanvas.vue'
@@ -28,7 +31,7 @@ import TranscriptPanel from '@/components/editor/TranscriptPanel.vue'
 import TransitionInspector from '@/components/editor/TransitionInspector.vue'
 import VersionPanel from '@/components/editor/VersionPanel.vue'
 import { useEditingStore } from '@/stores/editing'
-import { formatTimecode } from '@/utils/time'
+import { formatTimecode, msToPx, pxToMs } from '@/utils/time'
 import { validateVideoFile, VIDEO_ACCEPT } from '@/utils/upload'
 
 type LeftTab = 'assets' | 'storyboard' | 'transcript'
@@ -43,14 +46,26 @@ const project = computed(() => store.project)
 const sequence = computed(() => store.sequence)
 const selectedItem = computed(() => store.selectedItem)
 const selectedAsset = computed(() => store.selectedAsset)
+const selectedCount = computed(() => store.selectedItemIds.length)
 const fps = computed(() => sequence.value?.format.fps ?? 30)
 const disabled = computed(() => store.saving || store.saveState === 'conflict')
+
+const selectionLocked = computed(() => {
+  const ids = new Set(store.selectedItemIds)
+  if (!ids.size) return false
+  return (
+    sequence.value?.tracks.some(
+      (track) => track.state.locked && track.items.some((item) => ids.has(item.id)),
+    ) ?? false
+  )
+})
 
 const previewRef = ref<InstanceType<typeof PreviewStage> | null>(null)
 const uploading = ref(false)
 const uploadProgress = ref(0)
 const leftTab = ref<LeftTab>('assets')
 const rightTab = ref<RightTab>('clip')
+const shortcutsVisible = ref(false)
 
 const selectedTrackLocked = computed(
   () => store.selectedTrack?.state.locked ?? false,
@@ -150,14 +165,18 @@ function handleDropAdd(payload: { assetId: string; timelineStartMs: number }): v
     })
 }
 
-async function moveItem(payload: {
-  itemId: string
-  timelineStartMs: number
+async function handleMoveItems(payload: {
+  moves: Array<{ itemId: string; timelineStartMs: number }>
 }): Promise<void> {
-  const ok = await store.updateClip(payload.itemId, {
-    timeline_start_ms: payload.timelineStartMs,
-  })
+  const ok = await store.moveItems(payload.moves)
   if (!ok) notifyFailure()
+}
+
+function handleSelectItems(payload: {
+  itemIds: string[]
+  additive: boolean
+}): void {
+  store.selectItems(payload.itemIds, payload.additive)
 }
 
 async function trimItem(payload: {
@@ -204,9 +223,15 @@ async function handleSplit(): Promise<void> {
 }
 
 async function handleDelete(): Promise<void> {
-  if (!selectedItem.value) return
-  if (selectedTrackLocked.value) {
-    ElMessage.warning('轨道已锁定，先解锁再删除')
+  const ids = store.selectedItemIds
+  if (!ids.length) return
+  if (selectionLocked.value) {
+    ElMessage.warning('选中片段包含锁定轨道，先解锁再删除')
+    return
+  }
+  if (ids.length > 1) {
+    const ok = await store.deleteItems(ids)
+    if (!ok) notifyFailure()
     return
   }
   const ok = await store.deleteSelected()
@@ -217,6 +242,75 @@ async function handleAddMarker(): Promise<void> {
   const ok = await store.addMarkerAtPlayhead()
   if (ok) ElMessage.success(`已在 ${formatTimecode(store.playheadMs, fps.value)} 添加标记`)
   else notifyFailure()
+}
+
+async function handleAddMarkerAt(ms: number): Promise<void> {
+  const ok = await store.addMarkerAt(ms)
+  if (ok) ElMessage.success(`已在 ${formatTimecode(ms, fps.value)} 添加标记`)
+  else notifyFailure()
+}
+
+async function handleUndo(): Promise<void> {
+  if (!sequence.value || store.saving) return
+  const outcome = await store.undo()
+  if (outcome === 'empty') ElMessage.info('没有可撤销的操作')
+  else if (outcome === 'error') notifyFailure()
+}
+
+async function handleDeleteItemById(itemId: string): Promise<void> {
+  if (store.selectedItemIds.length > 1 && store.selectedItemIds.includes(itemId)) {
+    await handleDelete()
+    return
+  }
+  store.selectItemOnly(itemId)
+  await handleDelete()
+}
+
+async function handleSplitItemAt(payload: { itemId: string; atMs: number }): Promise<void> {
+  const ok = await store.splitItemAt(payload.itemId, payload.atMs, true)
+  if (!ok) notifyFailure()
+}
+
+async function handleUnlinkItem(itemId: string): Promise<void> {
+  store.selectItemOnly(itemId)
+  await handleUnlink()
+}
+
+async function handleDeleteMarker(markerId: string): Promise<void> {
+  const ok = await store.removeMarker(markerId)
+  if (!ok) notifyFailure()
+}
+
+async function handleDeleteTransition(transitionId: string): Promise<void> {
+  const ok = await store.removeTransition(transitionId)
+  if (!ok) notifyFailure()
+}
+
+function handleZoomAt(payload: {
+  anchorMs: number
+  viewportX: number
+  pxPerSecond: number
+}): void {
+  store.setZoom(payload.pxPerSecond)
+  const zoom = store.pxPerSecond
+  const scrollPx = msToPx(payload.anchorMs, zoom) - payload.viewportX
+  store.setScrollMs(pxToMs(Math.max(0, scrollPx), zoom))
+}
+
+function handlePlayheadDragStart(): void {
+  previewRef.value?.pausePlayback()
+}
+
+function handleRootContextMenu(event: MouseEvent): void {
+  const target = event.target
+  if (
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      target.closest('input, textarea, select, [contenteditable="true"]'))
+  ) {
+    return
+  }
+  event.preventDefault()
 }
 
 async function handleUnlink(): Promise<void> {
@@ -299,32 +393,45 @@ function handleKeydown(event: KeyboardEvent): void {
     return
   }
   if (store.saveState === 'conflict') return
+  if (shortcutsVisible.value && event.key !== 'Escape') return
 
-  if (event.key === 'Delete' || event.key === 'Backspace') {
+  const plain = !event.ctrlKey && !event.metaKey && !event.altKey
+
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
+    event.preventDefault()
+    void handleUndo()
+  } else if (event.key === '?') {
+    event.preventDefault()
+    shortcutsVisible.value = true
+  } else if (event.key === 'Escape') {
+    if (shortcutsVisible.value) {
+      shortcutsVisible.value = false
+      return
+    }
+    store.selectItem(null)
+    store.selectTransition(null)
+  } else if (event.key === 'Delete' || event.key === 'Backspace') {
     event.preventDefault()
     void handleDelete()
-  } else if (event.key === 's' || event.key === 'S') {
+  } else if (plain && (event.key === 's' || event.key === 'S')) {
     event.preventDefault()
     void handleSplit()
-  } else if (event.key === 'm' || event.key === 'M') {
+  } else if (plain && (event.key === 'm' || event.key === 'M')) {
     event.preventDefault()
     void handleAddMarker()
-  } else if (event.key === 'l' || event.key === 'L') {
+  } else if (plain && (event.key === 'l' || event.key === 'L')) {
     event.preventDefault()
     if (store.selectedGroup) void handleUnlink()
     else ElMessage.info('选中的片段还没有联动')
-  } else if (event.key === ' ') {
+  } else if (plain && event.key === ' ') {
     event.preventDefault()
     void previewRef.value?.togglePlayback()
-  } else if (event.key === 'Escape') {
-    store.selectItem(null)
-    store.selectTransition(null)
   }
 }
 </script>
 
 <template>
-  <div class="editor-view">
+  <div class="editor-view" @contextmenu="handleRootContextMenu">
     <div v-if="store.loading" class="editor-loading" aria-label="正在加载剪辑工作台">
       <span class="skeleton skeleton-head"></span>
       <div class="skeleton-grid">
@@ -359,6 +466,15 @@ function handleKeydown(event: KeyboardEvent): void {
             </span>
             <button type="button" class="version-link" @click="rightTab = 'versions'">
               版本库
+            </button>
+            <button
+              type="button"
+              class="version-link shortcut-link"
+              title="查看所有快捷键（?）"
+              @click="shortcutsVisible = true"
+            >
+              <el-icon><QuestionFilled /></el-icon>
+              快捷键
             </button>
           </div>
         </div>
@@ -449,34 +565,54 @@ function handleKeydown(event: KeyboardEvent): void {
           <PreviewStage
             ref="previewRef"
             :project-id="projectId"
-            :item="selectedItem"
-            :asset="selectedAsset"
             :playhead-ms="store.playheadMs"
             :fps="fps"
-            :track-type="store.selectedTrack?.type ?? null"
             :sequence="sequence"
             :assets-by-id="store.assetsById"
             :text-styles="project.text_styles"
             :default-style-id="project.settings.default_text_style_id ?? null"
-            @update-playhead="store.setPlayhead"
+            @update-playhead="store.setPlayheadQuiet"
+            @seek-playhead="store.setPlayhead"
+            @show-shortcuts="shortcutsVisible = true"
           />
 
           <section class="timeline-panel">
             <div class="timeline-toolbar">
               <div class="toolbar-group">
-                <el-button size="small" :disabled="!canSplit" @click="handleSplit">
+                <el-button
+                  size="small"
+                  :disabled="disabled"
+                  title="撤销上一步操作（Ctrl+Z）"
+                  @click="handleUndo"
+                >
+                  <el-icon><RefreshLeft /></el-icon>
+                  撤销
+                </el-button>
+                <el-button
+                  size="small"
+                  :disabled="!canSplit"
+                  title="在播放头处分割主选中片段（S）"
+                  @click="handleSplit"
+                >
                   <el-icon><Scissor /></el-icon>
                   分割
                 </el-button>
                 <el-button
                   size="small"
-                  :disabled="!selectedItem || disabled || selectedTrackLocked"
+                  :disabled="!selectedCount || disabled || selectionLocked"
+                  title="删除选中片段（Delete / Backspace）"
                   @click="handleDelete"
                 >
                   <el-icon><Delete /></el-icon>
                   删除
+                  <span v-if="selectedCount > 1" class="button-count">{{ selectedCount }}</span>
                 </el-button>
-                <el-button size="small" :disabled="disabled" @click="handleAddMarker">
+                <el-button
+                  size="small"
+                  :disabled="disabled"
+                  title="在播放头处添加标记（M）"
+                  @click="handleAddMarker"
+                >
                   <el-icon><Plus /></el-icon>
                   标记
                 </el-button>
@@ -484,6 +620,7 @@ function handleKeydown(event: KeyboardEvent): void {
                   v-if="store.selectedGroup"
                   size="small"
                   :disabled="disabled"
+                  title="解除音视频联动（L）"
                   @click="handleUnlink"
                 >
                   <el-icon><Link /></el-icon>
@@ -492,6 +629,9 @@ function handleKeydown(event: KeyboardEvent): void {
               </div>
 
               <span class="toolbar-time">{{ formatTimecode(store.playheadMs, fps) }}</span>
+              <span v-if="selectedCount > 1" class="selection-count">
+                已选 {{ selectedCount }} 个片段
+              </span>
 
               <div class="toolbar-group">
                 <el-select
@@ -513,14 +653,31 @@ function handleKeydown(event: KeyboardEvent): void {
                   <el-option label="整条轨" value="track" />
                   <el-option label="所有轨" value="all_tracks" />
                 </el-select>
-                <el-button size="small" circle :disabled="disabled" @click="zoomOut">
+                <el-button
+                  size="small"
+                  circle
+                  :disabled="disabled"
+                  title="缩小时间线（也可在轨道区使用 Ctrl+滚轮）"
+                  @click="zoomOut"
+                >
                   <el-icon><ZoomOut /></el-icon>
                 </el-button>
                 <span class="zoom-value">{{ Math.round(store.pxPerSecond) }} px/s</span>
-                <el-button size="small" circle :disabled="disabled" @click="zoomIn">
+                <el-button
+                  size="small"
+                  circle
+                  :disabled="disabled"
+                  title="放大时间线（也可在轨道区使用 Ctrl+滚轮）"
+                  @click="zoomIn"
+                >
                   <el-icon><ZoomIn /></el-icon>
                 </el-button>
-                <el-button size="small" :disabled="disabled" @click="fitTimeline">
+                <el-button
+                  size="small"
+                  :disabled="disabled"
+                  title="让整条时间线适配窗口"
+                  @click="fitTimeline"
+                >
                   <el-icon><FullScreen /></el-icon>
                   适配
                 </el-button>
@@ -528,23 +685,39 @@ function handleKeydown(event: KeyboardEvent): void {
             </div>
 
             <TimelineCanvas
+              :project-id="projectId"
               :sequence="sequence"
               :assets-by-id="store.assetsById"
               :playhead-ms="store.playheadMs"
               :px-per-second="store.pxPerSecond"
               :scroll-ms="store.scrollMs"
               :selected-item-id="store.selectedItemId"
+              :selected-item-ids="store.selectedItemIds"
               :selected-transition-id="store.selectedTransitionId"
               :disabled="disabled"
               :warnings="project.warnings"
               @select-item="store.selectItem"
+              @select-item-only="store.selectItemOnly"
+              @toggle-select="store.toggleItemSelection"
+              @select-items="handleSelectItems"
               @select-transition="store.selectTransition"
               @set-playhead="store.setPlayhead"
               @scroll="store.setScrollMs"
               @add-asset="handleDropAdd"
-              @move-item="moveItem"
+              @move-items="handleMoveItems"
               @trim-item="trimItem"
               @update-track="handleUpdateTrack"
+              @delete-item="handleDeleteItemById"
+              @split-item-at="handleSplitItemAt"
+              @unlink-item="handleUnlinkItem"
+              @delete-marker="handleDeleteMarker"
+              @delete-transition="handleDeleteTransition"
+              @add-marker-at="handleAddMarkerAt"
+              @fit-timeline="fitTimeline"
+              @show-shortcuts="shortcutsVisible = true"
+              @undo="handleUndo"
+              @zoom-at="handleZoomAt"
+              @playhead-drag-start="handlePlayheadDragStart"
             />
           </section>
         </div>
@@ -616,6 +789,8 @@ function handleKeydown(event: KeyboardEvent): void {
         </div>
       </div>
     </template>
+
+    <ShortcutsDialog v-model="shortcutsVisible" />
   </div>
 </template>
 
@@ -705,6 +880,14 @@ function handleKeydown(event: KeyboardEvent): void {
   font-size: 10px;
   cursor: pointer;
   background: transparent;
+}
+
+.shortcut-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+  color: var(--muted);
 }
 
 .head-actions {
@@ -850,6 +1033,30 @@ function handleKeydown(event: KeyboardEvent): void {
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+
+.selection-count {
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--ember-bright);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  white-space: nowrap;
+  background: var(--ember-soft);
+}
+
+.button-count {
+  display: inline-grid;
+  min-width: 15px;
+  height: 15px;
+  margin-left: 3px;
+  padding: 0 3px;
+  border-radius: 999px;
+  place-items: center;
+  color: var(--ember-bright);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  background: var(--ember-soft);
 }
 
 .zoom-value {

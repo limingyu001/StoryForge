@@ -61,6 +61,25 @@ class AddItemRequest(BaseModel):
 AddClipRequest = AddItemRequest
 
 
+class BatchMoveItem(BaseModel):
+    item_id: str = Field(min_length=1, max_length=40)
+    timeline_start_ms: int = Field(ge=0)
+
+
+class BatchMoveRequest(BaseModel):
+    moves: list[BatchMoveItem] = Field(min_length=1, max_length=200)
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class BatchDeleteRequest(BaseModel):
+    item_ids: list[str] = Field(min_length=1, max_length=200)
+    mode: Literal["lift", "ripple"] = "lift"
+    ripple_scope: Literal["linked", "track", "all_tracks"] = "linked"
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
 class UpdateItemRequest(BaseModel):
     timeline_start_ms: int | None = Field(default=None, ge=0)
     source_in_ms: int | None = Field(default=None, ge=0)
