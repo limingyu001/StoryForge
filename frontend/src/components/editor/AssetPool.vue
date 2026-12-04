@@ -13,10 +13,14 @@ const props = defineProps<{
   busy: boolean
   uploading: boolean
   uploadProgress: number
+  selectedAssetId: string | null
+  linkAudio: boolean
 }>()
 
 const emit = defineEmits<{
-  (event: 'add', assetId: string): void
+  (event: 'add', payload: { assetId: string; linkAudio: boolean }): void
+  (event: 'select', assetId: string): void
+  (event: 'update:linkAudio', value: boolean): void
   (event: 'upload', file: File): void
   (event: 'refresh'): void
 }>()
@@ -125,6 +129,15 @@ function handleChange(uploadFile: UploadFile): void {
       />
     </div>
 
+    <div class="pool-toggle">
+      <span>加入时同时创建音频</span>
+      <el-switch
+        size="small"
+        :model-value="linkAudio"
+        @update:model-value="emit('update:linkAudio', Boolean($event))"
+      />
+    </div>
+
     <div v-if="warnings.length" class="pool-warnings">
       <p v-for="warning in warnings" :key="warning">{{ warning }}</p>
     </div>
@@ -140,9 +153,13 @@ function handleChange(uploadFile: UploadFile): void {
         v-for="asset in assets"
         :key="asset.id"
         class="asset-card"
-        :class="{ 'asset-card--offline': asset.availability === 'offline' }"
+        :class="{
+          'asset-card--offline': asset.availability === 'offline',
+          'asset-card--selected': asset.id === selectedAssetId,
+        }"
         :draggable="canDrag(asset)"
         @dragstart="onDragStart($event, asset)"
+        @click="emit('select', asset.id)"
       >
         <div class="asset-top">
           <span class="asset-badge">视频</span>
@@ -159,6 +176,9 @@ function handleChange(uploadFile: UploadFile): void {
           <span v-if="asset.availability === 'offline'" class="asset-note asset-note--offline">
             素材离线，暂时不能加入时间线。
           </span>
+          <span v-else-if="asset.has_audio === false" class="asset-note">
+            素材没有音轨，不会创建音频片段。
+          </span>
           <span v-else-if="asset.duration_ms === null" class="asset-note">
             时长未知，默认按 5 秒加入，加入后再修剪。
           </span>
@@ -169,7 +189,10 @@ function handleChange(uploadFile: UploadFile): void {
             type="primary"
             plain
             :disabled="asset.availability === 'offline' || busy"
-            @click="emit('add', asset.id)"
+            @click.stop="emit('add', {
+              assetId: asset.id,
+              linkAudio: asset.has_audio === false ? false : linkAudio,
+            })"
           >
             加入时间线
           </el-button>
@@ -237,6 +260,18 @@ function handleChange(uploadFile: UploadFile): void {
 
 .pool-progress :deep(.el-progress) {
   margin-top: 5px;
+}
+
+.pool-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10px;
+  background: #fbfcfa;
 }
 
 .pool-warnings {
@@ -318,6 +353,12 @@ function handleChange(uploadFile: UploadFile): void {
 .asset-card--offline {
   cursor: not-allowed;
   opacity: 0.68;
+}
+
+.asset-card--selected {
+  border-color: var(--ember);
+  background: #ffffff;
+  box-shadow: 0 0 0 1px var(--ember);
 }
 
 .asset-top {

@@ -1,6 +1,6 @@
 # StoryForge
 
-StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台 P0 也已经开放，可以把素材放进单条视频时间线，做添加、移动、修剪、分割和删除。导演 Agent、剪辑 Agent 和渲染执行器仍是下一阶段的接入位置。
+StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经推进到 P1，可以按故事板铺片、导入转录生成字幕、建立 A/V 联动音频、添加静态效果/转场/标记、保存命名版本，并恢复界面视图。导演 Agent、剪辑 Agent 和渲染执行器仍是下一阶段的接入位置。
 
 分析引擎保持独立进程：后端编排任务、记录进度、落盘两份 JSON、切块、Embedding 和检索；引擎只负责「视频 → 两份 JSON + 中间产物」，不连接数据库。
 
@@ -19,12 +19,18 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - DashScope `qwen3.7-text-embedding-flash`（1024 维）批量 Embedding、`embedding_cache` 缓存、pgvector HNSW 索引
 - 项目内多视频统一语义检索（调试接口），按 `media_id`、kind、时间范围过滤
 - 前端分析面板：逐视频状态、进度轮询、overall 摘要、场景列表、点击场景跳转视频时间
-- 剪辑工作台 P0：`storage/projects/{project_id}/editing/project.json` 工程文档、素材池、单序列 V1 视频轨、选中片段预览
-- 时间线片段操作：添加、移动、左右修剪、分割、删除（留空）；同轨重叠和素材范围越界由后端拒绝
-- 乐观并发：写请求带 `expected_revision`，冲突返回 409；`idempotency_key` 支持重试重放
-- 工程文件原子写与 `.bak` 崩溃恢复；响应 DTO 不暴露 `relative_path` / `provenance` 等服务器字段
+- 剪辑工作台 P1：`project.json` 从 schema `1.0` 自动迁移到 `1.1`，素材池、单序列 V1/A1/S1、选中片段预览
+- 时间线片段操作：添加、移动、左右修剪、分割、删除（留空/波纹）、轨道锁定/静音/独奏/隐藏
+- 故事板与镜头：创建/编辑/批准、候选区间、从候选铺到 V1、`shot_id` 溯源、时间线对账
+- 转录与字幕：从 active 分析 run 导入 VAD 句段、编辑句段、生成 S1 字幕、字幕样式、导出 SRT
+- A/V 联动：视频片段同时创建 A1 音频、联动组的移动/修剪/分割/删除、解除后独立移动
+- 静态效果：`opacity` / `audio_gain` / `color_correct`；转场：`cross_dissolve` / `audio_crossfade`（含素材余量校验）
+- 标记：时间线绝对时间标记，增删改、不随波纹删除移动
+- 命名版本与检查点：项目级完整快照、恢复；`changes.jsonl` change feed 与 409 字段级变更；`workspace/<client_id>.json` 视图状态
+- 乐观并发：写请求带 `expected_revision`，冲突返回 409；`idempotency.json` + `meta.last_write` 幂等重放
+- 工程文件原子写、`.bak` 与快照恢复；响应 DTO 不暴露 `relative_path` / `provenance` / 快照路径等服务器字段
 
-以下内容 **明确未实现**：导演 Agent 核心流程与工具定义、剪辑 Agent、LangGraph、项目级合并 overall、FFmpeg 剪辑/渲染、字幕/音频片段/转场/多序列、整条时间线连续播放、波纹删除、undo/redo、Redis/Celery、Rerank/混合检索、帧缩略图、多用户与权限系统。
+以下内容 **明确未实现**：导演 Agent 核心流程与工具定义、剪辑 Agent、LangGraph、项目级合并 overall、FFmpeg 剪辑/渲染、多序列、效果关键帧、独立音频上传/音乐库、图片/文字卡、整条时间线连续播放、评论审阅、自动故事板候选检索、渲染导出、多用户与权限系统。
 
 ## 技术栈
 
@@ -67,10 +73,15 @@ StoryForge/
 │   │   │       ├── health.py
 │   │   │       ├── projects.py
 │   │   │       ├── analysis.py
-│   │   │       └── editing.py
+│   │   │       ├── editing.py
+│   │   │       ├── editing_effects.py
+│   │   │       ├── editing_storyboard.py
+│   │   │       ├── editing_subtitles.py
+│   │   │       ├── editing_versions.py
+│   │   │       └── editing_workspace.py
 │   │   ├── core/             # 配置、领域异常、JSON Pointer
 │   │   ├── db/               # Engine / Session / 建表 + pgvector 检查
-│   │   ├── editing/          # 工程文档 schema、校验、存储、bootstrap、投影、服务
+│   │   ├── editing/          # schema/迁移/存储/校验/服务/快照/change feed/workspace
 │   │   ├── models/           # SQLAlchemy 模型（含分析四张表）
 │   │   ├── schemas/          # Pydantic 请求/响应（含 editing）
 │   │   ├── services/         # 项目、素材、分析、切块、Embedding、检索
@@ -80,7 +91,7 @@ StoryForge/
 │   │   ├── main.py
 │   │   ├── storyforge/       # visual / audio / asr / aggregation / ...
 │   │   ├── config.json
-│   │   ├── api_keys.json     # 按项目约定保持 Git 跟踪
+│   │   ├── api_keys.json     # 本地密钥文件（Git 忽略，不提交）
 │   │   ├── models/           # Silero VAD
 │   │   ├── ced.cpp/          # CED 运行时
 │   │   └── outputs/          # 本地分析产物（Git 忽略）
@@ -203,7 +214,7 @@ python -m venv .venv
 .venv\Scripts\python.exe main.py --demo --output outputs\demo_check
 ```
 
-`api_keys.json` 需要真实的 DashScope 与 MiMo key。按项目约定该文件保持 Git 跟踪且不被 `.gitignore` 忽略；填入真实 key 时请自行注意仓库安全。后端 Embedding 默认也复用 `dashscope.api_key`。
+`api_keys.json` 需要真实的 DashScope 与 MiMo key，已加入 `.gitignore` 并从 Git 跟踪中移除，只保留本地文件。仓库中只提交 `api_keys.example.json` 模板；不要提交真实 key。后端 Embedding 默认复用 `dashscope.api_key`。
 
 ### 3. 配置并启动前端
 
@@ -245,6 +256,11 @@ npm run dev
 8. 回到项目详情，点击「进入剪辑工作台」；首次打开会生成 `editing/project.json`，包含素材库和一条默认序列（V1/A1/S1）。
 9. 从左侧素材池把视频拖到 V1，或点「加入时间线」；拖动片段、拖左右手柄修剪、把播放头放进片段后按 `S` 分割、按 `Delete` 删除。
 10. 刷新浏览器或重启后端再进入，时间线内容从 `project.json` 恢复；`editing/project.json.bak` 保存上一次成功写入。
+11. P1 故事板：切到左栏「故事板」，新建故事板、添加镜头、用当前片段作候选、批准后绑定时间线，点「铺到 V1」。
+12. P1 转录/字幕：选中一个已分析素材，打开左栏「转录」导入转录；编辑句段后「生成字幕到 S1」，在右栏「字幕」改内容/样式，或导出 SRT。
+13. P1 音频/联动：素材池默认开启「同时创建音频」，加入视频后 A1 自动出现音频片段；检查器可解除联动后单独移动音频。
+14. P1 效果/转场/标记：右栏「效果」加 `opacity`/`audio_gain`；两个首尾相接且有素材余量的片段可在「转场」加叠化；播放头放在标尺上按 `M` 加标记。
+15. P1 版本/界面恢复：右栏「版本」创建命名版本并恢复；播放头、缩放、横向滚动与选中状态会写入 `editing/workspace/<client_id>.json`，刷新后恢复。
 
 如果不想重新跑分析，可用已有样例 JSON 回填演示项目：
 
@@ -292,7 +308,7 @@ cd backend
 | `EDITING_DEFAULT_COLOR_SPACE` | `sdr_rec709` | 新建序列的默认色彩空间 |
 | `EDITING_DEFAULT_LANGUAGE` | `zh-CN` | 工程文档语言默认值 |
 
-> 真实数据库密码只存在于本地 `.env`，仓库中的 `.env.example` 使用占位符。剪辑工作台 P0 假设单 uvicorn worker；多 worker 部署会让进程内锁失效。
+> 真实数据库密码只存在于本地 `.env`，仓库中的 `.env.example` 使用占位符。剪辑工作台 P1 假设单 uvicorn worker；多 worker 部署会让进程内锁和快照索引竞争。
 
 ## API
 
@@ -317,7 +333,23 @@ cd backend
 | `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items` | 添加视频片段；`expected_revision` 必填，可省略 `track_id`（默认 V1）和 `timeline_start_ms`（默认追加） |
 | `PATCH` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}` | 移动 / 左右修剪 / 启用片段；至少提交一个字段 |
 | `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}/split` | 在时间线绝对时间 `at_ms` 分割片段 |
-| `DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}?expected_revision=N` | 删除片段并留空；后续片段不移动 |
+| `DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}?expected_revision=N&mode=lift&ripple_scope=linked` | 删除片段；`lift` 留空、`ripple` 前移，作用域 `linked`/`track`/`all_tracks` |
+| `PATCH` | `/projects/{project_id}/editing/sequences/{sequence_id}/tracks/{track_id}` | 轨道锁定/静音/独奏/隐藏 |
+| `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/linked-groups` | 手动建立 A/V 联动 |
+| `DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/linked-groups/{group_id}` | 解除联动 |
+| `GET` | `/projects/{project_id}/editing/sequences/{sequence_id}/validate` | 时间线校验 |
+| `POST/GET/PATCH` | `/projects/{project_id}/editing/storyboards...` | 故事板、镜头、校验、批准、绑定、对账 |
+| `POST` | `/projects/{project_id}/editing/assets/{asset_id}/transcript/import` | 从 active 分析 run 导入转录 |
+| `PATCH` | `/projects/{project_id}/editing/transcripts/{transcript_id}/segments/{segment_id}` | 修改转录句段 |
+| `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/subtitles/generate` | 从转录生成 S1 字幕 |
+| `GET` | `/projects/{project_id}/editing/sequences/{sequence_id}/subtitles/export` | 导出 SRT |
+| `PATCH` | `/projects/{project_id}/editing/text-styles/{style_id}` | 修改字幕样式 |
+| `GET/POST` | `/projects/{project_id}/editing/effects/catalog`、`.../items/{item_id}/effects` | 效果目录与效果增删改 |
+| `POST/PATCH/DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/transitions...` | 转场增删改 |
+| `POST/PATCH/DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/markers...` | 标记增删改 |
+| `GET/POST/DELETE` | `/projects/{project_id}/editing/versions`、`.../checkpoints` | 命名版本与检查点 |
+| `GET` | `/projects/{project_id}/editing/changes?since_revision=N` | change feed |
+| `GET/PUT` | `/projects/{project_id}/editing/workspace?client_id=...` | 视图状态（不进 revision） |
 
 示例：
 
@@ -347,7 +379,11 @@ curl -X POST http://127.0.0.1:8000/api/projects/project_xxxxxxxxxxxx/upload \
 | `503` | `EDITING_PROJECT_BUSY` | 另一个写入占用工程文件锁 |
 | `404` | `EDITING_ASSET_NOT_FOUND` / `EDITING_ITEM_NOT_FOUND` / `EDITING_SEQUENCE_NOT_FOUND` / `EDITING_TRACK_NOT_FOUND` | 引用对象不存在 |
 | `422` | `EDITING_ITEM_OVERLAP` / `EDITING_SOURCE_RANGE_EXCEEDED` / `EDITING_INVALID_TIME_RANGE` / `EDITING_VALIDATION_FAILED` | 同轨重叠、素材窗口越界、非法时间、文档校验失败 |
-| `500` | `EDITING_DOC_UNRECOVERABLE` / `EDITING_DOC_TOO_LARGE` / `EDITING_UNSUPPORTED_SCHEMA` | 主文件与 `.bak` 都不可用、文档超限、schema major 不支持 |
+| `409` | `EDITING_TRACK_LOCKED` / `EDITING_STORYBOARD_NOT_APPROVED` / `EDITING_ANALYSIS_NOT_READY` / `EDITING_TRANSCRIPT_EXISTS` | 轨道锁定、故事板未批准、分析未就绪、重复导入转录 |
+| `422` | `EDITING_KEYFRAMES_NOT_SUPPORTED` / `EDITING_EFFECT_UNSUPPORTED` / `EDITING_TRANSITION_INVALID_CUT` / `EDITING_INSUFFICIENT_HANDLE` / `EDITING_LINKED_GROUP_INVALID` | 关键帧/P1 不支持效果、非法切点、素材余量不足、联动组非法 |
+| `404` | `EDITING_STORYBOARD_NOT_FOUND` / `EDITING_SHOT_NOT_FOUND` / `EDITING_TRANSCRIPT_NOT_FOUND` / `EDITING_TEXT_STYLE_NOT_FOUND` / `EDITING_EFFECT_NOT_FOUND` / `EDITING_TRANSITION_NOT_FOUND` / `EDITING_LINKED_GROUP_NOT_FOUND` / `EDITING_MARKER_NOT_FOUND` / `EDITING_VERSION_NOT_FOUND` / `EDITING_CHECKPOINT_NOT_FOUND` | P1 引用对象不存在 |
+| `409` | `EDITING_CHANGE_FEED_GAP` | change feed 请求区间已经轮转丢失，需要刷新增量 |
+| `500` | `EDITING_DOC_UNRECOVERABLE` / `EDITING_DOC_TOO_LARGE` / `EDITING_UNSUPPORTED_SCHEMA` / `EDITING_SCHEMA_MIGRATION_FAILED` / `EDITING_SNAPSHOT_CORRUPT` | 主文件/备份/快照都不可用、文档超限、schema 不支持、1.0→1.1 迁移失败、快照校验失败 |
 
 ## 数据模型
 
@@ -411,19 +447,28 @@ curl -X POST http://127.0.0.1:8000/api/projects/project_xxxxxxxxxxxx/upload \
 
 ```text
 storage/projects/project_<id>/editing/
-├── project.json          # P0 唯一可编辑真源
-├── project.json.bak      # 崩溃恢复副本
-└── .project.lock         # 进程内 + 跨进程文件锁
+├── project.json                 # 唯一可编辑真源（schema 1.1）
+├── project.json.bak             # 上一次成功写入
+├── project.json.pre-1.1.*       # 1.0 → 1.1 迁移前备份
+├── .project.lock                # 进程内 + 跨进程文件锁
+├── changes.jsonl                # 追加式变更流（10MB × 5 轮转）
+├── idempotency.json             # 幂等账本
+├── workspace/<client_id>.json   # 视图状态，不进 revision
+└── snapshots/
+    ├── index.json               # 版本/检查点索引
+    ├── versions/ver_*.json      # 不可变命名版本
+    └── checkpoints/ckp_*.json   # 不可变检查点
 ```
 
-- 写入顺序为：读 → 改 → Pydantic 校验 → 语义校验 → 临时文件 + fsync → 备份当前主文件 → 原子替换。主文件损坏时自动尝试 `.bak`，恢复写回不会用损坏文件覆盖 `.bak`。
+- 写入顺序为：读 → 改 → Pydantic 校验 → 语义校验 → 临时文件 + fsync → 备份当前主文件 → 原子替换 → 追加 change feed → 幂等记账。主文件损坏时自动尝试 `.bak`，再尝试最新快照；恢复写回不会用损坏文件覆盖唯一好备份。
+- 工程文档 schema 1.0 打开时自动迁移到 1.1：先写 `project.json.pre-1.1.*`，补齐默认文本样式和 P1 字段，revision +1；迁移失败保留原文件并返回 `EDITING_SCHEMA_MIGRATION_FAILED`。
 - `storage/projects/*`、`.env`、`node_modules/`、`.venv/` 等均已加入 `.gitignore`。
 
 ## 为后续 Agent / 执行器预留的位置
 
 - **按 `project_id` 获取上下文**：Agent 调用后端服务读取项目与素材元数据，而不是依赖本地绝对路径。
 - **`analysis/{media_id}/{run_id}/`**：每次分析的两份 JSON 与中间产物；数据库保留 JSONB payload 和语义块。
-- **`editing/`**：P0 已落地 `project.json` 工程文档（素材库 + 单序列视频片段）。故事板、字幕、音频片段、效果、版本快照留给 P1。
+- **`editing/`**：P1 已落地 schema 1.1 工程文档（素材库 + 故事板 + 转录 + 单序列 V1/A1/S1 + 效果/转场/标记），以及版本快照、change feed、幂等账本和 workspace。
 - **`renders/`**：渲染成片的落盘位置；前端有「成片预览」占位页。
 - **`assets/frames/`、`assets/audio/`**：关键帧、音频等中间资产。
 - **`logs/analysis-{run_id}.log`**：每个分析 run 的引擎 stdout/stderr。
@@ -467,5 +512,10 @@ npm run preview                 # 预览生产构建
 - **检索没有结果**：确认 run 的 `index_status=ready` 且 `is_active=true`；`index_status=failed` 时调用 reindex 或重新分析。
 - **Embedding 502**：检查 `EMBEDDING_API_KEY` 或 `api_keys.json -> dashscope.api_key`；服务不会在日志中打印密钥。
 - **剪辑提示“这个项目在另一个窗口被改过”**：同一项目在两个标签页同时写入，旧标签页的 `sequence.revision` 已过期；点刷新重新载入工程文档。
-- **剪辑返回 503 `EDITING_PROJECT_BUSY`**：另一个写入仍持有工程文件锁；等待保存结束后重试。P0 只支持单 uvicorn worker。
-- **剪辑工作台打开失败 `EDITING_DOC_UNRECOVERABLE`**：`project.json` 和 `.bak` 都无法解析；现场会保留，不会自动清空，需要人工检查。
+- **剪辑返回 503 `EDITING_PROJECT_BUSY`**：另一个写入仍持有工程文件锁；等待保存结束后重试。P1 只支持单 uvicorn worker。
+- **剪辑工作台打开失败 `EDITING_DOC_UNRECOVERABLE`**：`project.json`、`.bak` 和快照都无法解析；现场会保留，不会自动清空，需要人工检查。
+- **转场提示“素材余量不足”**：转场使用片段入出点之外的素材 handle；先给片段留出余量，再缩短转场或换切点。
+- **导入转录返回 `EDITING_ANALYSIS_NOT_READY`**：该素材还没有 `index_status=ready` 的 active 分析 run；先完成内容分析。
+- **字幕片段修改失败 `EDITING_TRACK_LOCKED`**：S1 或对应轨道被锁定；在右栏「轨道」解锁后重试。
+- **版本恢复提示 `EDITING_SNAPSHOT_CORRUPT`**：快照文件的 sha256 与索引不一致；该快照不可用，其他版本不受影响。
+- **change feed 返回 `EDITING_CHANGE_FEED_GAP`**：请求的起点早于轮转保留范围；从当前 revision 重新拉取。

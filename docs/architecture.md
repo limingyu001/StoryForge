@@ -20,8 +20,16 @@ FastAPI 路由层（api/routes）
     │   ├── EmbeddingService      批量 embedding + 缓存
     │   └── pgvector              analysis_chunks / embedding_cache
     ├── RetrievalService         active chunk 向量检索
-    ├── EditingService           工程文档 bootstrap、素材同步、片段编辑、投影
+    ├── EditingService           P1 门面：文档、时间线、故事板、字幕、版本、workspace
+    │   ├── EditingCore          加载/迁移/同步、CAS、幂等、change feed、原子写
+    │   ├── TimelineMixin        片段/轨道/联动/效果/转场/标记
+    │   ├── StoryboardMixin      故事板、镜头、批准、绑定、对账
+    │   ├── SubtitleMixin        转录导入、字幕生成、样式、SRT
+    │   ├── VersionMixin         命名版本、检查点、恢复、changes
     │   ├── EditingStore         进程内 + 文件锁、原子写、.bak 恢复
+    │   ├── SnapshotStore        snapshots/index.json + 不可变完整快照
+    │   ├── ChangeLog            changes.jsonl、RFC6902 diff、轮转
+    │   ├── IdempotencyLedger    idempotency.json（512 条 / 24h）
     │   ├── EditingValidation    结构 + 引用 + 时间规则
     │   └── EditingProjection    文档 → API DTO（去掉服务器路径）
     ├──▶ SQLAlchemy 模型 / PostgreSQL（models, db）
@@ -69,19 +77,29 @@ FastAPI 路由层（api/routes）
 
 1. 前端请求 `GET /api/projects/{id}/editing`。
 2. `EditingService` 在 `editing/.project.lock` 的保护下检查 `project.json`：
-   - 主文件和 `.bak` 都不存在 → 从 `projects` / `media_files` / active `analysis_runs` 生成初始文档；
-   - 主文件损坏 → 尝试 `.bak`，修复后以 backup+1 的 revision 写回，且不覆盖好的 `.bak`；
+   - 主文件和 `.bak` 都不存在 → 优先尝试最新快照，没有快照才从 `projects` / `media_files` / active `analysis_runs` 生成初始文档；
+   - 主文件损坏 → 尝试 `.bak`，再尝试最新快照；修复后以当前可用值 +1 写回，且不覆盖好的备份；
+   - schema `1.0` → 先写 `project.json.pre-1.1.*`，补齐默认文本样式和 P1 字段后迁移到 `1.1`；
    - 已有文档 → 按 `source.media_id` 补齐新上传素材、刷新分析缓存和时长，不删除离线素材。
-3. 文档通过 Pydantic + 语义校验后写盘；前端只收到投影后的 DTO（素材、序列、settings、warnings），拿不到 `relative_path`。
-4. 没有素材/名称/分析缓存变化时不写盘。
+3. 文档通过 Pydantic + 语义校验后写盘；前端只收到投影后的 DTO（素材、序列、故事板、样式、转录、settings、warnings），拿不到 `relative_path` 或快照路径。
+4. 没有素材/名称/分析缓存变化时不写盘；任何成功写都会追加 `changes.jsonl` 并更新幂等账本。
 
 ### 编辑片段
 
-1. 前端对 `POST/PATCH/split/DELETE` 携带 `sequence.revision` 作为 `expected_revision`，并生成 `idempotency_key`。
-2. `EditingService` 在同一个锁窗口内完成「加载 → 幂等检查 → revision 校验 → 修改 → 全文档校验 → 原子写」。
-3. 同轨重叠、素材窗口越界、非法时间、序列/轨道锁定由后端拒绝；旧 revision 返回 409，不静默覆盖。
+1. 前端对 `POST/PATCH/split/DELETE` 携带目标对象的 `revision`（序列/故事板/转录/索引）作为 `expected_revision`，并生成 `idempotency_key`。
+2. `EditingService` 在同一个锁窗口内完成「加载 → 幂等账本/`meta.last_write` 检查 → revision 校验 → 修改 → 全文档校验 → 原子写 → change feed」。
+3. 同轨重叠、素材窗口越界、非法时间、轨道/序列锁定、转场余量不足由后端拒绝；旧 revision 返回 409，并尽量从 change feed 返回 `changed[]` 字段级变更。
 4. 成功后 `projects.status` 从 `created/uploaded/analyzed` 变为 `editing`；`analyzing` 期间不覆盖。
-5. 前端用响应里的 `sequence` 整体替换本地序列，避免自己拼时间线。
+5. 前端用响应里的 `sequence` 整体替换本地序列，避免自己拼时间线；故事板/字幕/版本写入后整体重新拉取投影。
+
+### 故事板、字幕、联动与版本
+
+- **故事板**：`storyboards[]` 保存镜头、候选区间、批准状态；`sequence.storyboard_ref` 绑定已批准 revision。从候选铺片时写 `item.shot_id` 和 `provenance.rationale`；对账只读计算 landed/missing/deviation/orphan，不改时间线。
+- **转录/字幕**：`import_transcript` 读取该素材 active 且 `index_status=ready` 的 `analysis_documents(kind=detail)`，取 VAD 句段生成 `transcripts[]`；`generate_subtitles` 按标点和字符数断句、按字符比例分配时间、映射到时间线并吸附帧网格，生成 S1 的 `text` item。`replace` 只删除同一转录生成的字幕。
+- **A/V 联动**：视频片段加入时默认创建同素材、同区间、同起点的 A1 音频片段，二者写入 `lnk_*` 联动组。`linked=true` 的移动/修剪/分割同时对整组生效；分割后左半保留原组、右半新建组，避免一组出现四个片段。解除联动后可单独移动音频做 J/L cut。
+- **效果/转场/标记**：效果只接受静态参数（keyframes 返回 422）；转场只允许 `cross_dissolve`/`audio_crossfade`，要求同轨首尾相接且素材 handle 足够；标记锚定时间线绝对时间，不随波纹删除移动。
+- **版本/检查点**：项目级完整快照写入 `snapshots/`，创建版本不改变 `meta.revision`；恢复会保留当前项目元信息，并把所有 revision 抬到当前值 +1，避免回退。命名版本、检查点、change feed 和 workspace 都存在旁路文件，不进入 `project.json`。
+- **workspace**：按 `client_id` 分文件保存播放头、缩放、滚动、选中和布局；不参与 revision、快照和 change feed，写入失败静默降级。
 
 ## 3. 项目文件布局
 
@@ -97,7 +115,14 @@ storage/projects/project_<id>/
 ├── assets/
 │   ├── frames/      # 预留：关键帧 / 缩略图
 │   └── audio/       # 预留：音频、配乐、TTS
-├── editing/         # P0 工程文档：project.json + .bak + .project.lock
+├── editing/         # 工程文档 + .bak + .lock + changes + idempotency
+│   ├── project.json             # schema 1.1 当前状态
+│   ├── project.json.bak         # 上一次成功写入
+│   ├── project.json.pre-1.1.*   # 迁移前备份
+│   ├── changes.jsonl            # 追加式变更流
+│   ├── idempotency.json         # 幂等账本
+│   ├── workspace/{client}.json  # 视图状态
+│   └── snapshots/               # index + versions + checkpoints
 ├── renders/         # 预留：最终渲染成片
 └── logs/            # analysis-{run_id}.log（引擎 stdout/stderr）
 ```
@@ -128,20 +153,22 @@ index_status:  pending → indexing → ready / failed
 
 剪辑工程**不新增数据库表**，以 `storage/projects/{project_id}/editing/project.json` 为唯一可编辑真源。数据库只负责项目、素材文件和分析 run；文档引用 `media_id` 和项目内相对路径，不复制分析结果。
 
-- `schema_version = "1.0"`，`document_type = "storyforge.editing_project"`。
-- 顶层包含 `meta`、`settings`、`assets`、`collections`、`text_styles`、`transcripts`、`storyboards`、`sequences`、`extensions`；P0 只填充素材库和一条序列，其余保持空数组。
-- `sequences[].tracks[]` 默认 `V1` / `A1` / `S1`；P0 只有 V1 接受 `clip` 片段。
-- 片段保存 `timeline_start_ms` 和素材窗口 `source.in_ms/out_ms`；`timeline_end_ms`、序列 `duration_ms` 等派生值读取时计算，不落盘。
-- `meta.revision` 每次成功写盘 +1，`sequence.revision` 每次序列结构变化 +1，`assets.revision` 在素材库变化时 +1。
-- 写操作使用 `expected_revision` 做乐观并发；409 只返回当前 revision，不做字段级 diff。`idempotency_key` 与 `meta.last_write.idempotency_key` 比较，先于 revision 检查，支持客户端重试重放。
+- `schema_version = "1.1"`，`document_type = "storyforge.editing_project"`；P0 的 `1.0` 文档打开时自动迁移。
+- 顶层包含 `meta`、`settings`、`assets`、`collections`、`text_styles`、`transcripts`、`storyboards`、`sequences`、`extensions`。
+- `sequences[].tracks[]` 默认 `V1` / `A1` / `S1`；`items[]` 是 `clip` / `text` 判别联合；音频片段引用视频素材音轨，字幕片段只放 `subtitle` 轨。
+- 片段保存 `timeline_start_ms` 和素材窗口 `source.in_ms/out_ms`（text 用 `duration_ms`）；`timeline_end_ms`、序列 `duration_ms` 等派生值读取时计算，不落盘。
+- 故事板、镜头候选、转录句段、效果实例、转场、联动组、标记都写入顶层或序列数组；序列通过 `storyboard_ref={id,revision}` 绑定已批准故事板。
+- `meta.revision` 每次成功写盘 +1；`sequence.revision` 时间线/文本/联动/效果/转场/标记/轨道状态变化 +1；`storyboard.revision` 故事板/镜头/批准变化 +1；`transcripts[].revision` 转录/句段变化 +1；`assets.revision` 素材同步 +1；`text_styles` 变化只 bump meta。
+- 写操作使用目标对象 revision 做乐观并发；409 返回 `changed[]` 字段级变更（来自 change feed，最多 200 条，长值截断）。`idempotency_key` 先查 `idempotency.json`，再回退 `meta.last_write`，先于 revision 检查。
+- 每次成功写追加一条 `changes.jsonl`（revision / actor / transaction / op / summary / RFC6902 ops / changed）。
 
-#### 崩溃恢复
+#### 崩溃恢复与版本
 
 - 每次写主文件前把旧的、非空的主文件复制为 `project.json.bak`。
-- 读取时主文件不存在/过大/不可解析/校验失败 → 尝试 `.bak`。
-- 从 `.bak` 恢复后，`meta.revision`、`sequence.revision`、`assets.revision` 相对备份 +1；写回使用 `backup_current=false`，避免损坏主文件覆盖唯一好备份。
-- 两边都失败返回 `EDITING_DOC_UNRECOVERABLE`，保留现场，不自动清空。
-- P0 单 uvicorn worker；进程内 `RLock` + `editing/.project.lock` 文件锁覆盖「读 → 改 → 校验 → 写」窗口。
+- 读取顺序：`project.json` → `.bak` → `snapshots/index.json` 中最新有效快照；全部失败返回 `EDITING_DOC_UNRECOVERABLE`，保留现场。
+- 从 `.bak`/快照恢复后，`meta.revision`、`sequence.revision`、`assets.revision`、`storyboard.revision`、`transcripts[].revision` 都相对恢复源 +1；写回使用 `backup_current=false`，避免损坏主文件覆盖唯一好备份。
+- 命名版本/检查点是 `snapshots/` 下的完整不可变快照，带 sha256；创建不改变 `meta.revision`，只推进 `snapshots/index.json` 的 revision。恢复会保留当前项目元信息，把所有 revision 抬到当前值 +1，并追加 `restore` change。
+- P1 单 uvicorn worker；进程内 `RLock` + `editing/.project.lock` 文件锁覆盖「读 → 改 → 校验 → 写」窗口；快照索引和 change feed 同样在项目锁内写入。
 
 ## 5. 后续扩展建议
 
@@ -176,11 +203,16 @@ index_status:  pending → indexing → ready / failed
 
 对外 API 的入口已经以 `project_id` 为标识，因此 Agent 不应依赖浏览器或本地绝对路径。
 
-### Timeline 工程（P0 已实现）
+### Timeline 工程（P1 已实现）
 
-`editing/project.json` 已经是可编辑真源，前端 `/projects/:projectId/editor` 从工程文档渲染素材池和单序列时间线。P0 支持添加、移动、左右修剪、分割、留空删除，以及选中片段预览；同轨重叠、素材窗口越界、非法时间由后端拒绝。
+`editing/project.json` 是剪辑结果的唯一可编辑真源，前端 `/projects/:projectId/editor` 完全从工程文档渲染素材池、故事板、转录、V1/A1/S1 时间线和检查器。
 
-P1 再扩展故事板、字幕、音频片段、转场、效果、多序列、版本/检查点和 change feed。扩展字段位置已在 schema 中预留，新增字段不改变 `schema_version` major。
+- P0 能力：添加、移动、左右修剪、分割、留空删除、选中片段预览。
+- P1 能力：故事板/镜头/候选/批准/绑定/对账；转录导入、字幕生成/编辑/样式/SRT；A/V 联动与波纹删除；静态效果；叠化/音频交叉淡化；标记；轨道状态；命名版本/检查点/恢复；change feed；按 client 的 workspace。
+- 前端按目标对象 revision 做 CAS；冲突横幅展开 `changed[]`；workspace 静默保存，不参与保存状态。
+- 预览仍是“选中片段”级别：视频/音频片段播放素材窗口，字幕以 HTML 叠加层预览样式，不渲染效果/转场。
+
+P2 再做：多序列、关键帧/动画、独立音频、图片/文字卡、整条时间线连续播放、评论审阅、自动故事板候选、渲染导出。
 
 ### 渲染任务
 
@@ -196,9 +228,13 @@ P1 再扩展故事板、字幕、音频片段、转场、效果、多序列、�
 - 项目级合并 overall
 - Celery/Redis、任务取消、自动重试、分布式 Worker
 - Rerank、混合检索、查询改写、对话式检索 UI
-- 帧缩略图、音频片段前端预览
-- 故事板、字幕、音频片段、转场、效果、多序列、整条时间线连续播放
-- 波纹删除、slip/slide/roll、跨轨移动、多选、undo/redo、版本/检查点
+- 帧缩略图、音频波形
+- 多序列、效果关键帧、动画/曲线编辑器、独立音频上传/音乐库
+- 图片/文字卡/纯色片段、蒙版/抠像/画中画
+- 整条时间线连续播放、混音预览、渲染预览/导出
+- slip/slide/roll、跨轨移动、多选、undo/redo
+- 评论/审阅/审批流、版本 diff 可视化
+- 自动故事板候选检索、导演/剪辑 Agent
 - 多用户、登录、权限和项目归属
 - 删除项目、改名校验、批量上传、断点续传
 - Alembic 数据库迁移、对象存储、Linux 部署适配

@@ -4,51 +4,333 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.editing.schema import (
+    CandidateRef,
+    EffectParam,
+    TextStyleBackground,
+    TextStyleFill,
+    TextStyleFont,
+    TextStylePosition,
+    TextStyleSafeArea,
+    TextStyleStroke,
+    TrackState,
+)
+
 AnalysisStatus = Literal["missing", "queued", "running", "ready", "failed"]
 TrackType = Literal["video", "audio", "subtitle"]
 Availability = Literal["online", "offline"]
+RecoveredFrom = Literal["backup", "snapshot"]
+RippleMode = Literal["lift", "ripple"]
+RippleScope = Literal["linked", "track", "all_tracks"]
 
 
-# --- Requests -------------------------------------------------------------
+# --- Timeline requests ----------------------------------------------------
 
 
-class AddClipRequest(BaseModel):
-    asset_id: str = Field(min_length=1, max_length=40)
+class AddItemRequest(BaseModel):
+    kind: Literal["clip", "text"] = "clip"
+    asset_id: str | None = Field(default=None, max_length=40)
     track_id: str | None = Field(default=None, max_length=40)
     timeline_start_ms: int | None = Field(default=None, ge=0)
-    source_in_ms: int = Field(default=0, ge=0)
-    source_out_ms: int | None = Field(default=None, gt=0)
-    expected_revision: int = Field(ge=1)
-    idempotency_key: str | None = Field(default=None, max_length=200)
-
-
-class UpdateClipRequest(BaseModel):
-    timeline_start_ms: int | None = Field(default=None, ge=0)
     source_in_ms: int | None = Field(default=None, ge=0)
-    source_out_ms: int | None = None
-    enabled: bool | None = None
+    source_out_ms: int | None = Field(default=None, gt=0)
+    link_audio: bool = True
+    shot_id: str | None = Field(default=None, max_length=40)
+    content: str | None = None
+    role: Literal["subtitle"] = "subtitle"
+    style_id: str | None = Field(default=None, max_length=40)
+    duration_ms: int | None = Field(default=None, gt=0)
+    language: str | None = None
+    speaker: str | None = None
     expected_revision: int = Field(ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
-    def check_has_change(self) -> "UpdateClipRequest":
-        if (
-            self.timeline_start_ms is None
-            and self.source_in_ms is None
-            and self.source_out_ms is None
-            and self.enabled is None
-        ):
+    def check_kind_fields(self) -> "AddItemRequest":
+        if self.kind == "clip" and not self.asset_id:
+            raise ValueError("clip 片段必须提供 asset_id")
+        if self.kind == "text":
+            if not self.content or not self.content.strip():
+                raise ValueError("text 片段必须提供 content")
+            if self.duration_ms is None:
+                raise ValueError("text 片段必须提供 duration_ms")
+        return self
+
+
+# P0 callers import AddClipRequest; keep the old name as an alias.
+AddClipRequest = AddItemRequest
+
+
+class UpdateItemRequest(BaseModel):
+    timeline_start_ms: int | None = Field(default=None, ge=0)
+    source_in_ms: int | None = Field(default=None, ge=0)
+    source_out_ms: int | None = None
+    enabled: bool | None = None
+    content: str | None = None
+    role: Literal["subtitle"] | None = None
+    style_id: str | None = None
+    duration_ms: int | None = Field(default=None, gt=0)
+    speaker: str | None = None
+    shot_id: str | None = None
+    rationale: str | None = None
+    deviation_reason: str | None = None
+    linked: bool = True
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def check_has_change(self) -> "UpdateItemRequest":
+        editable = (
+            self.timeline_start_ms,
+            self.source_in_ms,
+            self.source_out_ms,
+            self.enabled,
+            self.content,
+            self.role,
+            self.style_id,
+            self.duration_ms,
+            self.speaker,
+            self.shot_id,
+            self.rationale,
+            self.deviation_reason,
+        )
+        if all(value is None for value in editable):
             raise ValueError("至少需要提供一个要修改的字段")
         return self
 
 
+UpdateClipRequest = UpdateItemRequest
+
+
 class SplitClipRequest(BaseModel):
     at_ms: int = Field(ge=0)
+    linked: bool = True
     expected_revision: int = Field(ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
 
 
-# --- Responses ------------------------------------------------------------
+class LinkGroupRequest(BaseModel):
+    item_ids: list[str] = Field(min_length=2, max_length=2)
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class UpdateTrackRequest(BaseModel):
+    state: TrackState
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+# --- Effects / transitions / markers --------------------------------------
+
+
+class AddEffectRequest(BaseModel):
+    type: str = Field(min_length=1, max_length=40)
+    params: dict[str, EffectParam] = Field(default_factory=dict)
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class UpdateEffectRequest(BaseModel):
+    enabled: bool | None = None
+    params: dict[str, EffectParam] | None = None
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def check_has_change(self) -> "UpdateEffectRequest":
+        if self.enabled is None and self.params is None:
+            raise ValueError("至少需要提供一个要修改的字段")
+        return self
+
+
+class AddTransitionRequest(BaseModel):
+    track_id: str
+    from_item_id: str
+    to_item_id: str
+    type: Literal["cross_dissolve", "audio_crossfade"]
+    duration_ms: int = Field(default=500, gt=0)
+    alignment: Literal["center", "start", "end"] = "center"
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class UpdateTransitionRequest(BaseModel):
+    duration_ms: int | None = Field(default=None, gt=0)
+    alignment: Literal["center", "start", "end"] | None = None
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def check_has_change(self) -> "UpdateTransitionRequest":
+        if self.duration_ms is None and self.alignment is None:
+            raise ValueError("至少需要提供一个要修改的字段")
+        return self
+
+
+class AddMarkerRequest(BaseModel):
+    time_ms: int = Field(ge=0)
+    name: str = Field(min_length=1, max_length=80)
+    color: Literal["yellow", "green", "blue", "red", "purple"] = "yellow"
+    note: str | None = None
+    item_id: str | None = None
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class UpdateMarkerRequest(BaseModel):
+    time_ms: int | None = Field(default=None, ge=0)
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    color: Literal["yellow", "green", "blue", "red", "purple"] | None = None
+    note: str | None = None
+    item_id: str | None = None
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def check_has_change(self) -> "UpdateMarkerRequest":
+        editable = (
+            self.time_ms,
+            self.name,
+            self.color,
+            self.note,
+            self.item_id,
+        )
+        if all(value is None for value in editable):
+            raise ValueError("至少需要提供一个要修改的字段")
+        return self
+
+
+# --- Storyboard requests --------------------------------------------------
+
+
+class CreateStoryboardRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    brief: str = ""
+    platform: str = ""
+    target_duration_ms: int = Field(default=0, ge=0)
+    duration_range_ms: list[int] = Field(default_factory=lambda: [0, 0])
+    constraints: dict[str, Any] = Field(default_factory=dict)
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class UpdateStoryboardRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    brief: str | None = None
+    platform: str | None = None
+    target_duration_ms: int | None = Field(default=None, ge=0)
+    duration_range_ms: list[int] | None = None
+    constraints: dict[str, Any] | None = None
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class AddShotRequest(BaseModel):
+    intent: str = ""
+    duration_target_ms: int = Field(gt=0)
+    duration_range_ms: list[int] = Field(default_factory=lambda: [0, 0])
+    must_include: list[str] = Field(default_factory=list)
+    must_avoid: list[str] = Field(default_factory=list)
+    candidate_refs: list[CandidateRef] = Field(default_factory=list)
+    status: Literal["draft", "approved", "rejected"] = "draft"
+    notes: str | None = None
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class UpdateShotRequest(BaseModel):
+    intent: str | None = None
+    duration_target_ms: int | None = Field(default=None, gt=0)
+    duration_range_ms: list[int] | None = None
+    must_include: list[str] | None = None
+    must_avoid: list[str] | None = None
+    candidate_refs: list[CandidateRef] | None = None
+    status: Literal["draft", "approved", "rejected"] | None = None
+    notes: str | None = None
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class ApproveStoryboardRequest(BaseModel):
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class BindStoryboardRequest(BaseModel):
+    storyboard_id: str
+    storyboard_revision: int | None = Field(default=None, ge=1)
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+# --- Subtitle requests ----------------------------------------------------
+
+
+class ImportTranscriptRequest(BaseModel):
+    force: bool = False
+    expected_revision: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class UpdateSegmentRequest(BaseModel):
+    text: str | None = None
+    start_ms: int | None = Field(default=None, ge=0)
+    end_ms: int | None = None
+    speaker: str | None = None
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class GenerateSubtitlesRequest(BaseModel):
+    transcript_id: str
+    track_id: str | None = None
+    max_chars: int = Field(default=18, ge=1)
+    max_cps: float = Field(default=9.0, gt=0)
+    min_duration_ms: int = Field(default=800, ge=1)
+    max_duration_ms: int = Field(default=6000, ge=1)
+    gap_ms: int = Field(default=80, ge=0)
+    replace: bool = False
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+class UpdateTextStyleRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    font: TextStyleFont | None = None
+    fill: TextStyleFill | None = None
+    stroke: TextStyleStroke | None = None
+    background: TextStyleBackground | None = None
+    position: TextStylePosition | None = None
+    alignment: str | None = None
+    line_height: float | None = Field(default=None, gt=0)
+    max_chars_per_line: int | None = Field(default=None, ge=1)
+    safe_area: TextStyleSafeArea | None = None
+    expected_revision: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+
+# --- Version requests -----------------------------------------------------
+
+
+class CreateVersionRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str | None = None
+    expected_index_revision: int | None = Field(default=None, ge=1)
+
+
+class CreateCheckpointRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    session_id: str | None = Field(default=None, max_length=64)
+    expected_index_revision: int | None = Field(default=None, ge=1)
+
+
+class SaveWorkspaceRequest(BaseModel):
+    client_id: str = Field(min_length=1, max_length=64)
+    state: dict[str, Any]
+
+
+# --- Response DTOs --------------------------------------------------------
 
 
 class EditingResolutionRead(BaseModel):
@@ -63,6 +345,7 @@ class EditingSettingsRead(BaseModel):
     color_space: str
     language: str
     frame_snap: bool
+    default_text_style_id: str | None = None
 
 
 class EditingAssetRead(BaseModel):
@@ -88,16 +371,36 @@ class EditingClipSourceRead(BaseModel):
     out_ms: int
 
 
+class EditingTextRead(BaseModel):
+    content: str
+    role: str
+    style_id: str | None = None
+    language: str = "zh-CN"
+    speaker: str | None = None
+    source_ref: dict[str, str] | None = None
+
+
+class EditingEffectRead(BaseModel):
+    id: str
+    type: str
+    enabled: bool
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 class EditingItemRead(BaseModel):
     id: str
-    kind: Literal["clip"]
+    kind: Literal["clip", "text"]
     name: str | None = None
     timeline_start_ms: int
     timeline_end_ms: int
     duration_ms: int
     speed: float
     enabled: bool
-    source: EditingClipSourceRead
+    source: EditingClipSourceRead | None = None
+    text: EditingTextRead | None = None
+    shot_id: str | None = None
+    linked_group_id: str | None = None
+    effects: list[EditingEffectRead] = Field(default_factory=list)
 
 
 class EditingTrackStateRead(BaseModel):
@@ -130,20 +433,26 @@ class EditingSequenceRead(BaseModel):
     revision: int
     locked: bool
     duration_ms: int
+    storyboard_ref: dict[str, Any] | None = None
     format: EditingSequenceFormatRead
     tracks: list[EditingTrackRead] = Field(default_factory=list)
-    transitions: list[Any] = Field(default_factory=list)
-    markers: list[Any] = Field(default_factory=list)
+    transitions: list[dict[str, Any]] = Field(default_factory=list)
+    linked_groups: list[dict[str, Any]] = Field(default_factory=list)
+    markers: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class EditingProjectRead(BaseModel):
+    schema_version: str
     project_id: str
     project_name: str
     revision: int
-    recovered_from: Literal["backup"] | None = None
+    recovered_from: RecoveredFrom | None = None
     settings: EditingSettingsRead
     assets: list[EditingAssetRead] = Field(default_factory=list)
     sequences: list[EditingSequenceRead] = Field(default_factory=list)
+    storyboards: list[dict[str, Any]] = Field(default_factory=list)
+    text_styles: list[dict[str, Any]] = Field(default_factory=list)
+    transcripts: list[dict[str, Any]] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -151,8 +460,119 @@ class EditingMutationRead(BaseModel):
     revision: int
     sequence: EditingSequenceRead
     created_item: EditingItemRead | None = None
+    created_items: list[EditingItemRead] = Field(default_factory=list)
     updated_items: list[EditingItemRead] = Field(default_factory=list)
     deleted_item_id: str | None = None
+    deleted_item_ids: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
-    recovered_from: Literal["backup"] | None = None
+    recovered_from: RecoveredFrom | None = None
     idempotent_replay: bool = False
+
+
+class EffectCatalogRead(BaseModel):
+    types: list[dict[str, Any]]
+
+
+class StoryboardMutationRead(BaseModel):
+    revision: int
+    storyboard_revision: int
+    storyboard: dict[str, Any]
+    warnings: list[str] = Field(default_factory=list)
+    recovered_from: RecoveredFrom | None = None
+    idempotent_replay: bool = False
+
+
+class StoryboardValidateRead(BaseModel):
+    valid: bool
+    issues: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ReconcileShotRead(BaseModel):
+    shot_id: str
+    order: int
+    status: Literal["landed", "missing", "deviation"]
+    item_ids: list[str] = Field(default_factory=list)
+    actual_duration_ms: int = 0
+    target_duration_ms: int = 0
+    deviation_ms: int = 0
+    missing: bool = False
+
+
+class StoryboardReconcileRead(BaseModel):
+    storyboard_id: str
+    storyboard_revision: int
+    sequence_id: str
+    shots: list[ReconcileShotRead] = Field(default_factory=list)
+    orphan_item_ids: list[str] = Field(default_factory=list)
+
+
+class TranscriptMutationRead(BaseModel):
+    revision: int
+    transcript: dict[str, Any]
+    warnings: list[str] = Field(default_factory=list)
+    idempotent_replay: bool = False
+
+
+class SubtitleGenerateRead(BaseModel):
+    revision: int
+    created_items: list[EditingItemRead] = Field(default_factory=list)
+    updated_items: list[EditingItemRead] = Field(default_factory=list)
+    deleted_item_ids: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    idempotent_replay: bool = False
+
+
+class TextStyleMutationRead(BaseModel):
+    revision: int
+    text_style: dict[str, Any]
+    warnings: list[str] = Field(default_factory=list)
+    idempotent_replay: bool = False
+
+
+class SequenceValidateRead(BaseModel):
+    valid: bool
+    issues: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class VersionEntryRead(BaseModel):
+    id: str
+    name: str
+    description: str | None = None
+    revision: int
+    sha256: str
+    created_by: str
+    created_at: str
+    session_id: str | None = None
+    expires_at: str | None = None
+
+
+class VersionCreateRead(BaseModel):
+    revision: int
+    index_revision: int
+    version: VersionEntryRead
+
+
+class CheckpointCreateRead(BaseModel):
+    revision: int
+    index_revision: int
+    checkpoint: VersionEntryRead
+
+
+class RestoreRead(BaseModel):
+    revision: int
+    restored_from: dict[str, Any]
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ChangeFeedRead(BaseModel):
+    since_revision: int
+    current_revision: int
+    changes: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class WorkspaceRead(BaseModel):
+    client_id: str
+    state: dict[str, Any] = Field(default_factory=dict)
+    updated_at: str | None = None

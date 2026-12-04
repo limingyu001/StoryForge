@@ -6,7 +6,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.deps import get_analysis_service
-from app.api.routes import analysis, editing, health, projects
+from app.api.routes import (
+    analysis,
+    editing,
+    editing_effects,
+    editing_storyboard,
+    editing_subtitles,
+    editing_versions,
+    editing_workspace,
+    health,
+    projects,
+)
 from app.core.config import get_settings
 from app.core.exceptions import (
     AnalysisConflictError,
@@ -155,6 +165,11 @@ async def editing_error_handler(request: Request, exc: EditingError) -> JSONResp
 app.include_router(health.router, prefix=settings.api_prefix)
 app.include_router(projects.router, prefix=settings.api_prefix)
 app.include_router(editing.router, prefix=settings.api_prefix)
+app.include_router(editing_effects.router, prefix=settings.api_prefix)
+app.include_router(editing_storyboard.router, prefix=settings.api_prefix)
+app.include_router(editing_subtitles.router, prefix=settings.api_prefix)
+app.include_router(editing_versions.router, prefix=settings.api_prefix)
+app.include_router(editing_workspace.router, prefix=settings.api_prefix)
 app.include_router(analysis.router, prefix=settings.api_prefix)
 
 

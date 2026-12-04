@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Delete, Scissor } from '@element-plus/icons-vue'
+import { Delete, Link, Scissor } from '@element-plus/icons-vue'
 
-import type { EditingAsset, EditingItem } from '@/types/editing'
+import {
+  isClipItem,
+  isTextItem,
+  type EditingAsset,
+  type EditingItem,
+} from '@/types/editing'
 import { formatDuration, formatTimecode } from '@/utils/time'
 
 const props = defineProps<{
@@ -11,14 +16,20 @@ const props = defineProps<{
   fps: number
   playheadMs: number
   disabled: boolean
+  trackType: 'video' | 'audio' | 'subtitle' | null
+  linked: boolean
 }>()
 
 const emit = defineEmits<{
   (event: 'split'): void
   (event: 'delete'): void
+  (event: 'unlink'): void
 }>()
 
-const assetName = computed(() => props.asset?.name ?? '片段素材')
+const assetName = computed(() => {
+  if (props.item && isTextItem(props.item)) return '字幕片段'
+  return props.asset?.name ?? '片段素材'
+})
 
 const canSplit = computed(() => {
   const item = props.item
@@ -31,6 +42,13 @@ const splitHint = computed(() => {
   return canSplit.value
     ? '在当前播放头位置分割'
     : '把播放头放到片段内部才能分割'
+})
+
+const kindLabel = computed(() => {
+  if (!props.item) return ''
+  if (isTextItem(props.item)) return '字幕'
+  if (props.trackType === 'audio') return '音频'
+  return '视频'
 })
 </script>
 
@@ -49,7 +67,7 @@ const splitHint = computed(() => {
 
     <template v-else>
       <div class="inspector-asset">
-        <span class="asset-label">素材</span>
+        <span class="asset-label">{{ kindLabel }}</span>
         <strong :title="assetName">{{ assetName }}</strong>
         <span v-if="asset?.availability === 'offline'" class="offline-tag">素材离线</span>
       </div>
@@ -59,14 +77,16 @@ const splitHint = computed(() => {
           <dt>时间线起点</dt>
           <dd>{{ formatTimecode(item.timeline_start_ms, fps) }}</dd>
         </div>
-        <div class="inspector-row">
-          <dt>素材入点</dt>
-          <dd>{{ formatTimecode(item.source.in_ms, fps) }}</dd>
-        </div>
-        <div class="inspector-row">
-          <dt>素材出点</dt>
-          <dd>{{ formatTimecode(item.source.out_ms, fps) }}</dd>
-        </div>
+        <template v-if="isClipItem(item)">
+          <div class="inspector-row">
+            <dt>素材入点</dt>
+            <dd>{{ formatTimecode(item.source.in_ms, fps) }}</dd>
+          </div>
+          <div class="inspector-row">
+            <dt>素材出点</dt>
+            <dd>{{ formatTimecode(item.source.out_ms, fps) }}</dd>
+          </div>
+        </template>
         <div class="inspector-row">
           <dt>片段时长</dt>
           <dd>{{ formatDuration(item.duration_ms) }}</dd>
@@ -79,14 +99,22 @@ const splitHint = computed(() => {
           <dt>结束位置</dt>
           <dd>{{ formatTimecode(item.timeline_end_ms, fps) }}</dd>
         </div>
+        <template v-if="isTextItem(item)">
+          <div class="inspector-row">
+            <dt>字幕内容</dt>
+            <dd class="text-cell">{{ item.text.content }}</dd>
+          </div>
+        </template>
+        <template v-if="linked">
+          <div class="inspector-row">
+            <dt>联动</dt>
+            <dd>已联动（视频 + 音频）</dd>
+          </div>
+        </template>
       </dl>
 
       <div class="inspector-actions">
-        <el-button
-          type="primary"
-          :disabled="!canSplit"
-          @click="emit('split')"
-        >
+        <el-button type="primary" :disabled="!canSplit" @click="emit('split')">
           <el-icon><Scissor /></el-icon>
           分割
         </el-button>
@@ -95,11 +123,18 @@ const splitHint = computed(() => {
           删除
         </el-button>
       </div>
+      <div v-if="linked" class="inspector-link">
+        <el-button size="small" text @click="emit('unlink')">
+          <el-icon><Link /></el-icon>
+          解除联动
+        </el-button>
+        <span>解除后可单独调整音频，做 J/L cut。</span>
+      </div>
       <p v-if="splitHint" class="inspector-hint">{{ splitHint }}</p>
     </template>
 
     <footer class="inspector-foot">
-      快捷键：S 分割，Delete 删除，空格播放片段。
+      快捷键：S 分割，Delete 删除，空格播放片段，M 加标记。
     </footer>
   </aside>
 </template>
@@ -228,6 +263,14 @@ const splitHint = computed(() => {
   color: var(--text-soft);
   font-family: var(--font-mono);
   font-size: 10px;
+  text-align: right;
+}
+
+.text-cell {
+  max-width: 180px;
+  font-family: var(--font-body) !important;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .inspector-actions {
@@ -238,6 +281,15 @@ const splitHint = computed(() => {
 
 .inspector-actions :deep(.el-button) {
   flex: 1;
+}
+
+.inspector-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 16px 0;
+  color: var(--faint);
+  font-size: 9px;
 }
 
 .inspector-hint {

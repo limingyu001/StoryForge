@@ -34,6 +34,34 @@ export function snapToFrame(ms: number, fps: number): number {
   return Math.max(0, Math.round((frame * 1000) / fps))
 }
 
+export function formatSrtTime(ms: number): string {
+  const safeMs = Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0
+  const hours = Math.floor(safeMs / 3_600_000)
+  const minutes = Math.floor((safeMs % 3_600_000) / 60_000)
+  const seconds = Math.floor((safeMs % 60_000) / 1000)
+  const millis = safeMs % 1000
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')},${String(millis).padStart(3, '0')}`
+}
+
+export function parseTimecode(value: string): number | null {
+  const cleaned = value.trim().replace(',', '.')
+  if (!cleaned) return null
+  const parts = cleaned.split(':').map((part) => Number(part))
+  if (parts.some((part) => !Number.isFinite(part))) return null
+  if (parts.length === 3) {
+    const [hours, minutes, seconds] = parts
+    return Math.round((hours * 3600 + minutes * 60 + seconds) * 1000)
+  }
+  if (parts.length === 2) {
+    const [minutes, seconds] = parts
+    return Math.round((minutes * 60 + seconds) * 1000)
+  }
+  if (parts.length === 1) {
+    return Math.round(parts[0] * 1000)
+  }
+  return null
+}
+
 export function pxToMs(px: number, pxPerSecond: number): number {
   if (!Number.isFinite(px) || !Number.isFinite(pxPerSecond) || pxPerSecond <= 0) {
     return 0

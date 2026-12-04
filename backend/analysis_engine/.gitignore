@@ -4,6 +4,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+api_keys.json
 ced.cpp/
 .tools/
 config.local.json

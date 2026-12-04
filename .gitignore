@@ -17,6 +17,11 @@ htmlcov/
 !.env.example
 !**/.env.example
 
+# API keys contain real credentials. Only the example file may be committed.
+# Use `git rm --cached <path>` once if a key file was already tracked.
+**/api_keys.json
+!**/api_keys.example.json
+
 # --- Frontend ---
 node_modules/
 frontend/dist/

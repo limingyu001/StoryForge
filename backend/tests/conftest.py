@@ -15,7 +15,7 @@ if str(BACKEND_DIR) not in sys.path:
 import app.models  # noqa: E402,F401
 from app.db.session import Base  # noqa: E402
 from app.editing.service import EditingService  # noqa: E402
-from app.models.analysis import AnalysisRun  # noqa: E402
+from app.models.analysis import AnalysisDocument, AnalysisRun  # noqa: E402
 from app.models.media_file import MediaFile  # noqa: E402
 from app.models.project import Project, ProjectStatus  # noqa: E402
 from app.storage.local import LocalStorageService  # noqa: E402
@@ -91,6 +91,61 @@ def analysis_run(sqlite_factory, project_media):
         db.add(run)
         db.commit()
     return run_id
+
+
+@pytest.fixture
+def analysis_detail(sqlite_factory, analysis_run):
+    payload = {
+        "dimensions": {
+            "speech": {
+                "utterances": [
+                    {
+                        "utterance_id": "uttr_0001",
+                        "span": {"start_ms": 1000, "end_ms": 3000},
+                        "text": "这是第一句。",
+                        "status": "ok",
+                    },
+                    {
+                        "utterance_id": "uttr_0002",
+                        "span": {"start_ms": 4000, "end_ms": 7000},
+                        "text": "这是第二句，稍微长一点。",
+                        "status": "ok",
+                    },
+                ]
+            }
+        }
+    }
+    with sqlite_factory() as db:
+        db.add(
+            AnalysisDocument(
+                run_id=analysis_run,
+                kind="detail",
+                payload=payload,
+            )
+        )
+        db.commit()
+    return payload
+
+
+@pytest.fixture
+def second_media(sqlite_factory, storage, project_media):
+    project_id, _ = project_media
+    media_id = "media_" + "e" * 12
+    source = storage.project_dir(project_id) / "source" / "second.mp4"
+    source.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    with sqlite_factory() as db:
+        db.add(
+            MediaFile(
+                id=media_id,
+                project_id=project_id,
+                file_name="second.mp4",
+                file_path="source/second.mp4",
+                file_type="video",
+                file_size=source.stat().st_size,
+            )
+        )
+        db.commit()
+    return media_id
 
 
 @pytest.fixture

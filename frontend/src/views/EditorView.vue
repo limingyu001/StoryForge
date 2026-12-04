@@ -6,6 +6,8 @@ import {
   ArrowLeft,
   Delete,
   FullScreen,
+  Link,
+  Plus,
   Scissor,
   Upload,
   ZoomIn,
@@ -16,11 +18,21 @@ import { extractErrorMessage } from '@/api/client'
 import { uploadVideo } from '@/api/projects'
 import AssetPool from '@/components/editor/AssetPool.vue'
 import ClipInspector from '@/components/editor/ClipInspector.vue'
+import EffectInspector from '@/components/editor/EffectInspector.vue'
 import PreviewStage from '@/components/editor/PreviewStage.vue'
+import StoryboardPanel from '@/components/editor/StoryboardPanel.vue'
+import SubtitleInspector from '@/components/editor/SubtitleInspector.vue'
 import TimelineCanvas from '@/components/editor/TimelineCanvas.vue'
+import TrackInspector from '@/components/editor/TrackInspector.vue'
+import TranscriptPanel from '@/components/editor/TranscriptPanel.vue'
+import TransitionInspector from '@/components/editor/TransitionInspector.vue'
+import VersionPanel from '@/components/editor/VersionPanel.vue'
 import { useEditingStore } from '@/stores/editing'
 import { formatTimecode } from '@/utils/time'
 import { validateVideoFile, VIDEO_ACCEPT } from '@/utils/upload'
+
+type LeftTab = 'assets' | 'storyboard' | 'transcript'
+type RightTab = 'clip' | 'effect' | 'subtitle' | 'transition' | 'track' | 'versions'
 
 const route = useRoute()
 const router = useRouter()
@@ -37,10 +49,16 @@ const disabled = computed(() => store.saving || store.saveState === 'conflict')
 const previewRef = ref<InstanceType<typeof PreviewStage> | null>(null)
 const uploading = ref(false)
 const uploadProgress = ref(0)
+const leftTab = ref<LeftTab>('assets')
+const rightTab = ref<RightTab>('clip')
+
+const selectedTrackLocked = computed(
+  () => store.selectedTrack?.state.locked ?? false,
+)
 
 const canSplit = computed(() => {
   const item = selectedItem.value
-  if (!item || disabled.value) return false
+  if (!item || disabled.value || selectedTrackLocked.value) return false
   return (
     store.playheadMs > item.timeline_start_ms &&
     store.playheadMs < item.timeline_end_ms
@@ -64,18 +82,41 @@ watch(
   projectId,
   (id) => {
     store.resetForProject()
+    leftTab.value = 'assets'
+    rightTab.value = 'clip'
     if (id) void store.loadEditor(id)
   },
   { immediate: true },
 )
 
+watch(
+  () => selectedItem.value?.kind,
+  (kind) => {
+    if (kind === 'text') rightTab.value = 'subtitle'
+  },
+)
+
+watch(
+  () => store.selectedTransitionId,
+  (value) => {
+    if (value) rightTab.value = 'transition'
+  },
+)
+
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('pagehide', flushWorkspace)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('pagehide', flushWorkspace)
+  flushWorkspace()
 })
+
+function flushWorkspace(): void {
+  store.flushWorkspace()
+}
 
 function goBack(): void {
   void router.push({ name: 'project-detail', params: { projectId: projectId.value } })
@@ -87,9 +128,11 @@ function notifyFailure(): void {
   }
 }
 
-async function addAsset(assetId: string, timelineStartMs?: number): Promise<void> {
-  const durationKnown = store.assetsById[assetId]?.duration_ms !== null
-  const ok = await store.addClip(assetId, timelineStartMs)
+async function addAsset(payload: { assetId: string; linkAudio: boolean }): Promise<void> {
+  const durationKnown = store.assetsById[payload.assetId]?.duration_ms !== null
+  const ok = await store.addClip(payload.assetId, undefined, {
+    linkAudio: payload.linkAudio,
+  })
   if (!ok) {
     notifyFailure()
     return
@@ -99,12 +142,12 @@ async function addAsset(assetId: string, timelineStartMs?: number): Promise<void
   }
 }
 
-function handleAddAsset(assetId: string): void {
-  void addAsset(assetId)
-}
-
 function handleDropAdd(payload: { assetId: string; timelineStartMs: number }): void {
-  void addAsset(payload.assetId, payload.timelineStartMs)
+  void store
+    .addClip(payload.assetId, payload.timelineStartMs, { linkAudio: store.linkAudio })
+    .then((ok) => {
+      if (!ok) notifyFailure()
+    })
 }
 
 async function moveItem(payload: {
@@ -120,14 +163,22 @@ async function moveItem(payload: {
 async function trimItem(payload: {
   itemId: string
   timelineStartMs: number
-  sourceInMs: number
-  sourceOutMs: number
+  sourceInMs?: number
+  sourceOutMs?: number
+  durationMs?: number
 }): Promise<void> {
-  const ok = await store.updateClip(payload.itemId, {
-    timeline_start_ms: payload.timelineStartMs,
-    source_in_ms: payload.sourceInMs,
-    source_out_ms: payload.sourceOutMs,
-  })
+  const patch =
+    payload.durationMs !== undefined
+      ? {
+          timeline_start_ms: payload.timelineStartMs,
+          duration_ms: payload.durationMs,
+        }
+      : {
+          timeline_start_ms: payload.timelineStartMs,
+          source_in_ms: payload.sourceInMs,
+          source_out_ms: payload.sourceOutMs,
+        }
+  const ok = await store.updateClip(payload.itemId, patch)
   if (!ok) notifyFailure()
 }
 
@@ -137,6 +188,10 @@ async function handleSplit(): Promise<void> {
     ElMessage.info('先选中一个片段再分割')
     return
   }
+  if (selectedTrackLocked.value) {
+    ElMessage.warning('轨道已锁定，先解锁再分割')
+    return
+  }
   if (
     store.playheadMs <= item.timeline_start_ms ||
     store.playheadMs >= item.timeline_end_ms
@@ -144,13 +199,37 @@ async function handleSplit(): Promise<void> {
     ElMessage.info('把播放头放到片段内部再分割')
     return
   }
-  const ok = await store.splitSelected()
+  const ok = await store.splitSelected(true)
   if (!ok) notifyFailure()
 }
 
 async function handleDelete(): Promise<void> {
   if (!selectedItem.value) return
+  if (selectedTrackLocked.value) {
+    ElMessage.warning('轨道已锁定，先解锁再删除')
+    return
+  }
   const ok = await store.deleteSelected()
+  if (!ok) notifyFailure()
+}
+
+async function handleAddMarker(): Promise<void> {
+  const ok = await store.addMarkerAtPlayhead()
+  if (ok) ElMessage.success(`已在 ${formatTimecode(store.playheadMs, fps.value)} 添加标记`)
+  else notifyFailure()
+}
+
+async function handleUnlink(): Promise<void> {
+  const ok = await store.unlinkSelected()
+  if (ok) ElMessage.success('已解除联动，可单独移动音频')
+  else notifyFailure()
+}
+
+async function handleUpdateTrack(payload: {
+  trackId: string
+  state: { locked: boolean; muted: boolean; solo: boolean; hidden: boolean }
+}): Promise<void> {
+  const ok = await store.updateTrackState(payload.trackId, payload.state)
   if (!ok) notifyFailure()
 }
 
@@ -200,24 +279,25 @@ function zoomOut(): void {
 }
 
 function fitTimeline(): void {
-  store.fitToSequence(Math.max(window.innerWidth - 840, 420))
+  store.fitToSequence(Math.max(window.innerWidth - 900, 420))
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
-  const element = target
-  const tag = element.tagName.toLowerCase()
+  const tag = target.tagName.toLowerCase()
   return (
     tag === 'input' ||
     tag === 'textarea' ||
     tag === 'select' ||
-    element.isContentEditable
+    target.isContentEditable
   )
 }
 
 function handleKeydown(event: KeyboardEvent): void {
   if (isTypingTarget(event.target)) return
-  if (event.target instanceof HTMLVideoElement) return
+  if (event.target instanceof HTMLVideoElement || event.target instanceof HTMLAudioElement) {
+    return
+  }
   if (store.saveState === 'conflict') return
 
   if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -226,11 +306,19 @@ function handleKeydown(event: KeyboardEvent): void {
   } else if (event.key === 's' || event.key === 'S') {
     event.preventDefault()
     void handleSplit()
+  } else if (event.key === 'm' || event.key === 'M') {
+    event.preventDefault()
+    void handleAddMarker()
+  } else if (event.key === 'l' || event.key === 'L') {
+    event.preventDefault()
+    if (store.selectedGroup) void handleUnlink()
+    else ElMessage.info('选中的片段还没有联动')
   } else if (event.key === ' ') {
     event.preventDefault()
     void previewRef.value?.togglePlayback()
   } else if (event.key === 'Escape') {
     store.selectItem(null)
+    store.selectTransition(null)
   }
 }
 </script>
@@ -269,6 +357,9 @@ function handleKeydown(event: KeyboardEvent): void {
             <span class="save-state" :class="`save-state--${store.saveState}`">
               {{ saveLabel }}
             </span>
+            <button type="button" class="version-link" @click="rightTab = 'versions'">
+              版本库
+            </button>
           </div>
         </div>
         <div class="head-actions">
@@ -288,15 +379,22 @@ function handleKeydown(event: KeyboardEvent): void {
       </header>
 
       <div v-if="store.saveState === 'conflict'" class="editor-banner editor-banner--conflict">
-        <span>这个项目在另一个窗口被改过。刷新后继续。</span>
+        <div>
+          <span>这个项目在另一个窗口被改过。刷新后继续。</span>
+          <ul v-if="store.conflict?.changed.length" class="changed-list">
+            <li
+              v-for="(change, index) in store.conflict.changed.slice(0, 10)"
+              :key="`${change.path}-${index}`"
+            >
+              {{ change.path }} · {{ change.actor || 'unknown' }}
+            </li>
+          </ul>
+        </div>
         <el-button size="small" type="primary" @click="handleRefresh">刷新</el-button>
       </div>
 
-      <div
-        v-if="project.recovered_from === 'backup'"
-        class="editor-banner editor-banner--recover"
-      >
-        工程文件损坏，已从备份恢复。请检查最近一次编辑。
+      <div v-if="project.recovered_from" class="editor-banner editor-banner--recover">
+        工程文件损坏，已从{{ project.recovered_from === 'snapshot' ? '快照' : '备份' }}恢复。请检查最近一次编辑。
       </div>
 
       <div v-if="store.saveState === 'error' && store.error" class="editor-banner editor-banner--error">
@@ -304,15 +402,48 @@ function handleKeydown(event: KeyboardEvent): void {
       </div>
 
       <div class="editor-grid">
-        <AssetPool
-          :project="project"
-          :busy="disabled"
-          :uploading="uploading"
-          :upload-progress="uploadProgress"
-          @add="handleAddAsset"
-          @upload="handleUploadFile"
-          @refresh="handleRefresh"
-        />
+        <div class="left-column">
+          <div class="tab-bar">
+            <button
+              type="button"
+              :class="{ active: leftTab === 'assets' }"
+              @click="leftTab = 'assets'"
+            >
+              素材
+            </button>
+            <button
+              type="button"
+              :class="{ active: leftTab === 'storyboard' }"
+              @click="leftTab = 'storyboard'"
+            >
+              故事板
+            </button>
+            <button
+              type="button"
+              :class="{ active: leftTab === 'transcript' }"
+              @click="leftTab = 'transcript'"
+            >
+              转录
+            </button>
+          </div>
+
+          <AssetPool
+            v-if="leftTab === 'assets'"
+            :project="project"
+            :busy="disabled"
+            :uploading="uploading"
+            :upload-progress="uploadProgress"
+            :selected-asset-id="store.selectedAssetId"
+            :link-audio="store.linkAudio"
+            @add="addAsset"
+            @select="store.selectAsset"
+            @update:link-audio="store.linkAudio = $event"
+            @upload="handleUploadFile"
+            @refresh="handleRefresh"
+          />
+          <StoryboardPanel v-else-if="leftTab === 'storyboard'" />
+          <TranscriptPanel v-else />
+        </div>
 
         <div class="editor-center">
           <PreviewStage
@@ -322,6 +453,11 @@ function handleKeydown(event: KeyboardEvent): void {
             :asset="selectedAsset"
             :playhead-ms="store.playheadMs"
             :fps="fps"
+            :track-type="store.selectedTrack?.type ?? null"
+            :sequence="sequence"
+            :assets-by-id="store.assetsById"
+            :text-styles="project.text_styles"
+            :default-style-id="project.settings.default_text_style_id ?? null"
             @update-playhead="store.setPlayhead"
           />
 
@@ -334,17 +470,49 @@ function handleKeydown(event: KeyboardEvent): void {
                 </el-button>
                 <el-button
                   size="small"
-                  :disabled="!selectedItem || disabled"
+                  :disabled="!selectedItem || disabled || selectedTrackLocked"
                   @click="handleDelete"
                 >
                   <el-icon><Delete /></el-icon>
                   删除
+                </el-button>
+                <el-button size="small" :disabled="disabled" @click="handleAddMarker">
+                  <el-icon><Plus /></el-icon>
+                  标记
+                </el-button>
+                <el-button
+                  v-if="store.selectedGroup"
+                  size="small"
+                  :disabled="disabled"
+                  @click="handleUnlink"
+                >
+                  <el-icon><Link /></el-icon>
+                  解除联动
                 </el-button>
               </div>
 
               <span class="toolbar-time">{{ formatTimecode(store.playheadMs, fps) }}</span>
 
               <div class="toolbar-group">
+                <el-select
+                  v-model="store.rippleMode"
+                  size="small"
+                  class="mode-select"
+                  :disabled="disabled"
+                >
+                  <el-option label="留空删除" value="lift" />
+                  <el-option label="波纹删除" value="ripple" />
+                </el-select>
+                <el-select
+                  v-model="store.rippleScope"
+                  size="small"
+                  class="scope-select"
+                  :disabled="disabled"
+                >
+                  <el-option label="联动组" value="linked" />
+                  <el-option label="整条轨" value="track" />
+                  <el-option label="所有轨" value="all_tracks" />
+                </el-select>
                 <el-button size="small" circle :disabled="disabled" @click="zoomOut">
                   <el-icon><ZoomOut /></el-icon>
                 </el-button>
@@ -364,26 +532,88 @@ function handleKeydown(event: KeyboardEvent): void {
               :assets-by-id="store.assetsById"
               :playhead-ms="store.playheadMs"
               :px-per-second="store.pxPerSecond"
+              :scroll-ms="store.scrollMs"
               :selected-item-id="store.selectedItemId"
+              :selected-transition-id="store.selectedTransitionId"
               :disabled="disabled"
+              :warnings="project.warnings"
               @select-item="store.selectItem"
+              @select-transition="store.selectTransition"
               @set-playhead="store.setPlayhead"
+              @scroll="store.setScrollMs"
               @add-asset="handleDropAdd"
               @move-item="moveItem"
               @trim-item="trimItem"
+              @update-track="handleUpdateTrack"
             />
           </section>
         </div>
 
-        <ClipInspector
-          :item="selectedItem"
-          :asset="selectedAsset"
-          :fps="fps"
-          :playhead-ms="store.playheadMs"
-          :disabled="disabled"
-          @split="handleSplit"
-          @delete="handleDelete"
-        />
+        <div class="right-column">
+          <div class="tab-bar tab-bar--right">
+            <button
+              type="button"
+              :class="{ active: rightTab === 'clip' }"
+              @click="rightTab = 'clip'"
+            >
+              片段
+            </button>
+            <button
+              type="button"
+              :class="{ active: rightTab === 'effect' }"
+              @click="rightTab = 'effect'"
+            >
+              效果
+            </button>
+            <button
+              type="button"
+              :class="{ active: rightTab === 'subtitle' }"
+              @click="rightTab = 'subtitle'"
+            >
+              字幕
+            </button>
+            <button
+              type="button"
+              :class="{ active: rightTab === 'transition' }"
+              @click="rightTab = 'transition'"
+            >
+              转场
+            </button>
+            <button
+              type="button"
+              :class="{ active: rightTab === 'track' }"
+              @click="rightTab = 'track'"
+            >
+              轨道
+            </button>
+            <button
+              type="button"
+              :class="{ active: rightTab === 'versions' }"
+              @click="rightTab = 'versions'"
+            >
+              版本
+            </button>
+          </div>
+
+          <ClipInspector
+            v-if="rightTab === 'clip'"
+            :item="selectedItem"
+            :asset="selectedAsset"
+            :fps="fps"
+            :playhead-ms="store.playheadMs"
+            :disabled="disabled || selectedTrackLocked"
+            :track-type="store.selectedTrack?.type ?? null"
+            :linked="Boolean(store.selectedGroup)"
+            @split="handleSplit"
+            @delete="handleDelete"
+            @unlink="handleUnlink"
+          />
+          <EffectInspector v-else-if="rightTab === 'effect'" />
+          <SubtitleInspector v-else-if="rightTab === 'subtitle'" />
+          <TransitionInspector v-else-if="rightTab === 'transition'" />
+          <TrackInspector v-else-if="rightTab === 'track'" />
+          <VersionPanel v-else />
+        </div>
       </div>
     </template>
   </div>
@@ -468,6 +698,15 @@ function handleKeydown(event: KeyboardEvent): void {
   color: var(--danger);
 }
 
+.version-link {
+  padding: 0;
+  border: 0;
+  color: var(--ember-bright);
+  font-size: 10px;
+  cursor: pointer;
+  background: transparent;
+}
+
 .head-actions {
   display: flex;
   flex: 0 0 auto;
@@ -481,7 +720,7 @@ function handleKeydown(event: KeyboardEvent): void {
 
 .editor-banner {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 10px;
@@ -509,11 +748,63 @@ function handleKeydown(event: KeyboardEvent): void {
   background: #fdf4f2;
 }
 
+.changed-list {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: #a97a73;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1.6;
+}
+
 .editor-grid {
   display: grid;
   align-items: start;
   gap: 14px;
-  grid-template-columns: 250px minmax(0, 1fr) 268px;
+  grid-template-columns: 280px minmax(0, 1fr) 300px;
+}
+
+.left-column,
+.right-column {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tab-bar {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.tab-bar button {
+  flex: 1;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+  background: transparent;
+}
+
+.tab-bar button.active {
+  color: var(--text);
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(38, 50, 45, 0.08);
+}
+
+.tab-bar--right {
+  overflow-x: auto;
+}
+
+.tab-bar--right button {
+  flex: 0 0 auto;
+  padding-right: 7px;
+  padding-left: 7px;
 }
 
 .editor-center {
@@ -534,7 +825,7 @@ function handleKeydown(event: KeyboardEvent): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--line);
 }
@@ -542,7 +833,15 @@ function handleKeydown(event: KeyboardEvent): void {
 .toolbar-group {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+}
+
+.mode-select {
+  width: 88px;
+}
+
+.scope-select {
+  width: 84px;
 }
 
 .toolbar-time {
@@ -587,7 +886,7 @@ function handleKeydown(event: KeyboardEvent): void {
 .skeleton-grid {
   display: grid;
   gap: 14px;
-  grid-template-columns: 250px minmax(0, 1fr) 268px;
+  grid-template-columns: 280px minmax(0, 1fr) 300px;
 }
 
 .skeleton-panel {
@@ -635,14 +934,26 @@ function handleKeydown(event: KeyboardEvent): void {
   margin-top: 18px;
 }
 
-@media (max-width: 1300px) {
+@media (max-width: 1440px) {
   .editor-grid,
   .skeleton-grid {
-    grid-template-columns: 224px minmax(0, 1fr) 240px;
+    grid-template-columns: 240px minmax(0, 1fr) 270px;
   }
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1180px) {
+  .editor-grid,
+  .skeleton-grid {
+    grid-template-columns: 210px minmax(0, 1fr) 240px;
+  }
+
+  .mode-select,
+  .scope-select {
+    width: 78px;
+  }
+}
+
+@media (max-width: 1080px) {
   .editor-grid,
   .skeleton-grid {
     grid-template-columns: minmax(0, 1fr);

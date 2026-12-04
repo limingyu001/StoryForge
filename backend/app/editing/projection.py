@@ -2,18 +2,20 @@ from __future__ import annotations
 
 from app.core.exceptions import StorageError
 from app.editing.schema import (
+    ClipItem,
     EditingAsset,
     EditingDocument,
+    EditingItem,
     EditingSequence,
-    ClipItem,
+    TextItem,
     item_timeline_duration_ms,
-    item_timeline_end_ms,
     sequence_duration_ms,
 )
 from app.editing.validation import collect_warnings
 from app.schemas.editing import (
     EditingAssetRead,
     EditingClipSourceRead,
+    EditingEffectRead,
     EditingItemRead,
     EditingMutationRead,
     EditingProjectRead,
@@ -21,6 +23,7 @@ from app.schemas.editing import (
     EditingSequenceFormatRead,
     EditingSequenceRead,
     EditingSettingsRead,
+    EditingTextRead,
     EditingTrackRead,
     EditingTrackStateRead,
 )
@@ -70,9 +73,21 @@ def build_asset_read(
     )
 
 
-def build_item_read(item: ClipItem) -> EditingItemRead:
+def build_item_read(item: EditingItem) -> EditingItemRead:
     duration_ms = item_timeline_duration_ms(item)
-    return EditingItemRead(
+    effects = [
+        EditingEffectRead(
+            id=effect.id,
+            type=effect.type,
+            enabled=effect.enabled,
+            params={
+                name: param.model_dump(mode="json")
+                for name, param in effect.params.items()
+            },
+        )
+        for effect in item.effects
+    ]
+    common = dict(
         id=item.id,
         kind=item.kind,
         name=item.name,
@@ -81,10 +96,32 @@ def build_item_read(item: ClipItem) -> EditingItemRead:
         duration_ms=duration_ms,
         speed=item.speed,
         enabled=item.enabled,
-        source=EditingClipSourceRead(
-            asset_id=item.source.asset_id,
-            in_ms=item.source.in_ms,
-            out_ms=item.source.out_ms,
+        shot_id=item.shot_id,
+        linked_group_id=item.linked_group_id,
+        effects=effects,
+    )
+    if item.kind == "clip":
+        return EditingItemRead(
+            **common,
+            source=EditingClipSourceRead(
+                asset_id=item.source.asset_id,
+                in_ms=item.source.in_ms,
+                out_ms=item.source.out_ms,
+            ),
+        )
+    return EditingItemRead(
+        **common,
+        text=EditingTextRead(
+            content=item.text.content,
+            role=item.text.role,
+            style_id=item.text.style_id,
+            language=item.text.language,
+            speaker=item.text.speaker,
+            source_ref=(
+                item.text.source_ref.model_dump(mode="json")
+                if item.text.source_ref is not None
+                else None
+            ),
         ),
     )
 
@@ -117,6 +154,11 @@ def build_sequence_read(sequence: EditingSequence) -> EditingSequenceRead:
         revision=sequence.revision,
         locked=sequence.locked,
         duration_ms=sequence_duration_ms(sequence),
+        storyboard_ref=(
+            sequence.storyboard_ref.model_dump(mode="json")
+            if sequence.storyboard_ref is not None
+            else None
+        ),
         format=EditingSequenceFormatRead(
             fps=sequence.format.fps,
             width=sequence.format.width,
@@ -125,8 +167,14 @@ def build_sequence_read(sequence: EditingSequence) -> EditingSequenceRead:
             color_space=sequence.format.color_space,
         ),
         tracks=tracks,
-        transitions=list(sequence.transitions),
-        markers=list(sequence.markers),
+        transitions=[
+            transition.model_dump(mode="json")
+            for transition in sequence.transitions
+        ],
+        linked_groups=[
+            group.model_dump(mode="json") for group in sequence.linked_groups
+        ],
+        markers=[marker.model_dump(mode="json") for marker in sequence.markers],
     )
 
 
@@ -138,10 +186,13 @@ def build_projection(
 ) -> EditingProjectRead:
     settings = document.settings
     return EditingProjectRead(
+        schema_version=document.schema_version,
         project_id=document.project_id,
         project_name=document.meta.name,
         revision=document.meta.revision,
-        recovered_from="backup" if recovered_from == "backup" else None,
+        recovered_from=(
+            recovered_from if recovered_from in ("backup", "snapshot") else None
+        ),
         settings=EditingSettingsRead(
             default_fps=settings.default_fps,
             default_resolution=EditingResolutionRead(
@@ -152,11 +203,21 @@ def build_projection(
             color_space=settings.color_space,
             language=settings.language,
             frame_snap=settings.frame_snap,
+            default_text_style_id=settings.default_text_style_id,
         ),
         assets=[
             build_asset_read(asset, document, storage) for asset in document.assets.items
         ],
         sequences=[build_sequence_read(sequence) for sequence in document.sequences],
+        storyboards=[
+            storyboard.model_dump(mode="json") for storyboard in document.storyboards
+        ],
+        text_styles=[
+            style.model_dump(mode="json") for style in document.text_styles
+        ],
+        transcripts=[
+            transcript.model_dump(mode="json") for transcript in document.transcripts
+        ],
         warnings=collect_warnings(document, storage=storage),
     )
 
@@ -165,21 +226,29 @@ def build_mutation_read(
     document: EditingDocument,
     sequence: EditingSequence,
     *,
-    created_item: ClipItem | None,
-    updated_items: list[ClipItem],
+    created_item: EditingItem | None,
+    updated_items: list[EditingItem],
     deleted_item_id: str | None,
     warnings: list[str],
     recovered_from: str | None,
     idempotent_replay: bool,
+    created_items: list[EditingItem] | None = None,
+    deleted_item_ids: list[str] | None = None,
 ) -> EditingMutationRead:
+    created_list = list(created_items or ([] if created_item is None else [created_item]))
+    deleted_list = list(deleted_item_ids or ([] if deleted_item_id is None else [deleted_item_id]))
     return EditingMutationRead(
         revision=document.meta.revision,
         sequence=build_sequence_read(sequence),
         created_item=build_item_read(created_item) if created_item is not None else None,
+        created_items=[build_item_read(item) for item in created_list],
         updated_items=[build_item_read(item) for item in updated_items],
         deleted_item_id=deleted_item_id,
+        deleted_item_ids=deleted_list,
         warnings=warnings,
-        recovered_from="backup" if recovered_from == "backup" else None,
+        recovered_from=(
+            recovered_from if recovered_from in ("backup", "snapshot") else None
+        ),
         idempotent_replay=idempotent_replay,
     )
 

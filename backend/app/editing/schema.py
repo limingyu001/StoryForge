@@ -1,22 +1,47 @@
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.editing.ids import (
     ASSET_ID_PATTERN,
+    CHECKPOINT_ID_PATTERN,
+    EFFECT_ID_PATTERN,
     ITEM_ID_PATTERN,
+    LINKED_GROUP_ID_PATTERN,
+    MARKER_ID_PATTERN,
     SEQUENCE_ID_PATTERN,
+    SHOT_ID_PATTERN,
+    STORYBOARD_ID_PATTERN,
+    TEXT_STYLE_ID_PATTERN,
     TRACK_ID_PATTERN,
     TRANSACTION_ID_PATTERN,
+    TRANSCRIPT_ID_PATTERN,
+    TRANSCRIPT_SEGMENT_ID_PATTERN,
+    TRANSITION_ID_PATTERN,
+    VERSION_ID_PATTERN,
+    new_id,
 )
+
+CURRENT_SCHEMA_VERSION = "1.1"
 
 AssetId = Annotated[str, StringConstraints(pattern=ASSET_ID_PATTERN)]
 SequenceId = Annotated[str, StringConstraints(pattern=SEQUENCE_ID_PATTERN)]
 TrackId = Annotated[str, StringConstraints(pattern=TRACK_ID_PATTERN)]
 ItemId = Annotated[str, StringConstraints(pattern=ITEM_ID_PATTERN)]
 TransactionId = Annotated[str, StringConstraints(pattern=TRANSACTION_ID_PATTERN)]
+StoryboardId = Annotated[str, StringConstraints(pattern=STORYBOARD_ID_PATTERN)]
+ShotId = Annotated[str, StringConstraints(pattern=SHOT_ID_PATTERN)]
+TextStyleId = Annotated[str, StringConstraints(pattern=TEXT_STYLE_ID_PATTERN)]
+TranscriptId = Annotated[str, StringConstraints(pattern=TRANSCRIPT_ID_PATTERN)]
+SegmentId = Annotated[str, StringConstraints(pattern=TRANSCRIPT_SEGMENT_ID_PATTERN)]
+EffectId = Annotated[str, StringConstraints(pattern=EFFECT_ID_PATTERN)]
+TransitionId = Annotated[str, StringConstraints(pattern=TRANSITION_ID_PATTERN)]
+LinkedGroupId = Annotated[str, StringConstraints(pattern=LINKED_GROUP_ID_PATTERN)]
+MarkerId = Annotated[str, StringConstraints(pattern=MARKER_ID_PATTERN)]
+VersionId = Annotated[str, StringConstraints(pattern=VERSION_ID_PATTERN)]
+CheckpointId = Annotated[str, StringConstraints(pattern=CHECKPOINT_ID_PATTERN)]
 
 ProjectId = Annotated[str, StringConstraints(pattern=r"^project_[a-f0-9]{12}$")]
 MediaId = Annotated[str, StringConstraints(pattern=r"^media_[a-f0-9]{12}$")]
@@ -26,12 +51,19 @@ AnalysisStatus = Literal["missing", "queued", "running", "ready", "failed"]
 TrackType = Literal["video", "audio", "subtitle"]
 AssetType = Literal["video"]
 SourceKind = Literal["uploaded", "generated", "linked"]
+TextRole = Literal["subtitle", "title", "lower_third", "caption", "note"]
+StoryboardStatus = Literal["draft", "approved", "rejected", "archived"]
+ShotStatus = Literal["draft", "approved", "rejected"]
+TransitionType = Literal["cross_dissolve", "audio_crossfade"]
+TransitionAlignment = Literal["center", "start", "end"]
+MarkerColor = Literal["yellow", "green", "blue", "red", "purple"]
+EffectParamMode = Literal["static", "keyframes"]
 
 
 class EditingModel(BaseModel):
     """Known fields validate strictly; unknown fields survive a roundtrip.
 
-    ``extra="allow"`` is deliberate: P1 adds fields without bumping the schema
+    ``extra="allow"`` is deliberate: P2 adds fields without bumping the schema
     major, and an older client must not be able to destroy them by opening and
     saving the document.
     """
@@ -151,6 +183,34 @@ class Provenance(EditingModel):
     deviation_reason: str | None = None
 
 
+class TextSourceRef(EditingModel):
+    transcript_id: TranscriptId
+    segment_id: SegmentId
+
+
+class TextItemText(EditingModel):
+    content: str = Field(min_length=1)
+    role: TextRole = "subtitle"
+    style_id: TextStyleId | None = None
+    language: str = "zh-CN"
+    speaker: str | None = None
+    source_ref: TextSourceRef | None = None
+
+
+class EffectParam(EditingModel):
+    mode: EffectParamMode = "static"
+    value: Any = None
+    keyframes: list[dict[str, Any]] | None = None
+    extrapolation: str | None = None
+
+
+class EffectInstance(EditingModel):
+    id: EffectId
+    type: str = Field(min_length=1, max_length=40)
+    enabled: bool = True
+    params: dict[str, EffectParam] = Field(default_factory=dict)
+
+
 class ClipItem(EditingModel):
     id: ItemId
     kind: Literal["clip"] = "clip"
@@ -159,12 +219,32 @@ class ClipItem(EditingModel):
     speed: float = Field(default=1.0, gt=0)
     enabled: bool = True
     source: ClipSource
-    linked_group_id: str | None = None
-    shot_id: str | None = None
-    effects: list[dict[str, Any]] = Field(default_factory=list)
+    linked_group_id: LinkedGroupId | None = None
+    shot_id: ShotId | None = None
+    effects: list[EffectInstance] = Field(default_factory=list)
     provenance: Provenance = Field(default_factory=Provenance)
     created_at: str
     updated_at: str
+
+
+class TextItem(EditingModel):
+    id: ItemId
+    kind: Literal["text"] = "text"
+    name: str | None = None
+    timeline_start_ms: int = Field(ge=0)
+    duration_ms: int = Field(gt=0)
+    speed: float = Field(default=1.0, gt=0)
+    enabled: bool = True
+    text: TextItemText
+    linked_group_id: LinkedGroupId | None = None
+    shot_id: ShotId | None = None
+    effects: list[EffectInstance] = Field(default_factory=list)
+    provenance: Provenance = Field(default_factory=Provenance)
+    created_at: str
+    updated_at: str
+
+
+EditingItem = Annotated[Union[ClipItem, TextItem], Field(discriminator="kind")]
 
 
 class EditingTrack(EditingModel):
@@ -173,8 +253,8 @@ class EditingTrack(EditingModel):
     name: str
     index: int = Field(ge=0)
     state: TrackState = Field(default_factory=TrackState)
-    effects: list[dict[str, Any]] = Field(default_factory=list)
-    items: list[ClipItem] = Field(default_factory=list)
+    effects: list[EffectInstance] = Field(default_factory=list)
+    items: list[EditingItem] = Field(default_factory=list)
 
 
 class SequenceFormat(EditingModel):
@@ -185,47 +265,246 @@ class SequenceFormat(EditingModel):
     color_space: str = "sdr_rec709"
 
 
+class StoryboardRef(EditingModel):
+    id: StoryboardId
+    revision: int = Field(ge=1)
+
+
+class Transition(EditingModel):
+    id: TransitionId
+    track_id: TrackId
+    from_item_id: ItemId
+    to_item_id: ItemId
+    type: TransitionType
+    duration_ms: int = Field(gt=0)
+    alignment: TransitionAlignment = "center"
+    params: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class LinkedGroup(EditingModel):
+    id: LinkedGroupId
+    type: Literal["av"] = "av"
+    item_ids: list[ItemId] = Field(min_length=2)
+    created_at: str
+
+
+class Marker(EditingModel):
+    id: MarkerId
+    time_ms: int = Field(ge=0)
+    name: str = Field(min_length=1, max_length=80)
+    color: MarkerColor = "yellow"
+    note: str | None = None
+    item_id: ItemId | None = None
+    created_at: str
+
+
 class EditingSequence(EditingModel):
     id: SequenceId
     name: str = Field(min_length=1, max_length=120)
     revision: int = Field(ge=1)
     locked: bool = False
-    storyboard_ref: dict[str, Any] | None = None
+    storyboard_ref: StoryboardRef | None = None
     format: SequenceFormat
     tracks: list[EditingTrack] = Field(default_factory=list)
-    transitions: list[dict[str, Any]] = Field(default_factory=list)
-    linked_groups: list[dict[str, Any]] = Field(default_factory=list)
-    markers: list[dict[str, Any]] = Field(default_factory=list)
-    effects: list[dict[str, Any]] = Field(default_factory=list)
+    transitions: list[Transition] = Field(default_factory=list)
+    linked_groups: list[LinkedGroup] = Field(default_factory=list)
+    markers: list[Marker] = Field(default_factory=list)
+    effects: list[EffectInstance] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+
+
+class CandidateRef(EditingModel):
+    asset_id: AssetId
+    in_ms: int = Field(ge=0)
+    out_ms: int
+    score: float | None = None
+    reason: str | None = None
+
+    @model_validator(mode="after")
+    def check_range(self) -> "CandidateRef":
+        if self.out_ms <= self.in_ms:
+            raise ValueError("候选区间 out_ms 必须大于 in_ms")
+        return self
+
+
+class Shot(EditingModel):
+    id: ShotId
+    order: int = Field(ge=1)
+    intent: str = ""
+    duration_target_ms: int = Field(gt=0)
+    duration_range_ms: list[int] = Field(default_factory=lambda: [0, 0])
+    must_include: list[str] = Field(default_factory=list)
+    must_avoid: list[str] = Field(default_factory=list)
+    candidate_refs: list[CandidateRef] = Field(default_factory=list)
+    status: ShotStatus = "draft"
+    notes: str | None = None
+    created_at: str
+    updated_at: str
+
+    @model_validator(mode="after")
+    def check_duration_range(self) -> "Shot":
+        if len(self.duration_range_ms) != 2:
+            raise ValueError("duration_range_ms 必须包含两个值")
+        if self.duration_range_ms[0] > self.duration_range_ms[1]:
+            raise ValueError("duration_range_ms 起点不能大于终点")
+        return self
+
+
+class Storyboard(EditingModel):
+    id: StoryboardId
+    name: str = Field(min_length=1, max_length=120)
+    revision: int = Field(ge=1)
+    status: StoryboardStatus = "draft"
+    brief: str = ""
+    platform: str = ""
+    target_duration_ms: int = Field(ge=0)
+    duration_range_ms: list[int] = Field(default_factory=lambda: [0, 0])
+    constraints: dict[str, Any] = Field(default_factory=dict)
+    shots: list[Shot] = Field(default_factory=list)
+    approved_by: str | None = None
+    approved_at: str | None = None
+    created_at: str
+    updated_at: str
+
+    @model_validator(mode="after")
+    def check_duration_range(self) -> "Storyboard":
+        if len(self.duration_range_ms) != 2:
+            raise ValueError("duration_range_ms 必须包含两个值")
+        if self.duration_range_ms[0] > self.duration_range_ms[1]:
+            raise ValueError("duration_range_ms 起点不能大于终点")
+        return self
+
+
+class TextStyleFont(EditingModel):
+    family: str = "Noto Sans SC"
+    size_px: int = Field(default=54, ge=1)
+    weight: int = Field(default=600, ge=100, le=900)
+    italic: bool = False
+
+
+class TextStyleFill(EditingModel):
+    color: str = "#FFFFFF"
+    opacity: float = Field(default=1.0, ge=0, le=1)
+
+
+class TextStyleStroke(EditingModel):
+    color: str = "#000000"
+    width_px: int = Field(default=4, ge=0)
+    opacity: float = Field(default=0.9, ge=0, le=1)
+
+
+class TextStyleBackground(EditingModel):
+    color: str = "#000000"
+    opacity: float = Field(default=0.0, ge=0, le=1)
+    padding_px: int = Field(default=0, ge=0)
+
+
+class TextStylePosition(EditingModel):
+    x_pct: float = Field(default=50, ge=0, le=100)
+    y_pct: float = Field(default=82, ge=0, le=100)
+    anchor: Literal["center", "left", "right"] = "center"
+
+
+class TextStyleSafeArea(EditingModel):
+    width_pct: float = Field(default=90, gt=0, le=100)
+    height_pct: float = Field(default=90, gt=0, le=100)
+
+
+class TextStyle(EditingModel):
+    id: TextStyleId
+    name: str = Field(min_length=1, max_length=80)
+    font: TextStyleFont = Field(default_factory=TextStyleFont)
+    fill: TextStyleFill = Field(default_factory=TextStyleFill)
+    stroke: TextStyleStroke = Field(default_factory=TextStyleStroke)
+    background: TextStyleBackground = Field(default_factory=TextStyleBackground)
+    position: TextStylePosition = Field(default_factory=TextStylePosition)
+    alignment: str = "center"
+    line_height: float = Field(default=1.25, gt=0)
+    max_chars_per_line: int = Field(default=18, ge=1)
+    safe_area: TextStyleSafeArea = Field(default_factory=TextStyleSafeArea)
+    animation: dict[str, Any] | None = None
+
+
+class TranscriptSegment(EditingModel):
+    id: SegmentId
+    start_ms: int = Field(ge=0)
+    end_ms: int
+    text: str
+    speaker: str | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    analysis_utterance_id: str | None = None
+
+    @model_validator(mode="after")
+    def check_range(self) -> "TranscriptSegment":
+        if self.end_ms <= self.start_ms:
+            raise ValueError("segment.end_ms 必须大于 start_ms")
+        return self
+
+
+class TranscriptTimebase(EditingModel):
+    unit: Literal["ms"] = "ms"
+    granularity: Literal["vad_segment"] = "vad_segment"
+
+
+class Transcript(EditingModel):
+    id: TranscriptId
+    asset_id: AssetId
+    language: str = "zh-CN"
+    source: Literal["analysis", "asr"] = "analysis"
+    analysis_run_id: RunId | None = None
+    timebase: TranscriptTimebase = Field(default_factory=TranscriptTimebase)
+    revision: int = Field(default=1, ge=1)
+    segments: list[TranscriptSegment] = Field(default_factory=list)
     created_at: str
     updated_at: str
 
 
 class EditingDocument(EditingModel):
-    schema_version: str = "1.0"
+    schema_version: str = CURRENT_SCHEMA_VERSION
     document_type: Literal["storyforge.editing_project"] = "storyforge.editing_project"
     project_id: ProjectId
     meta: EditingMeta
     settings: EditingSettings = Field(default_factory=EditingSettings)
     assets: AssetLibrary = Field(default_factory=AssetLibrary)
     collections: list[dict[str, Any]] = Field(default_factory=list)
-    text_styles: list[dict[str, Any]] = Field(default_factory=list)
-    transcripts: list[dict[str, Any]] = Field(default_factory=list)
-    storyboards: list[dict[str, Any]] = Field(default_factory=list)
+    text_styles: list[TextStyle] = Field(default_factory=list)
+    transcripts: list[Transcript] = Field(default_factory=list)
+    storyboards: list[Storyboard] = Field(default_factory=list)
     sequences: list[EditingSequence] = Field(default_factory=list)
     extensions: dict[str, Any] = Field(default_factory=dict)
 
 
-# --- Derived values (never persisted) -------------------------------------
+# --- Defaults / derived values (never persisted except by bootstrap) -------
 
 
-def item_timeline_duration_ms(item: ClipItem) -> int:
+def build_default_text_style(style_id: str | None = None) -> TextStyle:
+    return TextStyle(
+        id=style_id or new_id("sty"),
+        name="默认字幕",
+        font=TextStyleFont(),
+        fill=TextStyleFill(),
+        stroke=TextStyleStroke(),
+        background=TextStyleBackground(),
+        position=TextStylePosition(),
+        alignment="center",
+        line_height=1.25,
+        max_chars_per_line=18,
+        safe_area=TextStyleSafeArea(),
+        animation=None,
+    )
+
+
+def item_timeline_duration_ms(item: EditingItem) -> int:
+    if item.kind == "text":
+        return int(item.duration_ms)
     source_duration = item.source.out_ms - item.source.in_ms
     # Matches floor(duration / speed + 0.5) from the design document.
     return int((source_duration / item.speed) + 0.5)
 
 
-def item_timeline_end_ms(item: ClipItem) -> int:
+def item_timeline_end_ms(item: EditingItem) -> int:
     return item.timeline_start_ms + item_timeline_duration_ms(item)
 
 

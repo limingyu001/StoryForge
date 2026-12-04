@@ -1,0 +1,741 @@
+from __future__ import annotations
+
+import logging
+import shutil
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.exceptions import (
+    EditingDocumentUnrecoverableError,
+    EditingItemOverlapError,
+    EditingNotFoundError,
+    EditingRevisionConflictError,
+    EditingSchemaMigrationFailedError,
+    EditingSequenceLockedError,
+    EditingSnapshotCorruptError,
+    EditingTrackLockedError,
+    EditingValidationError,
+)
+from app.editing.bootstrap import build_document, sync_assets
+from app.editing.change_log import ChangeLog, diff_documents
+from app.editing.ids import new_id
+from app.editing.idempotency import IdempotencyLedger
+from app.editing.migrations import migrate_v1_0_to_v1_1
+from app.editing.projection import find_sequence
+from app.editing.schema import (
+    ClipItem,
+    EditingAsset,
+    EditingDocument,
+    EditingItem,
+    EditingSequence,
+    EditingTrack,
+    LastWrite,
+    Storyboard,
+    TextStyle,
+    item_timeline_duration_ms,
+    item_timeline_end_ms,
+)
+from app.editing.snapshot_store import SnapshotStore
+from app.editing.store import EditingStore
+from app.editing.time import utc_now_iso
+from app.editing.validation import collect_warnings, validate_document
+from app.editing.workspace_store import WorkspaceStore
+from app.models.analysis import AnalysisRun
+from app.models.project import Project, ProjectStatus
+from app.storage.local import LocalStorageService
+
+logger = logging.getLogger(__name__)
+
+_EDITING_STATUSES = {
+    ProjectStatus.CREATED.value,
+    ProjectStatus.UPLOADED.value,
+    ProjectStatus.ANALYZED.value,
+}
+
+
+@dataclass
+class LoadedDocument:
+    document: EditingDocument
+    recovered_from: str | None = None
+    changed: bool = False
+    bootstrapped: bool = False
+    migrated: bool = False
+    before: dict[str, Any] | None = None
+
+
+@dataclass
+class MutationResult:
+    document: EditingDocument
+    sequence: EditingSequence | None = None
+    created_item: EditingItem | None = None
+    created_items: list[EditingItem] = field(default_factory=list)
+    updated_items: list[EditingItem] = field(default_factory=list)
+    deleted_item_id: str | None = None
+    deleted_item_ids: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    recovered_from: str | None = None
+    idempotent_replay: bool = False
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+def asset_duration_ms(asset: EditingAsset) -> int | None:
+    if asset.analysis.duration_ms is not None:
+        return asset.analysis.duration_ms
+    if asset.source.probe is not None:
+        return asset.source.probe.duration_ms
+    return None
+
+
+class EditingCore:
+    def __init__(
+        self,
+        storage: LocalStorageService,
+        *,
+        config: Any | None = None,
+        lock_timeout_seconds: float = 5.0,
+        max_document_bytes: int = 32 * 1024 * 1024,
+    ) -> None:
+        self.storage = storage
+        self.config = config if config is not None else get_settings()
+        self.store = EditingStore(
+            storage,
+            lock_timeout_seconds=lock_timeout_seconds,
+            max_document_bytes=max_document_bytes,
+        )
+        self.change_log = ChangeLog(storage)
+        self.idempotency = IdempotencyLedger(storage)
+        self.snapshots = SnapshotStore(storage)
+        self.workspaces = WorkspaceStore(storage)
+
+    # --- Loading ---------------------------------------------------------
+
+    def _active_runs(self, db: Session, project_id: str) -> dict[str, AnalysisRun]:
+        statement = (
+            select(AnalysisRun)
+            .where(
+                AnalysisRun.project_id == project_id,
+                AnalysisRun.is_active.is_(True),
+            )
+            .order_by(AnalysisRun.created_at.desc())
+        )
+        runs: dict[str, AnalysisRun] = {}
+        for run in db.scalars(statement).all():
+            runs.setdefault(run.media_id, run)
+        return runs
+
+    @staticmethod
+    def _migration_backup_path(project_id: str, storage: LocalStorageService):
+        stamp = (
+            utc_now_iso()
+            .replace("-", "")
+            .replace(":", "")
+            .replace(".", "")
+            .replace("T", "")
+            .replace("Z", "")
+        )
+        base = storage.editing_dir(project_id)
+        candidate = base / f"project.json.pre-1.1.{stamp}"
+        index = 1
+        while candidate.exists():
+            candidate = base / f"project.json.pre-1.1.{stamp}-{index}"
+            index += 1
+        return candidate
+
+    def _backup_before_migration(self, project_id: str, source) -> None:
+        if source is None or not source.is_file():
+            return
+        target = self._migration_backup_path(project_id, self.storage)
+        shutil.copy2(source, target)
+
+    def _snapshot_recovered_document(
+        self, document: EditingDocument, entry: Any
+    ) -> EditingDocument:
+        recovered = document.model_copy(deep=True)
+        now = utc_now_iso()
+        recovered.meta.revision += 1
+        recovered.meta.updated_at = now
+        recovered.assets.revision += 1
+        for sequence in recovered.sequences:
+            sequence.revision += 1
+            sequence.updated_at = now
+        for storyboard in recovered.storyboards:
+            storyboard.revision += 1
+            storyboard.updated_at = now
+        for transcript in recovered.transcripts:
+            transcript.revision += 1
+            transcript.updated_at = now
+        recovered.meta.last_write = LastWrite(
+            revision=recovered.meta.revision,
+            transaction_id=new_id("txn"),
+            idempotency_key=None,
+            actor="system",
+            result={
+                "operation": "recover",
+                "recovered_from": {"type": "snapshot", "id": entry.id},
+            },
+        )
+        return recovered
+
+    def _load_or_bootstrap_locked(
+        self, db: Session, project: Project
+    ) -> LoadedDocument:
+        """Caller must hold the store lock."""
+        self.store.cleanup_temp_files(project.id)
+        active_runs = self._active_runs(db, project.id)
+        media_files = list(project.media_files)
+
+        if not self.store.document_exists(project.id):
+            entry = self.snapshots.latest_entry(project.id)
+            if entry is None:
+                document = build_document(
+                    project, media_files, active_runs, self.config
+                )
+                validate_document(
+                    document,
+                    storage=self.storage,
+                    expected_project_id=project.id,
+                )
+                return LoadedDocument(document, bootstrapped=True, before={})
+            try:
+                document = self.snapshots.load_snapshot(project.id, entry)
+            except EditingSnapshotCorruptError:
+                raise
+            before = document.model_dump(mode="json")
+            document = self._snapshot_recovered_document(document, entry)
+            recovered_from = "snapshot"
+        else:
+            try:
+                document, recovered_from = self.store.read_or_recover(project.id)
+            except EditingDocumentUnrecoverableError:
+                entry = self.snapshots.latest_entry(project.id)
+                if entry is None:
+                    raise
+                document = self.snapshots.load_snapshot(project.id, entry)
+                before = document.model_dump(mode="json")
+                document = self._snapshot_recovered_document(document, entry)
+                recovered_from = "snapshot"
+            else:
+                before = document.model_dump(mode="json")
+                if recovered_from == "backup":
+                    document = self.store.recovered_document(document)
+
+        migrated = False
+        if document.schema_version == "1.0":
+            try:
+                if recovered_from is None:
+                    self._backup_before_migration(
+                        project.id, self.storage.editing_document_path(project.id)
+                    )
+                elif recovered_from == "backup":
+                    self._backup_before_migration(
+                        project.id, self.storage.editing_backup_path(project.id)
+                    )
+                document = migrate_v1_0_to_v1_1(document)
+                migrated = True
+            except Exception as exc:
+                logger.exception("Schema migration failed for %s", project.id)
+                raise EditingSchemaMigrationFailedError(str(exc)) from exc
+
+        changed = sync_assets(document, project, media_files, active_runs)
+        try:
+            validate_document(
+                document,
+                storage=self.storage,
+                expected_project_id=project.id,
+            )
+        except EditingValidationError as exc:
+            if migrated:
+                raise EditingSchemaMigrationFailedError("; ".join(exc.issues)) from exc
+            raise
+        return LoadedDocument(
+            document,
+            recovered_from=recovered_from,
+            changed=changed or migrated,
+            migrated=migrated,
+            before=before,
+        )
+
+    def _persist_loaded_if_needed(self, loaded: LoadedDocument) -> None:
+        if not (
+            loaded.bootstrapped
+            or loaded.changed
+            or loaded.recovered_from
+            or loaded.migrated
+        ):
+            return
+        backup_current = (
+            loaded.recovered_from is None and not loaded.bootstrapped
+        )
+        self.store.write(loaded.document, backup_current=backup_current)
+
+        if loaded.migrated:
+            op = "migrate_schema"
+            summary = "工程文件迁移到 schema 1.1"
+        elif loaded.recovered_from:
+            op = "recover"
+            summary = f"从 {loaded.recovered_from} 恢复工程文件"
+        elif loaded.bootstrapped:
+            op = "bootstrap"
+            summary = "创建初始工程文件"
+        else:
+            op = "sync_assets"
+            summary = "同步素材与分析缓存"
+        before = loaded.before or {}
+        after = loaded.document.model_dump(mode="json")
+        ops, changed = diff_documents(before, after)
+        last_write = loaded.document.meta.last_write
+        transaction_id = (
+            last_write.transaction_id if last_write is not None else new_id("txn")
+        )
+        self.change_log.append(
+            loaded.document.project_id,
+            revision=loaded.document.meta.revision,
+            actor="system",
+            transaction_id=transaction_id,
+            op=op,
+            summary=summary,
+            ops=ops,
+            changed=changed,
+            extra={"recovered_from": loaded.recovered_from},
+        )
+        loaded.changed = False
+        loaded.bootstrapped = False
+        loaded.migrated = False
+
+    def ensure_document(self, db: Session, project: Project) -> LoadedDocument:
+        with self.store.lock(project.id):
+            loaded = self._load_or_bootstrap_locked(db, project)
+            self._persist_loaded_if_needed(loaded)
+            return loaded
+
+    # --- Write windows ---------------------------------------------------
+
+    def _is_replay(self, loaded: LoadedDocument, key: str | None) -> bool:
+        if not key:
+            return False
+        if self.idempotency.lookup(loaded.document.project_id, key) is not None:
+            return True
+        last_write = loaded.document.meta.last_write
+        return last_write is not None and last_write.idempotency_key == key
+
+    def _begin_any_write(
+        self,
+        db: Session,
+        project: Project,
+        *,
+        idempotency_key: str | None,
+    ) -> tuple[LoadedDocument, bool]:
+        loaded = self._load_or_bootstrap_locked(db, project)
+        if self._is_replay(loaded, idempotency_key):
+            self._persist_loaded_if_needed(loaded)
+            return loaded, True
+        return loaded, False
+
+    def _begin_write(
+        self,
+        db: Session,
+        project: Project,
+        sequence_id: str,
+        *,
+        expected_revision: int,
+        idempotency_key: str | None,
+    ) -> tuple[LoadedDocument, EditingSequence, bool]:
+        loaded, replay = self._begin_any_write(
+            db, project, idempotency_key=idempotency_key
+        )
+        sequence = self._find_sequence(loaded.document, sequence_id)
+        if replay:
+            return loaded, sequence, True
+        if sequence.revision != expected_revision:
+            self._raise_conflict(
+                loaded,
+                expected=expected_revision,
+                current=sequence.revision,
+                sequence_id=sequence.id,
+            )
+        return loaded, sequence, False
+
+    def _begin_document_write(
+        self,
+        db: Session,
+        project: Project,
+        *,
+        expected_revision: int | None,
+        idempotency_key: str | None,
+    ) -> tuple[LoadedDocument, bool]:
+        loaded, replay = self._begin_any_write(
+            db, project, idempotency_key=idempotency_key
+        )
+        if replay:
+            return loaded, True
+        current = loaded.document.meta.revision
+        if expected_revision is not None and expected_revision != current:
+            self._raise_conflict(
+                loaded, expected=expected_revision, current=current
+            )
+        return loaded, False
+
+    def _conflict_changed(
+        self,
+        project_id: str,
+        *,
+        expected: int,
+        sequence_id: str | None = None,
+        target_kind: str | None = None,
+        target_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        records = self.change_log.all_records(project_id)
+        changed: list[dict[str, Any]] = []
+        for record in records:
+            revision = None
+            if sequence_id is not None:
+                if record.get("sequence_id") == sequence_id:
+                    revision = record.get("sequence_revision")
+            elif target_kind == "storyboard":
+                if record.get("storyboard_id") == target_id:
+                    revision = record.get("storyboard_revision")
+            elif target_kind == "transcript":
+                if record.get("transcript_id") == target_id:
+                    revision = record.get("transcript_revision")
+            elif target_kind == "index":
+                revision = record.get("index_revision")
+            else:
+                revision = record.get("revision")
+            if not isinstance(revision, int) or revision <= expected:
+                continue
+            for item in record.get("changed", []):
+                changed.append(
+                    {
+                        "path": item.get("path"),
+                        "old": _short(item.get("old")),
+                        "new": _short(item.get("new")),
+                        "actor": record.get("actor"),
+                        "at": record.get("at"),
+                    }
+                )
+                if len(changed) >= 200:
+                    return changed
+        return changed
+
+    def _raise_conflict(
+        self,
+        loaded: LoadedDocument,
+        *,
+        expected: int,
+        current: int,
+        sequence_id: str | None = None,
+        target_kind: str | None = None,
+        target_id: str | None = None,
+    ) -> None:
+        raise EditingRevisionConflictError(
+            expected_revision=expected,
+            current_revision=current,
+            sequence_id=sequence_id,
+            target_id=target_id,
+            changed=self._conflict_changed(
+                loaded.document.project_id,
+                expected=expected,
+                sequence_id=sequence_id,
+                target_kind=target_kind,
+                target_id=target_id,
+            ),
+        )
+
+    def _finalize(
+        self,
+        loaded: LoadedDocument,
+        *,
+        operation: str,
+        summary: str,
+        idempotency_key: str | None,
+        sequence: EditingSequence | None = None,
+        bump_sequence: bool = False,
+        bump_meta: bool = True,
+        created_items: list[EditingItem] | None = None,
+        updated_items: list[EditingItem] | None = None,
+        deleted_item_ids: list[str] | None = None,
+        warnings_extra: list[str] | None = None,
+        change_extra: dict[str, Any] | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> MutationResult:
+        document = loaded.document
+        now = utc_now_iso()
+        recovered = loaded.recovered_from in ("backup", "snapshot")
+
+        if bump_meta and not recovered:
+            document.meta.revision += 1
+        if bump_sequence and sequence is not None and not recovered:
+            sequence.revision += 1
+        document.meta.updated_at = now
+        if sequence is not None:
+            sequence.updated_at = now
+
+        created_items = created_items or []
+        updated_items = updated_items or []
+        deleted_item_ids = deleted_item_ids or []
+        created_ids = [item.id for item in created_items]
+        updated_ids = [item.id for item in updated_items]
+        transaction_id = new_id("txn")
+        result = {
+            "operation": operation,
+            "created_item_ids": created_ids,
+            "updated_item_ids": updated_ids,
+            "deleted_item_ids": deleted_item_ids,
+        }
+        if change_extra:
+            result.update(
+                {
+                    key: value
+                    for key, value in change_extra.items()
+                    if key.endswith("_id") or key.endswith("_revision")
+                }
+            )
+        document.meta.last_write = LastWrite(
+            revision=document.meta.revision,
+            transaction_id=transaction_id,
+            idempotency_key=idempotency_key,
+            actor="user",
+            result=result,
+        )
+
+        warnings = validate_document(
+            document,
+            storage=self.storage,
+            expected_project_id=document.project_id,
+        )
+        for warning in warnings_extra or []:
+            if warning not in warnings:
+                warnings.append(warning)
+
+        backup_current = loaded.recovered_from is None and not loaded.bootstrapped
+        self.store.write(document, backup_current=backup_current)
+
+        before = loaded.before or {}
+        after = document.model_dump(mode="json")
+        ops, changed = diff_documents(before, after)
+        extras: dict[str, Any] = dict(change_extra or {})
+        if sequence is not None:
+            extras.setdefault("sequence_id", sequence.id)
+            extras.setdefault("sequence_revision", sequence.revision)
+        self.change_log.append(
+            document.project_id,
+            revision=document.meta.revision,
+            actor="user",
+            transaction_id=transaction_id,
+            op=operation,
+            summary=summary,
+            ops=ops,
+            changed=changed,
+            extra=extras,
+        )
+        self.idempotency.record(
+            document.project_id,
+            idempotency_key,
+            revision=document.meta.revision,
+            result=result,
+        )
+
+        return MutationResult(
+            document=document,
+            sequence=sequence,
+            created_item=created_items[0] if created_items else None,
+            created_items=created_items,
+            updated_items=updated_items,
+            deleted_item_id=deleted_item_ids[0] if deleted_item_ids else None,
+            deleted_item_ids=deleted_item_ids,
+            warnings=warnings,
+            recovered_from=loaded.recovered_from,
+            payload=payload or {},
+        )
+
+    def _replay_result(
+        self,
+        loaded: LoadedDocument,
+        sequence: EditingSequence | None = None,
+        *,
+        payload: dict[str, Any] | None = None,
+    ) -> MutationResult:
+        return MutationResult(
+            document=loaded.document,
+            sequence=sequence,
+            warnings=collect_warnings(loaded.document, storage=self.storage),
+            recovered_from=loaded.recovered_from,
+            idempotent_replay=True,
+            payload=payload or {},
+        )
+
+    # --- Lookups ---------------------------------------------------------
+
+    @staticmethod
+    def _find_sequence(document: EditingDocument, sequence_id: str) -> EditingSequence:
+        sequence = find_sequence(document, sequence_id)
+        if sequence is None:
+            raise EditingNotFoundError("sequence", sequence_id)
+        return sequence
+
+    @staticmethod
+    def _find_track(sequence: EditingSequence, track_id: str) -> EditingTrack:
+        track = next((item for item in sequence.tracks if item.id == track_id), None)
+        if track is None:
+            raise EditingNotFoundError("track", track_id)
+        return track
+
+    @staticmethod
+    def _find_item(
+        sequence: EditingSequence, item_id: str
+    ) -> tuple[EditingTrack, EditingItem]:
+        for track in sequence.tracks:
+            for item in track.items:
+                if item.id == item_id:
+                    return track, item
+        raise EditingNotFoundError("item", item_id)
+
+    @staticmethod
+    def _find_asset(document: EditingDocument, asset_id: str) -> EditingAsset:
+        asset = next(
+            (item for item in document.assets.items if item.id == asset_id), None
+        )
+        if asset is None:
+            raise EditingNotFoundError("asset", asset_id)
+        return asset
+
+    @staticmethod
+    def _find_storyboard(document: EditingDocument, storyboard_id: str) -> Storyboard:
+        storyboard = next(
+            (item for item in document.storyboards if item.id == storyboard_id), None
+        )
+        if storyboard is None:
+            raise EditingNotFoundError("storyboard", storyboard_id)
+        return storyboard
+
+    @staticmethod
+    def _find_shot(storyboard: Storyboard, shot_id: str):
+        shot = next((item for item in storyboard.shots if item.id == shot_id), None)
+        if shot is None:
+            raise EditingNotFoundError("shot", shot_id)
+        return shot
+
+    @staticmethod
+    def _find_style(document: EditingDocument, style_id: str) -> TextStyle:
+        style = next(
+            (item for item in document.text_styles if item.id == style_id), None
+        )
+        if style is None:
+            raise EditingNotFoundError("text_style", style_id)
+        return style
+
+    @staticmethod
+    def _find_group(sequence: EditingSequence, group_id: str) -> LinkedGroup:
+        group = next(
+            (item for item in sequence.linked_groups if item.id == group_id), None
+        )
+        if group is None:
+            raise EditingNotFoundError("linked_group", group_id)
+        return group
+
+    @staticmethod
+    def _resolve_video_track(
+        sequence: EditingSequence, track_id: str | None
+    ) -> EditingTrack:
+        if track_id is None:
+            track = next(
+                (item for item in sequence.tracks if item.type == "video"), None
+            )
+            if track is None:
+                raise EditingNotFoundError("track", "video")
+            return track
+        track = EditingCore._find_track(sequence, track_id)
+        if track.type != "video":
+            raise EditingValidationError(
+                ["只允许在视频轨添加视频片段"], message="目标轨道不支持添加视频片段"
+            )
+        return track
+
+    @staticmethod
+    def _resolve_subtitle_track(
+        sequence: EditingSequence, track_id: str | None
+    ) -> EditingTrack:
+        if track_id is None:
+            track = next(
+                (item for item in sequence.tracks if item.type == "subtitle"), None
+            )
+            if track is None:
+                raise EditingNotFoundError("track", "subtitle")
+            return track
+        track = EditingCore._find_track(sequence, track_id)
+        if track.type != "subtitle":
+            raise EditingValidationError(
+                ["字幕只能放在字幕轨"], message="目标轨道不支持添加字幕"
+            )
+        return track
+
+    @staticmethod
+    def _audio_track(sequence: EditingSequence) -> EditingTrack | None:
+        return next((item for item in sequence.tracks if item.type == "audio"), None)
+
+    @staticmethod
+    def _ensure_sequence_unlocked(sequence: EditingSequence) -> None:
+        if sequence.locked:
+            raise EditingSequenceLockedError("序列")
+
+    @staticmethod
+    def _ensure_track_unlocked(track: EditingTrack) -> None:
+        if track.state.locked:
+            raise EditingTrackLockedError()
+
+    @staticmethod
+    def _assert_no_overlap(
+        track: EditingTrack,
+        candidate: EditingItem,
+        *,
+        ignore_item_id: str | None = None,
+        current_revision: int | None = None,
+    ) -> None:
+        start = candidate.timeline_start_ms
+        end = item_timeline_end_ms(candidate)
+        for other in track.items:
+            if other.id == candidate.id or other.id == ignore_item_id:
+                continue
+            if start < item_timeline_end_ms(other) and other.timeline_start_ms < end:
+                raise EditingItemOverlapError(
+                    path=f"/tracks/{track.id}/items/{candidate.id}/timeline_start_ms",
+                    current_revision=current_revision,
+                )
+
+    def _shot_exists(self, document: EditingDocument, shot_id: str) -> bool:
+        return any(
+            shot.id == shot_id
+            for storyboard in document.storyboards
+            for shot in storyboard.shots
+        )
+
+    @staticmethod
+    def _sort_track(track: EditingTrack) -> None:
+        track.items.sort(key=lambda item: (item.timeline_start_ms, item.id))
+
+    # --- Project status --------------------------------------------------
+
+    def mark_project_editing(self, db: Session, project: Project) -> None:
+        if project.status == ProjectStatus.ANALYZING.value:
+            return
+        if project.status not in _EDITING_STATUSES:
+            return
+        try:
+            project.status = ProjectStatus.EDITING.value
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception(
+                "Failed to mark project %s as editing; document write is kept",
+                project.id,
+            )
+
+
+def _short(value: Any, limit: int = 500) -> Any:
+    if isinstance(value, str) and len(value) > limit:
+        return value[:limit] + "…"
+    return value

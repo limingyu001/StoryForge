@@ -1,0 +1,398 @@
+from __future__ import annotations
+
+import pytest
+
+from app.core.exceptions import (
+    EditingEffectUnsupportedError,
+    EditingInsufficientHandleError,
+    EditingKeyframesNotSupportedError,
+)
+from app.editing.schema import EffectParam
+from app.models.project import Project
+from app.schemas.editing import (
+    AddEffectRequest,
+    AddItemRequest,
+    AddTransitionRequest,
+    UpdateEffectRequest,
+    UpdateTransitionRequest,
+)
+
+
+def _call(service, session_factory, project_id, operation):
+    with session_factory() as db:
+        project = db.get(Project, project_id)
+        return operation(db, project)
+
+
+def _bootstrap(service, session_factory, project_id):
+    with session_factory() as db:
+        project = db.get(Project, project_id)
+        loaded = service.ensure_document(db, project)
+        document = loaded.document
+        return (
+            document.assets.items[0].id,
+            document.sequences[0].id,
+            document.sequences[0].revision,
+        )
+
+
+def test_effect_catalog_static_params_and_keyframe_rejection(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id, seq_rev = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    added = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_out_ms=6000,
+                expected_revision=seq_rev,
+            ),
+        ),
+    )
+    video_id = added.created_items[0].id
+    audio_id = added.created_items[1].id
+    catalog = editing_service.effect_catalog()
+    assert {entry["type"] for entry in catalog["types"]} == {
+        "opacity",
+        "audio_gain",
+        "color_correct",
+    }
+
+    opacity = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_effect(
+            db,
+            project,
+            sequence_id,
+            video_id,
+            AddEffectRequest(
+                type="opacity",
+                params={"opacity": EffectParam(mode="static", value=0.8)},
+                expected_revision=seq_rev + 1,
+            ),
+        ),
+    )
+    effect = opacity.updated_items[0].effects[0]
+    assert effect.type == "opacity"
+    assert effect.params["opacity"].value == 0.8
+
+    updated = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.update_effect(
+            db,
+            project,
+            sequence_id,
+            video_id,
+            effect.id,
+            UpdateEffectRequest(
+                params={"opacity": EffectParam(mode="static", value=0.5)},
+                expected_revision=seq_rev + 2,
+            ),
+        ),
+    )
+    assert updated.updated_items[0].effects[0].params["opacity"].value == 0.5
+
+    with pytest.raises(EditingKeyframesNotSupportedError):
+        _call(
+            editing_service,
+            sqlite_factory,
+            project_id,
+            lambda db, project: editing_service.add_effect(
+                db,
+                project,
+                sequence_id,
+                video_id,
+                AddEffectRequest(
+                    type="opacity",
+                    params={
+                        "opacity": EffectParam(
+                            mode="keyframes",
+                            keyframes=[{"at_ms": 0, "value": 1}],
+                        )
+                    },
+                    expected_revision=seq_rev + 3,
+                ),
+            ),
+        )
+    with pytest.raises(EditingEffectUnsupportedError):
+        _call(
+            editing_service,
+            sqlite_factory,
+            project_id,
+            lambda db, project: editing_service.add_effect(
+                db,
+                project,
+                sequence_id,
+                video_id,
+                AddEffectRequest(
+                    type="unknown",
+                    expected_revision=seq_rev + 3,
+                ),
+            ),
+        )
+
+    audio_gain = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_effect(
+            db,
+            project,
+            sequence_id,
+            audio_id,
+            AddEffectRequest(
+                type="audio_gain",
+                params={"gain_db": EffectParam(mode="static", value=-18)},
+                expected_revision=seq_rev + 3,
+            ),
+        ),
+    )
+    audio_item = next(
+        item for item in audio_gain.updated_items if item.id == audio_id
+    )
+    assert audio_item.effects[0].params["gain_db"].value == -18
+
+
+def test_transition_lifecycle_and_handle_check(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id, seq_rev = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    first = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_out_ms=5000,
+                link_audio=False,
+                expected_revision=seq_rev,
+            ),
+        ),
+    )
+    second = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_in_ms=5000,
+                source_out_ms=10000,
+                link_audio=False,
+                expected_revision=seq_rev + 1,
+            ),
+        ),
+    )
+    transition = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_transition(
+            db,
+            project,
+            sequence_id,
+            AddTransitionRequest(
+                track_id=first.sequence.tracks[0].id,
+                from_item_id=first.created_item.id,
+                to_item_id=second.created_item.id,
+                type="cross_dissolve",
+                duration_ms=500,
+                alignment="center",
+                expected_revision=seq_rev + 2,
+            ),
+        ),
+    )
+    transition_id = transition.sequence.transitions[0].id
+    assert transition.sequence.transitions[0].duration_ms == 500
+
+    updated = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.update_transition(
+            db,
+            project,
+            sequence_id,
+            transition_id,
+            UpdateTransitionRequest(
+                duration_ms=1000, expected_revision=seq_rev + 3
+            ),
+        ),
+    )
+    assert updated.sequence.transitions[0].duration_ms == 1000
+
+    removed = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.remove_transition(
+            db,
+            project,
+            sequence_id,
+            transition_id,
+            expected_revision=seq_rev + 4,
+            idempotency_key=None,
+        ),
+    )
+    assert removed.sequence.transitions == []
+
+
+def test_transition_rejects_insufficient_handle(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id, seq_rev = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    first = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_in_ms=0,
+                source_out_ms=59900,
+                link_audio=False,
+                expected_revision=seq_rev,
+            ),
+        ),
+    )
+    second = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_in_ms=59900,
+                source_out_ms=60000,
+                link_audio=False,
+                expected_revision=seq_rev + 1,
+            ),
+        ),
+    )
+    with pytest.raises(EditingInsufficientHandleError):
+        _call(
+            editing_service,
+            sqlite_factory,
+            project_id,
+            lambda db, project: editing_service.add_transition(
+                db,
+                project,
+                sequence_id,
+                AddTransitionRequest(
+                    track_id=first.sequence.tracks[0].id,
+                    from_item_id=first.created_item.id,
+                    to_item_id=second.created_item.id,
+                    type="cross_dissolve",
+                    duration_ms=500,
+                    alignment="center",
+                    expected_revision=seq_rev + 2,
+                ),
+            ),
+        )
+
+
+def test_delete_item_removes_related_transition(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id, seq_rev = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    first = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_out_ms=5000,
+                link_audio=False,
+                expected_revision=seq_rev,
+            ),
+        ),
+    )
+    second = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_in_ms=5000,
+                source_out_ms=10000,
+                link_audio=False,
+                expected_revision=seq_rev + 1,
+            ),
+        ),
+    )
+    _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_transition(
+            db,
+            project,
+            sequence_id,
+            AddTransitionRequest(
+                track_id=first.sequence.tracks[0].id,
+                from_item_id=first.created_item.id,
+                to_item_id=second.created_item.id,
+                type="cross_dissolve",
+                duration_ms=500,
+                expected_revision=seq_rev + 2,
+            ),
+        ),
+    )
+    deleted = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.delete_item(
+            db,
+            project,
+            sequence_id,
+            second.created_item.id,
+            expected_revision=seq_rev + 3,
+            idempotency_key=None,
+        ),
+    )
+    assert deleted.sequence.transitions == []
+    assert any("转场" in warning for warning in deleted.warnings)

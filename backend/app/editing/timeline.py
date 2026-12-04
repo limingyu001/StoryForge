@@ -1,0 +1,1484 @@
+from __future__ import annotations
+
+from typing import Any
+
+from app.core.exceptions import (
+    EditingEffectUnsupportedError,
+    EditingInsufficientHandleError,
+    EditingKeyframesNotSupportedError,
+    EditingLinkedGroupInvalidError,
+    EditingNotFoundError,
+    EditingSourceRangeError,
+    EditingTimeRangeError,
+    EditingTransitionInvalidCutError,
+    EditingValidationError,
+)
+from app.editing.core import asset_duration_ms
+from app.editing.effect_catalog import (
+    EFFECT_CATALOG,
+    catalog_payload,
+    contains_keyframes,
+    default_params,
+    target_kind_for,
+    validate_effect_instance,
+)
+from app.editing.ids import new_id
+from app.editing.schema import (
+    ClipItem,
+    ClipSource,
+    EditingItem,
+    EffectInstance,
+    LinkedGroup,
+    Marker,
+    Provenance,
+    TextItem,
+    TextItemText,
+    Transition,
+    item_timeline_duration_ms,
+    item_timeline_end_ms,
+)
+from app.editing.time import utc_now_iso
+from app.editing.validation import transition_handle_issues
+from app.schemas.editing import (
+    AddEffectRequest,
+    AddItemRequest,
+    AddMarkerRequest,
+    AddTransitionRequest,
+    LinkGroupRequest,
+    SplitClipRequest,
+    UpdateEffectRequest,
+    UpdateItemRequest,
+    UpdateMarkerRequest,
+    UpdateTrackRequest,
+    UpdateTransitionRequest,
+)
+from app.models.project import Project
+
+
+class TimelineMixin:
+    # --- Items -----------------------------------------------------------
+
+    def add_item(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        request: AddItemRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+
+            if request.kind == "text":
+                return self._add_text_locked(loaded, sequence, request)
+            return self._add_clip_locked(loaded, sequence, request)
+
+    def _add_clip_locked(self, loaded, sequence, request: AddItemRequest):
+        track = self._resolve_video_track(sequence, request.track_id)
+        self._ensure_track_unlocked(track)
+        asset = self._find_asset(loaded.document, request.asset_id or "")
+        if request.shot_id and not self._shot_exists(loaded.document, request.shot_id):
+            raise EditingNotFoundError("shot", request.shot_id)
+
+        source_in, source_out = self._resolve_source_range(
+            asset,
+            request.source_in_ms,
+            request.source_out_ms,
+            track.id,
+            sequence.revision,
+        )
+        timeline_start = (
+            request.timeline_start_ms
+            if request.timeline_start_ms is not None
+            else max(
+                (item_timeline_end_ms(item) for item in track.items), default=0
+            )
+        )
+        now = utc_now_iso()
+        item = ClipItem(
+            id=new_id("itm"),
+            kind="clip",
+            name=None,
+            timeline_start_ms=timeline_start,
+            speed=1.0,
+            enabled=True,
+            source=ClipSource(
+                asset_id=asset.id, in_ms=source_in, out_ms=source_out
+            ),
+            linked_group_id=None,
+            shot_id=request.shot_id,
+            effects=[],
+            provenance=Provenance(created_by="user"),
+            created_at=now,
+            updated_at=now,
+        )
+        self._assert_no_overlap(track, item, current_revision=sequence.revision)
+
+        created: list[EditingItem] = [item]
+        warnings: list[str] = []
+        group: LinkedGroup | None = None
+
+        if request.link_audio:
+            audio_track = self._audio_track(sequence)
+            if audio_track is None:
+                warnings.append("序列没有音频轨，未创建联动音频")
+            elif (
+                asset.source.probe is not None
+                and asset.source.probe.has_audio is False
+            ):
+                warnings.append("视频素材没有音轨，未创建联动音频")
+            else:
+                self._ensure_track_unlocked(audio_track)
+                group_id = new_id("lnk")
+                audio_item = ClipItem(
+                    id=new_id("itm"),
+                    kind="clip",
+                    name=None,
+                    timeline_start_ms=timeline_start,
+                    speed=1.0,
+                    enabled=True,
+                    source=ClipSource(
+                        asset_id=asset.id, in_ms=source_in, out_ms=source_out
+                    ),
+                    linked_group_id=group_id,
+                    shot_id=None,
+                    effects=[],
+                    provenance=Provenance(created_by="user"),
+                    created_at=now,
+                    updated_at=now,
+                )
+                self._assert_no_overlap(
+                    audio_track, audio_item, current_revision=sequence.revision
+                )
+                item.linked_group_id = group_id
+                group = LinkedGroup(
+                    id=group_id,
+                    type="av",
+                    item_ids=[item.id, audio_item.id],
+                    created_at=now,
+                )
+                created.append(audio_item)
+                audio_track.items.append(audio_item)
+                self._sort_track(audio_track)
+
+        track.items.append(item)
+        self._sort_track(track)
+        if group is not None:
+            sequence.linked_groups.append(group)
+
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="add_item",
+            summary=f"添加片段 {item.id}",
+            idempotency_key=request.idempotency_key,
+            created_items=created,
+            warnings_extra=warnings,
+            change_extra={"item_id": item.id},
+        )
+
+    def _add_text_locked(self, loaded, sequence, request: AddItemRequest):
+        track = self._resolve_subtitle_track(sequence, request.track_id)
+        self._ensure_track_unlocked(track)
+        style_id = request.style_id or loaded.document.settings.default_text_style_id
+        if not style_id:
+            raise EditingValidationError(["工程缺少默认文本样式"])
+        self._find_style(loaded.document, style_id)
+        content = (request.content or "").strip()
+        if not content:
+            raise EditingValidationError(["字幕内容不能为空"])
+        duration = request.duration_ms or 0
+        if duration <= 0:
+            raise EditingTimeRangeError("字幕时长必须大于 0")
+        timeline_start = (
+            request.timeline_start_ms
+            if request.timeline_start_ms is not None
+            else max(
+                (item_timeline_end_ms(item) for item in track.items), default=0
+            )
+        )
+        now = utc_now_iso()
+        item = TextItem(
+            id=new_id("itm"),
+            kind="text",
+            name=None,
+            timeline_start_ms=timeline_start,
+            duration_ms=duration,
+            speed=1.0,
+            enabled=True,
+            text=TextItemText(
+                content=content,
+                role="subtitle",
+                style_id=style_id,
+                language=request.language
+                or loaded.document.settings.language,
+                speaker=request.speaker,
+                source_ref=None,
+            ),
+            linked_group_id=None,
+            shot_id=None,
+            effects=[],
+            provenance=Provenance(created_by="user"),
+            created_at=now,
+            updated_at=now,
+        )
+        self._assert_no_overlap(track, item, current_revision=sequence.revision)
+        track.items.append(item)
+        self._sort_track(track)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="add_text",
+            summary=f"添加字幕 {item.id}",
+            idempotency_key=request.idempotency_key,
+            created_items=[item],
+            change_extra={"item_id": item.id},
+        )
+
+    # P0 compatibility wrapper.
+    def add_clip(self, db, project, sequence_id, request: AddItemRequest):
+        return self.add_item(db, project, sequence_id, request)
+
+    def update_item(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        item_id: str,
+        request: UpdateItemRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            track, item = self._find_item(sequence, item_id)
+            self._ensure_track_unlocked(track)
+
+            if item.kind == "text":
+                return self._update_text_locked(
+                    loaded, sequence, track, item, request
+                )
+            return self._update_clip_locked(loaded, sequence, track, item, request)
+
+    def _update_text_locked(self, loaded, sequence, track, item: TextItem, request):
+        # ``linked`` is a client default for clip edits; text items can never
+        # belong to an A/V group, so it is simply ignored here.
+        if request.source_in_ms is not None or request.source_out_ms is not None:
+            raise EditingValidationError(["字幕片段没有素材入出点"])
+        if request.shot_id is not None:
+            raise EditingValidationError(["字幕片段不支持 shot_id"])
+        candidate = item.model_copy(deep=True)
+        if request.timeline_start_ms is not None:
+            candidate.timeline_start_ms = request.timeline_start_ms
+        if request.duration_ms is not None:
+            candidate.duration_ms = request.duration_ms
+        if request.content is not None:
+            content = request.content.strip()
+            if not content:
+                raise EditingValidationError(["字幕内容不能为空"])
+            candidate.text.content = content
+        if request.style_id is not None:
+            self._find_style(loaded.document, request.style_id)
+            candidate.text.style_id = request.style_id
+        if request.role is not None:
+            candidate.text.role = request.role
+        if request.speaker is not None:
+            candidate.text.speaker = request.speaker
+        if request.enabled is not None:
+            candidate.enabled = request.enabled
+        if candidate.duration_ms <= 0:
+            raise EditingTimeRangeError("字幕时长必须大于 0")
+        self._assert_no_overlap(
+            track,
+            candidate,
+            ignore_item_id=item.id,
+            current_revision=sequence.revision,
+        )
+
+        now = utc_now_iso()
+        item.timeline_start_ms = candidate.timeline_start_ms
+        item.duration_ms = candidate.duration_ms
+        item.text = candidate.text
+        item.enabled = candidate.enabled
+        item.updated_at = now
+        item.provenance.updated_by = "user"
+        self._sort_track(track)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="update_text",
+            summary=f"修改字幕 {item.id}",
+            idempotency_key=request.idempotency_key,
+            updated_items=[item],
+            change_extra={"item_id": item.id},
+        )
+
+    def _update_clip_locked(self, loaded, sequence, track, item: ClipItem, request):
+        if request.content is not None or request.duration_ms is not None:
+            raise EditingValidationError(["视频片段不支持字幕字段"])
+        new_start = (
+            request.timeline_start_ms
+            if request.timeline_start_ms is not None
+            else item.timeline_start_ms
+        )
+        new_in = (
+            request.source_in_ms
+            if request.source_in_ms is not None
+            else item.source.in_ms
+        )
+        new_out = (
+            request.source_out_ms
+            if request.source_out_ms is not None
+            else item.source.out_ms
+        )
+        if new_out <= new_in:
+            raise EditingTimeRangeError("素材出点必须大于入点")
+
+        asset = self._find_asset(loaded.document, item.source.asset_id)
+        known_duration = asset_duration_ms(asset)
+        if known_duration is not None:
+            if new_in > known_duration:
+                raise EditingSourceRangeError(
+                    "素材入点超出素材时长",
+                    path=f"/tracks/{track.id}/items/{item.id}/source_in_ms",
+                    current_revision=sequence.revision,
+                )
+            if new_out > known_duration:
+                raise EditingSourceRangeError(
+                    "素材出点超出素材时长",
+                    path=f"/tracks/{track.id}/items/{item.id}/source_out_ms",
+                    current_revision=sequence.revision,
+                )
+        if request.shot_id is not None and not self._shot_exists(
+            loaded.document, request.shot_id
+        ):
+            raise EditingNotFoundError("shot", request.shot_id)
+
+        frame_ms = 1000 / sequence.format.fps
+        candidate = item.model_copy(deep=True)
+        candidate.timeline_start_ms = new_start
+        candidate.source.in_ms = new_in
+        candidate.source.out_ms = new_out
+        if item_timeline_duration_ms(candidate) < frame_ms:
+            raise EditingTimeRangeError("片段时长至少需要 1 帧")
+        self._assert_no_overlap(
+            track,
+            candidate,
+            ignore_item_id=item.id,
+            current_revision=sequence.revision,
+        )
+
+        updated: list[EditingItem] = [item]
+        group_updates: list[tuple[Any, Any, ClipItem]] = []
+        if request.linked and item.linked_group_id:
+            group = self._find_group(sequence, item.linked_group_id)
+            if len(group.item_ids) != 2:
+                raise EditingLinkedGroupInvalidError("联动组必须恰好包含两个片段")
+            start_delta = new_start - item.timeline_start_ms
+            in_delta = new_in - item.source.in_ms
+            out_delta = new_out - item.source.out_ms
+            for other_id in group.item_ids:
+                if other_id == item.id:
+                    continue
+                other_track, other_item = self._find_item(sequence, other_id)
+                if other_item.kind != "clip" or item.kind != "clip":
+                    raise EditingLinkedGroupInvalidError()
+                if other_item.source.asset_id != item.source.asset_id:
+                    raise EditingLinkedGroupInvalidError("联动组片段素材不一致")
+                if other_track.state.locked:
+                    raise EditingLinkedGroupInvalidError("联动组包含锁定轨道")
+                other_candidate = other_item.model_copy(deep=True)
+                other_candidate.timeline_start_ms = max(
+                    0, other_item.timeline_start_ms + start_delta
+                )
+                other_candidate.source.in_ms = other_item.source.in_ms + in_delta
+                other_candidate.source.out_ms = other_item.source.out_ms + out_delta
+                if other_candidate.source.in_ms < 0:
+                    raise EditingSourceRangeError("联动片段素材入点不能为负")
+                if other_candidate.source.out_ms <= other_candidate.source.in_ms:
+                    raise EditingTimeRangeError("联动片段素材范围非法")
+                if known_duration is not None and other_candidate.source.out_ms > known_duration:
+                    raise EditingSourceRangeError("联动片段素材出点超出素材时长")
+                if item_timeline_duration_ms(other_candidate) < frame_ms:
+                    raise EditingTimeRangeError("联动片段时长至少需要 1 帧")
+                self._assert_no_overlap(
+                    other_track,
+                    other_candidate,
+                    ignore_item_id=other_item.id,
+                    current_revision=sequence.revision,
+                )
+                group_updates.append((other_track, other_item, other_candidate))
+
+        now = utc_now_iso()
+        item.timeline_start_ms = new_start
+        item.source.in_ms = new_in
+        item.source.out_ms = new_out
+        if request.enabled is not None:
+            item.enabled = request.enabled
+        if request.shot_id is not None:
+            item.shot_id = request.shot_id
+        if request.rationale is not None:
+            item.provenance.rationale = request.rationale
+        if request.deviation_reason is not None:
+            item.provenance.deviation_reason = request.deviation_reason
+        item.updated_at = now
+        item.provenance.updated_by = "user"
+
+        for other_track, other_item, other_candidate in group_updates:
+            other_item.timeline_start_ms = other_candidate.timeline_start_ms
+            other_item.source.in_ms = other_candidate.source.in_ms
+            other_item.source.out_ms = other_candidate.source.out_ms
+            other_item.updated_at = now
+            other_item.provenance.updated_by = "user"
+            self._sort_track(other_track)
+            updated.append(other_item)
+
+        self._sort_track(track)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="update_item",
+            summary=f"修改片段 {item.id}",
+            idempotency_key=request.idempotency_key,
+            updated_items=updated,
+            change_extra={"item_id": item.id},
+        )
+
+    def update_clip(
+        self, db, project, sequence_id, item_id, request: UpdateItemRequest
+    ):
+        return self.update_item(db, project, sequence_id, item_id, request)
+
+    # --- Split -----------------------------------------------------------
+
+    def split_item(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        item_id: str,
+        request: SplitClipRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            track, item = self._find_item(sequence, item_id)
+            self._ensure_track_unlocked(track)
+            if item.kind == "text":
+                return self._split_text_locked(
+                    loaded, sequence, track, item, request.at_ms, request.idempotency_key
+                )
+            return self._split_clip_locked(
+                loaded,
+                sequence,
+                track,
+                item,
+                request.at_ms,
+                linked=request.linked,
+                idempotency_key=request.idempotency_key,
+            )
+
+    def _split_text_locked(
+        self, loaded, sequence, track, item: TextItem, at_ms: int, idempotency_key
+    ):
+        start = item.timeline_start_ms
+        end = start + item.duration_ms
+        if not (start < at_ms < end):
+            raise EditingTimeRangeError("分割点必须严格位于片段内部")
+        if at_ms - start < 1 or end - at_ms < 1:
+            raise EditingTimeRangeError("分割点距离片段边缘不足 1 毫秒")
+        left_duration = at_ms - start
+        right_duration = end - at_ms
+        now = utc_now_iso()
+        right = TextItem(
+            id=new_id("itm"),
+            kind="text",
+            name=item.name,
+            timeline_start_ms=at_ms,
+            duration_ms=right_duration,
+            speed=item.speed,
+            enabled=item.enabled,
+            text=item.text.model_copy(deep=True),
+            linked_group_id=None,
+            shot_id=None,
+            effects=list(item.effects),
+            provenance=Provenance(created_by="user"),
+            created_at=now,
+            updated_at=now,
+        )
+        item.duration_ms = left_duration
+        item.updated_at = now
+        item.provenance.updated_by = "user"
+        track.items.append(right)
+        self._sort_track(track)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="split_item",
+            summary=f"分割字幕 {item.id}",
+            idempotency_key=idempotency_key,
+            created_items=[right],
+            updated_items=[item],
+        )
+
+    def _split_clip_locked(
+        self,
+        loaded,
+        sequence,
+        track,
+        item: ClipItem,
+        at_ms: int,
+        *,
+        linked: bool,
+        idempotency_key: str | None,
+    ):
+        group = None
+        if linked and item.linked_group_id:
+            group = self._find_group(sequence, item.linked_group_id)
+            if len(group.item_ids) != 2:
+                raise EditingLinkedGroupInvalidError("联动组必须恰好包含两个片段")
+
+        if group is None:
+            self._reject_split_transition(sequence, [item.id])
+            right = self._split_clip_member(sequence, track, item, at_ms, None)
+            track.items.append(right)
+            self._sort_track(track)
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="split_item",
+                summary=f"分割片段 {item.id}",
+                idempotency_key=idempotency_key,
+                created_items=[right],
+                updated_items=[item],
+            )
+
+        members = []
+        for member_id in group.item_ids:
+            member_track, member_item = self._find_item(sequence, member_id)
+            self._ensure_track_unlocked(member_track)
+            if member_item.kind != "clip":
+                raise EditingLinkedGroupInvalidError()
+            if member_item.source.asset_id != item.source.asset_id:
+                raise EditingLinkedGroupInvalidError("联动组片段素材不一致")
+            members.append((member_track, member_item))
+        self._reject_split_transition(sequence, [member.id for _, member in members])
+
+        new_group_id = new_id("lnk")
+        rights = []
+        lefts = []
+        for member_track, member_item in members:
+            right = self._split_clip_member(
+                sequence, member_track, member_item, at_ms, new_group_id
+            )
+            member_track.items.append(right)
+            self._sort_track(member_track)
+            rights.append(right)
+            lefts.append(member_item)
+        sequence.linked_groups.append(
+            LinkedGroup(
+                id=new_group_id,
+                type="av",
+                item_ids=[right.id for right in rights],
+                created_at=utc_now_iso(),
+            )
+        )
+        primary = next(
+            (right for right in rights if right.shot_id is not None), rights[0]
+        )
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="split_item",
+            summary=f"分割联动片段 {item.id}",
+            idempotency_key=idempotency_key,
+            created_items=[primary, *[right for right in rights if right is not primary]],
+            updated_items=lefts,
+        )
+
+    def _split_clip_member(
+        self,
+        sequence,
+        track,
+        item: ClipItem,
+        at_ms: int,
+        new_group_id: str | None,
+    ) -> ClipItem:
+        start = item.timeline_start_ms
+        duration = item_timeline_duration_ms(item)
+        end = start + duration
+        if not (start < at_ms < end):
+            raise EditingTimeRangeError("分割点必须严格位于片段内部")
+        fps = sequence.format.fps
+        frame_start = round(start * fps / 1000)
+        frame_at = round(at_ms * fps / 1000)
+        frame_end = round(end * fps / 1000)
+        if frame_at - frame_start < 1 or frame_end - frame_at < 1:
+            raise EditingTimeRangeError("分割点距离片段边缘不足 1 帧")
+        source_split = item.source.in_ms + round((at_ms - start) * item.speed)
+        if not (item.source.in_ms < source_split < item.source.out_ms):
+            raise EditingTimeRangeError("分割后的素材范围不合法")
+
+        now = utc_now_iso()
+        right = ClipItem(
+            id=new_id("itm"),
+            kind="clip",
+            name=item.name,
+            timeline_start_ms=at_ms,
+            speed=item.speed,
+            enabled=item.enabled,
+            source=ClipSource(
+                asset_id=item.source.asset_id,
+                in_ms=source_split,
+                out_ms=item.source.out_ms,
+            ),
+            linked_group_id=new_group_id,
+            shot_id=item.shot_id if track.type == "video" else None,
+            effects=list(item.effects),
+            provenance=Provenance(created_by="user"),
+            created_at=now,
+            updated_at=now,
+        )
+        item.source.out_ms = source_split
+        item.updated_at = now
+        item.provenance.updated_by = "user"
+        return right
+
+    @staticmethod
+    def _reject_split_transition(sequence, item_ids: list[str]) -> None:
+        for transition in sequence.transitions:
+            if transition.from_item_id in item_ids:
+                raise EditingTransitionInvalidCutError(
+                    "片段末尾有转场，先删除转场再分割"
+                )
+
+    def split_clip(
+        self, db, project, sequence_id, item_id, request: SplitClipRequest
+    ):
+        return self.split_item(db, project, sequence_id, item_id, request)
+
+    # --- Delete ----------------------------------------------------------
+
+    def delete_item(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        item_id: str,
+        *,
+        expected_revision: int,
+        idempotency_key: str | None,
+        mode: str = "lift",
+        ripple_scope: str = "linked",
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            primary_track, primary_item = self._find_item(sequence, item_id)
+            self._ensure_track_unlocked(primary_track)
+
+            group = None
+            if primary_item.linked_group_id:
+                try:
+                    group = self._find_group(sequence, primary_item.linked_group_id)
+                except EditingNotFoundError:
+                    group = None
+            affected: list[tuple[Any, Any]] = []
+            if group is not None:
+                for member_id in group.item_ids:
+                    affected.append(self._find_item(sequence, member_id))
+            else:
+                affected.append((primary_track, primary_item))
+            for track, _ in affected:
+                self._ensure_track_unlocked(track)
+
+            deleted_ids = [item.id for _, item in affected]
+            warnings: list[str] = []
+            remaining_transitions = []
+            for transition in sequence.transitions:
+                if (
+                    transition.from_item_id in deleted_ids
+                    or transition.to_item_id in deleted_ids
+                ):
+                    warnings.append(f"已删除引用片段的转场 {transition.id}")
+                else:
+                    remaining_transitions.append(transition)
+            sequence.transitions = remaining_transitions
+
+            deleted_by_track: dict[str, list[Any]] = {}
+            for track, item in affected:
+                deleted_by_track.setdefault(track.id, []).append(item)
+            primary_duration = item_timeline_duration_ms(primary_item)
+
+            for track, item in affected:
+                track.items = [entry for entry in track.items if entry.id != item.id]
+            if group is not None:
+                sequence.linked_groups = [
+                    entry for entry in sequence.linked_groups if entry.id != group.id
+                ]
+
+            if mode == "ripple":
+                if ripple_scope == "track":
+                    scope_ids = {primary_track.id}
+                elif ripple_scope == "all_tracks":
+                    scope_ids = {track.id for track in sequence.tracks}
+                else:
+                    scope_ids = {track.id for track, _ in affected}
+                for track in sequence.tracks:
+                    if track.id not in scope_ids:
+                        continue
+                    deleted_items = deleted_by_track.get(track.id, [])
+                    shift = (
+                        sum(item_timeline_duration_ms(item) for item in deleted_items)
+                        if deleted_items
+                        else primary_duration
+                    )
+                    cutoff = (
+                        max(item_timeline_end_ms(item) for item in deleted_items)
+                        if deleted_items
+                        else item_timeline_end_ms(primary_item)
+                    )
+                    for entry in track.items:
+                        if entry.timeline_start_ms >= cutoff:
+                            entry.timeline_start_ms = max(
+                                0, entry.timeline_start_ms - shift
+                            )
+                    self._sort_track(track)
+
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="delete_item",
+                summary=f"删除片段 {item_id}（{mode}）",
+                idempotency_key=idempotency_key,
+                deleted_item_ids=deleted_ids,
+                warnings_extra=warnings,
+                change_extra={"mode": mode, "ripple_scope": ripple_scope},
+            )
+
+    def delete_clip(
+        self,
+        db,
+        project,
+        sequence_id,
+        item_id,
+        *,
+        expected_revision: int,
+        idempotency_key: str | None,
+        mode: str = "lift",
+        ripple_scope: str = "linked",
+    ):
+        return self.delete_item(
+            db,
+            project,
+            sequence_id,
+            item_id,
+            expected_revision=expected_revision,
+            idempotency_key=idempotency_key,
+            mode=mode,
+            ripple_scope=ripple_scope,
+        )
+
+    # --- Tracks / linked groups -----------------------------------------
+
+    def update_track(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        track_id: str,
+        request: UpdateTrackRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            track = self._find_track(sequence, track_id)
+            track.state = request.state.model_copy(deep=True)
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="update_track",
+                summary=f"更新轨道 {track.id} 状态",
+                idempotency_key=request.idempotency_key,
+                change_extra={"track_id": track.id},
+            )
+
+    def link_group(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        request: LinkGroupRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            located = [self._find_item(sequence, item_id) for item_id in request.item_ids]
+            for track, item in located:
+                self._ensure_track_unlocked(track)
+                if item.linked_group_id is not None:
+                    raise EditingLinkedGroupInvalidError("片段已经在联动组里")
+                if item.kind != "clip":
+                    raise EditingLinkedGroupInvalidError("联动组只能包含视频片段")
+            videos = [(track, item) for track, item in located if track.type == "video"]
+            audios = [(track, item) for track, item in located if track.type == "audio"]
+            if len(videos) != 1 or len(audios) != 1:
+                raise EditingLinkedGroupInvalidError(
+                    "联动组必须包含一个视频片段和一个音频片段"
+                )
+            video_item = videos[0][1]
+            audio_item = audios[0][1]
+            if video_item.source.asset_id != audio_item.source.asset_id:
+                raise EditingLinkedGroupInvalidError("联动组片段必须来自同一素材")
+            if (
+                video_item.source.in_ms != audio_item.source.in_ms
+                or video_item.source.out_ms != audio_item.source.out_ms
+            ):
+                raise EditingLinkedGroupInvalidError("联动组片段必须使用同一素材区间")
+            group_id = new_id("lnk")
+            video_item.linked_group_id = group_id
+            audio_item.linked_group_id = group_id
+            sequence.linked_groups.append(
+                LinkedGroup(
+                    id=group_id,
+                    type="av",
+                    item_ids=[video_item.id, audio_item.id],
+                    created_at=utc_now_iso(),
+                )
+            )
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="link_group",
+                summary=f"建立联动组 {group_id}",
+                idempotency_key=request.idempotency_key,
+                updated_items=[video_item, audio_item],
+                change_extra={"linked_group_id": group_id},
+            )
+
+    def unlink_group(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        group_id: str,
+        *,
+        expected_revision: int,
+        idempotency_key: str | None,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            group = self._find_group(sequence, group_id)
+            updated = []
+            for item_id in group.item_ids:
+                track, item = self._find_item(sequence, item_id)
+                self._ensure_track_unlocked(track)
+                item.linked_group_id = None
+                item.updated_at = utc_now_iso()
+                updated.append(item)
+            sequence.linked_groups = [
+                entry for entry in sequence.linked_groups if entry.id != group_id
+            ]
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="unlink_group",
+                summary=f"解除联动组 {group_id}",
+                idempotency_key=idempotency_key,
+                updated_items=updated,
+                change_extra={"linked_group_id": group_id},
+            )
+
+    # --- Effects ---------------------------------------------------------
+
+    def effect_catalog(self) -> dict[str, Any]:
+        return catalog_payload()
+
+    def _find_effect(self, item: EditingItem, effect_id: str) -> EffectInstance:
+        effect = next(
+            (entry for entry in item.effects if entry.id == effect_id), None
+        )
+        if effect is None:
+            raise EditingNotFoundError("effect", effect_id)
+        return effect
+
+    def add_effect(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        item_id: str,
+        request: AddEffectRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            track, item = self._find_item(sequence, item_id)
+            self._ensure_track_unlocked(track)
+            if request.type not in EFFECT_CATALOG:
+                raise EditingEffectUnsupportedError(request.type)
+            if contains_keyframes(request.params):
+                raise EditingKeyframesNotSupportedError()
+            params = default_params(request.type)
+            params.update(request.params)
+            effect = EffectInstance(
+                id=new_id("fx"),
+                type=request.type,
+                enabled=True,
+                params=params,
+            )
+            issues = validate_effect_instance(
+                effect, target=target_kind_for(track.type, item.kind)
+            )
+            if issues:
+                raise EditingValidationError(issues)
+            item.effects.append(effect)
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="add_effect",
+                summary=f"给 {item.id} 添加效果 {effect.type}",
+                idempotency_key=request.idempotency_key,
+                updated_items=[item],
+                change_extra={"effect_id": effect.id, "item_id": item.id},
+            )
+
+    def update_effect(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        item_id: str,
+        effect_id: str,
+        request: UpdateEffectRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            track, item = self._find_item(sequence, item_id)
+            self._ensure_track_unlocked(track)
+            effect = self._find_effect(item, effect_id)
+            if request.params is not None:
+                if contains_keyframes(request.params):
+                    raise EditingKeyframesNotSupportedError()
+                effect.params.update(request.params)
+            if request.enabled is not None:
+                effect.enabled = request.enabled
+            issues = validate_effect_instance(
+                effect, target=target_kind_for(track.type, item.kind)
+            )
+            if issues:
+                raise EditingValidationError(issues)
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="update_effect",
+                summary=f"修改效果 {effect.id}",
+                idempotency_key=request.idempotency_key,
+                updated_items=[item],
+                change_extra={"effect_id": effect.id, "item_id": item.id},
+            )
+
+    def remove_effect(
+        self,
+        db,
+        project,
+        sequence_id: str,
+        item_id: str,
+        effect_id: str,
+        *,
+        expected_revision: int,
+        idempotency_key: str | None,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            track, item = self._find_item(sequence, item_id)
+            self._ensure_track_unlocked(track)
+            self._find_effect(item, effect_id)
+            item.effects = [entry for entry in item.effects if entry.id != effect_id]
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="remove_effect",
+                summary=f"删除效果 {effect_id}",
+                idempotency_key=idempotency_key,
+                updated_items=[item],
+                change_extra={"effect_id": effect_id, "item_id": item.id},
+            )
+
+    # --- Transitions -----------------------------------------------------
+
+    def _check_transition(
+        self,
+        document,
+        sequence,
+        track,
+        from_item,
+        to_item,
+        transition_type: str,
+        duration_ms: int,
+        alignment: str,
+        *,
+        ignore_id: str | None = None,
+    ) -> None:
+        if from_item.kind != "clip" or to_item.kind != "clip":
+            raise EditingTransitionInvalidCutError("转场两端必须是视频片段")
+        if from_item.source.asset_id != to_item.source.asset_id:
+            raise EditingTransitionInvalidCutError("转场两端必须来自同一素材")
+        if item_timeline_end_ms(from_item) != to_item.timeline_start_ms:
+            raise EditingTransitionInvalidCutError("转场两端必须首尾相接")
+        if track.type == "video" and transition_type != "cross_dissolve":
+            raise EditingTransitionInvalidCutError("视频轨只支持 cross_dissolve")
+        if track.type == "audio" and transition_type != "audio_crossfade":
+            raise EditingTransitionInvalidCutError("音频轨只支持 audio_crossfade")
+        if track.type == "subtitle":
+            raise EditingTransitionInvalidCutError("字幕轨不支持转场")
+        for existing in sequence.transitions:
+            if existing.id == ignore_id:
+                continue
+            if (
+                existing.from_item_id == from_item.id
+                and existing.to_item_id == to_item.id
+            ):
+                raise EditingTransitionInvalidCutError("同一对切点只能有一个转场")
+        asset = self._find_asset(document, from_item.source.asset_id)
+        duration = asset_duration_ms(asset)
+        issues = transition_handle_issues(
+            from_item, to_item, duration, duration_ms, alignment
+        )
+        if issues:
+            raise EditingInsufficientHandleError(
+                issues[0], current_revision=sequence.revision
+            )
+
+    def _transition_targets(self, sequence, track_id, from_id, to_id):
+        track = self._find_track(sequence, track_id)
+        from_track, from_item = self._find_item(sequence, from_id)
+        to_track, to_item = self._find_item(sequence, to_id)
+        if from_track.id != track.id or to_track.id != track.id:
+            raise EditingTransitionInvalidCutError("转场两端必须在同一轨道")
+        return track, from_item, to_item
+
+    def add_transition(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        request: AddTransitionRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            track, from_item, to_item = self._transition_targets(
+                sequence, request.track_id, request.from_item_id, request.to_item_id
+            )
+            self._ensure_track_unlocked(track)
+            self._check_transition(
+                loaded.document,
+                sequence,
+                track,
+                from_item,
+                to_item,
+                request.type,
+                request.duration_ms,
+                request.alignment,
+            )
+            transition = Transition(
+                id=new_id("trn"),
+                track_id=track.id,
+                from_item_id=from_item.id,
+                to_item_id=to_item.id,
+                type=request.type,
+                duration_ms=request.duration_ms,
+                alignment=request.alignment,
+                params={},
+                created_at=utc_now_iso(),
+            )
+            sequence.transitions.append(transition)
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="add_transition",
+                summary=f"添加转场 {transition.id}",
+                idempotency_key=request.idempotency_key,
+                change_extra={"transition_id": transition.id},
+            )
+
+    def update_transition(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        transition_id: str,
+        request: UpdateTransitionRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            transition = next(
+                (
+                    entry
+                    for entry in sequence.transitions
+                    if entry.id == transition_id
+                ),
+                None,
+            )
+            if transition is None:
+                raise EditingNotFoundError("transition", transition_id)
+            track, from_item, to_item = self._transition_targets(
+                sequence,
+                transition.track_id,
+                transition.from_item_id,
+                transition.to_item_id,
+            )
+            self._ensure_track_unlocked(track)
+            duration = request.duration_ms or transition.duration_ms
+            alignment = request.alignment or transition.alignment
+            self._check_transition(
+                loaded.document,
+                sequence,
+                track,
+                from_item,
+                to_item,
+                transition.type,
+                duration,
+                alignment,
+                ignore_id=transition.id,
+            )
+            transition.duration_ms = duration
+            transition.alignment = alignment
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="update_transition",
+                summary=f"修改转场 {transition.id}",
+                idempotency_key=request.idempotency_key,
+                change_extra={"transition_id": transition.id},
+            )
+
+    def remove_transition(
+        self,
+        db,
+        project,
+        sequence_id: str,
+        transition_id: str,
+        *,
+        expected_revision: int,
+        idempotency_key: str | None,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            if not any(
+                entry.id == transition_id for entry in sequence.transitions
+            ):
+                raise EditingNotFoundError("transition", transition_id)
+            sequence.transitions = [
+                entry
+                for entry in sequence.transitions
+                if entry.id != transition_id
+            ]
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="remove_transition",
+                summary=f"删除转场 {transition_id}",
+                idempotency_key=idempotency_key,
+                change_extra={"transition_id": transition_id},
+            )
+
+    # --- Markers ---------------------------------------------------------
+
+    def add_marker(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        request: AddMarkerRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            marker = Marker(
+                id=new_id("mkr"),
+                time_ms=request.time_ms,
+                name=request.name,
+                color=request.color,
+                note=request.note,
+                item_id=request.item_id,
+                created_at=utc_now_iso(),
+            )
+            sequence.markers.append(marker)
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="add_marker",
+                summary=f"添加标记 {marker.id}",
+                idempotency_key=request.idempotency_key,
+                change_extra={"marker_id": marker.id},
+            )
+
+    def update_marker(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        marker_id: str,
+        request: UpdateMarkerRequest,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=request.expected_revision,
+                idempotency_key=request.idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            marker = next(
+                (entry for entry in sequence.markers if entry.id == marker_id), None
+            )
+            if marker is None:
+                raise EditingNotFoundError("marker", marker_id)
+            if request.time_ms is not None:
+                marker.time_ms = request.time_ms
+            if request.name is not None:
+                marker.name = request.name
+            if request.color is not None:
+                marker.color = request.color
+            if request.note is not None:
+                marker.note = request.note
+            if request.item_id is not None:
+                marker.item_id = request.item_id
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="update_marker",
+                summary=f"修改标记 {marker_id}",
+                idempotency_key=request.idempotency_key,
+                change_extra={"marker_id": marker_id},
+            )
+
+    def remove_marker(
+        self,
+        db,
+        project,
+        sequence_id: str,
+        marker_id: str,
+        *,
+        expected_revision: int,
+        idempotency_key: str | None,
+    ):
+        with self.store.lock(project.id):
+            loaded, sequence, replay = self._begin_write(
+                db,
+                project,
+                sequence_id,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+            )
+            if replay:
+                return self._replay_result(loaded, sequence)
+            self._ensure_sequence_unlocked(sequence)
+            if not any(entry.id == marker_id for entry in sequence.markers):
+                raise EditingNotFoundError("marker", marker_id)
+            sequence.markers = [
+                entry for entry in sequence.markers if entry.id != marker_id
+            ]
+            return self._finalize(
+                loaded,
+                sequence=sequence,
+                bump_sequence=True,
+                operation="remove_marker",
+                summary=f"删除标记 {marker_id}",
+                idempotency_key=idempotency_key,
+                change_extra={"marker_id": marker_id},
+            )
+
+    def validate_sequence(self, db, project: Project, sequence_id: str) -> dict[str, Any]:
+        from app.editing.validation import collect_warnings, validate_document
+        from app.core.exceptions import EditingValidationError
+
+        loaded = self.ensure_document(db, project)
+        self._find_sequence(loaded.document, sequence_id)
+        try:
+            warnings = validate_document(
+                loaded.document,
+                storage=self.storage,
+                expected_project_id=project.id,
+            )
+            return {"valid": True, "issues": [], "warnings": warnings}
+        except EditingValidationError as exc:
+            return {
+                "valid": False,
+                "issues": exc.issues,
+                "warnings": collect_warnings(loaded.document, storage=self.storage),
+            }
+
+    # --- Source helpers --------------------------------------------------
+
+    def _resolve_source_range(
+        self,
+        asset,
+        source_in: int | None,
+        source_out: int | None,
+        track_id: str,
+        revision: int,
+    ) -> tuple[int, int]:
+        known = asset_duration_ms(asset)
+        in_ms = source_in if source_in is not None else 0
+        if known is not None and in_ms > known:
+            raise EditingSourceRangeError(
+                "素材入点超出素材时长",
+                path=f"/tracks/{track_id}/items/source_in_ms",
+                current_revision=revision,
+            )
+        if source_out is not None:
+            out_ms = source_out
+            if known is not None and out_ms > known:
+                raise EditingSourceRangeError(
+                    "素材出点超出素材时长",
+                    path=f"/tracks/{track_id}/items/source_out_ms",
+                    current_revision=revision,
+                )
+        elif known is not None:
+            out_ms = known
+        else:
+            out_ms = in_ms + 5000
+        if out_ms <= in_ms:
+            raise EditingTimeRangeError("素材出点必须大于入点")
+        return in_ms, out_ms

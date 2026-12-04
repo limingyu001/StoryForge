@@ -2675,3 +2675,60 @@ Agent 可能因为网络超时重试同一个写操作。防重复：
 ---
 
 > 本文是 v1.0 设计基线。实施时先落 P0 的 `project.json` 结构与写入协议，再用真实素材跑通“打开 → 拖两段 → 关闭 → 重开 → 恢复”的闭环；故事板、字幕、效果、版本按 P1 逐步补齐。任何字段语义变化都必须通过 `schema_version` 和迁移记录，不在原地静默改含义。
+
+---
+
+## 20. P1 实施补充（2026-12）
+
+P0 已落地并通过验收，P1 在 `editing/project.json` 上原位扩展为 `schema_version="1.1"`，没有新增数据库表，也没有拆分 manifest。本节记录实际实现与本文原始设计的差异/落地细节。
+
+### 20.1 schema 1.1 实际范围
+
+- `items[]` 是 `kind="clip"` / `kind="text"` 的判别联合；P1 不支持 `still` / `color`。
+- `text` item 必填 `duration_ms` 和 `text.content`，`text.role` P1 只允许 `subtitle`，只放在 `subtitle` 轨。
+- `storyboards[]`、`text_styles[]`、`transcripts[]` 已启用；`collections` 仍保持空数组。
+- `sequences[].storyboard_ref`、`transitions[]`、`linked_groups[]`、`markers[]`、`effects[]` 已启用；轨道/序列级效果仍为空。
+- `ClipItem` 的 `shot_id` / `linked_group_id` / `effects[]` 已启用；文本片段不进入联动组。
+- `settings.default_text_style_id` 指向默认字幕样式；`text_styles` 至少一条。
+
+### 20.2 1.0 → 1.1 迁移
+
+- 打开 `schema_version="1.0"` 文档时，先将主文件复制为 `project.json.pre-1.1.<timestamp>`，再补齐默认文本样式/P1 字段并 `meta.revision += 1`。
+- 文档中 `settings.default_text_style_id` 指向不存在的样式时，用该 id 补一条默认样式；没有默认 id 时新建 `sty_*` 并写回 settings。
+- 迁移后走完整 1.1 校验；失败保留原文件并返回 `EDITING_SCHEMA_MIGRATION_FAILED`，不覆盖主文件。
+- 迁移幂等：已是 1.1 的文档不再迁移。旧 P0 客户端不保证读取 1.1 文档。
+
+### 20.3 旁路文件（实际布局）
+
+```text
+storage/projects/project_<id>/editing/
+├── project.json
+├── project.json.bak
+├── project.json.pre-1.1.<timestamp>
+├── .project.lock
+├── changes.jsonl                # RFC6902 ops + changed[]，10MB × 5 轮转
+├── idempotency.json             # key -> revision/result/expires_at，512 条 / 24h
+├── workspace/<client_id>.json   # 播放头/缩放/滚动/选中，不进 revision
+└── snapshots/
+    ├── index.json               # 独立 revision
+    ├── versions/ver_*.json
+    └── checkpoints/ckp_*.json
+```
+
+- `changes.jsonl` 与 `idempotency.json` 都在项目文件锁内写入；change feed 断档返回 `EDITING_CHANGE_FEED_GAP`。
+- `workspace` 按 `client_id` 独立、原子写，不进快照/revision/change feed；损坏时返回空 state。
+- 快照是完整 `project.json` 副本 + sha256；版本/检查点创建不改变 `meta.revision`，恢复把所有 revision 抬到当前值 +1。
+
+### 20.4 API 与实现差异
+
+- 实际路由拆分为 `editing.py`（文档/items/tracks/validate/linked-groups）、`editing_effects.py`、`editing_storyboard.py`、`editing_subtitles.py`、`editing_versions.py`、`editing_workspace.py`。
+- `POST items` 用统一请求体 `kind=clip|text`；clip 支持 `link_audio`（默认 true）和 `shot_id`，text 支持 content/style/duration。
+- `PATCH items` 的 `linked` 默认 true；text item 忽略 linked。`DELETE` 支持 `mode=lift|ripple` 与 `ripple_scope=linked|track|all_tracks`。
+- 409 的 `changed[]` 优先按目标对象 revision（sequence/storyboard/transcript）从 change feed 提取；没有可用日志时返回空数组并提示刷新，不阻断编辑。
+- `transcripts[]` 的 `analysis_run_id` 指向导入时的 active run；字幕生成时按句段文本映射到时间线上的 V1 片段，并把时间吸附到帧网格。
+- `reconcile_timeline` 使用当前故事板内容（`storyboard_ref.revision` 仅作为绑定标记并在落后时给 warning），不保存历史故事板 revision 快照。
+- 快照 DTO 不返回 `snapshot_path`；版本列表只返回 id/name/revision/时间/作者/sha 等元数据。
+
+### 20.5 明确留给 P2
+
+多序列、效果关键帧、独立音频上传、图片/文字卡/颜色片段、整条时间线播放、评论审阅、自动故事板候选、版本 diff、渲染与导出、Agent 工具。

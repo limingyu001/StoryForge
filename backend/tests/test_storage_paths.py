@@ -49,6 +49,43 @@ def test_editing_paths_reject_invalid_project_id(storage) -> None:
         storage.editing_lock_path("project_" + "A" * 12)
 
 
+def test_p1_editing_paths_stay_inside_project(storage, project_media) -> None:
+    project_id, _ = project_media
+    editing_dir = storage.editing_dir(project_id)
+    snapshots = storage.editing_snapshots_dir(project_id)
+    assert snapshots == editing_dir / "snapshots"
+    assert storage.editing_snapshot_index_path(project_id) == snapshots / "index.json"
+    assert storage.editing_changes_path(project_id) == editing_dir / "changes.jsonl"
+    assert (
+        storage.editing_idempotency_path(project_id)
+        == editing_dir / "idempotency.json"
+    )
+    workspace = storage.editing_workspace_dir(project_id)
+    assert workspace == editing_dir / "workspace"
+    assert storage.editing_workspace_path(project_id, "desktop_1") == (
+        workspace / "desktop_1.json"
+    )
+
+
+def test_p1_paths_reject_invalid_client_and_traversal(storage, project_media) -> None:
+    project_id, _ = project_media
+    with pytest.raises(StorageError):
+        storage.editing_workspace_path(project_id, "../evil")
+    with pytest.raises(StorageError):
+        storage.editing_workspace_path(project_id, "bad/client")
+    with pytest.raises(StorageError):
+        storage.editing_workspace_path(project_id, "")
+
+    resolved = storage.resolve_editing_relative_path(
+        project_id, "snapshots/versions/ver_" + "a" * 12 + ".json"
+    )
+    assert resolved.is_relative_to(storage.editing_dir(project_id))
+    with pytest.raises(StorageError):
+        storage.resolve_editing_relative_path(project_id, "../outside.json")
+    with pytest.raises(StorageError):
+        storage.resolve_editing_relative_path(project_id, "C:\\evil.json")
+
+
 def test_resolve_project_relative_path(storage, project_media) -> None:
     project_id, _ = project_media
     resolved = storage.resolve_project_relative_path(

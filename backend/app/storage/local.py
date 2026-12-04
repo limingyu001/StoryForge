@@ -17,6 +17,7 @@ from app.core.exceptions import (
 PROJECT_ID_PATTERN = re.compile(r"^project_[a-f0-9]{12}$")
 MEDIA_ID_PATTERN = re.compile(r"^media_[a-f0-9]{12}$")
 RUN_ID_PATTERN = re.compile(r"^run_[a-f0-9]{12}$")
+_CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _UNSAFE_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 # Reserved device names remain special on Windows even when suffixed.
 _WINDOWS_RESERVED_STEMS = {
@@ -227,6 +228,39 @@ class LocalStorageService:
 
     def editing_lock_path(self, project_id: str) -> Path:
         return self.editing_dir(project_id) / ".project.lock"
+
+    def editing_snapshots_dir(self, project_id: str) -> Path:
+        return self.editing_dir(project_id) / "snapshots"
+
+    def editing_snapshot_index_path(self, project_id: str) -> Path:
+        return self.editing_snapshots_dir(project_id) / "index.json"
+
+    def editing_changes_path(self, project_id: str) -> Path:
+        return self.editing_dir(project_id) / "changes.jsonl"
+
+    def editing_idempotency_path(self, project_id: str) -> Path:
+        return self.editing_dir(project_id) / "idempotency.json"
+
+    def editing_workspace_dir(self, project_id: str) -> Path:
+        return self.editing_dir(project_id) / "workspace"
+
+    def editing_workspace_path(self, project_id: str, client_id: str) -> Path:
+        if not _CLIENT_ID_PATTERN.fullmatch(client_id):
+            raise StorageError("client_id 格式无效")
+        return self.editing_workspace_dir(project_id) / f"{client_id}.json"
+
+    def resolve_editing_relative_path(self, project_id: str, relative_path: str) -> Path:
+        """Resolve a path relative to editing/ and keep it inside that folder."""
+        editing_dir = self.editing_dir(project_id).resolve()
+        if not relative_path or "\\" in relative_path:
+            raise StorageError("工程文件路径无效")
+        candidate = Path(relative_path)
+        if candidate.is_absolute():
+            raise StorageError("工程文件路径无效")
+        resolved = (editing_dir / candidate).resolve()
+        if resolved != editing_dir and editing_dir not in resolved.parents:
+            raise StorageError("工程文件路径越界")
+        return resolved
 
     def resolve_project_relative_path(self, project_id: str, relative_path: str) -> Path:
         """Resolve a project-relative path that may not exist yet.

@@ -22,7 +22,7 @@
 | Q8 | 中间产物 | 每个视频保留最近 2 次 run，旧 run 删除；JSON 和数据库记录保留 |
 | Q9 | 多视频展示 | 按视频展示各自分析状态；项目内多视频统一检索；本阶段不做项目级合并 overall |
 | Q10 | 检索与密钥 | 本阶段只做内部/调试检索接口；Embedding key 复用 `backend/analysis_engine/api_keys.json` 的 `dashscope` 段 |
-| 补充 | `api_keys.json` | 按用户要求：**保持 Git 跟踪，不修改** |
+| 补充 | `api_keys.json` | 已加入 `.gitignore`，并从 Git 跟踪移除；本地保留，不提交 |
 | 补充 | 运行环境 | 固定 Windows |
 
 ---
@@ -221,7 +221,7 @@ python -m venv .venv
 - [ ] **R1** 将 `视频分析部分-等待整合/storyforge-scaffold` 整体迁移到 `backend/analysis_engine/`。
   - 保留内部包名 `storyforge`。
   - `main.py`、`storyforge/`、`config.json`、`models/`、`ced.cpp/` 一起迁移。
-  - `api_keys.json` 保持原样，继续被 Git 跟踪。
+  - `api_keys.json` 保留本地文件，但加入 `.gitignore` 并执行 `git rm --cached`，不再提交。
 - [ ] **R2** 在 `backend/analysis_engine/` 重建 `.venv`，不提交。
 - [ ] **R3** 更新 `.gitignore`：
   - `backend/analysis_engine/.venv/`
@@ -230,7 +230,7 @@ python -m venv .venv
   - `backend/analysis_engine/**/clips/`
   - `backend/analysis_engine/**/cache/`
 - [ ] **R4** 将现有 `outputs/` 中的二进制帧、音频、缓存从 Git 跟踪中移除（本地文件保留）；只保留 2～3 份 `analysis_detail.json` + `search_index.json` 作为测试 fixture。
-- [ ] **R5** 不修改 `api_keys.json`，不将其加入 `.gitignore`。
+- [ ] **R5** 将 `api_keys.json` 加入 `.gitignore`，并执行 `git rm --cached`；本地文件保留，仓库只提交 `api_keys.example.json` 模板。
 
 ### 4.2 引擎进度改造（保持总体原理不变）
 
@@ -678,7 +678,7 @@ storage/projects/{project_id}/analysis/{media_id}/{run_id}/
 | 分析结果 partial | 误判为失败 | `engine_status=partial` 仍入库，保留 warnings |
 | 多次分析覆盖 | 检索命中旧结果 | run 目录版本化 + `is_active` 唯一索引 |
 | 帧块数量多 | Embedding 成本/耗时高 | `EMBED_MAX_FRAME_CHUNKS_PER_RUN=2000`，可配 |
-| `api_keys.json` 被 Git 跟踪 | 真实 key 可能被提交 | 按用户要求保持现状；填入真实 key 时需自行注意 |
+| `api_keys.json` 曾被提交 | 真实 key 可能已进入 Git 历史 | 已加入 `.gitignore` 并停止跟踪；**立即轮换 key**；必要时清理 Git 历史并强推 |
 | 多 uvicorn worker 并发 | 同一 media 重复分析 | 唯一索引 + 409；本阶段单 Worker |
 | 后端重启 | running 任务卡住 | 启动时标记 running 为 failed，queued 重新入队 |
 

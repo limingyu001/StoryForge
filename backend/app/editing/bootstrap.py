@@ -4,6 +4,7 @@ from typing import Any
 
 from app.editing.ids import new_id
 from app.editing.schema import (
+    CURRENT_SCHEMA_VERSION,
     AssetAnalysis,
     AssetLibrary,
     AssetProbe,
@@ -17,6 +18,7 @@ from app.editing.schema import (
     EditingTrack,
     SequenceFormat,
     TrackState,
+    build_default_text_style,
 )
 from app.editing.time import utc_now_iso
 from app.models.analysis import AnalysisRun
@@ -157,13 +159,15 @@ def build_document(
     """Create the first editing document from database state."""
     now = utc_now_iso()
     settings = build_settings(config)
+    default_style = build_default_text_style()
+    settings.default_text_style_id = default_style.id
     assets = [
         _asset_from_media(media, active_runs.get(media.id), now=now)
         for media in media_files
     ]
 
     return EditingDocument(
-        schema_version="1.0",
+        schema_version=CURRENT_SCHEMA_VERSION,
         document_type="storyforge.editing_project",
         project_id=project.id,
         meta=EditingMeta(
@@ -180,7 +184,7 @@ def build_document(
         settings=settings,
         assets=AssetLibrary(revision=1, items=assets),
         collections=[],
-        text_styles=[],
+        text_styles=[default_style],
         transcripts=[],
         storyboards=[],
         sequences=[build_default_sequence(settings, now=now)],
