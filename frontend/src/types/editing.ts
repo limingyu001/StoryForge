@@ -1,0 +1,659 @@
+export type AssetAvailability = 'online' | 'offline'
+export type AnalysisStatus = 'missing' | 'queued' | 'running' | 'ready' | 'failed'
+export type SaveState = 'idle' | 'saving' | 'saved' | 'conflict' | 'error'
+export type RecoveredFrom = 'backup' | 'snapshot' | null
+export type ItemKind = 'clip' | 'text'
+export type TrackType = 'video' | 'audio' | 'subtitle'
+export type RippleMode = 'lift' | 'ripple'
+export type RippleScope = 'linked' | 'track' | 'all_tracks'
+
+export interface EditingAsset {
+  id: string
+  type: 'video'
+  name: string
+  media_id: string | null
+  size_bytes: number | null
+  duration_ms: number | null
+  width: number | null
+  height: number | null
+  fps: number | null
+  has_audio: boolean | null
+  availability: AssetAvailability
+  analysis_status: AnalysisStatus
+  tags: string[]
+  rating: number | null
+}
+
+export interface EditingClipSource {
+  asset_id: string
+  in_ms: number
+  out_ms: number
+}
+
+export interface EditingItemBase {
+  id: string
+  kind: ItemKind
+  name: string | null
+  timeline_start_ms: number
+  timeline_end_ms: number
+  duration_ms: number
+  speed: number
+  enabled: boolean
+  shot_id: string | null
+  linked_group_id: string | null
+  effects: EditingEffect[]
+}
+
+export interface EditingClipItem extends EditingItemBase {
+  kind: 'clip'
+  source: EditingClipSource
+}
+
+export interface EditingTextContent {
+  content: string
+  role: string
+  style_id: string | null
+  language: string
+  speaker: string | null
+  source_ref: { transcript_id: string; segment_id: string } | null
+}
+
+export interface EditingTextItem extends EditingItemBase {
+  kind: 'text'
+  text: EditingTextContent
+}
+
+export type EditingItem = EditingClipItem | EditingTextItem
+
+export function isClipItem(item: EditingItem | null | undefined): item is EditingClipItem {
+  return Boolean(item && item.kind === 'clip')
+}
+
+export function isTextItem(item: EditingItem | null | undefined): item is EditingTextItem {
+  return Boolean(item && item.kind === 'text')
+}
+
+export interface EditingTrackState {
+  locked: boolean
+  muted: boolean
+  solo: boolean
+  hidden: boolean
+}
+
+export interface EditingTrack {
+  id: string
+  type: TrackType
+  name: string
+  index: number
+  state: EditingTrackState
+  items: EditingItem[]
+}
+
+export interface EditingFormat {
+  fps: number
+  width: number
+  height: number
+  sample_rate: number
+  color_space: string
+}
+
+export interface EditingStoryboardRef {
+  id: string
+  revision: number
+}
+
+export interface EditingEffectParam {
+  mode: 'static' | 'keyframes'
+  value?: number | string | boolean | null
+  keyframes?: Array<Record<string, unknown>>
+  extrapolation?: string | null
+}
+
+export interface EditingEffect {
+  id: string
+  type: string
+  enabled: boolean
+  params: Record<string, EditingEffectParam>
+}
+
+export interface EditingTransition {
+  id: string
+  track_id: string
+  from_item_id: string
+  to_item_id: string
+  type: 'cross_dissolve' | 'audio_crossfade'
+  duration_ms: number
+  alignment: 'center' | 'start' | 'end'
+  params?: Record<string, unknown>
+}
+
+export interface EditingLinkedGroup {
+  id: string
+  type: 'av'
+  item_ids: string[]
+}
+
+export interface EditingMarker {
+  id: string
+  time_ms: number
+  name: string
+  color: 'yellow' | 'green' | 'blue' | 'red' | 'purple'
+  note: string | null
+  item_id: string | null
+  created_at?: string
+}
+
+export interface EditingSequence {
+  id: string
+  name: string
+  revision: number
+  locked: boolean
+  duration_ms: number
+  storyboard_ref: EditingStoryboardRef | null
+  format: EditingFormat
+  tracks: EditingTrack[]
+  transitions: EditingTransition[]
+  linked_groups: EditingLinkedGroup[]
+  markers: EditingMarker[]
+}
+
+export interface EditingSettings {
+  default_fps: number
+  default_resolution: { width: number; height: number }
+  audio_sample_rate: number
+  color_space: string
+  language: string
+  frame_snap: boolean
+  default_text_style_id?: string | null
+}
+
+export type StoryboardStatus = 'draft' | 'approved' | 'rejected' | 'archived'
+export type ShotStatus = 'draft' | 'approved' | 'rejected'
+
+export interface EditingCandidateRef {
+  asset_id: string
+  in_ms: number
+  out_ms: number
+  score: number | null
+  reason: string | null
+}
+
+export interface EditingShot {
+  id: string
+  order: number
+  intent: string
+  duration_target_ms: number
+  duration_range_ms: [number, number]
+  must_include: string[]
+  must_avoid: string[]
+  candidate_refs: EditingCandidateRef[]
+  status: ShotStatus
+  notes: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface EditingStoryboard {
+  id: string
+  name: string
+  revision: number
+  status: StoryboardStatus
+  brief: string
+  platform: string
+  target_duration_ms: number
+  duration_range_ms: [number, number]
+  constraints: Record<string, unknown>
+  shots: EditingShot[]
+  approved_by: string | null
+  approved_at: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface EditingTextStyle {
+  id: string
+  name: string
+  font: { family: string; size_px: number; weight: number; italic: boolean }
+  fill: { color: string; opacity: number }
+  stroke: { color: string; width_px: number; opacity: number }
+  background: { color: string; opacity: number; padding_px: number }
+  position: { x_pct: number; y_pct: number; anchor: 'center' | 'left' | 'right' }
+  alignment: string
+  line_height: number
+  max_chars_per_line: number
+  safe_area: { width_pct: number; height_pct: number }
+  animation: Record<string, unknown> | null
+}
+
+export interface EditingTranscriptSegment {
+  id: string
+  start_ms: number
+  end_ms: number
+  text: string
+  speaker: string | null
+  confidence: number | null
+  analysis_utterance_id: string | null
+}
+
+export interface EditingTranscript {
+  id: string
+  asset_id: string
+  language: string
+  source: 'analysis' | 'asr'
+  analysis_run_id: string | null
+  timebase: { unit: 'ms'; granularity: 'vad_segment' }
+  revision: number
+  segments: EditingTranscriptSegment[]
+  created_at?: string
+  updated_at?: string
+}
+
+export interface EditingProject {
+  schema_version: string
+  project_id: string
+  project_name: string
+  revision: number
+  recovered_from: RecoveredFrom
+  settings: EditingSettings
+  assets: EditingAsset[]
+  sequences: EditingSequence[]
+  storyboards: EditingStoryboard[]
+  text_styles: EditingTextStyle[]
+  transcripts: EditingTranscript[]
+  warnings: string[]
+}
+
+export interface EditingMutationResponse {
+  revision: number
+  sequence: EditingSequence
+  created_item: EditingItem | null
+  created_items: EditingItem[]
+  updated_items: EditingItem[]
+  deleted_item_id: string | null
+  deleted_item_ids: string[]
+  warnings: string[]
+  idempotent_replay: boolean
+  recovered_from: RecoveredFrom
+}
+
+export interface EditingStoryboardMutationResponse {
+  revision: number
+  storyboard_revision: number
+  storyboard: EditingStoryboard
+  warnings: string[]
+  idempotent_replay: boolean
+  recovered_from: RecoveredFrom
+}
+
+export interface EditingTranscriptMutationResponse {
+  revision: number
+  transcript: EditingTranscript
+  warnings: string[]
+  idempotent_replay: boolean
+}
+
+export interface EditingSubtitleGenerateResponse {
+  revision: number
+  created_items: EditingItem[]
+  updated_items: EditingItem[]
+  deleted_item_ids: string[]
+  warnings: string[]
+  idempotent_replay: boolean
+}
+
+export interface EditingTextStyleMutationResponse {
+  revision: number
+  text_style: EditingTextStyle
+  warnings: string[]
+  idempotent_replay: boolean
+}
+
+export interface EditingVersionEntry {
+  id: string
+  name: string
+  description: string | null
+  revision: number
+  sha256: string
+  created_by: string
+  created_at: string
+  session_id: string | null
+  expires_at: string | null
+}
+
+export interface EditingVersionCreateResponse {
+  revision: number
+  index_revision: number
+  version: EditingVersionEntry
+}
+
+export interface EditingCheckpointCreateResponse {
+  revision: number
+  index_revision: number
+  checkpoint: EditingVersionEntry
+}
+
+export interface EditingRestoreResponse {
+  revision: number
+  restored_from: { type: string; id: string; revision: number }
+  warnings: string[]
+}
+
+export interface EditingChangeRecord {
+  revision: number
+  at: string
+  actor: string
+  transaction_id: string
+  op: string
+  summary: string
+  ops: Array<Record<string, unknown>>
+  changed: Array<{ path: string; old: unknown; new: unknown; actor?: string; at?: string }>
+}
+
+export interface EditingChangeFeed {
+  since_revision: number
+  current_revision: number
+  changes: EditingChangeRecord[]
+}
+
+export interface EditingWorkspaceState {
+  active_sequence_id?: string
+  active_storyboard_id?: string | null
+  playhead?: { sequence_id: string; time_ms: number }
+  timeline_view?: {
+    zoom_px_per_second?: number
+    scroll_ms?: number
+    track_heights?: Record<string, number>
+    snap_enabled?: boolean
+    ripple_mode?: 'off' | 'lift' | 'ripple'
+  }
+  selection?: { item_ids?: string[]; track_ids?: string[]; asset_ids?: string[] }
+  panel_layout?: Record<string, number>
+}
+
+export interface EditingWorkspaceRead {
+  client_id: string
+  state: EditingWorkspaceState
+  updated_at: string | null
+}
+
+export interface EditingReconcileShot {
+  shot_id: string
+  order: number
+  status: 'landed' | 'missing' | 'deviation'
+  item_ids: string[]
+  actual_duration_ms: number
+  target_duration_ms: number
+  deviation_ms: number
+  missing: boolean
+}
+
+export interface EditingReconcileResponse {
+  storyboard_id: string
+  storyboard_revision: number
+  sequence_id: string
+  shots: EditingReconcileShot[]
+  orphan_item_ids: string[]
+}
+
+export interface EditingValidateResponse {
+  valid: boolean
+  issues: string[]
+  warnings: string[]
+}
+
+export interface EffectCatalogEntry {
+  type: string
+  label: string
+  targets: string[]
+  params: Array<{ name: string; type: string; min: number; max: number; default: number }>
+  supports_keyframes: boolean
+}
+
+export interface EffectCatalogResponse {
+  types: EffectCatalogEntry[]
+}
+
+// --- Request payloads -----------------------------------------------------
+
+export interface AddItemPayload {
+  kind?: 'clip' | 'text'
+  asset_id?: string | null
+  track_id?: string | null
+  timeline_start_ms?: number | null
+  source_in_ms?: number | null
+  source_out_ms?: number | null
+  link_audio?: boolean
+  shot_id?: string | null
+  content?: string | null
+  role?: 'subtitle'
+  style_id?: string | null
+  duration_ms?: number | null
+  language?: string | null
+  speaker?: string | null
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export type AddClipPayload = AddItemPayload
+
+export interface BatchMoveItemPayload {
+  item_id: string
+  timeline_start_ms: number
+}
+
+export interface BatchMovePayload {
+  moves: BatchMoveItemPayload[]
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface BatchDeletePayload {
+  item_ids: string[]
+  mode: RippleMode
+  ripple_scope: RippleScope
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface UpdateItemPayload {
+  timeline_start_ms?: number | null
+  source_in_ms?: number | null
+  source_out_ms?: number | null
+  enabled?: boolean | null
+  content?: string | null
+  role?: 'subtitle' | null
+  style_id?: string | null
+  duration_ms?: number | null
+  speaker?: string | null
+  shot_id?: string | null
+  rationale?: string | null
+  deviation_reason?: string | null
+  linked?: boolean
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export type UpdateClipPayload = UpdateItemPayload
+
+export interface SplitItemPayload {
+  at_ms: number
+  linked?: boolean
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export type SplitClipPayload = SplitItemPayload
+
+export interface UpdateTrackPayload {
+  state: EditingTrackState
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface LinkGroupPayload {
+  item_ids: [string, string]
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface AddEffectPayload {
+  type: string
+  params?: Record<string, EditingEffectParam>
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface UpdateEffectPayload {
+  enabled?: boolean | null
+  params?: Record<string, EditingEffectParam> | null
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface AddTransitionPayload {
+  track_id: string
+  from_item_id: string
+  to_item_id: string
+  type: 'cross_dissolve' | 'audio_crossfade'
+  duration_ms: number
+  alignment: 'center' | 'start' | 'end'
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface UpdateTransitionPayload {
+  duration_ms?: number | null
+  alignment?: 'center' | 'start' | 'end' | null
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface AddMarkerPayload {
+  time_ms: number
+  name: string
+  color: 'yellow' | 'green' | 'blue' | 'red' | 'purple'
+  note?: string | null
+  item_id?: string | null
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface UpdateMarkerPayload {
+  time_ms?: number | null
+  name?: string | null
+  color?: 'yellow' | 'green' | 'blue' | 'red' | 'purple' | null
+  note?: string | null
+  item_id?: string | null
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface CreateStoryboardPayload {
+  name: string
+  brief?: string
+  platform?: string
+  target_duration_ms?: number
+  duration_range_ms?: [number, number]
+  constraints?: Record<string, unknown>
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface UpdateStoryboardPayload {
+  name?: string
+  brief?: string
+  platform?: string
+  target_duration_ms?: number
+  duration_range_ms?: [number, number]
+  constraints?: Record<string, unknown>
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface AddShotPayload {
+  intent?: string
+  duration_target_ms: number
+  duration_range_ms?: [number, number]
+  must_include?: string[]
+  must_avoid?: string[]
+  candidate_refs?: EditingCandidateRef[]
+  status?: ShotStatus
+  notes?: string | null
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface UpdateShotPayload {
+  intent?: string
+  duration_target_ms?: number
+  duration_range_ms?: [number, number]
+  must_include?: string[]
+  must_avoid?: string[]
+  candidate_refs?: EditingCandidateRef[]
+  status?: ShotStatus
+  notes?: string | null
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface BindStoryboardPayload {
+  storyboard_id: string
+  storyboard_revision?: number
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface ImportTranscriptPayload {
+  force?: boolean
+  expected_revision?: number | null
+  idempotency_key?: string | null
+}
+
+export interface UpdateSegmentPayload {
+  text?: string
+  start_ms?: number
+  end_ms?: number
+  speaker?: string
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface GenerateSubtitlesPayload {
+  transcript_id: string
+  track_id?: string | null
+  max_chars?: number
+  max_cps?: number
+  min_duration_ms?: number
+  max_duration_ms?: number
+  gap_ms?: number
+  replace?: boolean
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface UpdateTextStylePayload {
+  name?: string
+  font?: EditingTextStyle['font']
+  fill?: EditingTextStyle['fill']
+  stroke?: EditingTextStyle['stroke']
+  background?: EditingTextStyle['background']
+  position?: EditingTextStyle['position']
+  alignment?: string
+  line_height?: number
+  max_chars_per_line?: number
+  safe_area?: EditingTextStyle['safe_area']
+  expected_revision?: number | null
+  idempotency_key?: string | null
+}
+
+export interface CreateVersionPayload {
+  name: string
+  description?: string | null
+  expected_index_revision?: number | null
+}
+
+export interface CreateCheckpointPayload {
+  name?: string | null
+  session_id?: string | null
+  expected_index_revision?: number | null
+}

@@ -19,41 +19,39 @@ const meta = computed(() => STATUS_META[props.status])
 
 <style scoped>
 .status-pill {
-  --pill-color: #a2a5ac;
-  --pill-bg: rgba(255, 255, 255, 0.055);
+  --pill-color: #6f7c75;
+  --pill-bg: #f1f5f2;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 4px 10px;
-  border: 1px solid color-mix(in srgb, var(--pill-color) 18%, transparent);
+  gap: 6px;
+  padding: 3px 9px;
   border-radius: 999px;
   color: var(--pill-color);
-  font-family: var(--font-mono);
-  font-size: 10px;
+  font-family: var(--font-body);
+  font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.05em;
+  letter-spacing: 0;
   line-height: 1.5;
   white-space: nowrap;
   background: var(--pill-bg);
-  backdrop-filter: blur(8px);
 }
 
 .status-dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   color: var(--pill-color);
   background: currentColor;
 }
 
 .status-pill--ready {
-  --pill-color: #9db8cf;
-  --pill-bg: rgba(126, 162, 197, 0.1);
+  --pill-color: #527d9e;
+  --pill-bg: #e8f1f8;
 }
 
 .status-pill--active {
-  --pill-color: #ffa26b;
-  --pill-bg: rgba(237, 139, 85, 0.11);
+  --pill-color: #a97623;
+  --pill-bg: #fdf1dc;
 }
 
 .status-pill--active .status-dot {
@@ -61,12 +59,12 @@ const meta = computed(() => STATUS_META[props.status])
 }
 
 .status-pill--done {
-  --pill-color: #89c7a9;
-  --pill-bg: rgba(123, 189, 157, 0.1);
+  --pill-color: #3f7a5c;
+  --pill-bg: #e4f2e9;
 }
 
 .status-pill--error {
-  --pill-color: #e09289;
-  --pill-bg: rgba(222, 123, 112, 0.1);
+  --pill-color: #b55f54;
+  --pill-bg: #fbe9e7;
 }
 </style>

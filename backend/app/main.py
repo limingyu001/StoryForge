@@ -5,9 +5,24 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import director, health, projects
+from app.api.deps import get_analysis_service
+from app.api.routes import (
+    analysis,
+    director,
+    editing,
+    editing_effects,
+    editing_storyboard,
+    editing_subtitles,
+    editing_versions,
+    editing_workspace,
+    health,
+    projects,
+)
 from app.core.config import get_settings
 from app.core.exceptions import (
+    AnalysisConflictError,
+    AnalysisNotFoundError,
+    EditingError,
     MediaNotFoundError,
     ProjectNotFoundError,
     StorageError,
@@ -15,6 +30,8 @@ from app.core.exceptions import (
     UploadTooLargeError,
 )
 from app.db.init_db import init_db
+from app.services.analysis_engine import AnalysisEngineError
+from app.services.embedding_service import EmbeddingError
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -31,8 +48,11 @@ async def lifespan(app: FastAPI):
     settings.storage_root.mkdir(parents=True, exist_ok=True)
     if settings.auto_create_tables:
         init_db()
+    # Mark interrupted runs failed and re-enqueue queued ones.
+    get_analysis_service().recover_on_startup()
     logger.info("Storage root: %s", settings.storage_root)
     yield
+    get_analysis_service().shutdown()
 
 
 app = FastAPI(
@@ -94,9 +114,65 @@ async def storage_error_handler(request: Request, exc: StorageError) -> JSONResp
     )
 
 
+@app.exception_handler(AnalysisNotFoundError)
+async def analysis_not_found_handler(
+    request: Request, exc: AnalysisNotFoundError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_404_NOT_FOUND,
+        content={"detail": str(exc)},
+    )
+
+
+@app.exception_handler(AnalysisConflictError)
+async def analysis_conflict_handler(
+    request: Request, exc: AnalysisConflictError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={"detail": str(exc)},
+    )
+
+
+@app.exception_handler(EmbeddingError)
+async def embedding_error_handler(request: Request, exc: EmbeddingError) -> JSONResponse:
+    logger.warning("Embedding service error: %s", exc)
+    return JSONResponse(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        content={"detail": "向量化服务不可用，请稍后重试"},
+    )
+
+
+@app.exception_handler(AnalysisEngineError)
+async def analysis_engine_error_handler(
+    request: Request, exc: AnalysisEngineError
+) -> JSONResponse:
+    logger.warning("Analysis engine error: %s", exc)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "分析引擎调用失败"},
+    )
+
+
+@app.exception_handler(EditingError)
+async def editing_error_handler(request: Request, exc: EditingError) -> JSONResponse:
+    if exc.http_status >= 500:
+        logger.error("Editing error: %s", exc)
+    else:
+        logger.info("Editing request rejected: %s", exc)
+    return JSONResponse(status_code=exc.http_status, content={"detail": exc.to_detail()})
+
+
 app.include_router(health.router, prefix=settings.api_prefix)
 app.include_router(projects.router, prefix=settings.api_prefix)
 app.include_router(director.router, prefix=settings.api_prefix)
+app.include_router(editing.router, prefix=settings.api_prefix)
+app.include_router(editing_effects.router, prefix=settings.api_prefix)
+app.include_router(editing_storyboard.router, prefix=settings.api_prefix)
+app.include_router(editing_subtitles.router, prefix=settings.api_prefix)
+app.include_router(editing_versions.router, prefix=settings.api_prefix)
+app.include_router(editing_workspace.router, prefix=settings.api_prefix)
+app.include_router(analysis.router, prefix=settings.api_prefix)
 
 
 @app.get("/", include_in_schema=False)

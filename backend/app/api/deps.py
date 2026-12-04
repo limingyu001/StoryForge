@@ -2,9 +2,16 @@ from functools import lru_cache
 
 from app.agents.director.llm import default_llm
 from app.core.config import get_settings
+from app.db.session import SessionLocal
+from app.editing.service import EditingService
+from app.services.analysis_engine import AnalysisEngineRunner
+from app.services.analysis_ingest import AnalysisIngestService
+from app.services.analysis_service import AnalysisService
 from app.services.director_service import DirectorService
+from app.services.embedding_service import create_embedding_service
 from app.services.media_service import MediaService
 from app.services.project_service import ProjectService
+from app.services.retrieval_service import RetrievalService
 from app.storage.local import LocalStorageService
 
 
@@ -31,3 +38,47 @@ def get_media_service() -> MediaService:
 @lru_cache
 def get_director_service() -> DirectorService:
     return DirectorService(storage=get_storage_service(), llm=default_llm())
+
+
+@lru_cache
+def get_editing_service() -> EditingService:
+    settings = get_settings()
+    return EditingService(
+        storage=get_storage_service(),
+        config=settings,
+        lock_timeout_seconds=settings.editing_lock_timeout_seconds,
+        max_document_bytes=settings.editing_max_document_bytes,
+    )
+
+
+@lru_cache
+def get_embedding_service():
+    settings = get_settings()
+    return create_embedding_service(settings, SessionLocal)
+
+
+@lru_cache
+def get_ingest_service() -> AnalysisIngestService:
+    settings = get_settings()
+    return AnalysisIngestService(
+        embedding_service=get_embedding_service(),
+        max_frame_chunks=settings.embed_max_frame_chunks_per_run,
+    )
+
+
+@lru_cache
+def get_analysis_service() -> AnalysisService:
+    settings = get_settings()
+    runner = AnalysisEngineRunner(settings=settings, storage=get_storage_service())
+    return AnalysisService(
+        settings=settings,
+        storage=get_storage_service(),
+        runner=runner,
+        ingest_service=get_ingest_service(),
+        session_factory=SessionLocal,
+    )
+
+
+@lru_cache
+def get_retrieval_service() -> RetrievalService:
+    return RetrievalService(embedding_service=get_embedding_service())

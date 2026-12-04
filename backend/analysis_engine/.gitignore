@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+!.env.example
+api_keys.json
+ced.cpp/
+.tools/
+config.local.json
+vedio/
+.pytest_cache/
+.coverage
+htmlcov/

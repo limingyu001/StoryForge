@@ -17,6 +17,11 @@ htmlcov/
 !.env.example
 !**/.env.example
 
+# API keys contain real credentials. Only the example file may be committed.
+# Use `git rm --cached <path>` once if a key file was already tracked.
+**/api_keys.json
+!**/api_keys.example.json
+
 # --- Frontend ---
 node_modules/
 frontend/dist/
@@ -37,6 +42,20 @@ storage/projects/*
 *.sqlite
 *.sqlite3
 backend/*.db
+
+# --- Analysis engine runtime ---
+# The engine keeps prompts, models and generated evidence locally. Only the
+# two product JSON files are copied into test fixtures.
+backend/analysis_engine/.venv/
+backend/analysis_engine/outputs/
+backend/analysis_engine/**/frames/
+backend/analysis_engine/**/frames_model/
+backend/analysis_engine/**/frames_grid/
+backend/analysis_engine/**/clips/
+backend/analysis_engine/**/cache/
+backend/analysis_engine/**/debug/
+backend/analysis_engine/**/media/
+backend/analysis_engine/**/__pycache__/
 
 # --- Logs ---
 logs/

@@ -14,12 +14,13 @@ type FilterKey = 'all' | 'draft' | 'ready' | 'active' | 'done'
 const filters: Array<{ key: FilterKey; label: string }> = [
   { key: 'all', label: '全部' },
   { key: 'draft', label: '待上传' },
-  { key: 'ready', label: '素材就绪' },
+  { key: 'ready', label: '待分析' },
   { key: 'active', label: '处理中' },
   { key: 'done', label: '已完成' },
 ]
 
 const ACTIVE_STATUSES: ProjectStatus[] = ['analyzing', 'editing', 'rendering']
+const DONE_STATUSES: ProjectStatus[] = ['analyzed', 'completed']
 
 const store = useProjectStore()
 const router = useRouter()
@@ -32,7 +33,7 @@ onMounted(() => {
   void store.loadProjects()
 })
 
-const stats = computed(() => {
+const summary = computed(() => {
   const mediaCount = store.projects.reduce(
     (total, project) => total + getProjectMediaCount(project),
     0,
@@ -41,33 +42,15 @@ const stats = computed(() => {
     (total, project) => total + getProjectMediaSize(project),
     0,
   )
-  const completed = store.projects.filter((project) => project.status === 'completed').length
+  const finished = store.projects.filter((project) =>
+    DONE_STATUSES.includes(project.status),
+  ).length
 
   return [
-    {
-      label: '项目总数',
-      value: String(store.projects.length).padStart(2, '0'),
-      unit: 'PROJECTS',
-      note: '本地工作区中的全部故事',
-    },
-    {
-      label: '素材文件',
-      value: String(mediaCount).padStart(2, '0'),
-      unit: 'FILES',
-      note: '已安全存入 source 目录',
-    },
-    {
-      label: '素材体积',
-      value: formatBytes(storageBytes),
-      unit: 'STORAGE',
-      note: '本地文件系统占用',
-    },
-    {
-      label: '已完成',
-      value: String(completed).padStart(2, '0'),
-      unit: 'FINISHED',
-      note: '渲染成片的项目',
-    },
+    { label: '项目', value: String(store.projects.length), hint: '在工作区里' },
+    { label: '视频', value: String(mediaCount), hint: '已放进项目' },
+    { label: '占用空间', value: formatBytes(storageBytes), hint: '保存在本地' },
+    { label: '已完成', value: String(finished), hint: '分析或剪辑完成' },
   ]
 })
 
@@ -77,7 +60,7 @@ const filterCounts = computed<Record<FilterKey, number>>(() => {
     draft: store.projects.filter((project) => project.status === 'created').length,
     ready: store.projects.filter((project) => project.status === 'uploaded').length,
     active: store.projects.filter((project) => ACTIVE_STATUSES.includes(project.status)).length,
-    done: store.projects.filter((project) => project.status === 'completed').length,
+    done: store.projects.filter((project) => DONE_STATUSES.includes(project.status)).length,
   }
 })
 
@@ -108,7 +91,7 @@ function matchesFilter(project: Project, filter: FilterKey): boolean {
     case 'active':
       return ACTIVE_STATUSES.includes(project.status)
     case 'done':
-      return project.status === 'completed'
+      return DONE_STATUSES.includes(project.status)
     default:
       return true
   }
@@ -128,18 +111,15 @@ function handleCreated(project: Project) {
   <div class="home-view">
     <section class="hero">
       <div class="hero-copy">
-        <p class="eyebrow">StoryForge / Project workspace</p>
-        <h1 class="hero-title">
-          项目<span class="title-muted">工作台</span><span class="title-dot">.</span>
-        </h1>
+        <p class="eyebrow">你的视频工作区</p>
+        <h1 class="hero-title">把素材，慢慢剪成故事。</h1>
         <p class="hero-lede">
-          上传原始素材，管理每一次剪辑。导演与剪辑 Agent
-          将在同一个项目空间里接力，把零散镜头铸成完整故事。
+          上传视频，StoryForge 会帮你读懂画面、声音和对白，
+          把零散的片段整理成可以继续剪的故事。
         </p>
       </div>
 
       <div class="hero-side">
-        <span class="hero-version">SYSTEM / 0.1</span>
         <el-button
           type="primary"
           size="large"
@@ -150,38 +130,33 @@ function handleCreated(project: Project) {
           <span>新建项目</span>
         </el-button>
         <p class="hero-hint">
-          <span class="hint-line" aria-hidden="true"></span>
-          {{ store.hasProjects ? '选择一个项目继续，或开始新的故事' : '从第一段素材开始' }}
+          {{ store.hasProjects ? '挑一个项目继续，或者开始新的故事。' : '从一段视频开始就好。' }}
         </p>
       </div>
     </section>
 
-    <section class="ledger" aria-label="工作区概览">
-      <div v-for="(stat, index) in stats" :key="stat.label" class="ledger-cell">
-        <div class="ledger-top">
-          <span class="ledger-label">{{ stat.label }}</span>
-          <span class="ledger-index">{{ String(index + 1).padStart(2, '0') }}</span>
-        </div>
-        <div class="ledger-value">
-          <strong>{{ stat.value }}</strong>
-          <span>{{ stat.unit }}</span>
-        </div>
-        <p class="ledger-note">{{ stat.note }}</p>
+    <section class="summary-strip" aria-label="工作区概览">
+      <div v-for="item in summary" :key="item.label" class="summary-card">
+        <span class="summary-label">{{ item.label }}</span>
+        <strong class="summary-value">{{ item.value }}</strong>
+        <span class="summary-hint">{{ item.hint }}</span>
       </div>
     </section>
 
     <section class="projects-section">
       <div class="section-toolbar">
         <div>
-          <p class="eyebrow">Project index</p>
-          <h2>最近项目</h2>
+          <h2>我的项目</h2>
+          <p class="section-sub">
+            {{ store.projects.length ? `一共 ${store.projects.length} 个项目` : '还没有项目' }}
+          </p>
         </div>
 
         <div class="toolbar-controls">
           <el-input
             v-model="searchQuery"
             class="search-input"
-            placeholder="搜索项目或素材"
+            placeholder="搜索项目或视频"
             clearable
           >
             <template #prefix>
@@ -213,16 +188,13 @@ function handleCreated(project: Project) {
             <span class="filter-count">{{ filterCounts[filter.key] }}</span>
           </button>
         </div>
-        <span class="result-count">
-          {{ String(filteredProjects.length).padStart(2, '0') }} /
-          {{ String(store.projects.length).padStart(2, '0') }}
-        </span>
+        <span class="result-count">显示 {{ filteredProjects.length }} 个</span>
       </div>
 
       <div v-if="store.listError" class="error-banner" role="alert">
         <span class="error-mark">!</span>
         <div class="error-copy">
-          <strong>项目列表加载失败</strong>
+          <strong>项目列表没加载出来</strong>
           <p>{{ store.listError }}</p>
         </div>
         <el-button text @click="store.loadProjects()">重试</el-button>
@@ -239,60 +211,55 @@ function handleCreated(project: Project) {
       </div>
 
       <div v-else-if="store.projects.length === 0 && !store.listError" class="empty-state">
-        <span class="empty-index" aria-hidden="true">00</span>
         <span class="empty-icon" aria-hidden="true">
           <svg viewBox="0 0 48 48" fill="none">
             <rect
-              x="6"
-              y="11"
-              width="36"
-              height="26"
-              rx="6"
+              x="7"
+              y="12"
+              width="34"
+              height="24"
+              rx="7"
               stroke="currentColor"
-              stroke-width="1.2"
+              stroke-width="1.8"
             />
-            <path d="M14 11v26M34 11v26" stroke="currentColor" stroke-opacity=".25" />
-            <path d="m21 19 8 5-8 5z" fill="currentColor" />
+            <path d="m21 19 8.5 5-8.5 5z" fill="currentColor" />
           </svg>
         </span>
-        <p class="eyebrow eyebrow--plain">Empty workspace</p>
-        <h3>还没有故事项目</h3>
+        <h3>还没有项目</h3>
         <p class="empty-lede">
-          新建一个项目并上传视频，<br />
-          StoryForge 会为它建立独立的素材、分析与渲染空间。
+          新建一个项目，把第一段视频放进来。<br />
+          它会自动拥有自己的素材、分析和小小的故事空间。
         </p>
         <el-button type="primary" @click="showCreateDialog = true">
           <el-icon><Plus /></el-icon>
-          创建第一个项目
+          新建第一个项目
         </el-button>
       </div>
 
       <div v-else-if="filteredProjects.length === 0" class="empty-state empty-state--compact">
-        <p class="eyebrow eyebrow--plain">No match</p>
-        <h3>没有匹配的项目</h3>
-        <p class="empty-lede">换一个关键词或筛选条件试试。</p>
-        <el-button @click="clearFilters">清除筛选</el-button>
+        <h3>没有找到匹配的项目</h3>
+        <p class="empty-lede">换个关键词，或者看看全部项目。</p>
+        <el-button @click="clearFilters">看看全部</el-button>
       </div>
 
       <div v-else class="project-grid">
         <ProjectCard
-          v-for="(project, index) in filteredProjects"
+          v-for="project in filteredProjects"
           :key="project.id"
           :project="project"
-          :index="index"
         />
       </div>
 
       <div v-if="hasActiveFilters && filteredProjects.length > 0" class="filter-footnote">
-        <span>筛选结果：{{ filteredProjects.length }} 个项目</span>
+        <span>当前筛选出 {{ filteredProjects.length }} 个项目</span>
         <button type="button" @click="clearFilters">显示全部</button>
       </div>
     </section>
 
     <footer class="page-footer">
-      <span class="footer-mark">SF</span>
-      <p>本地优先的工作台 · Agent pipeline arrives in phase 02</p>
-      <span class="footer-phase">PHASE / 01</span>
+      <span>StoryForge</span>
+      <p>把零散镜头，整理成你喜欢的样子。</p>
+      <span>本地优先</span>
     </footer>
 
     <CreateProjectDialog v-model="showCreateDialog" @created="handleCreated" />
@@ -311,34 +278,25 @@ function handleCreated(project: Project) {
   align-items: flex-end;
   justify-content: space-between;
   gap: 48px;
-  padding: 14px 0 42px;
-  border-bottom: 1px solid var(--line);
+  padding: 10px 0 34px;
 }
 
 .hero-copy {
-  max-width: 740px;
+  max-width: 720px;
 }
 
 .hero-title {
-  margin-top: 20px;
+  margin-top: 14px;
   font-family: var(--font-display);
-  font-size: clamp(46px, 6.4vw, 78px);
-  font-weight: 600;
-  letter-spacing: -0.045em;
-  line-height: 1.02;
-}
-
-.title-muted {
-  color: #696c73;
-}
-
-.title-dot {
-  color: var(--ember);
+  font-size: clamp(38px, 5.4vw, 62px);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
 }
 
 .hero-lede {
-  max-width: 560px;
-  margin-top: 22px;
+  max-width: 540px;
+  margin-top: 18px;
   color: var(--muted);
   font-size: 14px;
   line-height: 1.85;
@@ -349,107 +307,59 @@ function handleCreated(project: Project) {
   flex: 0 0 auto;
   align-items: flex-end;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   padding-bottom: 4px;
 }
 
-.hero-version {
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.16em;
-}
-
 .create-button {
-  min-height: 48px;
-  padding: 0 22px;
+  min-height: 46px;
+  padding: 0 20px;
   border-radius: 12px;
   font-size: 13px;
-  box-shadow: 0 12px 32px rgba(237, 139, 85, 0.16);
+  box-shadow: 0 8px 20px rgba(76, 140, 116, 0.16);
 }
 
 .hero-hint {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.02em;
+  font-size: 11px;
 }
 
-.hint-line {
-  width: 14px;
-  height: 1px;
-  background: var(--faint);
-}
-
-.ledger {
+.summary-strip {
   display: grid;
-  margin: 0 0 48px;
-  border-bottom: 1px solid var(--line);
+  gap: 10px;
+  margin-bottom: 40px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-.ledger-cell {
-  padding: 27px 26px 24px;
-  border-right: 1px solid var(--line);
-}
-
-.ledger-cell:first-child {
-  padding-left: 0;
-}
-
-.ledger-cell:last-child {
-  border-right: 0;
-}
-
-.ledger-top {
+.summary-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  min-height: 94px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 15px 17px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #ffffff;
 }
 
-.ledger-label {
+.summary-label {
   color: var(--muted);
   font-size: 11px;
-  font-weight: 500;
 }
 
-.ledger-index {
-  color: #3e4147;
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.1em;
-}
-
-.ledger-value {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  margin-top: 12px;
-}
-
-.ledger-value strong {
+.summary-value {
+  color: var(--text);
   font-family: var(--font-display);
-  font-size: clamp(28px, 3vw, 38px);
-  font-weight: 600;
-  letter-spacing: -0.03em;
-  line-height: 1;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
 }
 
-.ledger-value span {
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 7px;
-  letter-spacing: 0.08em;
-}
-
-.ledger-note {
-  margin-top: 8px;
+.summary-hint {
   color: var(--faint);
   font-size: 10px;
-  line-height: 1.5;
 }
 
 .projects-section {
@@ -464,29 +374,34 @@ function handleCreated(project: Project) {
 }
 
 .section-toolbar h2 {
-  margin-top: 9px;
   font-family: var(--font-display);
-  font-size: clamp(28px, 3.2vw, 38px);
-  font-weight: 600;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
+  font-size: clamp(24px, 2.7vw, 32px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.section-sub {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .toolbar-controls {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
 }
 
 .search-input {
-  width: 250px;
+  width: 240px;
 }
 
 .search-input :deep(.el-input__wrapper) {
   min-height: 38px;
   padding: 1px 12px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.02);
+  background: #ffffff;
 }
 
 .search-input :deep(.el-input__inner) {
@@ -504,13 +419,13 @@ function handleCreated(project: Project) {
   border-color: var(--line);
   border-radius: 10px;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.02);
+  background: #ffffff;
 }
 
 .refresh-button:hover {
   border-color: var(--line-strong);
   color: var(--text);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--surface-soft);
 }
 
 .filter-row {
@@ -518,25 +433,25 @@ function handleCreated(project: Project) {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  margin: 27px 0 25px;
+  margin: 22px 0 20px;
 }
 
 .filter-group {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
 }
 
 .filter-chip {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 11px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 999px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   background: transparent;
   transition:
@@ -547,19 +462,18 @@ function handleCreated(project: Project) {
 
 .filter-chip:hover {
   color: var(--text-soft);
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--surface-soft);
 }
 
 .filter-chip--active {
-  border-color: var(--line);
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.045);
+  border-color: #d8e9e0;
+  color: var(--ember-bright);
+  background: var(--ember-soft);
 }
 
 .filter-count {
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 10px;
 }
 
 .filter-chip--active .filter-count {
@@ -569,39 +483,37 @@ function handleCreated(project: Project) {
 .result-count {
   flex: 0 0 auto;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.08em;
+  font-size: 11px;
 }
 
 .project-grid {
   display: grid;
-  gap: 22px;
+  gap: 18px;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .error-banner {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   margin-bottom: 20px;
-  padding: 14px 16px;
-  border: 1px solid rgba(222, 123, 112, 0.18);
-  border-radius: 12px;
-  background: rgba(222, 123, 112, 0.055);
+  padding: 13px 15px;
+  border: 1px solid #f0d3cf;
+  border-radius: 14px;
+  background: #fdf4f2;
 }
 
 .error-mark {
   display: grid;
-  width: 25px;
-  height: 25px;
+  width: 24px;
+  height: 24px;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid rgba(222, 123, 112, 0.28);
   border-radius: 50%;
-  color: var(--danger);
-  font-family: var(--font-mono);
-  font-size: 11px;
+  color: #b55f54;
+  font-size: 13px;
+  font-weight: 700;
+  background: #fbe7e4;
 }
 
 .error-copy {
@@ -610,14 +522,14 @@ function handleCreated(project: Project) {
 }
 
 .error-copy strong {
-  color: #e3aca5;
+  color: #a8584d;
   font-size: 12px;
   font-weight: 600;
 }
 
 .error-copy p {
-  margin-top: 2px;
-  color: #a97d77;
+  margin-top: 1px;
+  color: #a97a73;
   font-size: 11px;
   line-height: 1.5;
 }
@@ -625,38 +537,37 @@ function handleCreated(project: Project) {
 .skeleton-card {
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--panel);
+  border-radius: 18px;
+  background: #ffffff;
 }
 
 .skeleton-poster,
 .skeleton-line {
   background: linear-gradient(
     90deg,
-    rgba(255, 255, 255, 0.025) 25%,
-    rgba(255, 255, 255, 0.055) 50%,
-    rgba(255, 255, 255, 0.025) 75%
+    #f1f5f1 25%,
+    #e7ede8 50%,
+    #f1f5f1 75%
   );
   background-size: 200% 100%;
   animation: shimmer 1.8s linear infinite;
 }
 
 .skeleton-poster {
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 16 / 10;
 }
 
 .skeleton-body {
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  padding: 20px;
-  border-top: 1px solid var(--line);
+  gap: 10px;
+  padding: 16px 18px 18px;
 }
 
 .skeleton-line {
   display: block;
   height: 10px;
-  border-radius: 3px;
+  border-radius: 5px;
 }
 
 .skeleton-line--title {
@@ -669,128 +580,95 @@ function handleCreated(project: Project) {
 }
 
 .empty-state {
-  position: relative;
   display: flex;
-  overflow: hidden;
   align-items: center;
   flex-direction: column;
-  padding: 72px 24px 66px;
-  border: 1px dashed rgba(255, 255, 255, 0.12);
-  border-radius: var(--radius-xl);
+  padding: 66px 24px 62px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 20px;
   text-align: center;
-  background:
-    radial-gradient(420px 260px at 50% 0%, rgba(237, 139, 85, 0.055), transparent 70%),
-    rgba(255, 255, 255, 0.01);
-}
-
-.empty-index {
-  position: absolute;
-  top: -24px;
-  right: 24px;
-  color: rgba(255, 255, 255, 0.025);
-  font-family: var(--font-display);
-  font-size: 170px;
-  font-weight: 700;
-  letter-spacing: -0.08em;
-  line-height: 1;
-  pointer-events: none;
+  background: #ffffff;
 }
 
 .empty-icon {
   display: grid;
-  width: 74px;
-  height: 74px;
-  margin-bottom: 23px;
+  width: 68px;
+  height: 68px;
+  margin-bottom: 18px;
   place-items: center;
-  border: 1px solid rgba(237, 139, 85, 0.22);
-  border-radius: 50%;
+  border-radius: 22px;
   color: var(--ember);
-  background: rgba(237, 139, 85, 0.06);
+  background: var(--ember-soft);
 }
 
 .empty-icon svg {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
 }
 
 .empty-state h3 {
-  margin-top: 12px;
   font-family: var(--font-display);
-  font-size: 27px;
-  font-weight: 600;
+  font-size: 22px;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 
 .empty-lede {
-  margin: 10px 0 23px;
+  margin: 8px 0 20px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.8;
 }
 
 .empty-state--compact {
-  padding: 54px 24px;
+  padding: 50px 24px;
 }
 
 .empty-state--compact .empty-lede {
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .filter-footnote {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 22px;
-  padding-top: 16px;
+  margin-top: 20px;
+  padding-top: 14px;
   border-top: 1px solid var(--line);
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.03em;
+  font-size: 11px;
 }
 
 .filter-footnote button {
   padding: 0;
   border: 0;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 9px;
+  color: var(--ember);
+  font-size: 11px;
   cursor: pointer;
   background: none;
-  transition: color 160ms ease;
 }
 
 .filter-footnote button:hover {
-  color: var(--ember);
+  color: var(--ember-bright);
 }
 
 .page-footer {
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin-top: 64px;
-  padding-top: 20px;
+  gap: 12px;
+  margin-top: 56px;
+  padding-top: 18px;
   border-top: 1px solid var(--line);
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.06em;
+  font-size: 11px;
 }
 
-.footer-mark {
-  display: grid;
-  width: 23px;
-  height: 23px;
-  place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+.page-footer p {
   color: var(--muted);
-  font-size: 8px;
 }
 
-.footer-phase {
+.page-footer span:last-child {
   margin-left: auto;
-  color: #44474d;
 }
 
 @media (max-width: 1240px) {
@@ -804,29 +682,12 @@ function handleCreated(project: Project) {
     min-height: auto;
   }
 
-  .hero {
-    padding-top: 8px;
-  }
-
-  .hero-title {
-    font-size: clamp(42px, 10vw, 62px);
-  }
-
-  .ledger {
-    margin-bottom: 38px;
+  .summary-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .ledger-cell:nth-child(2) {
-    border-right: 0;
-  }
-
-  .ledger-cell:nth-child(-n + 2) {
-    border-bottom: 1px solid var(--line);
-  }
-
-  .ledger-cell:nth-child(3) {
-    padding-left: 0;
+  .hero-title {
+    font-size: clamp(36px, 9vw, 52px);
   }
 }
 
@@ -834,7 +695,7 @@ function handleCreated(project: Project) {
   .hero {
     align-items: flex-start;
     flex-direction: column;
-    gap: 30px;
+    gap: 22px;
   }
 
   .hero-side {
@@ -845,14 +706,10 @@ function handleCreated(project: Project) {
     gap: 12px;
   }
 
-  .hero-version {
-    width: 100%;
-  }
-
   .section-toolbar {
     align-items: flex-start;
     flex-direction: column;
-    gap: 18px;
+    gap: 16px;
   }
 
   .toolbar-controls {
@@ -867,27 +724,21 @@ function handleCreated(project: Project) {
   .filter-row {
     align-items: flex-start;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
   }
 
   .filter-group {
     width: 100%;
-    flex-wrap: nowrap;
-    gap: 3px;
-    overflow-x: auto;
-    padding-bottom: 2px;
-    scrollbar-width: none;
-  }
-
-  .filter-group::-webkit-scrollbar {
-    display: none;
+    flex-wrap: wrap;
+    gap: 4px;
   }
 
   .filter-chip {
     flex: 0 0 auto;
-    gap: 5px;
-    padding: 0 8px;
-    font-size: 10px;
+    height: 30px;
+    padding: 0 9px;
+    gap: 4px;
+    font-size: 11px;
   }
 
   .result-count {
@@ -895,42 +746,39 @@ function handleCreated(project: Project) {
   }
 
   .page-footer p {
-    max-width: 240px;
+    max-width: 220px;
   }
 }
 
 @media (max-width: 580px) {
   .hero-title {
-    font-size: 44px;
+    font-size: clamp(28px, 8.2vw, 34px);
   }
 
-  .ledger-cell {
-    padding: 20px 16px;
+  .summary-card {
+    min-height: 84px;
+    padding: 13px 14px;
   }
 
-  .ledger-value strong {
-    font-size: 28px;
+  .summary-value {
+    font-size: 21px;
   }
 
   .project-grid {
-    gap: 16px;
+    gap: 14px;
     grid-template-columns: 1fr;
   }
 
   .empty-state {
-    padding: 50px 20px;
-  }
-
-  .empty-index {
-    font-size: 120px;
+    padding: 48px 20px;
   }
 
   .page-footer {
     flex-wrap: wrap;
-    margin-top: 46px;
+    margin-top: 40px;
   }
 
-  .footer-phase {
+  .page-footer span:last-child {
     width: 100%;
     margin-left: 0;
   }

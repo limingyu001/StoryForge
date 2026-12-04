@@ -1,0 +1,328 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Delete } from '@element-plus/icons-vue'
+
+import { isTextItem } from '@/types/editing'
+import { useEditingStore } from '@/stores/editing'
+import { useSubtitleStore } from '@/stores/subtitles'
+import { formatDuration } from '@/utils/time'
+
+const editing = useEditingStore()
+const subtitles = useSubtitleStore()
+
+const item = computed(() => editing.selectedItem)
+const textItem = computed(() => (item.value && isTextItem(item.value) ? item.value : null))
+const content = ref('')
+const showStyleEditor = ref(false)
+const styleDraft = reactive({
+  font_size: 54,
+  weight: 600,
+  fill_color: '#FFFFFF',
+  stroke_width: 4,
+  stroke_color: '#000000',
+  x_pct: 50,
+  y_pct: 82,
+  max_chars: 18,
+})
+
+let saveTimer: number | undefined
+
+const style = computed(() => {
+  const id = textItem.value?.text.style_id ?? editing.defaultTextStyle?.id
+  return (
+    editing.project?.text_styles.find((entry) => entry.id === id) ??
+    editing.defaultTextStyle ??
+    null
+  )
+})
+
+const itemWarnings = computed(() =>
+  (editing.project?.warnings ?? []).filter(
+    (warning) =>
+      warning.includes('字幕') &&
+      (!textItem.value || warning.includes(textItem.value.id) || !warning.includes('itm_')),
+  ),
+)
+
+watch(
+  () => textItem.value?.id,
+  () => {
+    content.value = textItem.value?.text.content ?? ''
+    if (style.value) {
+      styleDraft.font_size = style.value.font.size_px
+      styleDraft.weight = style.value.font.weight
+      styleDraft.fill_color = style.value.fill.color
+      styleDraft.stroke_width = style.value.stroke.width_px
+      styleDraft.stroke_color = style.value.stroke.color
+      styleDraft.x_pct = style.value.position.x_pct
+      styleDraft.y_pct = style.value.position.y_pct
+      styleDraft.max_chars = style.value.max_chars_per_line
+    }
+  },
+  { immediate: true },
+)
+
+function scheduleContentSave(): void {
+  const target = textItem.value
+  if (!target) return
+  if (saveTimer !== undefined) window.clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(() => {
+    const value = content.value.trim()
+    if (!value || value === target.text.content) return
+    void editing.updateClip(target.id, { content: value }).then((ok) => {
+      if (!ok && editing.error) ElMessage.error(editing.error)
+    })
+  }, 450)
+}
+
+async function changeStyle(): Promise<void> {
+  if (!style.value) return
+  const ok = await subtitles.updateStyle(style.value.id, {
+    font: {
+      ...style.value.font,
+      size_px: Math.round(styleDraft.font_size),
+      weight: Math.round(styleDraft.weight),
+    },
+    fill: { ...style.value.fill, color: styleDraft.fill_color },
+    stroke: {
+      ...style.value.stroke,
+      width_px: Math.round(styleDraft.stroke_width),
+      color: styleDraft.stroke_color,
+    },
+    position: {
+      ...style.value.position,
+      x_pct: styleDraft.x_pct,
+      y_pct: styleDraft.y_pct,
+    },
+    max_chars_per_line: Math.round(styleDraft.max_chars),
+  })
+  if (ok) ElMessage.success('字幕样式已更新')
+  else if (subtitles.error) ElMessage.error(subtitles.error)
+}
+
+async function removeItem(): Promise<void> {
+  const ok = await editing.deleteSelected()
+  if (!ok && editing.error) ElMessage.error(editing.error)
+}
+</script>
+
+<template>
+  <section class="subtitle-inspector">
+    <header class="panel-head">
+      <div>
+        <h2>字幕</h2>
+        <p>编辑选中字幕的内容与样式</p>
+      </div>
+      <el-button
+        v-if="textItem"
+        size="small"
+        type="danger"
+        text
+        @click="removeItem"
+      >
+        <el-icon><Delete /></el-icon>
+        删除
+      </el-button>
+    </header>
+
+    <div v-if="!textItem" class="subtitle-empty">
+      选中 S1 上的一条字幕，再修改内容和样式。
+    </div>
+
+    <template v-else>
+      <div class="subtitle-meta">
+        <span>{{ formatDuration(textItem.timeline_start_ms) }} - {{ formatDuration(textItem.timeline_end_ms) }}</span>
+        <span>{{ textItem.text.role }}</span>
+      </div>
+      <el-input
+        v-model="content"
+        type="textarea"
+        :rows="3"
+        resize="none"
+        maxlength="200"
+        placeholder="字幕内容"
+        @input="scheduleContentSave"
+      />
+      <div class="subtitle-row">
+        <span>样式</span>
+        <el-select
+          v-model="textItem.text.style_id"
+          size="small"
+          placeholder="默认样式"
+          @change="editing.updateClip(textItem.id, { style_id: $event })"
+        >
+          <el-option
+            v-for="entry in editing.project?.text_styles ?? []"
+            :key="entry.id"
+            :label="entry.name"
+            :value="entry.id"
+          />
+        </el-select>
+        <el-button size="small" text @click="showStyleEditor = !showStyleEditor">
+          编辑样式
+        </el-button>
+      </div>
+
+      <div v-if="showStyleEditor && style" class="style-editor">
+        <div class="style-grid">
+          <label>字号<input v-model.number="styleDraft.font_size" type="number" min="8" /></label>
+          <label>字重<input v-model.number="styleDraft.weight" type="number" min="100" step="100" /></label>
+          <label>最大行长<input v-model.number="styleDraft.max_chars" type="number" min="1" /></label>
+          <label>描边<input v-model.number="styleDraft.stroke_width" type="number" min="0" /></label>
+          <label>X %<input v-model.number="styleDraft.x_pct" type="number" min="0" max="100" /></label>
+          <label>Y %<input v-model.number="styleDraft.y_pct" type="number" min="0" max="100" /></label>
+        </div>
+        <div class="color-row">
+          <el-color-picker v-model="styleDraft.fill_color" size="small" />
+          <span>填充色</span>
+          <el-color-picker v-model="styleDraft.stroke_color" size="small" />
+          <span>描边色</span>
+        </div>
+        <el-button size="small" type="primary" :loading="subtitles.busy" @click="changeStyle">
+          应用样式
+        </el-button>
+      </div>
+
+      <div v-if="itemWarnings.length" class="subtitle-warn">
+        {{ itemWarnings.slice(0, 4).join('；') }}
+      </div>
+      <div v-if="editing.error" class="subtitle-error">{{ editing.error }}</div>
+      <p class="subtitle-note">字幕只预览样式，不是最终渲染。</p>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.subtitle-inspector {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 7px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #ffffff;
+}
+
+.panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.panel-head h2 {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.panel-head p {
+  margin-top: 2px;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.subtitle-empty {
+  padding: 28px 18px;
+  color: var(--faint);
+  font-size: 11px;
+  text-align: center;
+}
+
+.subtitle-meta {
+  display: flex;
+  justify-content: space-between;
+  padding: 9px 16px 0;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.subtitle-inspector > :deep(.el-textarea) {
+  margin: 0 16px;
+  width: auto;
+}
+
+.subtitle-inspector :deep(.el-textarea__inner) {
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.subtitle-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 16px;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.subtitle-row :deep(.el-select) {
+  flex: 1;
+}
+
+.style-editor {
+  margin: 4px 16px;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fbfcfa;
+}
+
+.style-grid {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.style-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--faint);
+  font-size: 8px;
+}
+
+.style-grid input {
+  width: 100%;
+  padding: 3px 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 10px;
+}
+
+.color-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 7px 0;
+  color: var(--faint);
+  font-size: 8px;
+}
+
+.subtitle-warn,
+.subtitle-error {
+  margin: 0 16px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  color: #8a7560;
+  font-size: 9px;
+  line-height: 1.5;
+  background: #fdf8ee;
+}
+
+.subtitle-error {
+  color: #a8584d;
+  background: #fdf4f2;
+}
+
+.subtitle-note {
+  padding: 0 16px 12px;
+  color: var(--faint);
+  font-size: 9px;
+}
+</style>

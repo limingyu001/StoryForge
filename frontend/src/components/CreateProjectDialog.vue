@@ -61,11 +61,11 @@ async function submit() {
 
   const projectName = name.value.trim()
   if (!projectName) {
-    formError.value = '请先给项目起一个名字'
+    formError.value = '先给项目起个名字吧'
     return
   }
   if (projectName.length > 120) {
-    formError.value = '项目名称不能超过 120 个字符'
+    formError.value = '项目名称不能超过 120 个字'
     return
   }
 
@@ -73,10 +73,10 @@ async function submit() {
   try {
     const result = await store.createProject(projectName, selectedFile.value)
     if (result.uploadError) {
-      ElMessage.warning(`项目已创建，但视频上传失败：${result.uploadError}`)
+      ElMessage.warning(`项目建好了，但视频没有传上去：${result.uploadError}`)
     } else {
       ElMessage.success(
-        selectedFile.value ? '项目已创建，素材已入库' : '项目已创建，可以稍后上传素材',
+        selectedFile.value ? '项目建好了，视频也放进去了' : '项目建好了，视频可以稍后再传',
       )
     }
     visible.value = false
@@ -91,7 +91,7 @@ async function submit() {
   <el-dialog
     v-model="visible"
     class="sf-dialog create-dialog"
-    width="620px"
+    width="600px"
     align-center
     :show-close="!isBusy"
     :close-on-click-modal="!isBusy"
@@ -100,19 +100,19 @@ async function submit() {
   >
     <template #header>
       <div class="create-header">
-        <span class="eyebrow">New project / 001</span>
-        <h2>建立一个新的故事</h2>
-        <p>先给作品一个名字，再放入原始素材。Agent 会在项目空间中接力。</p>
+        <p class="eyebrow">新项目</p>
+        <h2>给这个故事一个名字</h2>
+        <p>先写个名字，再放一段视频。之后想改也来得及。</p>
       </div>
     </template>
 
     <form class="create-form" @submit.prevent="submit">
       <section class="form-section">
         <div class="section-label">
-          <span class="step-index">01</span>
+          <span class="step-index">1</span>
           <div>
             <h3>项目名称</h3>
-            <p>之后可以随时在项目详情中识别它。</p>
+            <p>简单好记就行，比如“周末散步”或“城市夜行”。</p>
           </div>
         </div>
         <el-input
@@ -121,7 +121,7 @@ async function submit() {
           size="large"
           maxlength="120"
           show-word-limit
-          placeholder="例如：城市夜行的三分半"
+          placeholder="给项目起个名字"
           :disabled="isBusy"
           autofocus
           @keyup.enter="submit"
@@ -130,10 +130,10 @@ async function submit() {
 
       <section class="form-section">
         <div class="section-label">
-          <span class="step-index">02</span>
+          <span class="step-index">2</span>
           <div>
-            <h3>原始素材 <span class="optional">可选</span></h3>
-            <p>上传后，视频会安全存入该项目的 source 目录。</p>
+            <h3>第一段视频 <span class="optional">可以不选</span></h3>
+            <p>选好的视频会安全地放进这个项目里。</p>
           </div>
         </div>
 
@@ -141,7 +141,7 @@ async function submit() {
           <span class="file-type">{{ fileExtension }}</span>
           <div class="file-copy">
             <strong :title="selectedFile.name">{{ selectedFile.name }}</strong>
-            <span>{{ formatBytes(selectedFile.size) }} · 等待入库</span>
+            <span>{{ formatBytes(selectedFile.size) }}，准备放进项目</span>
           </div>
           <button
             type="button"
@@ -167,20 +167,20 @@ async function submit() {
           <div class="drop-icon">
             <el-icon :size="22"><UploadFilled /></el-icon>
           </div>
-          <p class="drop-title">拖入视频，或 <span>浏览文件</span></p>
-          <p class="drop-hint">MP4 · MOV · AVI · MKV · WEBM · M4V &nbsp;/&nbsp; 最大 2 GB</p>
+          <p class="drop-title">把视频拖到这里，或者 <span>选一个文件</span></p>
+          <p class="drop-hint">MP4、MOV、AVI、MKV、WEBM、M4V，最大 2 GB</p>
         </el-upload>
 
         <div v-if="store.uploading" class="upload-progress">
           <div class="progress-copy">
-            <span>正在写入 source /</span>
+            <span>正在放进项目</span>
             <span>{{ progress }}%</span>
           </div>
           <el-progress
             :percentage="progress"
             :show-text="false"
-            :stroke-width="3"
-            color="#ed8b55"
+            :stroke-width="4"
+            color="#4c8c74"
           />
         </div>
       </section>
@@ -190,14 +190,11 @@ async function submit() {
 
     <template #footer>
       <div class="dialog-footer">
-        <p class="footer-note">
-          <span class="note-dot" aria-hidden="true"></span>
-          工作台 v0.1 · Agent 尚未接入
-        </p>
+        <p class="footer-note">视频也可以稍后再补。</p>
         <div class="footer-actions">
           <el-button text :disabled="isBusy" @click="visible = false">取消</el-button>
           <el-button type="primary" :loading="store.creating" :disabled="isBusy" @click="submit">
-            {{ store.uploading ? '素材入库中…' : '创建项目' }}
+            {{ store.uploading ? '正在放进去…' : '创建项目' }}
           </el-button>
         </div>
       </div>
@@ -211,16 +208,16 @@ async function submit() {
 }
 
 .create-header h2 {
-  margin-top: 13px;
+  margin-top: 10px;
   font-family: var(--font-display);
-  font-size: 30px;
-  font-weight: 600;
+  font-size: 28px;
+  font-weight: 700;
   letter-spacing: -0.025em;
-  line-height: 1.2;
+  line-height: 1.25;
 }
 
-.create-header p {
-  margin-top: 9px;
+.create-header p:last-child {
+  margin-top: 7px;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.65;
@@ -229,60 +226,63 @@ async function submit() {
 .create-form {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 22px;
 }
 
 .form-section {
   display: flex;
   flex-direction: column;
-  gap: 13px;
-  padding-top: 19px;
+  gap: 12px;
+  padding-top: 18px;
   border-top: 1px solid var(--line);
 }
 
 .section-label {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 11px;
 }
 
 .step-index {
-  padding-top: 2px;
-  color: var(--ember);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.08em;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--ember-bright);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--ember-soft);
 }
 
 .section-label h3 {
-  color: var(--text-soft);
+  color: var(--text);
   font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.01em;
   line-height: 1.5;
 }
 
 .section-label p {
-  margin-top: 2px;
-  color: var(--faint);
+  margin-top: 1px;
+  color: var(--muted);
   font-size: 11px;
   line-height: 1.6;
 }
 
 .optional {
-  margin-left: 6px;
+  margin-left: 5px;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 10px;
   font-weight: 400;
-  letter-spacing: 0.08em;
 }
 
 .name-input :deep(.el-input__wrapper) {
   min-height: 48px;
-  padding: 1px 16px;
+  padding: 1px 15px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.024);
+  background: #ffffff;
 }
 
 .name-input :deep(.el-input__inner) {
@@ -292,7 +292,6 @@ async function submit() {
 
 .name-input :deep(.el-input__count) {
   color: var(--faint);
-  font-family: var(--font-mono);
   font-size: 9px;
   background: transparent;
 }
@@ -309,38 +308,33 @@ async function submit() {
 .video-uploader :deep(.el-upload-dragger) {
   display: flex;
   width: 100%;
-  min-height: 146px;
+  min-height: 140px;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 22px;
-  border: 1px dashed rgba(255, 255, 255, 0.13);
+  padding: 20px;
+  border: 1px dashed var(--line-strong);
   border-radius: 14px;
-  background:
-    radial-gradient(320px 160px at 50% 0%, rgba(237, 139, 85, 0.05), transparent 70%),
-    rgba(255, 255, 255, 0.012);
+  background: #fbfcfa;
   transition:
-    border-color 200ms ease,
-    background 200ms ease;
+    border-color 180ms ease,
+    background 180ms ease;
 }
 
 .video-uploader :deep(.el-upload-dragger:hover) {
-  border-color: rgba(237, 139, 85, 0.45);
-  background:
-    radial-gradient(320px 160px at 50% 0%, rgba(237, 139, 85, 0.09), transparent 70%),
-    rgba(255, 255, 255, 0.02);
+  border-color: var(--ember);
+  background: var(--ember-soft);
 }
 
 .drop-icon {
   display: grid;
-  width: 44px;
-  height: 44px;
-  margin-bottom: 12px;
+  width: 42px;
+  height: 42px;
+  margin-bottom: 10px;
   place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 13px;
   color: var(--ember);
-  background: var(--ember-soft);
+  background: #ffffff;
 }
 
 .drop-title {
@@ -354,50 +348,44 @@ async function submit() {
 }
 
 .drop-hint {
-  margin-top: 6px;
+  margin-top: 4px;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.04em;
+  font-size: 10px;
 }
 
 .selected-file {
   display: flex;
   align-items: center;
-  gap: 13px;
-  padding: 14px;
-  border: 1px solid rgba(237, 139, 85, 0.18);
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid #d8e9e0;
   border-radius: 13px;
-  background:
-    linear-gradient(90deg, rgba(237, 139, 85, 0.07), transparent 55%),
-    rgba(255, 255, 255, 0.014);
+  background: var(--ember-soft);
 }
 
 .file-type {
   display: grid;
-  width: 46px;
-  height: 42px;
+  width: 44px;
+  height: 40px;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid rgba(237, 139, 85, 0.2);
-  border-radius: 8px;
-  color: var(--ember);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.04em;
-  background: rgba(237, 139, 85, 0.07);
+  border-radius: 10px;
+  color: var(--ember-bright);
+  font-size: 10px;
+  font-weight: 600;
+  background: #ffffff;
 }
 
 .file-copy {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .file-copy strong {
   overflow: hidden;
-  color: var(--text-soft);
+  color: var(--text);
   font-size: 12px;
   font-weight: 500;
   text-overflow: ellipsis;
@@ -405,32 +393,31 @@ async function submit() {
 }
 
 .file-copy span {
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 9px;
+  color: var(--muted);
+  font-size: 10px;
 }
 
 .remove-file {
   display: grid;
-  width: 28px;
-  height: 28px;
+  width: 27px;
+  height: 27px;
   flex: 0 0 auto;
   margin-left: auto;
   padding: 0;
   place-items: center;
-  border: 1px solid var(--line);
+  border: 1px solid #d8e9e0;
   border-radius: 50%;
   color: var(--muted);
   cursor: pointer;
-  background: transparent;
+  background: #ffffff;
   transition:
     color 160ms ease,
     border-color 160ms ease;
 }
 
 .remove-file:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  color: var(--text);
+  border-color: var(--ember);
+  color: var(--ember);
 }
 
 .remove-file:disabled {
@@ -439,39 +426,38 @@ async function submit() {
 }
 
 .upload-progress {
-  padding: 12px 14px;
+  padding: 11px 13px;
   border: 1px solid var(--line);
   border-radius: 11px;
-  background: rgba(255, 255, 255, 0.015);
+  background: #fbfcfa;
 }
 
 .progress-copy {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  margin-bottom: 7px;
   color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.04em;
+  font-size: 10px;
 }
 
 .progress-copy span:last-child {
   color: var(--ember);
+  font-weight: 600;
 }
 
 .upload-progress :deep(.el-progress-bar__outer) {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--surface-soft);
 }
 
 .form-error {
   padding: 10px 13px;
-  border: 1px solid rgba(222, 123, 112, 0.2);
-  border-radius: 9px;
-  color: #e6a199;
+  border: 1px solid #f0d3cf;
+  border-radius: 10px;
+  color: #b55f54;
   font-size: 12px;
   line-height: 1.6;
-  background: rgba(222, 123, 112, 0.07);
+  background: #fdf4f2;
 }
 
 .dialog-footer {
@@ -479,25 +465,13 @@ async function submit() {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding-top: 18px;
+  padding-top: 16px;
   border-top: 1px solid var(--line);
 }
 
 .footer-note {
-  display: flex;
-  align-items: center;
-  gap: 7px;
   color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.03em;
-}
-
-.note-dot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--faint);
+  font-size: 10px;
 }
 
 .footer-actions {
@@ -508,18 +482,18 @@ async function submit() {
 
 @media (max-width: 640px) {
   .create-header h2 {
-    font-size: 25px;
+    font-size: 24px;
   }
 
   .dialog-footer {
     align-items: stretch;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
   }
 
   .footer-note {
     order: 2;
-    justify-content: center;
+    text-align: center;
   }
 
   .footer-actions {

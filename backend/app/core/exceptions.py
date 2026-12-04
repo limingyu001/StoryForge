@@ -34,3 +34,377 @@ class DirectorJobNotFoundError(StoryForgeError):
 
 class DirectorJobConflictError(StoryForgeError):
     """Raised when an action is not legal for the job's current state."""
+class AnalysisNotFoundError(StoryForgeError):
+    def __init__(self, run_id: str) -> None:
+        super().__init__(f"分析任务 {run_id} 不存在")
+        self.run_id = run_id
+
+
+class AnalysisConflictError(StoryForgeError):
+    """Raised when a run cannot be started or rebuilt in the current state."""
+
+
+# --- Editing workspace ----------------------------------------------------
+
+
+class EditingError(StoryForgeError):
+    """Base class for editing workspace errors with a stable API code."""
+
+    code = "EDITING_ERROR"
+    http_status = 500
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+    def to_detail(self) -> dict:
+        return {"code": self.code, "message": self.message}
+
+
+class EditingDocumentUnrecoverableError(EditingError):
+    code = "EDITING_DOC_UNRECOVERABLE"
+    http_status = 500
+
+    def __init__(self) -> None:
+        super().__init__("工程文件损坏，且备份也无法恢复")
+
+
+class EditingDocumentTooLargeError(EditingError):
+    code = "EDITING_DOC_TOO_LARGE"
+    http_status = 500
+
+    def __init__(self, size_bytes: int, limit_bytes: int) -> None:
+        super().__init__(
+            f"工程文件过大（{size_bytes} 字节，上限 {limit_bytes} 字节）"
+        )
+        self.size_bytes = size_bytes
+        self.limit_bytes = limit_bytes
+
+
+class EditingUnsupportedSchemaError(EditingError):
+    code = "EDITING_UNSUPPORTED_SCHEMA"
+    http_status = 500
+
+    def __init__(self, schema_version: str | None) -> None:
+        super().__init__(f"不支持的工程文件版本：{schema_version or '未知'}")
+
+
+class EditingValidationError(EditingError):
+    code = "EDITING_VALIDATION_FAILED"
+    http_status = 422
+
+    def __init__(self, issues: list[str], message: str = "工程文档校验失败") -> None:
+        super().__init__(message)
+        self.issues = issues
+
+    def to_detail(self) -> dict:
+        detail = super().to_detail()
+        detail["issues"] = self.issues
+        return detail
+
+
+class EditingProjectBusyError(EditingError):
+    code = "EDITING_PROJECT_BUSY"
+    http_status = 503
+
+    def __init__(self) -> None:
+        super().__init__("项目正在被另一个写入占用，请稍后重试")
+
+
+class EditingUndoUnavailableError(EditingError):
+    code = "EDITING_UNDO_UNAVAILABLE"
+    http_status = 409
+
+    def __init__(self, message: str = "没有可撤销的操作") -> None:
+        super().__init__(message)
+
+
+class EditingRevisionConflictError(EditingError):
+    code = "EDITING_REVISION_CONFLICT"
+    http_status = 409
+
+    def __init__(
+        self,
+        *,
+        expected_revision: int,
+        current_revision: int,
+        sequence_id: str | None = None,
+        target_id: str | None = None,
+        changed: list[dict] | None = None,
+    ) -> None:
+        super().__init__("项目已被其他窗口修改，请刷新后重试")
+        self.expected_revision = expected_revision
+        self.current_revision = current_revision
+        self.sequence_id = sequence_id
+        self.target_id = target_id
+        self.changed = changed or []
+
+    def to_detail(self) -> dict:
+        detail = super().to_detail()
+        detail.update(
+            {
+                "expected_revision": self.expected_revision,
+                "current_revision": self.current_revision,
+                "changed": self.changed,
+            }
+        )
+        if self.sequence_id is not None:
+            detail["sequence_id"] = self.sequence_id
+        if self.target_id is not None:
+            detail["target_id"] = self.target_id
+        return detail
+
+
+_NOT_FOUND_CODES = {
+    "asset": "EDITING_ASSET_NOT_FOUND",
+    "item": "EDITING_ITEM_NOT_FOUND",
+    "sequence": "EDITING_SEQUENCE_NOT_FOUND",
+    "track": "EDITING_TRACK_NOT_FOUND",
+    "storyboard": "EDITING_STORYBOARD_NOT_FOUND",
+    "shot": "EDITING_SHOT_NOT_FOUND",
+    "transcript": "EDITING_TRANSCRIPT_NOT_FOUND",
+    "text_style": "EDITING_TEXT_STYLE_NOT_FOUND",
+    "effect": "EDITING_EFFECT_NOT_FOUND",
+    "transition": "EDITING_TRANSITION_NOT_FOUND",
+    "linked_group": "EDITING_LINKED_GROUP_NOT_FOUND",
+    "marker": "EDITING_MARKER_NOT_FOUND",
+    "version": "EDITING_VERSION_NOT_FOUND",
+    "checkpoint": "EDITING_CHECKPOINT_NOT_FOUND",
+}
+_NOT_FOUND_LABELS = {
+    "asset": "素材",
+    "item": "片段",
+    "sequence": "序列",
+    "track": "轨道",
+    "storyboard": "故事板",
+    "shot": "镜头",
+    "transcript": "转录",
+    "text_style": "文本样式",
+    "effect": "效果",
+    "transition": "转场",
+    "linked_group": "联动组",
+    "marker": "标记",
+    "version": "版本",
+    "checkpoint": "检查点",
+}
+
+
+class EditingNotFoundError(EditingError):
+    http_status = 404
+
+    def __init__(self, kind: str, entity_id: str) -> None:
+        self.kind = kind
+        self.entity_id = entity_id
+        self.code = _NOT_FOUND_CODES.get(kind, "EDITING_NOT_FOUND")
+        label = _NOT_FOUND_LABELS.get(kind, "对象")
+        super().__init__(f"{label} {entity_id} 不存在")
+
+    def to_detail(self) -> dict:
+        detail = super().to_detail()
+        detail["entity_id"] = self.entity_id
+        return detail
+
+
+class EditingItemOverlapError(EditingError):
+    code = "EDITING_ITEM_OVERLAP"
+    http_status = 422
+
+    def __init__(
+        self,
+        message: str = "片段会与同轨已有片段重叠",
+        *,
+        path: str | None = None,
+        current_revision: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.path = path
+        self.current_revision = current_revision
+
+    def to_detail(self) -> dict:
+        detail = super().to_detail()
+        if self.path is not None:
+            detail["path"] = self.path
+        if self.current_revision is not None:
+            detail["current_revision"] = self.current_revision
+        return detail
+
+
+class EditingSourceRangeError(EditingError):
+    code = "EDITING_SOURCE_RANGE_EXCEEDED"
+    http_status = 422
+
+    def __init__(
+        self,
+        message: str = "片段使用了素材范围之外的内容",
+        *,
+        path: str | None = None,
+        current_revision: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.path = path
+        self.current_revision = current_revision
+
+    def to_detail(self) -> dict:
+        detail = super().to_detail()
+        if self.path is not None:
+            detail["path"] = self.path
+        if self.current_revision is not None:
+            detail["current_revision"] = self.current_revision
+        return detail
+
+
+class EditingTimeRangeError(EditingError):
+    code = "EDITING_INVALID_TIME_RANGE"
+    http_status = 422
+
+    def __init__(self, message: str = "时间范围不合法") -> None:
+        super().__init__(message)
+
+
+class EditingSequenceLockedError(EditingError):
+    code = "EDITING_SEQUENCE_LOCKED"
+    http_status = 409
+
+    def __init__(self, target: str = "序列") -> None:
+        super().__init__(f"{target}已锁定，暂时不能修改")
+
+
+# --- P1 editing errors ----------------------------------------------------
+
+
+class EditingSchemaMigrationFailedError(EditingError):
+    code = "EDITING_SCHEMA_MIGRATION_FAILED"
+    http_status = 500
+
+    def __init__(self, detail: str = "") -> None:
+        message = "工程文件从 1.0 迁移到 1.1 失败"
+        if detail:
+            message = f"{message}：{detail}"
+        super().__init__(message)
+
+
+class EditingAnalysisNotReadyError(EditingError):
+    code = "EDITING_ANALYSIS_NOT_READY"
+    http_status = 409
+
+    def __init__(self, message: str = "素材还没有可用的分析结果") -> None:
+        super().__init__(message)
+
+
+class EditingTranscriptExistsError(EditingError):
+    code = "EDITING_TRANSCRIPT_EXISTS"
+    http_status = 409
+
+    def __init__(self, transcript_id: str) -> None:
+        super().__init__(f"素材已经有转录 {transcript_id}，需要 force=true 才能覆盖")
+        self.transcript_id = transcript_id
+
+    def to_detail(self) -> dict:
+        detail = super().to_detail()
+        detail["transcript_id"] = self.transcript_id
+        return detail
+
+
+class EditingStoryboardNotApprovedError(EditingError):
+    code = "EDITING_STORYBOARD_NOT_APPROVED"
+    http_status = 409
+
+    def __init__(self) -> None:
+        super().__init__("故事板还没批准，不能绑定时间线")
+
+
+class EditingEffectUnsupportedError(EditingError):
+    code = "EDITING_EFFECT_UNSUPPORTED"
+    http_status = 422
+
+    def __init__(self, effect_type: str) -> None:
+        super().__init__(f"不支持的效果类型：{effect_type}")
+        self.effect_type = effect_type
+
+
+class EditingKeyframesNotSupportedError(EditingError):
+    code = "EDITING_KEYFRAMES_NOT_SUPPORTED"
+    http_status = 422
+
+    def __init__(self) -> None:
+        super().__init__("P1 只支持静态效果参数，不支持关键帧")
+
+
+class EditingTransitionInvalidCutError(EditingError):
+    code = "EDITING_TRANSITION_INVALID_CUT"
+    http_status = 422
+
+    def __init__(self, message: str = "转场两端必须同轨且首尾相接") -> None:
+        super().__init__(message)
+
+
+class EditingInsufficientHandleError(EditingError):
+    code = "EDITING_INSUFFICIENT_HANDLE"
+    http_status = 422
+
+    def __init__(
+        self,
+        message: str = "转场需要的素材余量不足",
+        *,
+        path: str | None = None,
+        current_revision: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.path = path
+        self.current_revision = current_revision
+
+    def to_detail(self) -> dict:
+        detail = super().to_detail()
+        if self.path is not None:
+            detail["path"] = self.path
+        if self.current_revision is not None:
+            detail["current_revision"] = self.current_revision
+        return detail
+
+
+class EditingLinkedGroupInvalidError(EditingError):
+    code = "EDITING_LINKED_GROUP_INVALID"
+    http_status = 422
+
+    def __init__(self, message: str = "联动组内容不合法") -> None:
+        super().__init__(message)
+
+
+class EditingTrackLockedError(EditingError):
+    code = "EDITING_TRACK_LOCKED"
+    http_status = 409
+
+    def __init__(self) -> None:
+        super().__init__("轨道已锁定，暂时不能修改")
+
+
+class EditingSnapshotCorruptError(EditingError):
+    code = "EDITING_SNAPSHOT_CORRUPT"
+    http_status = 500
+
+    def __init__(self, message: str = "快照或索引损坏") -> None:
+        super().__init__(message)
+
+
+class EditingWorkspaceInvalidError(EditingError):
+    code = "EDITING_WORKSPACE_INVALID"
+    http_status = 422
+
+    def __init__(self, message: str = "workspace 结构非法") -> None:
+        super().__init__(message)
+
+
+class EditingChangeFeedGapError(EditingError):
+    code = "EDITING_CHANGE_FEED_GAP"
+    http_status = 409
+
+    def __init__(self, message: str = "变更流已经断档，请重新加载") -> None:
+        super().__init__(message)
+
+
+class EditingSubtitleExportFailedError(EditingError):
+    code = "EDITING_SUBTITLE_EXPORT_FAILED"
+    http_status = 500
+
+    def __init__(self, message: str = "SRT 导出失败") -> None:
+        super().__init__(message)

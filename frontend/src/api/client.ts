@@ -25,6 +25,16 @@ export function extractErrorMessage(error: unknown): string {
       if (messages.length) return messages.join('；')
     }
 
+    if (detail && typeof detail === 'object') {
+      const record = detail as Record<string, unknown>
+      if (typeof record.message === 'string' && record.message) {
+        return record.message
+      }
+      if (typeof record.code === 'string' && record.code) {
+        return record.code
+      }
+    }
+
     if (error.code === 'ECONNABORTED') {
       return '请求超时，请稍后重试'
     }

@@ -2,6 +2,7 @@ export type ProjectStatus =
   | 'created'
   | 'uploaded'
   | 'analyzing'
+  | 'analyzed'
   | 'editing'
   | 'rendering'
   | 'completed'
@@ -40,37 +41,42 @@ export const STATUS_META: Record<ProjectStatus, StatusMeta> = {
   created: {
     label: '待上传',
     tone: 'neutral',
-    hint: '项目已创建，等待原始素材',
+    hint: '项目建好了，放一段视频进来吧。',
   },
   uploaded: {
     label: '素材就绪',
     tone: 'ready',
-    hint: '原始素材已入库，等待 Agent 分析',
+    hint: '视频已经放好，可以开始分析了。',
   },
   analyzing: {
     label: '分析中',
     tone: 'active',
-    hint: '导演 Agent 正在理解素材',
+    hint: '正在看画面、听声音、读对白，稍等一下。',
+  },
+  analyzed: {
+    label: '分析完成',
+    tone: 'done',
+    hint: '看完了，可以翻翻场景和摘要。',
   },
   editing: {
     label: '剪辑中',
     tone: 'active',
-    hint: '剪辑 Agent 正在编排时间线',
+    hint: '正在把片段排成故事。',
   },
   rendering: {
     label: '渲染中',
     tone: 'active',
-    hint: '执行器正在生成成片',
+    hint: '正在生成最后的视频。',
   },
   completed: {
     label: '已完成',
     tone: 'done',
-    hint: '成片渲染完成',
+    hint: '剪好了，可以看看成片。',
   },
   failed: {
     label: '处理失败',
     tone: 'error',
-    hint: '处理流程遇到错误',
+    hint: '处理时出了点问题，可以再试一次。',
   },
 }
 

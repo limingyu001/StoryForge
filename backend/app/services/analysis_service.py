@@ -1,0 +1,754 @@
+"""Analysis task orchestration: queue, subprocess, progress, ingest, activation."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import threading
+from concurrent.futures import Executor, ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import Settings
+from app.core.exceptions import (
+    AnalysisConflictError,
+    AnalysisNotFoundError,
+    StorageError,
+)
+from app.db.session import SessionLocal
+from app.models.analysis import (
+    AnalysisChunk,
+    AnalysisDocument,
+    AnalysisRun,
+    EngineStatus,
+    IndexStatus,
+    generate_run_id,
+)
+from app.models.media_file import MediaFile
+from app.models.project import Project, ProjectStatus
+from app.services.analysis_engine import (
+    AnalysisEngineError,
+    AnalysisEngineRunner,
+    AnalysisEngineTimeout,
+)
+from app.services.analysis_ingest import AnalysisIngestService, AnalysisValidationError
+from app.storage.local import LocalStorageService
+
+logger = logging.getLogger(__name__)
+
+STAGE_MESSAGES = {
+    "queued": "排队中",
+    "config": "加载分析配置",
+    "probe_media": "媒体探测中",
+    "split_tracks": "音画分离中",
+    "visual": "画面分析中",
+    "audio": "声音与语言分析中",
+    "aggregation": "跨模态汇总中",
+    "write_results": "写入分析结果",
+    "frames": "抽帧中",
+    "ingest": "文档入库与切块",
+    "embedding": "向量化",
+    "done": "分析完成",
+    "failed": "分析失败",
+}
+
+
+def _as_aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def run_elapsed_seconds(run: AnalysisRun) -> int:
+    start = _as_aware(run.started_at or run.created_at)
+    end = _as_aware(run.finished_at) or datetime.now(timezone.utc)
+    if start is None:
+        return 0
+    return max(0, int((end - start).total_seconds()))
+
+
+def read_progress_events(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    events: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict):
+            events.append(item)
+    return events
+
+
+def compute_progress(events: list[dict[str, Any]]) -> tuple[str | None, int, str]:
+    """Map engine stage events onto the documented 0-90% progress range.
+
+    Nested stages (``visual.summarize_segment`` etc.) only prove that a branch
+    is still active; they must not mark the branch as finished.
+    """
+    started: set[str] = set()
+    ended: set[str] = set()
+    active: set[str] = set()
+    last_stage: str | None = None
+    for event in events:
+        stage = event.get("stage")
+        if not isinstance(stage, str) or stage in (
+            "run",
+            "demo",
+            "analysis",
+            "frames_only",
+        ):
+            continue
+        base = stage.split(".", 1)[0]
+        if "." not in stage:
+            last_stage = stage
+        if event.get("event") == "stage_start":
+            started.add(base)
+            active.add(base)
+        elif event.get("event") == "stage_end":
+            if "." not in stage:
+                ended.add(stage)
+                active.discard(base)
+
+    progress = 0
+    if "config" in ended:
+        progress = 2
+    if "probe_media" in ended:
+        progress = max(progress, 5)
+    if "split_tracks" in ended:
+        progress = max(progress, 10)
+    if "visual" in started or "audio" in started or "frames" in started:
+        progress = max(progress, 15)
+    if "frames" in ended:
+        progress = max(progress, 20)
+    if "visual" in ended:
+        progress = max(progress, 35)
+    if "audio" in ended:
+        progress = max(progress, 55)
+    if "visual" in ended and "audio" in ended:
+        progress = max(progress, 60)
+    if "aggregation" in started:
+        progress = max(progress, 62)
+    if "aggregation" in ended:
+        progress = max(progress, 85)
+    if "write_results" in started:
+        progress = max(progress, 88)
+    if "write_results" in ended:
+        progress = max(progress, 90)
+
+    branch_active = active & {"visual", "audio", "frames"}
+    if branch_active == {"visual", "audio"}:
+        return "visual", progress, "画面与声音分析中"
+    if "visual" in branch_active:
+        return "visual", progress, "画面分析中"
+    if "audio" in branch_active:
+        return "audio", progress, "声音与语言分析中"
+    if "frames" in branch_active:
+        return "frames", progress, "抽帧中"
+    if last_stage:
+        message = STAGE_MESSAGES.get(last_stage, "")
+        if last_stage in ended and message:
+            message = f"{message}完成"
+        return last_stage, progress, message
+    return None, progress, ""
+
+
+class AnalysisService:
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        storage: LocalStorageService,
+        runner: AnalysisEngineRunner,
+        ingest_service: AnalysisIngestService,
+        session_factory: sessionmaker[Session] = SessionLocal,
+        executor: Executor | None = None,
+    ) -> None:
+        self.settings = settings
+        self.storage = storage
+        self.runner = runner
+        self.ingest_service = ingest_service
+        self.session_factory = session_factory
+        self._owns_executor = executor is None
+        self._executor: Executor = executor or ThreadPoolExecutor(
+            max_workers=settings.analysis_max_concurrency,
+            thread_name_prefix="storyforge-analysis",
+        )
+        self._start_lock = threading.Lock()
+
+    # --- public queries ---------------------------------------------------
+
+    def get_run(self, db: Session, run_id: str) -> AnalysisRun:
+        run = db.get(AnalysisRun, run_id)
+        if run is None:
+            raise AnalysisNotFoundError(run_id)
+        return run
+
+    def list_project_runs(self, db: Session, project_id: str) -> list[tuple[AnalysisRun, str]]:
+        rows = db.execute(
+            select(AnalysisRun, MediaFile.file_name)
+            .join(MediaFile, MediaFile.id == AnalysisRun.media_id)
+            .where(AnalysisRun.project_id == project_id)
+            .order_by(AnalysisRun.created_at.desc(), AnalysisRun.id.desc())
+        ).all()
+        latest: dict[str, tuple[AnalysisRun, str]] = {}
+        for run, file_name in rows:
+            latest.setdefault(run.media_id, (run, file_name))
+        return list(latest.values())
+
+    def get_document_payload(self, db: Session, run_id: str, kind: str) -> dict[str, Any] | None:
+        self.get_run(db, run_id)
+        document = db.scalar(
+            select(AnalysisDocument).where(
+                AnalysisDocument.run_id == run_id,
+                AnalysisDocument.kind == kind,
+            )
+        )
+        return document.payload if document is not None else None
+
+    # --- start / reindex --------------------------------------------------
+
+    def start_analysis(
+        self,
+        db: Session,
+        *,
+        project: Project,
+        media: MediaFile,
+        force: bool = False,
+    ) -> AnalysisRun:
+        with self._start_lock:
+            in_progress = db.scalar(
+                select(AnalysisRun)
+                .where(
+                    AnalysisRun.media_id == media.id,
+                    AnalysisRun.engine_status.in_(
+                        [EngineStatus.QUEUED.value, EngineStatus.RUNNING.value]
+                    ),
+                )
+                .limit(1)
+            )
+            if in_progress is not None:
+                raise AnalysisConflictError("该视频已有分析任务进行中，请等待完成")
+
+            active = db.scalar(
+                select(AnalysisRun)
+                .where(
+                    AnalysisRun.media_id == media.id,
+                    AnalysisRun.is_active.is_(True),
+                )
+                .limit(1)
+            )
+            if active is not None and not force:
+                raise AnalysisConflictError("该视频已有分析结果，如需更新请选择重新分析")
+
+            run_id = generate_run_id()
+            work_dir = f"analysis/{media.id}/{run_id}"
+            try:
+                self.storage.ensure_analysis_run_dir(project.id, media.id, run_id)
+            except StorageError as error:
+                raise AnalysisConflictError("无法创建分析目录") from error
+
+            run = AnalysisRun(
+                id=run_id,
+                project_id=project.id,
+                media_id=media.id,
+                engine_status=EngineStatus.QUEUED.value,
+                index_status=IndexStatus.PENDING.value,
+                stage="queued",
+                progress=0,
+                message=STAGE_MESSAGES["queued"],
+                work_dir=work_dir,
+                warnings=[],
+            )
+            project.status = ProjectStatus.ANALYZING.value
+            db.add(run)
+            db.commit()
+            db.refresh(run)
+
+        self._submit(self._execute_run_guarded, run_id)
+        return run
+
+    def reindex(self, db: Session, run_id: str) -> AnalysisRun:
+        run = self.get_run(db, run_id)
+        if run.engine_status not in (EngineStatus.SUCCEEDED.value, EngineStatus.PARTIAL.value):
+            raise AnalysisConflictError("分析尚未成功完成，无法重建索引")
+        if run.index_status == IndexStatus.INDEXING.value:
+            raise AnalysisConflictError("索引正在重建中")
+        run.index_status = IndexStatus.INDEXING.value
+        run.stage = "ingest"
+        run.progress = max(run.progress or 0, 92)
+        run.message = "重建索引中"
+        run.error = None
+        run.finished_at = None
+        db.commit()
+        db.refresh(run)
+        self._submit(self._reindex_guarded, run_id)
+        return run
+
+    def _submit(self, function: Callable[..., None], run_id: str) -> None:
+        self._executor.submit(function, run_id)
+
+    # --- worker: engine run ----------------------------------------------
+
+    def _execute_run_guarded(self, run_id: str) -> None:
+        try:
+            with self.session_factory() as db:
+                self._execute_run(db, run_id)
+        except Exception:
+            logger.exception("Unhandled analysis worker error for %s", run_id)
+            self._mark_engine_failed(run_id, "分析任务异常终止")
+
+    def _execute_run(self, db: Session, run_id: str) -> None:
+        run = db.get(AnalysisRun, run_id)
+        if run is None or run.engine_status != EngineStatus.QUEUED.value:
+            return
+        project = db.get(Project, run.project_id)
+        media = db.get(MediaFile, run.media_id)
+        if project is None or media is None:
+            self._mark_engine_failed(run_id, "项目或素材记录不存在")
+            return
+
+        run.engine_status = EngineStatus.RUNNING.value
+        run.started_at = datetime.now(timezone.utc)
+        run.stage = "probe_media"
+        run.progress = 5
+        run.message = STAGE_MESSAGES["probe_media"]
+        run.error = None
+        db.commit()
+
+        try:
+            source_path = self.storage.get_media_path(project.id, media.file_path)
+        except StorageError as error:
+            self._mark_engine_failed(run_id, f"源视频文件不可用：{error}")
+            return
+        try:
+            output_dir = self.storage.resolve_analysis_path(project.id, run.work_dir or "")
+        except StorageError as error:
+            self._mark_engine_failed(run_id, f"分析目录无效：{error}")
+            return
+        progress_path = output_dir / "debug" / "progress.jsonl"
+
+        last_update = [0.0]
+
+        def on_tick(elapsed: float) -> None:
+            if elapsed - last_update[0] < 0.8:
+                return
+            last_update[0] = elapsed
+            events = read_progress_events(progress_path)
+            stage, progress, message = compute_progress(events)
+            if stage:
+                self._update_progress(run_id, stage, progress, message)
+
+        try:
+            result = self.runner.run(
+                project_id=project.id,
+                run_id=run.id,
+                source_path=source_path,
+                output_dir=output_dir,
+                progress_path=progress_path,
+                on_tick=on_tick,
+            )
+        except AnalysisEngineTimeout as error:
+            self._mark_engine_failed(run_id, str(error))
+            return
+        except AnalysisEngineError as error:
+            self._mark_engine_failed(run_id, str(error))
+            return
+        except Exception as error:  # pragma: no cover - defensive
+            logger.exception("analysis engine invocation failed")
+            self._mark_engine_failed(run_id, f"分析引擎调用失败：{error}")
+            return
+
+        events = read_progress_events(progress_path)
+        stage, progress, message = compute_progress(events)
+        self._update_progress(run_id, stage or "write_results", max(progress, 90), "分析引擎完成")
+
+        detail_path = output_dir / "analysis_detail.json"
+        index_path = output_dir / "search_index.json"
+        if not detail_path.is_file() or not index_path.is_file():
+            self._mark_engine_failed(run_id, "分析引擎未生成两份 JSON 产物")
+            return
+        try:
+            detail_bytes = detail_path.read_bytes()
+            index_bytes = index_path.read_bytes()
+            detail = json.loads(detail_bytes.decode("utf-8-sig"))
+            index = json.loads(index_bytes.decode("utf-8-sig"))
+            if not isinstance(detail, dict) or not isinstance(index, dict):
+                raise ValueError("分析 JSON 顶层不是对象")
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+            self._mark_engine_failed(run_id, f"分析结果无法解析：{error}")
+            return
+
+        meta = detail.get("meta") if isinstance(detail.get("meta"), dict) else {}
+        warnings = meta.get("warnings") if isinstance(meta.get("warnings"), list) else []
+        engine_status = (
+            EngineStatus.PARTIAL.value
+            if str(meta.get("status") or "") == "partial"
+            else EngineStatus.SUCCEEDED.value
+        )
+
+        run = db.get(AnalysisRun, run_id)
+        if run is None:
+            return
+        run.engine_status = engine_status
+        run.index_status = IndexStatus.INDEXING.value
+        run.stage = "ingest"
+        run.progress = 92
+        run.message = "校验分析结果"
+        run.detail_path = f"{(run.work_dir or '').rstrip('/')}/analysis_detail.json"
+        run.index_path = f"{(run.work_dir or '').rstrip('/')}/search_index.json"
+        run.detail_sha256 = hashlib.sha256(detail_bytes).hexdigest()
+        run.index_sha256 = hashlib.sha256(index_bytes).hexdigest()
+        run.duration_ms = meta.get("duration_ms") if isinstance(meta.get("duration_ms"), int) else None
+        run.has_audio = meta.get("has_audio") if isinstance(meta.get("has_audio"), bool) else None
+        run.warnings = warnings
+        db.commit()
+
+        try:
+            ingest_result = self.ingest_service.ingest_run(
+                db,
+                run=run,
+                media=media,
+                detail=detail,
+                index=index,
+                detail_path=run.detail_path,
+                index_path=run.index_path,
+                detail_sha256=run.detail_sha256,
+                index_sha256=run.index_sha256,
+                progress=lambda stage, progress, message: self._update_progress(
+                    run_id, stage, progress, message, allow_indexing=True
+                ),
+            )
+        except Exception as error:
+            logger.exception("analysis ingest failed for %s", run_id)
+            self._mark_index_failed(run_id, f"索引失败：{error}")
+            return
+
+        try:
+            run = db.get(AnalysisRun, run_id)
+            if run is None:
+                return
+            run.index_status = IndexStatus.READY.value
+            run.stage = "done"
+            run.progress = 100
+            run.message = STAGE_MESSAGES["done"]
+            run.finished_at = datetime.now(timezone.utc)
+            run.warnings = _merge_warnings(run.warnings or [], ingest_result.warnings)
+            run.error = None
+            self._activate_run(db, run)
+            project = db.get(Project, run.project_id)
+            if project is not None:
+                project.status = self._desired_project_status(db, run.project_id)
+            db.commit()
+        except Exception as error:
+            logger.exception("failed to finalize analysis run %s", run_id)
+            self._mark_index_failed(run_id, f"索引收尾失败：{error}")
+            return
+
+        self._cleanup_old_runs(run)
+
+    # --- worker: reindex --------------------------------------------------
+
+    def _reindex_guarded(self, run_id: str) -> None:
+        try:
+            with self.session_factory() as db:
+                self._execute_reindex(db, run_id)
+        except Exception:
+            logger.exception("Unhandled reindex worker error for %s", run_id)
+            self._mark_index_failed(run_id, "重建索引异常终止")
+
+    def _execute_reindex(self, db: Session, run_id: str) -> None:
+        run = db.get(AnalysisRun, run_id)
+        if run is None:
+            return
+        media = db.get(MediaFile, run.media_id)
+        if media is None:
+            self._mark_index_failed(run_id, "素材记录不存在")
+            return
+        try:
+            detail, index = self.ingest_service.load_documents_from_db(db, run)
+        except AnalysisValidationError:
+            # A failed initial ingest committed nothing, but the engine's two
+            # JSON files are still on disk. Reindex must recover from them.
+            try:
+                detail, index = self._load_documents_from_files(run)
+            except AnalysisValidationError as error:
+                self._mark_index_failed(run_id, str(error))
+                return
+        try:
+            ingest_result = self.ingest_service.ingest_run(
+                db,
+                run=run,
+                media=media,
+                detail=detail,
+                index=index,
+                detail_path=run.detail_path,
+                index_path=run.index_path,
+                detail_sha256=run.detail_sha256,
+                index_sha256=run.index_sha256,
+                progress=lambda stage, progress, message: self._update_progress(
+                    run_id, stage, progress, message, allow_indexing=True
+                ),
+            )
+        except Exception as error:
+            logger.exception("reindex failed for %s", run_id)
+            self._mark_index_failed(run_id, f"重建索引失败：{error}")
+            return
+
+        try:
+            run = db.get(AnalysisRun, run_id)
+            if run is None:
+                return
+            run.index_status = IndexStatus.READY.value
+            run.stage = "done"
+            run.progress = 100
+            run.message = "索引重建完成"
+            run.finished_at = datetime.now(timezone.utc)
+            run.warnings = _merge_warnings(run.warnings or [], ingest_result.warnings)
+            run.error = None
+            self._activate_run(db, run)
+            project = db.get(Project, run.project_id)
+            if project is not None:
+                project.status = self._desired_project_status(db, run.project_id)
+            db.commit()
+        except Exception as error:
+            logger.exception("failed to finalize reindex %s", run_id)
+            self._mark_index_failed(run_id, f"索引收尾失败：{error}")
+
+    # --- status helpers ---------------------------------------------------
+
+    def _load_documents_from_files(self, run: AnalysisRun) -> tuple[dict[str, Any], dict[str, Any]]:
+        if not run.detail_path or not run.index_path:
+            raise AnalysisValidationError("任务缺少分析产物路径，无法重建索引")
+        try:
+            detail_file = self.storage.resolve_analysis_path(run.project_id, run.detail_path)
+            index_file = self.storage.resolve_analysis_path(run.project_id, run.index_path)
+            detail = json.loads(detail_file.read_text(encoding="utf-8-sig"))
+            index = json.loads(index_file.read_text(encoding="utf-8-sig"))
+        except (StorageError, OSError, UnicodeError, json.JSONDecodeError) as error:
+            raise AnalysisValidationError(f"无法读取分析产物：{error}") from error
+        if not isinstance(detail, dict) or not isinstance(index, dict):
+            raise AnalysisValidationError("分析产物顶层不是 JSON 对象")
+        return detail, index
+
+    def _update_progress(
+        self,
+        run_id: str,
+        stage: str,
+        progress: int,
+        message: str,
+        *,
+        allow_indexing: bool = False,
+    ) -> None:
+        try:
+            with self.session_factory() as db:
+                run = db.get(AnalysisRun, run_id)
+                if run is None:
+                    return
+                active_status = run.engine_status == EngineStatus.RUNNING.value or (
+                    allow_indexing and run.index_status == IndexStatus.INDEXING.value
+                )
+                if not active_status:
+                    return
+                run.stage = stage
+                run.progress = max(run.progress or 0, min(100, progress))
+                run.message = message
+                db.commit()
+        except Exception:
+            logger.debug("progress update skipped", exc_info=True)
+
+    def _activate_run(self, db: Session, run: AnalysisRun) -> None:
+        previous = db.scalars(
+            select(AnalysisRun).where(
+                AnalysisRun.media_id == run.media_id,
+                AnalysisRun.id != run.id,
+                AnalysisRun.is_active.is_(True),
+            )
+        ).all()
+        previous_ids = [item.id for item in previous]
+        for item in previous:
+            item.is_active = False
+        if previous_ids:
+            db.execute(
+                update(AnalysisChunk)
+                .where(AnalysisChunk.run_id.in_(previous_ids))
+                .values(is_active=False)
+            )
+        db.flush()
+        run.is_active = True
+        db.execute(
+            update(AnalysisChunk)
+            .where(AnalysisChunk.run_id == run.id)
+            .values(is_active=True)
+        )
+
+    def _desired_project_status(self, db: Session, project_id: str) -> str:
+        # SessionLocal disables autoflush; make pending run changes visible.
+        db.flush()
+        statuses = db.scalars(
+            select(AnalysisRun.engine_status).where(AnalysisRun.project_id == project_id)
+        ).all()
+        if any(
+            status in (EngineStatus.QUEUED.value, EngineStatus.RUNNING.value)
+            for status in statuses
+        ):
+            return ProjectStatus.ANALYZING.value
+        active = db.scalar(
+            select(AnalysisRun.id)
+            .where(
+                AnalysisRun.project_id == project_id,
+                AnalysisRun.is_active.is_(True),
+            )
+            .limit(1)
+        )
+        if active is not None:
+            return ProjectStatus.ANALYZED.value
+        has_media = db.scalar(
+            select(MediaFile.id).where(MediaFile.project_id == project_id).limit(1)
+        )
+        return ProjectStatus.UPLOADED.value if has_media is not None else ProjectStatus.CREATED.value
+
+    def _refresh_project_status(self, db: Session, project_id: str) -> None:
+        project = db.get(Project, project_id)
+        if project is None:
+            return
+        if project.status not in (
+            ProjectStatus.CREATED.value,
+            ProjectStatus.UPLOADED.value,
+            ProjectStatus.ANALYZING.value,
+            ProjectStatus.ANALYZED.value,
+        ):
+            return
+        desired = self._desired_project_status(db, project_id)
+        if project.status != desired:
+            project.status = desired
+
+    def _mark_engine_failed(self, run_id: str, message: str) -> None:
+        try:
+            with self.session_factory() as db:
+                run = db.get(AnalysisRun, run_id)
+                if run is None:
+                    return
+                run.engine_status = EngineStatus.FAILED.value
+                run.index_status = IndexStatus.FAILED.value
+                run.stage = "failed"
+                run.message = "分析失败"
+                run.error = message[:4000]
+                run.finished_at = datetime.now(timezone.utc)
+                self._refresh_project_status(db, run.project_id)
+                db.commit()
+        except Exception:
+            logger.exception("failed to mark analysis run %s failed", run_id)
+
+    def _mark_index_failed(self, run_id: str, message: str) -> None:
+        try:
+            with self.session_factory() as db:
+                run = db.get(AnalysisRun, run_id)
+                if run is None:
+                    return
+                run.index_status = IndexStatus.FAILED.value
+                run.stage = "ingest_failed"
+                run.message = "索引失败，可重试"
+                run.error = message[:4000]
+                run.finished_at = datetime.now(timezone.utc)
+                self._refresh_project_status(db, run.project_id)
+                db.commit()
+        except Exception:
+            logger.exception("failed to mark reindex failure for %s", run_id)
+
+    def _cleanup_old_runs(self, run: AnalysisRun) -> None:
+        try:
+            with self.session_factory() as db:
+                runs = db.scalars(
+                    select(AnalysisRun)
+                    .where(
+                        AnalysisRun.media_id == run.media_id,
+                        AnalysisRun.work_dir.is_not(None),
+                    )
+                    .order_by(AnalysisRun.created_at.desc(), AnalysisRun.id.desc())
+                ).all()
+                keep = max(1, self.settings.analysis_keep_runs)
+                for old in runs[keep:]:
+                    try:
+                        self.storage.remove_analysis_intermediates(
+                            old.project_id, old.media_id, old.id
+                        )
+                    except Exception:
+                        logger.debug("failed to clean analysis run %s", old.id, exc_info=True)
+        except Exception:
+            logger.debug("analysis artifact cleanup skipped", exc_info=True)
+
+    # --- lifecycle --------------------------------------------------------
+
+    def recover_on_startup(self) -> None:
+        try:
+            with self.session_factory() as db:
+                running = db.scalars(
+                    select(AnalysisRun).where(
+                        AnalysisRun.engine_status == EngineStatus.RUNNING.value
+                    )
+                ).all()
+                affected: set[str] = set()
+                for run in running:
+                    run.engine_status = EngineStatus.FAILED.value
+                    run.index_status = IndexStatus.FAILED.value
+                    run.stage = "failed"
+                    run.message = "服务重启，任务中断"
+                    run.error = "后端服务重启，运行中的分析任务被标记为失败"
+                    run.finished_at = datetime.now(timezone.utc)
+                    affected.add(run.project_id)
+                queued = db.scalars(
+                    select(AnalysisRun).where(
+                        AnalysisRun.engine_status == EngineStatus.QUEUED.value
+                    )
+                ).all()
+                queued_ids = [run.id for run in queued]
+                for project_id in affected:
+                    project = db.get(Project, project_id)
+                    if project is not None:
+                        project.status = self._desired_project_status(db, project_id)
+                db.commit()
+            for run_id in queued_ids:
+                self._submit(self._execute_run_guarded, run_id)
+            if running or queued_ids:
+                logger.info(
+                    "analysis recovery: %d running marked failed, %d queued re-enqueued",
+                    len(running),
+                    len(queued_ids),
+                )
+        except OperationalError:
+            logger.warning("analysis tables are not available; startup recovery skipped")
+
+    def shutdown(self) -> None:
+        if self._owns_executor:
+            try:
+                self._executor.shutdown(wait=False, cancel_futures=True)  # type: ignore[call-arg]
+            except TypeError:
+                self._executor.shutdown(wait=False)
+
+
+def _merge_warnings(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    for group in groups:
+        for item in group:
+            if isinstance(item, dict) and item not in merged:
+                merged.append(item)
+            elif isinstance(item, str) and {"code": "warning", "message": item} not in merged:
+                merged.append({"code": "warning", "message": item})
+    return merged
