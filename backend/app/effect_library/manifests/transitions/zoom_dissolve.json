@@ -1,0 +1,30 @@
+{
+  "schema": "storyforge.transition/1",
+  "type": "zoom_dissolve",
+  "label": "缩放叠化",
+  "description": "新画面从指定缩放比例叠化进入。",
+  "author": "StoryForge",
+  "version": "1.0.0",
+  "track_types": ["video"],
+  "renderer": {"kind": "zoom_dissolve"},
+  "default_duration_ms": 700,
+  "min_duration_ms": 100,
+  "max_duration_ms": 5000,
+  "default_alignment": "center",
+  "alignments": ["center", "start", "end"],
+  "params": {
+    "zoom_from": {
+      "label": "起始缩放",
+      "type": "number",
+      "min": 0.5,
+      "max": 2.0,
+      "default": 1.15
+    },
+    "curve": {
+      "label": "曲线",
+      "type": "enum",
+      "options": ["linear", "ease_in_out"],
+      "default": "ease_in_out"
+    }
+  }
+}

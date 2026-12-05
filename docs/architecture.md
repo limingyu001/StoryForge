@@ -79,7 +79,7 @@ FastAPI 路由层（api/routes）
 2. `EditingService` 在 `editing/.project.lock` 的保护下检查 `project.json`：
    - 主文件和 `.bak` 都不存在 → 优先尝试最新快照，没有快照才从 `projects` / `media_files` / active `analysis_runs` 生成初始文档；
    - 主文件损坏 → 尝试 `.bak`，再尝试最新快照；修复后以当前可用值 +1 写回，且不覆盖好的备份；
-   - schema `1.0` → 先写 `project.json.pre-1.1.*`，补齐默认文本样式和 P1 字段后迁移到 `1.1`；
+   - schema `1.0` / `1.1` / `1.2` → 先按源版本写备份，再沿 `1.0→1.1→1.2→1.3` 链式迁移（补齐默认字段，不改用户数据）；
    - 已有文档 → 按 `source.media_id` 补齐新上传素材、刷新分析缓存和时长，不删除离线素材。
 3. 文档通过 Pydantic + 语义校验后写盘；前端只收到投影后的 DTO（素材、序列、故事板、样式、转录、settings、warnings），拿不到 `relative_path` 或快照路径。
 4. 没有素材/名称/分析缓存变化时不写盘；任何成功写都会追加 `changes.jsonl` 并更新幂等账本。
@@ -97,7 +97,7 @@ FastAPI 路由层（api/routes）
 - **故事板**：`storyboards[]` 保存镜头、候选区间、批准状态；`sequence.storyboard_ref` 绑定已批准 revision。从候选铺片时写 `item.shot_id` 和 `provenance.rationale`；对账只读计算 landed/missing/deviation/orphan，不改时间线。
 - **转录/字幕**：`import_transcript` 读取该素材 active 且 `index_status=ready` 的 `analysis_documents(kind=detail)`，取 VAD 句段生成 `transcripts[]`；`generate_subtitles` 按标点和字符数断句、按字符比例分配时间、映射到时间线并吸附帧网格，生成字幕轨上的 `text` item。`replace` 只删除同一转录生成的字幕。生成字幕使用共享 `style_id`；自定义文字可带独立 `text.style` 快照。
 - **A/V 联动**：视频片段加入时默认创建同素材、同区间、同起点的音频片段（自动选择空闲音轨，必要时补轨），二者写入 `lnk_*` 联动组。`linked=true` 的移动/修剪/分割同时对整组生效；分割后左半保留原组、右半新建组，避免一组出现四个片段。解除联动后可单独移动音频做 J/L cut。
-- **效果/转场/标记**：效果参数仍只接受静态参数（`keyframes` 返回 422）；元素变换/透明度关键帧已支持。转场按 `transition_catalog.py` 的清单校验类型、轨道、时长、对齐和参数，允许不同素材同轨首尾相接；素材余量不足产生 warning 并在渲染时冻结画面。标记锚定时间线绝对时间，不随波纹删除移动。
+- **效果/滤镜/转场/标记**：效果参数仍只接受静态参数（`keyframes` 返回 422）；元素变换/透明度关键帧已支持。滤镜与转场使用素材库 manifest：滤镜支持颜色矩阵、通道曲线和安全表达式，转场从固定渲染器原语中选择；内置项和 `ASSET_LIBRARY_DIR` 下的用户/在线 manifest 共用同一套校验。规范见 [asset-library-manifests.md](asset-library-manifests.md)。转场按 `transition_catalog.py` 的清单校验类型、轨道、时长、对齐和参数，允许不同素材同轨首尾相接；素材余量不足产生 warning 并在渲染时冻结画面。标记锚定时间线绝对时间，不随波纹删除移动。
 - **版本/检查点**：项目级完整快照写入 `snapshots/`，创建版本不改变 `meta.revision`；恢复会保留当前项目元信息，并把所有 revision 抬到当前值 +1，避免回退。命名版本、检查点、change feed 和 workspace 都存在旁路文件，不进入 `project.json`。
 - **workspace**：按 `client_id` 分文件保存播放头、缩放、滚动、选中和布局；不参与 revision、快照和 change feed，写入失败静默降级。
 
@@ -116,18 +116,29 @@ storage/projects/project_<id>/
 │   ├── frames/      # 预留：关键帧 / 缩略图
 │   └── audio/       # 预留：音频、配乐、TTS
 ├── editing/         # 工程文档 + .bak + .lock + changes + idempotency
-│   ├── project.json             # schema 1.2 当前状态
+│   ├── project.json             # schema 1.3 当前状态
 │   ├── project.json.bak         # 上一次成功写入
 │   ├── project.json.pre-1.1.*   # 迁移前备份
 │   ├── changes.jsonl            # 追加式变更流
 │   ├── idempotency.json         # 幂等账本
 │   ├── workspace/{client}.json  # 视图状态
 │   └── snapshots/               # index + versions + checkpoints
-├── renders/         # 导出任务：snapshot/status/output.mp4
+├── covers/          # 导入的封面图片
+├── renders/         # 导出任务：snapshot/status/cover.jpg/output.mp4
 └── logs/            # analysis-{run_id}.log（引擎 stdout/stderr）
 ```
 
 旧的 run 目录只保留最近 `ANALYSIS_KEEP_RUNS`（默认 2）次的中间产物；更早的 run 删除 `frames/`、`clips/`、`cache/` 等重资产，但两份产品 JSON 和数据库文档记录保留。
+
+素材库 manifest 不在单个项目目录内，而是位于 `ASSET_LIBRARY_DIR`（默认 `storage/asset_library/`）：
+
+```text
+asset_library/
+├── filters/         # *.json，storyforge.filter/1
+└── transitions/     # *.json，storyforge.transition/1
+```
+
+内置 manifest 打包在 `backend/app/effect_library/manifests/`，与用户/在线素材库使用同一套 Pydantic 校验和目录合并逻辑。
 
 ## 4. 数据模型
 
@@ -153,7 +164,7 @@ index_status:  pending → indexing → ready / failed
 
 剪辑工程**不新增数据库表**，以 `storage/projects/{project_id}/editing/project.json` 为唯一可编辑真源。数据库只负责项目、素材文件和分析 run；文档引用 `media_id` 和项目内相对路径，不复制分析结果。
 
-- `schema_version = "1.2"`，`document_type = "storyforge.editing_project"`；`1.0` / `1.1` 文档打开时按链式迁移到 `1.2`（只补版本/默认字段，不改用户数据）。
+- `schema_version = "1.3"`，`document_type = "storyforge.editing_project"`；`1.0` / `1.1` / `1.2` 文档打开时按链式迁移到 `1.3`（只补版本/默认字段，不改用户数据）。
 - 顶层包含 `meta`、`settings`、`assets`、`collections`、`text_styles`、`transcripts`、`storyboards`、`sequences`、`extensions`。
 - `sequences[].tracks[]` 初始为 `V1` / `A1` / `S1`，可继续添加同类型轨道；`items[]` 是 `clip` / `text` 判别联合；音频片段可引用视频素材音轨或独立音频素材，文字只放 `subtitle` 轨。
 - 片段保存 `timeline_start_ms`、素材窗口 `source.in_ms/out_ms`（text 用 `duration_ms`）和 `transform`（x/y/scale/rotation/opacity/anchor/keyframes）；`timeline_end_ms`、序列 `duration_ms` 等派生值读取时计算，不落盘。
@@ -206,14 +217,14 @@ index_status:  pending → indexing → ready / failed
 
 ### Timeline 工程（多轨 / 预览 / 导出已接入）
 
-`editing/project.json` 是剪辑结果的唯一可编辑真源，前端 `/projects/:projectId/editor` 完全从工程文档渲染素材池、故事板、转录、多轨时间线和检查器。当前 schema 为 `1.2`，旧 `1.0` 文档自动按 `1.0→1.1→1.2` 链式迁移。
+`editing/project.json` 是剪辑结果的唯一可编辑真源，前端 `/projects/:projectId/editor` 完全从工程文档渲染素材池、故事板、转录、多轨时间线和检查器。当前 schema 为 `1.3`，旧 `1.0` 文档自动按 `1.0→1.1→1.2→1.3` 链式迁移。`1.3` 为视频片段增加 `blend_mode` 与 `speed_curve`，并为导出增加可选封面（封面不写入工程文档）。
 
 - 轨道：`video` / `audio` / `subtitle` 均可多轨；组内 `index` 唯一，视频 `index` 越大越在上层。前端显示视频轨按 index 降序、音频/字幕按升序。放置片段时优先选空闲同类轨，全部占用则自动补轨；也可手动添加/删除空轨、把片段移动到其他兼容轨道。
 - 素材：视频与独立音频均可上传；音频素材经 ffprobe 写入时长，不进入内容分析。音频片段只落 audio 轨，视频素材的联动音频也落 audio 轨。
 - 元素变换：`ClipItem` / `TextItem` 都有 `transform{x,y,scale,rotation,opacity,anchor,keyframes}`；x/y 为相对画幅中心的设计像素，关键帧时间相对元素起点。关键帧覆盖位置/缩放/旋转/透明度，支持线性、缓入、缓出、缓入缓出；分割/修剪自动 normalize/slice。
 - 文字：`TextItemText` 可带 `style` 独立样式快照，覆盖共享 `style_id`；支持字体、字号、字重、斜体、填充、描边、阴影、背景、位置、对齐、行高、安全区。工具栏「文字」在播放头新建 3 秒标题；生成字幕继续使用共享样式。
 - 转场：标准清单 `transition-catalog.py` / `docs/transition-catalog.md`；支持 `cross_dissolve`、`slide`、`wipe`、`zoom_dissolve`、`audio_crossfade`，允许不同素材同轨首尾相接。`params` 由服务端按清单补默认并严格校验。素材余量不足不再拒绝，而是在预览/导出中冻结画面并产生 warning。
-- 多轨预览：时间线主时钟驱动所有可见视频轨（每轨在当前转场窗口内可同时出两层）、所有音频轨（独立 `<audio>` 混音）和所有字幕轨（可同时多条文字）。视频槽池按 item 复用、动态扩容、有上限；漂移超过阈值才 seek。`opacity` / `audio_gain` 生效，`color_correct` 暂不渲染。
+- 多轨预览：时间线主时钟驱动所有可见视频轨（每轨在当前转场窗口内可同时出两层）、所有音频轨（独立 `<audio>` 混音）和所有字幕轨（可同时多条文字）。视频槽池按 item 复用、动态扩容、有上限；漂移超过阈值才 seek。`opacity` / `audio_gain` 生效；素材库滤镜通过动态 SVG `feColorMatrix` / `feComponentTransfer` 生效；`color_correct` 暂不渲染。
 - 画面按序列 `format` 绘制：预览框比例来自 `width/height`，视频素材以 `object-fit: contain` 适配；竖屏素材按画幅高度缩放并水平居中。
 - 时间线导航与多选：轨道区普通滚轮横向滚动，Ctrl+滚轮以指针位置为锚缩放；Ctrl+点击切换片段选中，轨道空白处拖动框选（Ctrl 追加）；选中集合存于 `selectedItemIds`。
 - 批量编辑：`batch-move` / `batch-delete` 一次写入，联动组自动展开，只递增一次 revision、只产生一个撤销点。
@@ -225,7 +236,7 @@ index_status:  pending → indexing → ready / failed
 
 ### 渲染任务
 
-`renders/{job_id}/` 保存导出快照（`snapshot.json`）、状态（`status.json`）和成片（`output.mp4`）。`POST /editing/renders` 在后台线程中逐帧合成：视频轨按 index 叠加，转场按标准清单分派，文字用 Pillow 排版/描边/阴影/背景，元素变换与关键帧使用同一套求值公式；音频轨解码为 48kHz PCM 后按 `audio_gain` 与转场增益混音；最终通过 FFmpeg 编码 H.264/AAC MP4。接口提供任务列表、进度轮询和文件下载。当前没有 Celery/Redis，任务状态落盘，服务重启会把中断任务标为 failed。
+`renders/{job_id}/` 保存导出快照（`snapshot.json`）、状态（`status.json`）、可选封面（`cover.jpg`）和成片（`output.mp4`）。`POST /editing/renders` 在后台线程中逐帧合成：视频轨按 index 叠加并按 `blend_mode` 使用 W3C 可分离混合公式，转场按标准清单分派，文字用 Pillow 排版/描边/阴影/背景，元素变换与关键帧使用同一套求值公式，速度曲线把源素材按累计积分映射到固定时长；音频轨解码为 48kHz PCM 后按速度曲线重采样，再按 `audio_gain` 与转场增益混音；最终通过 FFmpeg 编码 H.264/AAC MP4。封面可以截取时间线某一帧，也可以导入图片，按画幅裁切后作为 `attached_pic` 流写入 MP4。接口提供任务列表、进度轮询、封面预览和文件下载。当前没有 Celery/Redis，任务状态落盘，服务重启会把中断任务标为 failed。
 
 ### 存储抽象
 

@@ -71,9 +71,35 @@ export interface EditingItemBase {
   transform: ItemTransform
 }
 
+export type BlendMode =
+  | 'normal'
+  | 'multiply'
+  | 'screen'
+  | 'overlay'
+  | 'darken'
+  | 'lighten'
+  | 'color-dodge'
+  | 'color-burn'
+  | 'hard-light'
+  | 'soft-light'
+  | 'difference'
+  | 'exclusion'
+
+export interface SpeedPoint {
+  at: number
+  speed: number
+  easing: KeyframeEasing
+}
+
+export interface SpeedCurve {
+  points: SpeedPoint[]
+}
+
 export interface EditingClipItem extends EditingItemBase {
   kind: 'clip'
   source: EditingClipSource
+  blend_mode: BlendMode
+  speed_curve: SpeedCurve | null
 }
 
 export interface TextVisualStyle {
@@ -439,16 +465,45 @@ export interface EditingValidateResponse {
   warnings: string[]
 }
 
+export interface FilterRendererDefinition {
+  kind: 'color_pipeline'
+  matrix?: Array<number | string> | null
+  curves?: Partial<Record<'r' | 'g' | 'b', string>> | null
+  mix?: number
+  mix_param?: string | null
+}
+
+export interface EffectParamDefinition {
+  name: string
+  label?: string
+  type: 'number' | 'boolean' | 'enum' | 'string'
+  default: number | string | boolean
+  min?: number
+  max?: number
+  options?: string[]
+}
+
 export interface EffectCatalogEntry {
   type: string
   label: string
+  description?: string
+  author?: string
+  version?: string
+  category?: string
+  tags?: string[]
+  thumbnail?: string
+  source?: 'builtin' | 'library'
+  kind?: 'core' | 'filter'
   targets: string[]
-  params: Array<{ name: string; type: string; min: number; max: number; default: number }>
+  params: EffectParamDefinition[]
   supports_keyframes: boolean
+  renderer?: FilterRendererDefinition | null
 }
 
 export interface EffectCatalogResponse {
+  version?: string
   types: EffectCatalogEntry[]
+  errors?: string[]
 }
 
 export interface TransitionParamDefinition {
@@ -464,6 +519,13 @@ export interface TransitionParamDefinition {
 export interface TransitionCatalogEntry {
   type: string
   label: string
+  description?: string
+  author?: string
+  version?: string
+  category?: string
+  tags?: string[]
+  thumbnail?: string
+  source?: 'builtin' | 'library'
   track_types: TrackType[]
   renderer: { kind: string }
   default_duration_ms: number
@@ -477,9 +539,18 @@ export interface TransitionCatalogEntry {
 export interface TransitionCatalogResponse {
   version: string
   types: TransitionCatalogEntry[]
+  errors?: string[]
 }
 
 export type RenderStatus = 'queued' | 'running' | 'completed' | 'failed'
+
+export type CoverSelection =
+  | { mode: 'frame'; time_ms: number }
+  | { mode: 'image'; cover_id: string }
+
+export interface RenderCreatePayload {
+  cover?: CoverSelection | null
+}
 
 export interface RenderJob {
   job_id: string
@@ -488,6 +559,8 @@ export interface RenderJob {
   message: string
   error: string | null
   output: string | null
+  cover: string | null
+  cover_mode: 'frame' | 'image' | null
   revision: number
   width: number
   height: number
@@ -532,6 +605,8 @@ export interface AddItemPayload {
   style_id?: string | null
   text_style?: TextVisualStyle | null
   transform?: ItemTransform | null
+  speed_curve?: SpeedCurve | null
+  blend_mode?: BlendMode | null
   duration_ms?: number | null
   language?: string | null
   speaker?: string | null
@@ -565,6 +640,8 @@ export interface UpdateItemPayload {
   source_in_ms?: number | null
   source_out_ms?: number | null
   speed?: number | null
+  speed_curve?: SpeedCurve | null
+  blend_mode?: BlendMode | null
   enabled?: boolean | null
   content?: string | null
   role?: TextRole | null

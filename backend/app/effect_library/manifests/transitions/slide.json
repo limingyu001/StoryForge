@@ -1,0 +1,24 @@
+{
+  "schema": "storyforge.transition/1",
+  "type": "slide",
+  "label": "滑动",
+  "description": "新画面从指定方向推入。",
+  "author": "StoryForge",
+  "version": "1.0.0",
+  "track_types": ["video"],
+  "renderer": {"kind": "slide"},
+  "default_duration_ms": 500,
+  "min_duration_ms": 100,
+  "max_duration_ms": 5000,
+  "default_alignment": "center",
+  "alignments": ["center", "start", "end"],
+  "params": {
+    "direction": {
+      "label": "方向",
+      "type": "enum",
+      "options": ["left", "right", "up", "down"],
+      "default": "left"
+    },
+    "fade": {"label": "同时淡化", "type": "boolean", "default": false}
+  }
+}

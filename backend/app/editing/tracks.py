@@ -115,7 +115,9 @@ class TrackMixin:
             target = self._find_track(sequence, request.track_id)
             self._ensure_track_unlocked(target)
 
-            expected_type = self._track_type_for_item(loaded.document, item)
+            expected_type = self._track_type_for_item(
+                loaded.document, item, source_track
+            )
             if target.type != expected_type:
                 raise EditingValidationError(
                     [f"片段只能移动到 {expected_type} 轨"],
@@ -159,8 +161,14 @@ class TrackMixin:
                 },
             )
 
-    def _track_type_for_item(self, document, item: EditingItem) -> str:
+    def _track_type_for_item(
+        self, document, item: EditingItem, current_track=None
+    ) -> str:
         if item.kind == "text":
             return "subtitle"
+        # A linked audio clip uses a video asset but lives on an audio track;
+        # its current track decides which side of the link it represents.
+        if current_track is not None and current_track.type == "audio":
+            return "audio"
         asset = self._find_asset(document, item.source.asset_id)
         return "audio" if asset.type == "audio" else "video"

@@ -55,6 +55,7 @@ import type {
   EffectCatalogEntry,
   ItemTransform,
   KeyframeEasing,
+  RenderCreatePayload,
   RenderJob,
   RippleMode,
   RippleScope,
@@ -136,7 +137,9 @@ export const useEditingStore = defineStore('editing', () => {
   const rippleScope = ref<RippleScope>('linked')
   const linkAudio = ref(true)
   const effectCatalog = ref<EffectCatalogEntry[]>([])
+  const effectCatalogErrors = ref<string[]>([])
   const transitionCatalog = ref<TransitionCatalogEntry[]>([])
+  const transitionCatalogErrors = ref<string[]>([])
   const renderJobs = ref<RenderJob[]>([])
   const currentRender = ref<RenderJob | null>(null)
   const workspaceReady = ref(false)
@@ -330,9 +333,15 @@ export const useEditingStore = defineStore('editing', () => {
     try {
       const catalog = await getEffectCatalog(projectId.value)
       effectCatalog.value = catalog.types
+      effectCatalogErrors.value = catalog.errors ?? []
     } catch {
       effectCatalog.value = []
+      effectCatalogErrors.value = []
     }
+  }
+
+  async function refreshLibraries(): Promise<void> {
+    await Promise.all([loadEffectCatalog(), loadTransitionCatalog()])
   }
 
   async function loadTransitionCatalog(): Promise<void> {
@@ -340,8 +349,10 @@ export const useEditingStore = defineStore('editing', () => {
     try {
       const catalog = await getTransitionCatalog(projectId.value)
       transitionCatalog.value = catalog.types
+      transitionCatalogErrors.value = catalog.errors ?? []
     } catch {
       transitionCatalog.value = []
+      transitionCatalogErrors.value = []
     }
   }
 
@@ -1104,11 +1115,13 @@ export const useEditingStore = defineStore('editing', () => {
     }
   }
 
-  async function startRenderJob(): Promise<RenderJob | null> {
+  async function startRenderJob(
+    payload?: RenderCreatePayload,
+  ): Promise<RenderJob | null> {
     if (!projectId.value) return null
     error.value = ''
     try {
-      const job = await startRenderRequest(projectId.value)
+      const job = await startRenderRequest(projectId.value, payload)
       currentRender.value = job
       renderJobs.value = [job, ...renderJobs.value.filter((entry) => entry.job_id !== job.job_id)]
       return job
@@ -1332,7 +1345,10 @@ export const useEditingStore = defineStore('editing', () => {
     rippleScope,
     linkAudio,
     effectCatalog,
+    effectCatalogErrors,
+    refreshLibraries,
     transitionCatalog,
+    transitionCatalogErrors,
     renderJobs,
     currentRender,
     sequence,

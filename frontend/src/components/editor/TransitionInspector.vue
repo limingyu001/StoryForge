@@ -253,8 +253,11 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
     <header class="panel-head">
       <div>
         <h2>转场</h2>
-        <p>按标准转场清单渲染：叠化、滑动、擦除、缩放叠化与音频淡化</p>
+        <p>按标准清单渲染；可加载素材库 manifest 增加新转场</p>
       </div>
+      <el-button size="small" text @click="editing.refreshLibraries">
+        刷新素材库
+      </el-button>
     </header>
 
     <div v-if="selectedTransition" class="transition-current">
@@ -461,6 +464,13 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
       <p v-if="!sequence?.transitions.length" class="transition-empty">还没有转场。</p>
     </div>
 
+    <div
+      v-if="editing.transitionCatalogErrors.length"
+      class="transition-library-error"
+    >
+      素材库转场 manifest 有 {{ editing.transitionCatalogErrors.length }} 个错误：
+      {{ editing.transitionCatalogErrors.slice(0, 2).join('；') }}
+    </div>
     <div v-if="editing.error" class="transition-error">{{ editing.error }}</div>
   </section>
 </template>
@@ -478,6 +488,10 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
 }
 
 .panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
   padding: 14px 16px 12px;
   border-bottom: 1px solid var(--line);
 }
@@ -565,6 +579,17 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
 
 .transition-add strong {
   color: var(--text-soft);
+}
+
+.transition-library-error {
+  margin: 8px 12px 0;
+  padding: 6px 8px;
+  border: 1px solid #e8c9c3;
+  border-radius: 6px;
+  color: #a04c42;
+  font-size: 8px;
+  line-height: 1.5;
+  background: #fdf4f2;
 }
 
 .transition-note {

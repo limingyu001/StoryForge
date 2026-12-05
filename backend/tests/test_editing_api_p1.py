@@ -18,7 +18,7 @@ def test_p1_editing_end_to_end(
 ) -> None:
     project_id, _ = project_media
     document = _get(api_client, project_id)
-    assert document["schema_version"] == "1.2"
+    assert document["schema_version"] == "1.3"
     assert len(document["text_styles"]) == 1
     assert document["storyboards"] == []
     assert document["transcripts"] == []
@@ -207,7 +207,7 @@ def test_p1_editing_end_to_end(
 
     catalog = api_client.get(f"{_base(project_id)}/effects/catalog")
     assert catalog.status_code == 200
-    assert len(catalog.json()["types"]) == 3
+    assert len(catalog.json()["types"]) >= 3
 
     effect = api_client.post(
         f"{_base(project_id)}/sequences/{sequence_id}/items/{video_item_id}/effects",

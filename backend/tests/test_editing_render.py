@@ -9,7 +9,13 @@ from pathlib import Path
 import pytest
 
 from app.models.project import Project
-from app.editing.schema import ItemTransform, TransformKeyframe
+from app.editing.schema import (
+    ClipItem,
+    EffectInstance,
+    EffectParam,
+    ItemTransform,
+    TransformKeyframe,
+)
 from app.rendering.service import RenderService
 from app.schemas.editing import AddItemRequest, TextVisualStyle
 
@@ -146,8 +152,51 @@ def test_render_short_timeline(
         loaded = editing_service.ensure_document(db, project)
         document = loaded.document
 
+    video_item = next(
+        item
+        for track in document.sequences[0].tracks
+        if track.type == "video"
+        for item in track.items
+        if isinstance(item, ClipItem)
+    )
+    video_item.effects.append(
+        EffectInstance(
+            id="fx_0123456789ab",
+            type="mono",
+            enabled=True,
+            params={"strength": EffectParam(mode="static", value=1.0)},
+        )
+    )
+
+    cover_id = "cvr_0123456789ab"
+    cover_image = storage.project_dir(project_id) / "cover-source.jpg"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x3366cc:size=640x360",
+            "-frames:v",
+            "1",
+            str(cover_image),
+        ],
+        check=True,
+    )
+    storage.save_cover_image(project_id, cover_id, cover_image.read_bytes())
+
     service = RenderService(storage, editing_config)
-    job = service.start(project_id, document, revision=document.meta.revision)
+    preview = service.preview_cover(project_id, document, 500)
+    assert preview.startswith(b"\x89PNG")
+    job = service.start(
+        project_id,
+        document,
+        revision=document.meta.revision,
+        cover={"mode": "image", "cover_id": cover_id},
+    )
     job_id = job["job_id"]
 
     deadline = time.monotonic() + 120
@@ -157,7 +206,7 @@ def test_render_short_timeline(
         if status.get("status") in {"completed", "failed"}:
             break
         time.sleep(0.2)
-    assert status["status"] == "completed", status
+    assert status["status"] == "completed", status.get("traceback") or status.get("error") or status
     output = service.output_path(project_id, job_id)
     assert output.is_file() and output.stat().st_size > 0
 
@@ -167,7 +216,7 @@ def test_render_short_timeline(
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=codec_type,width,height",
+            "format=duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic",
             "-of",
             "json",
             str(output),
@@ -177,8 +226,58 @@ def test_render_short_timeline(
         check=True,
     )
     payload = json.loads(probe.stdout)
-    streams = {stream["codec_type"]: stream for stream in payload["streams"]}
-    assert streams["video"]["width"] == 1920
-    assert streams["video"]["height"] == 1080
-    assert "audio" in streams
+    video_streams = [
+        stream for stream in payload["streams"] if stream["codec_type"] == "video"
+    ]
+    audio_streams = [
+        stream for stream in payload["streams"] if stream["codec_type"] == "audio"
+    ]
+    assert len(video_streams) == 2
+    main_video = next(
+        stream
+        for stream in video_streams
+        if not stream.get("disposition", {}).get("attached_pic")
+    )
+    cover_stream = next(
+        stream
+        for stream in video_streams
+        if stream.get("disposition", {}).get("attached_pic")
+    )
+    assert main_video["width"] == 1920
+    assert main_video["height"] == 1080
+    assert cover_stream["codec_name"] == "mjpeg"
+    assert audio_streams
     assert float(payload["format"]["duration"]) >= 1.8
+    assert status["cover"] == "cover.jpg"
+    assert service.cover_output_path(project_id, job_id).is_file()
+
+    frame_path = output.with_suffix(".frame.png")
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-ss",
+            "0.6",
+            "-i",
+            str(output),
+            "-frames:v",
+            "1",
+            str(frame_path),
+        ],
+        check=True,
+    )
+    from PIL import Image
+
+    with Image.open(frame_path) as frame:
+        rgb = frame.convert("RGB")
+        pixels = [
+            rgb.getpixel((x, y))
+            for x in range(0, rgb.width, 80)
+            for y in range(0, rgb.height, 60)
+        ]
+    colored = [pixel for pixel in pixels if max(pixel) > 20]
+    assert colored
+    assert all(max(pixel) - min(pixel) <= 2 for pixel in colored)
+    frame_path.unlink(missing_ok=True)

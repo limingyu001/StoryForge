@@ -40,15 +40,30 @@ if not exist "%FRONTEND%\node_modules" (
 netstat -ano | findstr /R /C:":8000 .*LISTENING" >nul
 if not errorlevel 1 echo [INFO] Port 8000 is already in use.
 
+rem If 5173 is taken by another app (for example the asset library dev
+rem server), Vite can still bind 0.0.0.0:5173 on Windows while the other app
+rem keeps 127.0.0.1:5173, and the browser would open the wrong project.
+rem Use a dedicated fallback port instead.
+set "FRONTEND_PORT=5173"
 netstat -ano | findstr /R /C:":5173 .*LISTENING" >nul
-if not errorlevel 1 echo [INFO] Port 5173 is already in use.
+if errorlevel 1 goto frontend_port_ready
+echo [INFO] Port 5173 is already in use; using 5180 for StoryForge instead.
+set "FRONTEND_PORT=5180"
+netstat -ano | findstr /R /C:":5180 .*LISTENING" >nul
+if not errorlevel 1 (
+  echo [ERROR] Ports 5173 and 5180 are both in use.
+  echo         Stop the conflicting service, or change FRONTEND_PORT in this script.
+  pause
+  exit /b 1
+)
+:frontend_port_ready
 
 echo.
 echo [1/3] Starting backend http://127.0.0.1:8000 ...
 start "StoryForge Backend" /D "%BACKEND%" cmd /k ""%PY%" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload --reload-dir app"
 
-echo [2/3] Starting frontend http://127.0.0.1:5173 ...
-start "StoryForge Frontend" /D "%FRONTEND%" cmd /k "npm run dev -- --host 0.0.0.0"
+echo [2/3] Starting frontend http://127.0.0.1:%FRONTEND_PORT% ...
+start "StoryForge Frontend" /D "%FRONTEND%" cmd /k "npm run dev -- --host 0.0.0.0 --port %FRONTEND_PORT%"
 
 echo [3/3] Waiting for services ...
 where curl >nul 2>nul
@@ -72,7 +87,7 @@ echo       Backend is ready.
 :wait_frontend
 set /a FRONTEND_TRIES=0
 :wait_frontend_loop
-curl -s --max-time 2 -o NUL "http://127.0.0.1:5173/"
+curl -s --max-time 2 -o NUL "http://127.0.0.1:%FRONTEND_PORT%/"
 if not errorlevel 1 goto frontend_ready
 set /a FRONTEND_TRIES+=1
 if %FRONTEND_TRIES% GEQ 60 goto frontend_timeout
@@ -94,13 +109,13 @@ echo              Check the "StoryForge Frontend" window.
 goto summary
 
 :open_browser
-start "" "http://127.0.0.1:5173/"
+start "" "http://127.0.0.1:%FRONTEND_PORT%/"
 
 :summary
 echo.
 echo ------------------------------------------
 echo Backend:  http://127.0.0.1:8000
-echo Frontend: http://127.0.0.1:5173
+echo Frontend: http://127.0.0.1:%FRONTEND_PORT%
 echo API docs: http://127.0.0.1:8000/docs
 echo.
 echo Close the "StoryForge Backend" and "StoryForge Frontend" windows to stop.

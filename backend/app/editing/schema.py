@@ -24,7 +24,7 @@ from app.editing.ids import (
     new_id,
 )
 
-CURRENT_SCHEMA_VERSION = "1.2"
+CURRENT_SCHEMA_VERSION = "1.3"
 
 AssetId = Annotated[str, StringConstraints(pattern=ASSET_ID_PATTERN)]
 SequenceId = Annotated[str, StringConstraints(pattern=SEQUENCE_ID_PATTERN)]
@@ -60,6 +60,20 @@ EffectParamMode = Literal["static", "keyframes"]
 TransformProperty = Literal["x", "y", "scale", "rotation", "opacity"]
 KeyframeEasing = Literal["linear", "ease_in", "ease_out", "ease_in_out"]
 AnchorPoint = Literal["center", "top_left", "top_right", "bottom_left", "bottom_right"]
+BlendMode = Literal[
+    "normal",
+    "multiply",
+    "screen",
+    "overlay",
+    "darken",
+    "lighten",
+    "color-dodge",
+    "color-burn",
+    "hard-light",
+    "soft-light",
+    "difference",
+    "exclusion",
+]
 
 HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")]
 
@@ -233,6 +247,38 @@ class ItemTransform(EditingModel):
         return self
 
 
+class SpeedPoint(EditingModel):
+    """One control point on a clip-local speed curve.
+
+    ``at`` is normalized clip progress (0 = clip start, 1 = clip end), so the
+    curve survives trimming and splitting. ``speed`` is a relative multiplier:
+    the renderer normalizes the curve by its average, which means the curve
+    changes pacing inside the clip without changing the clip's timeline
+    duration (that stays controlled by ``ClipItem.speed``).
+    """
+
+    at: float = Field(ge=0.0, le=1.0)
+    speed: float = Field(ge=0.1, le=10.0)
+    easing: KeyframeEasing = "linear"
+
+
+class SpeedCurve(EditingModel):
+    points: list[SpeedPoint] = Field(min_length=2, max_length=32)
+
+    @model_validator(mode="after")
+    def check_points(self) -> "SpeedCurve":
+        ordered = sorted(self.points, key=lambda point: point.at)
+        if abs(ordered[0].at) > 1e-6 or abs(ordered[-1].at - 1.0) > 1e-6:
+            raise ValueError("速度曲线必须从 0 开始、到 1 结束")
+        previous = -1.0
+        for point in ordered:
+            if point.at <= previous + 1e-9:
+                raise ValueError("速度曲线控制点必须严格递增")
+            previous = point.at
+        self.points = ordered
+        return self
+
+
 class TextStyleFont(EditingModel):
     family: str = "Noto Sans SC"
     size_px: int = Field(default=54, ge=1)
@@ -325,6 +371,8 @@ class ClipItem(EditingModel):
     name: str | None = None
     timeline_start_ms: int = Field(ge=0)
     speed: float = Field(default=1.0, gt=0)
+    speed_curve: SpeedCurve | None = None
+    blend_mode: BlendMode = "normal"
     enabled: bool = True
     source: ClipSource
     transform: ItemTransform = Field(default_factory=ItemTransform)

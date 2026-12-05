@@ -1,159 +1,16 @@
 {
-  "version": "1.0",
+  "version": "1.1",
   "types": [
-    {
-      "type": "cross_dissolve",
-      "label": "交叉叠化",
-      "track_types": [
-        "video"
-      ],
-      "renderer": {
-        "kind": "dissolve"
-      },
-      "default_duration_ms": 500,
-      "min_duration_ms": 100,
-      "max_duration_ms": 5000,
-      "default_alignment": "center",
-      "alignments": [
-        "center",
-        "start",
-        "end"
-      ],
-      "params": [
-        {
-          "name": "curve",
-          "label": "曲线",
-          "type": "enum",
-          "options": [
-            "linear",
-            "ease_in_out"
-          ],
-          "default": "linear"
-        }
-      ]
-    },
-    {
-      "type": "slide",
-      "label": "滑动",
-      "track_types": [
-        "video"
-      ],
-      "renderer": {
-        "kind": "slide"
-      },
-      "default_duration_ms": 500,
-      "min_duration_ms": 100,
-      "max_duration_ms": 5000,
-      "default_alignment": "center",
-      "alignments": [
-        "center",
-        "start",
-        "end"
-      ],
-      "params": [
-        {
-          "name": "direction",
-          "label": "方向",
-          "type": "enum",
-          "options": [
-            "left",
-            "right",
-            "up",
-            "down"
-          ],
-          "default": "left"
-        },
-        {
-          "name": "fade",
-          "label": "同时淡化",
-          "type": "boolean",
-          "default": false
-        }
-      ]
-    },
-    {
-      "type": "wipe",
-      "label": "擦除",
-      "track_types": [
-        "video"
-      ],
-      "renderer": {
-        "kind": "wipe"
-      },
-      "default_duration_ms": 600,
-      "min_duration_ms": 100,
-      "max_duration_ms": 5000,
-      "default_alignment": "center",
-      "alignments": [
-        "center",
-        "start",
-        "end"
-      ],
-      "params": [
-        {
-          "name": "direction",
-          "label": "方向",
-          "type": "enum",
-          "options": [
-            "left",
-            "right",
-            "up",
-            "down"
-          ],
-          "default": "right"
-        },
-        {
-          "name": "softness_px",
-          "label": "边缘柔化",
-          "type": "number",
-          "min": 0,
-          "max": 128,
-          "default": 16
-        }
-      ]
-    },
-    {
-      "type": "zoom_dissolve",
-      "label": "缩放叠化",
-      "track_types": [
-        "video"
-      ],
-      "renderer": {
-        "kind": "zoom_dissolve"
-      },
-      "default_duration_ms": 700,
-      "min_duration_ms": 100,
-      "max_duration_ms": 5000,
-      "default_alignment": "center",
-      "alignments": [
-        "center",
-        "start",
-        "end"
-      ],
-      "params": [
-        {
-          "name": "zoom_from",
-          "label": "起始缩放",
-          "type": "number",
-          "min": 0.5,
-          "max": 2.0,
-          "default": 1.15
-        },
-        {
-          "name": "curve",
-          "label": "曲线",
-          "type": "enum",
-          "options": [
-            "linear",
-            "ease_in_out"
-          ],
-          "default": "ease_in_out"
-        }
-      ]
-    },
     {
       "type": "audio_crossfade",
       "label": "音频交叉淡化",
+      "description": "两段音频在切点附近交叉淡入淡出。",
+      "author": "StoryForge",
+      "version": "1.0.0",
+      "category": "",
+      "tags": [],
+      "thumbnail": "",
+      "source": "builtin",
       "track_types": [
         "audio"
       ],
@@ -174,13 +31,192 @@
           "name": "curve",
           "label": "曲线",
           "type": "enum",
+          "default": "equal_power",
           "options": [
             "linear",
             "equal_power"
-          ],
-          "default": "equal_power"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "cross_dissolve",
+      "label": "交叉叠化",
+      "description": "前后画面按透明度交叉混合。",
+      "author": "StoryForge",
+      "version": "1.0.0",
+      "category": "",
+      "tags": [],
+      "thumbnail": "",
+      "source": "builtin",
+      "track_types": [
+        "video"
+      ],
+      "renderer": {
+        "kind": "dissolve"
+      },
+      "default_duration_ms": 500,
+      "min_duration_ms": 100,
+      "max_duration_ms": 5000,
+      "default_alignment": "center",
+      "alignments": [
+        "center",
+        "start",
+        "end"
+      ],
+      "params": [
+        {
+          "name": "curve",
+          "label": "曲线",
+          "type": "enum",
+          "default": "linear",
+          "options": [
+            "linear",
+            "ease_in_out"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "slide",
+      "label": "滑动",
+      "description": "新画面从指定方向推入。",
+      "author": "StoryForge",
+      "version": "1.0.0",
+      "category": "",
+      "tags": [],
+      "thumbnail": "",
+      "source": "builtin",
+      "track_types": [
+        "video"
+      ],
+      "renderer": {
+        "kind": "slide"
+      },
+      "default_duration_ms": 500,
+      "min_duration_ms": 100,
+      "max_duration_ms": 5000,
+      "default_alignment": "center",
+      "alignments": [
+        "center",
+        "start",
+        "end"
+      ],
+      "params": [
+        {
+          "name": "direction",
+          "label": "方向",
+          "type": "enum",
+          "default": "left",
+          "options": [
+            "left",
+            "right",
+            "up",
+            "down"
+          ]
+        },
+        {
+          "name": "fade",
+          "label": "同时淡化",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
+      "type": "wipe",
+      "label": "擦除",
+      "description": "按方向逐步显示新画面，可控制边缘柔化。",
+      "author": "StoryForge",
+      "version": "1.0.0",
+      "category": "",
+      "tags": [],
+      "thumbnail": "",
+      "source": "builtin",
+      "track_types": [
+        "video"
+      ],
+      "renderer": {
+        "kind": "wipe"
+      },
+      "default_duration_ms": 600,
+      "min_duration_ms": 100,
+      "max_duration_ms": 5000,
+      "default_alignment": "center",
+      "alignments": [
+        "center",
+        "start",
+        "end"
+      ],
+      "params": [
+        {
+          "name": "direction",
+          "label": "方向",
+          "type": "enum",
+          "default": "right",
+          "options": [
+            "left",
+            "right",
+            "up",
+            "down"
+          ]
+        },
+        {
+          "name": "softness_px",
+          "label": "边缘柔化",
+          "type": "number",
+          "default": 16,
+          "min": 0.0,
+          "max": 128.0
+        }
+      ]
+    },
+    {
+      "type": "zoom_dissolve",
+      "label": "缩放叠化",
+      "description": "新画面从指定缩放比例叠化进入。",
+      "author": "StoryForge",
+      "version": "1.0.0",
+      "category": "",
+      "tags": [],
+      "thumbnail": "",
+      "source": "builtin",
+      "track_types": [
+        "video"
+      ],
+      "renderer": {
+        "kind": "zoom_dissolve"
+      },
+      "default_duration_ms": 700,
+      "min_duration_ms": 100,
+      "max_duration_ms": 5000,
+      "default_alignment": "center",
+      "alignments": [
+        "center",
+        "start",
+        "end"
+      ],
+      "params": [
+        {
+          "name": "zoom_from",
+          "label": "起始缩放",
+          "type": "number",
+          "default": 1.15,
+          "min": 0.5,
+          "max": 2.0
+        },
+        {
+          "name": "curve",
+          "label": "曲线",
+          "type": "enum",
+          "default": "ease_in_out",
+          "options": [
+            "linear",
+            "ease_in_out"
+          ]
         }
       ]
     }
-  ]
+  ],
+  "errors": []
 }

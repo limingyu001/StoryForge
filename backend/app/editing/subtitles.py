@@ -12,6 +12,7 @@ from app.core.exceptions import (
     EditingValidationError,
 )
 from app.editing.ids import new_id
+from app.editing.speed import timeline_local_ms
 from app.editing.schema import (
     Provenance,
     TextItem,
@@ -471,7 +472,7 @@ class SubtitleMixin:
                     continue
                 if item.source.in_ms <= source_ms <= item.source.out_ms:
                     return item.timeline_start_ms + round(
-                        (source_ms - item.source.in_ms) / item.speed
+                        timeline_local_ms(item, source_ms)
                     )
         return source_ms
 

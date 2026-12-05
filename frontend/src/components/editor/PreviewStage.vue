@@ -6,7 +6,9 @@ import EditorContextMenu, {
   type ContextMenuItem,
 } from '@/components/editor/EditorContextMenu.vue'
 import { useTimelinePlayer } from '@/composables/useTimelinePlayer'
+import { useEditingStore } from '@/stores/editing'
 import {
+  isClipItem,
   isTextItem,
   type EditingAsset,
   type EditingClipItem,
@@ -15,6 +17,10 @@ import {
   type EditingTextStyle,
   type TextVisualStyle,
 } from '@/types/editing'
+import {
+  filterPrimitivesForItem,
+  type FilterPrimitive,
+} from '@/utils/filterPipeline'
 import { evaluateTransform } from '@/utils/keyframes'
 import { formatTimecode } from '@/utils/time'
 
@@ -35,6 +41,42 @@ const emit = defineEmits<{
 }>()
 
 const playbackError = ref('')
+const editing = useEditingStore()
+
+interface PreviewFilterDefinition {
+  id: string
+  itemId: string
+  primitives: FilterPrimitive[]
+}
+
+const filterDefinitions = computed<PreviewFilterDefinition[]>(() => {
+  const sequence = props.sequence
+  if (!sequence) return []
+  const definitions: PreviewFilterDefinition[] = []
+  for (const track of sequence.tracks) {
+    if (track.type !== 'video') continue
+    for (const item of track.items) {
+      if (!isClipItem(item) || !item.enabled) continue
+      const primitives = filterPrimitivesForItem(item, editing.effectCatalog)
+      if (!primitives.length) continue
+      definitions.push({
+        id: `sf-filter-${item.id}`,
+        itemId: item.id,
+        primitives,
+      })
+    }
+  }
+  return definitions
+})
+
+const filterIds = computed(
+  () => new Set(filterDefinitions.value.map((entry) => entry.itemId)),
+)
+
+function slotFilterStyle(slot: { itemId: string | null }): CSSProperties {
+  if (!slot.itemId || !filterIds.value.has(slot.itemId)) return {}
+  return { filter: `url(#sf-filter-${slot.itemId})` }
+}
 
 const {
   isPlaying,
@@ -53,6 +95,7 @@ const {
   projectId: () => props.projectId,
   sequence: () => props.sequence,
   assetsById: () => props.assetsById,
+  transitionCatalog: () => editing.transitionCatalog,
   playheadMs: () => props.playheadMs,
   frameScale: () => frameScale.value,
   onPlayhead: (ms) => emit('update-playhead', ms),
@@ -175,6 +218,18 @@ const textLayers = computed<TextLayer[]>(() => {
   }
   return layers
 })
+
+function slotLayerStyle(slot: {
+  zIndex: number
+  blendMode: string
+  transitionStyle: CSSProperties
+}): CSSProperties {
+  return {
+    zIndex: slot.zIndex,
+    mixBlendMode: slot.blendMode as CSSProperties['mixBlendMode'],
+    ...slot.transitionStyle,
+  }
+}
 
 const progressPercent = computed(() => {
   if (duration.value <= 0) return 0
@@ -313,14 +368,59 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
         @click="handleFrameClick"
         @contextmenu.stop.prevent="openPreviewMenu"
       >
+        <svg class="preview-filter-defs" aria-hidden="true">
+          <defs>
+            <filter
+              v-for="definition in filterDefinitions"
+              :id="definition.id"
+              :key="definition.id"
+              color-interpolation-filters="sRGB"
+              x="0"
+              y="0"
+              width="100%"
+              height="100%"
+            >
+              <template
+                v-for="primitive in definition.primitives"
+                :key="primitive.id"
+              >
+                <feColorMatrix
+                  v-if="primitive.matrix"
+                  type="matrix"
+                  :values="primitive.matrix.join(' ')"
+                />
+                <feComponentTransfer
+                  v-if="primitive.curveR || primitive.curveG || primitive.curveB"
+                >
+                  <feFuncR
+                    type="table"
+                    :tableValues="primitive.curveR ?? '0 1'"
+                  />
+                  <feFuncG
+                    type="table"
+                    :tableValues="primitive.curveG ?? '0 1'"
+                  />
+                  <feFuncB
+                    type="table"
+                    :tableValues="primitive.curveB ?? '0 1'"
+                  />
+                </feComponentTransfer>
+              </template>
+            </filter>
+          </defs>
+        </svg>
+
         <div
           v-for="(slot, index) in videoSlots"
           v-show="slot.visible"
           :key="`video-slot-${slot.id}`"
           class="video-layer"
-          :style="{ zIndex: slot.zIndex, ...slot.transitionStyle }"
+          :style="slotLayerStyle(slot)"
         >
-          <div class="video-transform" :style="slot.transformStyle">
+          <div
+            class="video-transform"
+            :style="[slot.transformStyle, slotFilterStyle(slot)]"
+          >
             <video
               :ref="(el) => setVideoEl(index, el)"
               class="video-element"
@@ -487,6 +587,15 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
   overflow: hidden;
   background: #0c110f;
   cursor: pointer;
+  isolation: isolate;
+}
+
+.preview-filter-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .video-layer {

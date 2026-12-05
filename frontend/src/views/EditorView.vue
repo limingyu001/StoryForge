@@ -227,9 +227,35 @@ async function handleDeleteTrack(trackId: string): Promise<void> {
 async function handleMoveItemToTrack(payload: {
   itemId: string
   trackId: string
+  timelineStartMs?: number
+  followupMoves?: Array<{
+    itemId: string
+    trackId: string
+    timelineStartMs: number
+  }>
 }): Promise<void> {
-  const ok = await store.moveItemToTrack(payload.itemId, payload.trackId)
-  if (!ok) notifyFailure()
+  const ok = await store.moveItemToTrack(
+    payload.itemId,
+    payload.trackId,
+    payload.timelineStartMs,
+  )
+  if (!ok) {
+    notifyFailure()
+    return
+  }
+  for (const move of payload.followupMoves ?? []) {
+    // Move linked partners individually: the batch-move endpoint would expand
+    // the linked group again and apply the same delta twice to the primary.
+    const followupOk = await store.moveItemToTrack(
+      move.itemId,
+      move.trackId,
+      move.timelineStartMs,
+    )
+    if (!followupOk) {
+      notifyFailure()
+      return
+    }
+  }
 }
 
 async function handleMoveItems(payload: {
@@ -808,6 +834,7 @@ function handleKeydown(event: KeyboardEvent): void {
               :project-id="projectId"
               :sequence="sequence"
               :assets-by-id="store.assetsById"
+              :transition-catalog="store.transitionCatalog"
               :playhead-ms="store.playheadMs"
               :px-per-second="store.pxPerSecond"
               :scroll-ms="store.scrollMs"

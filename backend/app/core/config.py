@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     auto_create_tables: bool = True
 
     storage_root: Path = PROJECT_ROOT / "storage" / "projects"
+    asset_library_dir: Path = PROJECT_ROOT / "storage" / "asset_library"
     max_upload_size_mb: int = Field(default=2048, ge=1, le=20480)
     allowed_video_extensions: str = ".mp4,.mov,.avi,.mkv,.webm,.m4v"
     allowed_audio_extensions: str = ".mp3,.wav,.m4a,.aac,.flac,.ogg"

@@ -28,6 +28,34 @@ const available = computed<EffectCatalogEntry[]>(() =>
   }),
 )
 
+const catalogByType = computed(
+  () =>
+    new Map(
+      editing.effectCatalog.map((entry) => [entry.type, entry] as const),
+    ),
+)
+
+function entryFor(effectType: string): EffectCatalogEntry | undefined {
+  return catalogByType.value.get(effectType)
+}
+
+function paramLabel(effectType: string, name: string): string {
+  return (
+    entryFor(effectType)?.params.find((param) => param.name === name)?.label ??
+    name
+  )
+}
+
+function paramRange(
+  effectType: string,
+  name: string,
+): { min?: number; max?: number } {
+  const definition = entryFor(effectType)?.params.find(
+    (param) => param.name === name,
+  )
+  return { min: definition?.min, max: definition?.max }
+}
+
 async function addEffect(entry: EffectCatalogEntry): Promise<void> {
   if (!item.value) return
   const params = Object.fromEntries(
@@ -75,8 +103,11 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
     <header class="panel-head">
       <div>
         <h2>效果</h2>
-        <p>只保存静态参数；透明度/音量在预览与导出生效</p>
+        <p>滤镜按列表顺序叠加；透明度/音量与素材库滤镜进入预览和导出</p>
       </div>
+      <el-button size="small" text @click="editing.refreshLibraries">
+        刷新素材库
+      </el-button>
     </header>
 
     <div v-if="!item" class="effect-empty">
@@ -95,7 +126,15 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
       <div class="effect-list">
         <article v-for="effect in item.effects" :key="effect.id" class="effect-card">
           <div class="effect-head">
-            <strong>{{ effect.type }}</strong>
+            <strong>{{ entryFor(effect.type)?.label ?? effect.type }}</strong>
+            <el-tag
+              v-if="entryFor(effect.type)?.source === 'library'"
+              size="small"
+              type="success"
+              effect="plain"
+            >
+              素材库
+            </el-tag>
             <el-switch
               size="small"
               :model-value="effect.enabled"
@@ -105,13 +144,20 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
               <el-icon><Delete /></el-icon>
             </button>
           </div>
+          <p v-if="entryFor(effect.type)?.description" class="effect-description">
+            {{ entryFor(effect.type)?.description }}
+          </p>
           <div class="effect-params">
             <label v-for="(param, name) in effect.params" :key="name">
-              <span>{{ name }}</span>
+              <span :title="paramLabel(effect.type, String(name))">
+                {{ paramLabel(effect.type, String(name)) }}
+              </span>
               <el-input-number
                 size="small"
                 :model-value="Number(param.value ?? 0)"
-                :step="0.1"
+                :min="paramRange(effect.type, String(name)).min"
+                :max="paramRange(effect.type, String(name)).max"
+                :step="0.05"
                 :controls="false"
                 @change="changeParam(effect, String(name), Number($event ?? 0))"
               />
@@ -134,7 +180,11 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
         </el-button>
       </div>
       <p class="effect-note">
-        效果参数只支持静态值；透明度与音量会进入预览和导出，调色暂不渲染。效果数组顺序即应用顺序。
+        滤镜按列表顺序叠加；内置亮度/音量与素材库滤镜会进入预览和导出。`调色` 仍是数据占位。
+      </p>
+      <p v-if="editing.effectCatalogErrors.length" class="library-error">
+        素材库滤镜 manifest 有 {{ editing.effectCatalogErrors.length }} 个错误：
+        {{ editing.effectCatalogErrors.slice(0, 2).join('；') }}
       </p>
     </template>
   </section>
@@ -152,6 +202,10 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
 }
 
 .panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
   padding: 14px 16px 12px;
   border-bottom: 1px solid var(--line);
 }
@@ -210,6 +264,13 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
   color: var(--text-soft);
   font-family: var(--font-mono);
   font-size: 10px;
+}
+
+.effect-description {
+  margin-top: 4px;
+  color: var(--faint);
+  font-size: 8px;
+  line-height: 1.5;
 }
 
 .effect-remove {
@@ -271,5 +332,16 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
   color: var(--faint);
   font-size: 9px;
   line-height: 1.5;
+}
+
+.library-error {
+  margin: 0 14px 12px;
+  padding: 6px 8px;
+  border: 1px solid #e8c9c3;
+  border-radius: 6px;
+  color: #a04c42;
+  font-size: 8px;
+  line-height: 1.5;
+  background: #fdf4f2;
 }
 </style>

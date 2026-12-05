@@ -100,6 +100,12 @@ def build_item_read(item: EditingItem) -> EditingItemRead:
         linked_group_id=item.linked_group_id,
         effects=effects,
         transform=item.transform.model_dump(mode="json"),
+        blend_mode=getattr(item, "blend_mode", None),
+        speed_curve=(
+            item.speed_curve.model_dump(mode="json")
+            if item.kind == "clip" and item.speed_curve is not None
+            else None
+        ),
     )
     if item.kind == "clip":
         return EditingItemRead(

@@ -250,7 +250,7 @@ class EditingCore:
 
         migrated = False
         source_version = document.schema_version
-        if source_version in {"1.0", "1.1"}:
+        if source_version in {"1.0", "1.1", "1.2"}:
             try:
                 if recovered_from is None:
                     self._backup_before_migration(

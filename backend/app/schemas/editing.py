@@ -1,13 +1,16 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.editing.ids import COVER_ID_PATTERN
 from app.editing.schema import (
+    BlendMode,
     CandidateRef,
     EffectParam,
     ItemTransform,
+    SpeedCurve,
     TextRole,
     TextStyleBackground,
     TextStyleFill,
@@ -45,6 +48,8 @@ class AddItemRequest(BaseModel):
     style_id: str | None = Field(default=None, max_length=40)
     text_style: TextVisualStyle | None = None
     transform: ItemTransform | None = None
+    speed_curve: SpeedCurve | None = None
+    blend_mode: BlendMode | None = None
     duration_ms: int | None = Field(default=None, gt=0)
     language: str | None = None
     speaker: str | None = None
@@ -91,6 +96,8 @@ class UpdateItemRequest(BaseModel):
     # Editor speed control. The renderer and preview already read ClipItem.speed;
     # accepting it here makes the numeric input in the clip inspector real.
     speed: float | None = Field(default=None, ge=0.25, le=4.0)
+    speed_curve: SpeedCurve | None = None
+    blend_mode: BlendMode | None = None
     enabled: bool | None = None
     content: str | None = None
     role: TextRole | None = None
@@ -108,24 +115,29 @@ class UpdateItemRequest(BaseModel):
 
     @model_validator(mode="after")
     def check_has_change(self) -> "UpdateItemRequest":
-        editable = (
-            self.timeline_start_ms,
-            self.source_in_ms,
-            self.source_out_ms,
-            self.speed,
-            self.enabled,
-            self.content,
-            self.role,
-            self.style_id,
-            self.text_style,
-            self.transform,
-            self.duration_ms,
-            self.speaker,
-            self.shot_id,
-            self.rationale,
-            self.deviation_reason,
+        fields = (
+            "timeline_start_ms",
+            "source_in_ms",
+            "source_out_ms",
+            "speed",
+            "blend_mode",
+            "enabled",
+            "content",
+            "role",
+            "style_id",
+            "text_style",
+            "transform",
+            "duration_ms",
+            "speaker",
+            "shot_id",
+            "rationale",
+            "deviation_reason",
         )
-        if all(value is None for value in editable):
+        # ``speed_curve: null`` is meaningful (turn the curve off), so its
+        # presence counts even when the value is None.
+        if "speed_curve" not in self.model_fields_set and all(
+            getattr(self, name) is None for name in fields
+        ):
             raise ValueError("至少需要提供一个要修改的字段")
         return self
 
@@ -391,6 +403,35 @@ class SaveWorkspaceRequest(BaseModel):
 class TransitionCatalogRead(BaseModel):
     version: str
     types: list[dict[str, Any]] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+class CoverFrameSelection(BaseModel):
+    mode: Literal["frame"] = "frame"
+    time_ms: int = Field(ge=0)
+
+
+class CoverImageSelection(BaseModel):
+    mode: Literal["image"] = "image"
+    cover_id: str = Field(pattern=COVER_ID_PATTERN)
+
+
+CoverSelection = Annotated[
+    Union[CoverFrameSelection, CoverImageSelection],
+    Field(discriminator="mode"),
+]
+
+
+class RenderCreateRequest(BaseModel):
+    cover: CoverSelection | None = None
+
+
+class CoverPreviewRequest(BaseModel):
+    time_ms: int = Field(ge=0)
+
+
+class CoverUploadRead(BaseModel):
+    cover_id: str
 
 
 class RenderJobRead(BaseModel):
@@ -400,6 +441,8 @@ class RenderJobRead(BaseModel):
     message: str = ""
     error: str | None = None
     output: str | None = None
+    cover: str | None = None
+    cover_mode: str | None = None
     revision: int
     width: int
     height: int
@@ -483,6 +526,8 @@ class EditingItemRead(BaseModel):
     linked_group_id: str | None = None
     effects: list[EditingEffectRead] = Field(default_factory=list)
     transform: dict[str, Any] = Field(default_factory=dict)
+    blend_mode: str | None = None
+    speed_curve: dict[str, Any] | None = None
 
 
 class EditingTrackStateRead(BaseModel):
@@ -552,7 +597,9 @@ class EditingMutationRead(BaseModel):
 
 
 class EffectCatalogRead(BaseModel):
+    version: str = "1.0"
     types: list[dict[str, Any]]
+    errors: list[str] = Field(default_factory=list)
 
 
 class StoryboardMutationRead(BaseModel):

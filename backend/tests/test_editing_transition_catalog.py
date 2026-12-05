@@ -24,7 +24,7 @@ from test_editing_service import _call
 
 def test_catalog_shape_and_defaults() -> None:
     payload = catalog_payload()
-    assert payload["version"] == "1.0"
+    assert payload["version"] == "1.1"
     types = {entry["type"]: entry for entry in payload["types"]}
     assert set(types) == {
         "cross_dissolve",
@@ -229,5 +229,5 @@ def test_catalog_endpoint(api_client, project_media) -> None:
     )
     assert response.status_code == 200
     payload = response.json()
-    assert payload["version"] == "1.0"
+    assert payload["version"] == "1.1"
     assert len(payload["types"]) == 5

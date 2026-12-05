@@ -1,6 +1,6 @@
 # StoryForge
 
-StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经支持多视频/音频/字幕轨、自定义文字、元素变换与关键帧、标准转场参数清单、连续多轨预览，以及后端 FFmpeg 逐帧合成导出 MP4。导演 Agent 已接入：后端先从数据库汇总项目素材与内容分析，再调用真实模型生成故事板与镜头级方案，前端可以选择成片时长、启动作业、查看进度并审阅完整分镜。剪辑 Agent 仍是下一阶段的接入位置。
+StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经支持多视频/音频/字幕轨、自定义文字、元素变换与关键帧、混合模式、曲线变速、标准转场参数清单、连续多轨预览，以及带封面的后端 FFmpeg 逐帧合成导出 MP4。导演 Agent 已接入：后端先从数据库汇总项目素材与内容分析，再调用真实模型生成故事板与镜头级方案，前端可以选择成片时长、启动作业、查看进度并审阅完整分镜。剪辑 Agent 仍是下一阶段的接入位置。
 
 分析引擎保持独立进程：后端编排任务、记录进度、落盘两份 JSON、切块、Embedding 和检索；引擎只负责「视频 → 两份 JSON + 中间产物」，不连接数据库。
 
@@ -22,7 +22,7 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - DashScope `qwen3.7-text-embedding-flash`（1024 维）批量 Embedding、`embedding_cache` 缓存、pgvector HNSW 索引
 - 项目内多视频统一语义检索（调试接口），按 `media_id`、kind、时间范围过滤
 - 前端分析面板：逐视频状态、进度轮询、overall 摘要、场景列表、点击场景跳转视频时间
-- 剪辑工作台：`project.json` schema `1.2`，多视频/音频/字幕轨，同类轨道放不下时自动补轨，也支持手动添加/删除/移动轨道
+- 剪辑工作台：`project.json` schema `1.3`，多视频/音频/字幕轨，同类轨道放不下时自动补轨，也支持手动添加/删除/移动轨道
 - 独立音频素材：上传 MP3/WAV/M4A/AAC/FLAC/OGG，素材池显示音频卡片，可直接放到任意音轨叠加音乐
 - 多轨连续预览：主时钟驱动播放头，所有可见视频轨按 index 叠加，所有音轨混音，所有字幕轨可同时显示文字
 - 元素基础属性：x/y、缩放、旋转、透明度、锚点；变换与透明度支持关键帧（线性/缓入/缓出/缓入缓出）
@@ -32,12 +32,17 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - 导出成片：后端逐帧合成多轨、文字、变换、关键帧与转场，FFmpeg 编码 MP4（H.264/AAC），后台任务、进度轮询与下载
 - 时间线片段操作：添加、移动、左右修剪、分割、删除（留空/波纹）、轨道锁定/静音/独奏/隐藏；右键菜单、拖动播放头、快捷键说明
 - 片段检查器精确输入：时间线起点、素材入/出点、字幕时长按秒输入（保留毫秒），速度按倍率输入（0.25×–4×）；变速会同步联动音频，预览与导出都会按新速度处理
+- 混合模式：视频片段支持正常、正片叠底、滤色、叠加、变暗/变亮、颜色减淡/加深、强光、柔光、差值、排除；预览用 CSS `mix-blend-mode`，导出用同一套 W3C 公式逐帧合成
+- 曲线变速：每条视频/音频片段可启用速度曲线（预设 + 鼠标拖动控制点），曲线只改变片段内部的快慢节奏，总时长仍由速度倍率决定；预览与导出使用同一套积分映射
+- 视频封面：导出时可选“不设置 / 截取时间线某一帧 / 导入图片”，封面会作为 `attached_pic` 流写入 MP4，并可在导出记录里单独查看
 - 时间线导航与多选：轨道区滚轮横向滚动、Ctrl+滚轮以指针为锚缩放；Ctrl+点击片段多选，轨道空白处拖动框选；多选后 Delete 批量删除、拖动整组移动，均只产生一个撤销点
 - 撤销：每次编辑前保存上一版工程，`Ctrl+Z` / 工具栏「撤销」恢复删除、分割、移动、A/V 联动、轨道状态等操作；历史上限 50 步，保存在 `editing/undo/`
 - 素材缩略图：素材池和视频/音频片段显示首帧/音频占位（前端离屏解码生成，缓存复用）
 - 故事板与镜头：创建/编辑/批准、候选区间、从候选铺到 V1、`shot_id` 溯源、时间线对账
 - 转录与字幕：从 active 分析 run 导入 VAD 句段、编辑句段、生成字幕、样式与 SRT 导出；生成字幕继续使用共享样式
 - A/V 联动：视频片段同时创建音频、联动组的移动/修剪/分割/删除、解除后独立移动
+- 素材库滤镜：`warm_film` / `mono` / `cool_tone` / `vivid` 内置，支持颜色矩阵、通道曲线与安全表达式；在线素材库把 JSON manifest 放入 `ASSET_LIBRARY_DIR/filters/` 即可加载。滤镜进入预览和导出，详见 [docs/asset-library-manifests.md](docs/asset-library-manifests.md)
+- 素材库转场：转场 manifest 可选择 `dissolve` / `slide` / `wipe` / `zoom_dissolve` / `audio_crossfade` 渲染原语并配置参数、时长和轨道类型；放到 `ASSET_LIBRARY_DIR/transitions/` 即可加载
 - 静态效果：`opacity` / `audio_gain` / `color_correct`；`color_correct` 仍只在数据层保存，预览/导出暂不渲染
 - 标记：时间线绝对时间标记，增删改、不随波纹删除移动
 - 命名版本与检查点：项目级完整快照、恢复；`changes.jsonl` change feed 与 409 字段级变更；`workspace/<client_id>.json` 视图状态
@@ -118,6 +123,8 @@ StoryForge/
 │   └── projects/             # 运行时项目数据，已被 .gitignore 忽略
 ├── docs/
 │   ├── architecture.md
+│   ├── asset-library-manifests.md
+│   ├── filter-customization.md
 │   ├── postgresql.md
 │   ├── [doc]editing-project-file-design.md
 │   ├── [doc]editing-operation-review.md
@@ -133,7 +140,7 @@ StoryForge/
 
 完成下面的前置条件和依赖安装后，双击仓库根目录的 `start-dev.bat`：
 
-- 打开两个命令行窗口，分别启动 FastAPI（`http://127.0.0.1:8000`，带 `--reload`）和 Vite（`http://127.0.0.1:5173`，监听 `0.0.0.0`）
+- 打开两个命令行窗口，分别启动 FastAPI（`http://127.0.0.1:8000`，带 `--reload`）和 Vite（默认 `http://127.0.0.1:5173`，监听 `0.0.0.0`；如果 5173 已被其他项目占用，会自动改用 `5180`）
 - 等待两个服务就绪后自动打开浏览器
 - 关闭 “StoryForge Backend” 和 “StoryForge Frontend” 两个窗口即可停止
 - 启动前会检查 `backend/.env`、`backend/.venv` 和 `frontend/node_modules`
@@ -276,7 +283,7 @@ npm run dev
 13. P1 音频/联动：素材池默认开启「同时创建音频」，加入视频后 A1 自动出现音频片段；检查器可解除联动后单独移动音频。
 14. 多轨/文字/关键帧：工具栏「轨道」添加 V2/A2/S2；「文字」在播放头新建文字，可在右侧改字体/描边/阴影；片段或文字的「基础属性」里点菱形添加关键帧。
 15. 转场：选中同一轨道首尾相接的两个片段（可以不同素材），在右栏「转场」选类型、时长、对齐与参数；时间线上会显示转场条。
-16. 导出：点标题栏「导出成片」→「开始导出」，后台逐帧合成并显示进度；完成后下载 MP4。静音/隐藏轨道会反映到成片。
+16. 导出：点标题栏「导出成片」，按需选择封面（当前时间线画面或导入图片），再点「开始导出」；后台逐帧合成并显示进度，完成后下载 MP4，也可单独查看封面。静音/隐藏轨道会反映到成片。
 17. 效果/标记：右栏「效果」加 `opacity`/`audio_gain`；播放头放在标尺上按 `M` 加标记。
 18. 版本/界面恢复：右栏「版本」创建命名版本并恢复；播放头、缩放、横向滚动与选中状态会写入 `editing/workspace/<client_id>.json`，刷新后恢复。
 19. 导演 Agent：完成所有视频分析后，在项目详情右栏填写需求、选择成片时长并「启动导演 Agent」。后端先从数据库汇总素材与分析结果，再调用 `DIRECTOR_LLM_MODEL` 生成方案；右侧状态会按读取素材 → 规划故事板 → 生成分镜推进，完成后可「查看完整方案」。真实模型一次运行通常需要数分钟，页面刷新后会自动恢复轮询。
@@ -298,6 +305,7 @@ cd backend
 | `DATABASE_URL` | **必填** | SQLAlchemy 连接串，PostgreSQL 示例：`postgresql+psycopg2://user:pass@host:5432/db` |
 | `AUTO_CREATE_TABLES` | `true` | 启动时调用 `CREATE TABLE IF NOT EXISTS` 等价逻辑 |
 | `STORAGE_ROOT` | `../storage/projects` | 项目根目录。相对路径相对 `backend/` 解析 |
+| `ASSET_LIBRARY_DIR` | `../storage/asset_library` | 素材库 manifest 根目录，下含 `filters/`、`transitions/` |
 | `MAX_UPLOAD_SIZE_MB` | `2048` | 单个上传文件上限 |
 | `ALLOWED_VIDEO_EXTENSIONS` | `.mp4,.mov,.avi,.mkv,.webm,.m4v` | 允许的上传后缀 |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | 逗号分隔的允许来源 |
@@ -395,11 +403,14 @@ cd backend
 | `GET` | `/projects/{project_id}/editing/sequences/{sequence_id}/subtitles/export` | 导出 SRT |
 | `PATCH` | `/projects/{project_id}/editing/text-styles/{style_id}` | 修改字幕样式 |
 | `POST` | `/projects/{project_id}/editing/tts` | 文本转语音：`{text, voice?, style?}`，调用 MiMo `mimo-v2.5-tts`，返回生成的音频 `media_id`/时长；音频落盘为项目音频素材 |
-| `GET/POST` | `/projects/{project_id}/editing/effects/catalog`、`.../items/{item_id}/effects` | 效果目录与效果增删改 |
-| `GET` | `/projects/{project_id}/editing/transitions/catalog` | 标准转场参数清单 |
+| `GET/POST` | `/projects/{project_id}/editing/effects/catalog`、`.../items/{item_id}/effects` | 核心效果 + 素材库滤镜目录，以及效果增删改 |
+| `GET` | `/projects/{project_id}/editing/transitions/catalog` | 内置 + 素材库转场参数清单；含 `source`、`version`、`errors` |
 | `POST/PATCH/DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/transitions...` | 转场增删改，支持 `type` / `params` |
-| `POST` | `/projects/{project_id}/editing/renders` | 后台导出 MP4，返回任务状态 |
+| `POST` | `/projects/{project_id}/editing/renders` | 后台导出 MP4（可带 `cover`），返回任务状态 |
+| `POST` | `/projects/{project_id}/editing/renders/covers` | 上传封面图片，返回 `cover_id` |
+| `POST` | `/projects/{project_id}/editing/renders/cover-preview` | 截取时间线某一帧作为封面预览（PNG） |
 | `GET` | `/projects/{project_id}/editing/renders`、`.../renders/{job_id}` | 导出任务列表/进度 |
+| `GET` | `/projects/{project_id}/editing/renders/{job_id}/cover` | 下载成片封面 |
 | `GET` | `/projects/{project_id}/editing/renders/{job_id}/file` | 下载已完成的 MP4 |
 | `POST/PATCH/DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/markers...` | 标记增删改 |
 | `GET/POST/DELETE` | `/projects/{project_id}/editing/versions`、`.../checkpoints` | 命名版本与检查点 |
@@ -502,7 +513,7 @@ curl -X POST http://127.0.0.1:8000/api/projects/project_xxxxxxxxxxxx/upload \
 
 ```text
 storage/projects/project_<id>/editing/
-├── project.json                 # 唯一可编辑真源（schema 1.2）
+├── project.json                 # 唯一可编辑真源（schema 1.3）
 ├── project.json.bak             # 上一次成功写入
 ├── project.json.pre-1.1.*       # 1.0 → 1.1 迁移前备份
 ├── .project.lock                # 进程内 + 跨进程文件锁
@@ -524,8 +535,9 @@ storage/projects/project_<id>/editing/
 
 - **按 `project_id` 获取上下文**：Agent 调用后端服务读取项目与素材元数据，而不是依赖本地绝对路径。
 - **`analysis/{media_id}/{run_id}/`**：每次分析的两份 JSON 与中间产物；数据库保留 JSONB payload 和语义块。
-- **`editing/`**：schema 1.2 工程文档（多轨 + 素材库 + 故事板 + 转录 + 文字样式 + 效果/转场/标记 + 元素变换/关键帧），以及版本快照、撤销历史、change feed、幂等账本和 workspace。
-- **`renders/`**：导出任务目录，每个任务包含 `snapshot.json`、`status.json` 与 `output.mp4`；通过 `editing/renders` 接口查询和下载。
+- **`editing/`**：schema 1.3 工程文档（多轨 + 素材库 + 故事板 + 转录 + 文字样式 + 效果/转场/标记 + 元素变换/关键帧 + 混合模式/速度曲线），以及版本快照、撤销历史、change feed、幂等账本和 workspace。
+- **`covers/`**：导入的封面图片；渲染时按成片画幅裁切。
+- **`renders/`**：导出任务目录，每个任务包含 `snapshot.json`、`status.json`、`cover.jpg` 与 `output.mp4`；通过 `editing/renders` 接口查询和下载。
 - **`assets/frames/`、`assets/audio/`**：关键帧、音频等中间资产。
 - **`logs/analysis-{run_id}.log`**：每个分析 run 的引擎 stdout/stderr。
 - **Agent 接入点**：后续 Agent 通过 `RetrievalService` 取证据，不直接读 JSON 文件；`analysis_documents.payload` + JSON Pointer 用于回查完整证据。

@@ -8,8 +8,15 @@ import {
   type EditingSequence,
   type EditingTrack,
   type EditingTransition,
+  type TransitionCatalogEntry,
 } from '@/types/editing'
 import { evaluateTransform } from '@/utils/keyframes'
+import {
+  curveArea,
+  curveProgress,
+  playbackRateFactor,
+  speedAt,
+} from '@/utils/speedCurve'
 import { transitionVisual, transitionWindow } from '@/utils/transitionPreview'
 
 const VIDEO_SLOT_MIN = 4
@@ -32,6 +39,7 @@ export interface TimelinePlayerOptions {
   projectId: () => string
   sequence: () => EditingSequence | null
   assetsById: () => Record<string, EditingAsset>
+  transitionCatalog?: () => TransitionCatalogEntry[]
   playheadMs: () => number
   frameScale?: () => number
   onPlayhead: (ms: number) => void
@@ -51,6 +59,7 @@ export interface VideoSlotState {
   zIndex: number
   transitionStyle: CSSProperties
   transformStyle: CSSProperties
+  blendMode: string
   wantPlaying: boolean
   frozen: boolean
   speed: number
@@ -76,6 +85,7 @@ interface VideoLayerDescriptor {
   zIndex: number
   transitionStyle: CSSProperties
   transformStyle: CSSProperties
+  blendMode: string
 }
 
 interface AudioLayerDescriptor {
@@ -142,6 +152,17 @@ function anchorOrigin(anchor: string): string {
   }
 }
 
+function transitionRendererKind(
+  type: string,
+  catalog: TransitionCatalogEntry[],
+): string {
+  return (
+    catalog.find((entry) => entry.type === type)?.renderer?.kind ??
+    RENDERER_KIND[type] ??
+    type
+  )
+}
+
 function transitionCurveGain(
   curve: string,
   progress: number,
@@ -171,6 +192,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       zIndex: 0,
       transitionStyle: {},
       transformStyle: {},
+      blendMode: 'normal',
       wantPlaying: false,
       frozen: false,
       speed: 1,
@@ -237,22 +259,54 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
 
   function sourcePosition(item: EditingClipItem, timeMs: number): SourcePosition {
     const speed = item.speed > 0 ? item.speed : 1
-    let desiredMs = item.source.in_ms + (timeMs - item.timeline_start_ms) * speed
+    const localMs = timeMs - item.timeline_start_ms
+    const duration = Math.max(1, item.duration_ms)
+    let desiredMs: number
+    if (item.speed_curve) {
+      const area = curveArea(item.speed_curve)
+      if (localMs < 0) {
+        desiredMs =
+          item.source.in_ms +
+          localMs * speed * (speedAt(item.speed_curve, 0) / area)
+      } else if (localMs > duration) {
+        desiredMs =
+          item.source.out_ms +
+          (localMs - duration) * speed * (speedAt(item.speed_curve, 1) / area)
+      } else {
+        const progress = curveProgress(item.speed_curve, localMs / duration)
+        desiredMs =
+          item.source.in_ms +
+          (item.source.out_ms - item.source.in_ms) * progress
+      }
+    } else {
+      desiredMs = item.source.in_ms + localMs * speed
+    }
     let frozen = false
     if (desiredMs < 0) {
       desiredMs = 0
       frozen = true
     }
     const asset = options.assetsById()[item.source.asset_id]
-    const duration = asset?.duration_ms ?? null
-    if (duration !== null) {
-      const upper = Math.max(0, duration - 20)
+    const assetDuration = asset?.duration_ms ?? null
+    if (assetDuration !== null) {
+      const upper = Math.max(0, assetDuration - 20)
       if (desiredMs > upper) {
         desiredMs = upper
         frozen = true
       }
     }
     return { seconds: desiredMs / 1000, frozen }
+  }
+
+  function itemPlaybackRate(item: EditingClipItem, timeMs: number): number {
+    const speed = item.speed > 0 ? item.speed : 1
+    const duration = Math.max(1, item.duration_ms)
+    const progress = clamp(
+      (timeMs - item.timeline_start_ms) / duration,
+      0,
+      1,
+    )
+    return clamp(speed * playbackRateFactor(item.speed_curve, progress), 0.25, 4)
   }
 
   function itemTransformStyle(item: EditingClipItem, localMs: number): CSSProperties {
@@ -307,8 +361,10 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
   function trackVideoLayers(track: EditingTrack, timeMs: number): VideoLayerDescriptor[] {
     const transition = activeTransition(track, timeMs)
     if (transition) {
-      const kind =
-        RENDERER_KIND[transition.transition.type] ?? transition.transition.type
+      const kind = transitionRendererKind(
+        transition.transition.type,
+        options.transitionCatalog?.() ?? [],
+      )
       const visual = transitionVisual(
         kind,
         transition.progress,
@@ -329,6 +385,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
           zIndex: baseZ,
           transitionStyle: visual.outgoing,
           transformStyle: itemTransformStyle(transition.fromItem, fromLocal),
+          blendMode: transition.fromItem.blend_mode || 'normal',
         },
         {
           item: transition.toItem,
@@ -339,6 +396,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
           zIndex: baseZ + 1,
           transitionStyle: visual.incoming,
           transformStyle: itemTransformStyle(transition.toItem, toLocal),
+          blendMode: transition.toItem.blend_mode || 'normal',
         },
       ]
     }
@@ -355,6 +413,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
         zIndex: 10 + track.index * 4,
         transitionStyle: {},
         transformStyle: itemTransformStyle(item, timeMs - item.timeline_start_ms),
+        blendMode: item.blend_mode || 'normal',
       },
     ]
   }
@@ -388,6 +447,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       zIndex: 0,
       transitionStyle: {},
       transformStyle: {},
+      blendMode: 'normal',
       wantPlaying: false,
       frozen: false,
       speed: 1,
@@ -419,6 +479,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     slot.speed = 1
     slot.transitionStyle = {}
     slot.transformStyle = {}
+    slot.blendMode = 'normal'
   }
 
   function allocateSlot(itemId: string, timeMs: number): number {
@@ -544,8 +605,9 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       slot.zIndex = layer.zIndex
       slot.transitionStyle = layer.transitionStyle
       slot.transformStyle = layer.transformStyle
+      slot.blendMode = layer.blendMode
       slot.frozen = layer.frozen
-      slot.speed = clamp(layer.item.speed, 0.25, 4)
+      slot.speed = itemPlaybackRate(layer.item, timeMs)
       slot.wantPlaying = isPlaying.value
       slot.lastUsedMs = timeMs
       applySlotSource(slot, index, layer.item, layer.sourceSeconds)
@@ -564,6 +626,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       slot.zIndex = 0
       slot.transitionStyle = {}
       slot.transformStyle = {}
+      slot.blendMode = 'normal'
       slot.frozen = false
       slot.speed = 1
       slot.wantPlaying = false
@@ -667,7 +730,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       slot.lastUsedMs = timeMs
       slot.gain = descriptor.gain * audioVolume(item)
       slot.assetId = item.source.asset_id
-      setPlaybackRate(slot.element, item.speed)
+      setPlaybackRate(slot.element, itemPlaybackRate(item, timeMs))
       const url = mediaUrlFor(item)
       if (!url) {
         slot.element.pause()

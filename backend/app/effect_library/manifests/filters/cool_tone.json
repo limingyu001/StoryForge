@@ -1,0 +1,28 @@
+{
+  "schema": "storyforge.filter/1",
+  "id": "cool_tone",
+  "label": "冷色调",
+  "description": "压低红通道、提升蓝通道，适合夜景与冷调叙事。",
+  "author": "StoryForge",
+  "version": "1.0.0",
+  "targets": ["video"],
+  "params": {
+    "strength": {
+      "label": "强度",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 1
+    }
+  },
+  "renderer": {
+    "kind": "color_pipeline",
+    "matrix": [
+      0.92, 0, 0, 0, 0,
+      0, 1.0, 0.01, 0, 0,
+      0, 0.02, 1.08, 0, 0.02,
+      0, 0, 0, 1, 0
+    ],
+    "mix_param": "strength"
+  }
+}

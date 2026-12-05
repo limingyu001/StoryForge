@@ -1,0 +1,30 @@
+{
+  "schema": "storyforge.transition/1",
+  "type": "wipe",
+  "label": "擦除",
+  "description": "按方向逐步显示新画面，可控制边缘柔化。",
+  "author": "StoryForge",
+  "version": "1.0.0",
+  "track_types": ["video"],
+  "renderer": {"kind": "wipe"},
+  "default_duration_ms": 600,
+  "min_duration_ms": 100,
+  "max_duration_ms": 5000,
+  "default_alignment": "center",
+  "alignments": ["center", "start", "end"],
+  "params": {
+    "direction": {
+      "label": "方向",
+      "type": "enum",
+      "options": ["left", "right", "up", "down"],
+      "default": "right"
+    },
+    "softness_px": {
+      "label": "边缘柔化",
+      "type": "number",
+      "min": 0,
+      "max": 128,
+      "default": 16
+    }
+  }
+}

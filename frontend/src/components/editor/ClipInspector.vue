@@ -3,11 +3,13 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete, Link, Scissor } from '@element-plus/icons-vue'
 
+import SpeedCurveEditor from '@/components/editor/SpeedCurveEditor.vue'
 import TransformInspector from '@/components/editor/TransformInspector.vue'
 import { useEditingStore } from '@/stores/editing'
 import {
   isClipItem,
   isTextItem,
+  type BlendMode,
   type EditingAsset,
   type EditingItem,
   type UpdateItemPayload,
@@ -213,6 +215,26 @@ const splitHint = computed(() => {
     : '把播放头放到片段内部才能分割'
 })
 
+const BLEND_OPTIONS: Array<{ value: BlendMode; label: string }> = [
+  { value: 'normal', label: '正常' },
+  { value: 'multiply', label: '正片叠底' },
+  { value: 'screen', label: '滤色' },
+  { value: 'overlay', label: '叠加' },
+  { value: 'darken', label: '变暗' },
+  { value: 'lighten', label: '变亮' },
+  { value: 'color-dodge', label: '颜色减淡' },
+  { value: 'color-burn', label: '颜色加深' },
+  { value: 'hard-light', label: '强光' },
+  { value: 'soft-light', label: '柔光' },
+  { value: 'difference', label: '差值' },
+  { value: 'exclusion', label: '排除' },
+]
+
+async function commitBlendMode(value: BlendMode): Promise<void> {
+  if (props.disabled) return
+  await applyPatch({ blend_mode: value })
+}
+
 const kindLabel = computed(() => {
   if (!props.item) return ''
   if (isTextItem(props.item)) return '字幕'
@@ -327,6 +349,28 @@ const kindLabel = computed(() => {
               <span class="edit-timecode">{{ speedDurationHint }}</span>
             </dd>
           </div>
+          <div
+            v-if="trackType === 'video'"
+            class="inspector-row inspector-row--edit"
+          >
+            <dt>混合模式</dt>
+            <dd class="edit-field">
+              <el-select
+                :model-value="item.blend_mode"
+                size="small"
+                class="blend-select"
+                :disabled="disabled"
+                @change="commitBlendMode"
+              >
+                <el-option
+                  v-for="option in BLEND_OPTIONS"
+                  :key="option.value"
+                  :label="option.label"
+                  :value="option.value"
+                />
+              </el-select>
+            </dd>
+          </div>
           <div class="inspector-row">
             <dt>片段时长</dt>
             <dd>{{ formatDuration(item.duration_ms) }}</dd>
@@ -378,6 +422,11 @@ const kindLabel = computed(() => {
 
       <TransformInspector
         v-if="isClipItem(item) && trackType === 'video'"
+        :item="item"
+        :disabled="disabled"
+      />
+      <SpeedCurveEditor
+        v-if="isClipItem(item)"
         :item="item"
         :disabled="disabled"
       />
@@ -575,6 +624,16 @@ const kindLabel = computed(() => {
 .edit-unit {
   color: var(--faint);
   font-size: 9px;
+}
+
+.blend-select {
+  width: 118px;
+}
+
+.blend-select :deep(.el-select__wrapper) {
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 10px;
 }
 
 .edit-timecode {

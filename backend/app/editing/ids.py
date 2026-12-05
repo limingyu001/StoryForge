@@ -20,6 +20,7 @@ LINKED_GROUP_ID_PATTERN = r"^lnk_[a-f0-9]{12}$"
 MARKER_ID_PATTERN = r"^mkr_[a-f0-9]{12}$"
 VERSION_ID_PATTERN = r"^ver_[a-f0-9]{12}$"
 CHECKPOINT_ID_PATTERN = r"^ckp_[a-f0-9]{12}$"
+COVER_ID_PATTERN = r"^cvr_[a-f0-9]{12}$"
 CLIENT_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 
 

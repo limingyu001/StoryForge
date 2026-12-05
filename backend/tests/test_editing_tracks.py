@@ -277,3 +277,68 @@ def test_move_item_to_other_track(
     moved = next(track for track in tracks if track.type == "video" and track.index == 1)
     assert all(item.id != added.created_item.id for item in source.items)
     assert any(item.id == added.created_item.id for item in moved.items)
+
+def test_move_linked_audio_to_another_audio_track(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id = _bootstrap(editing_service, sqlite_factory, project_id)
+    _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_clip(
+            db,
+            project,
+            sequence_id,
+            AddClipRequest(
+                asset_id=asset_id,
+                link_audio=True,
+                source_out_ms=3000,
+                expected_revision=1,
+            ),
+        ),
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        loaded = editing_service.ensure_document(db, project)
+        tracks = loaded.document.sequences[0].tracks
+        audio_track = next(track for track in tracks if track.type == "audio")
+        audio_item_id = audio_track.items[0].id
+
+    _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_track(
+            db,
+            project,
+            sequence_id,
+            AddTrackRequest(type="audio", expected_revision=2),
+        ),
+    )
+    target = next(
+        track
+        for track in _tracks(editing_service, sqlite_factory, project_id)
+        if track.type == "audio" and track.index == 1
+    )
+    moved = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.move_item_to_track(
+            db,
+            project,
+            sequence_id,
+            audio_item_id,
+            MoveToTrackRequest(track_id=target.id, expected_revision=3),
+        ),
+    )
+    assert moved.updated_items[0].id == audio_item_id
+    target_items = {
+        item.id
+        for track in _tracks(editing_service, sqlite_factory, project_id)
+        if track.id == target.id
+        for item in track.items
+    }
+    assert audio_item_id in target_items

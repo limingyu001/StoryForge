@@ -6,6 +6,7 @@ import { Download, MagicStick, Refresh, Upload } from '@element-plus/icons-vue'
 import { isClipItem, type EditingTranscriptSegment } from '@/types/editing'
 import { useEditingStore } from '@/stores/editing'
 import { useSubtitleStore } from '@/stores/subtitles'
+import { timelineLocalMs } from '@/utils/speedCurve'
 import { formatDuration } from '@/utils/time'
 
 const editing = useEditingStore()
@@ -75,8 +76,7 @@ function seekSegment(segment: EditingTranscriptSegment): void {
     return
   }
   const timeline =
-    clip.timeline_start_ms +
-    Math.round((segment.start_ms - clip.source.in_ms) / clip.speed)
+    clip.timeline_start_ms + Math.round(timelineLocalMs(clip, segment.start_ms))
   editing.setPlayhead(timeline)
 }
 

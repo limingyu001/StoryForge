@@ -5,6 +5,7 @@ import json
 import pytest
 
 from app.core.exceptions import EditingSchemaMigrationFailedError
+from app.editing.migrations import migrate_document
 from app.models.project import Project
 from editing_helpers import make_asset, make_document, make_item
 
@@ -34,7 +35,7 @@ def _write_p0_document(storage, project_id: str, media_id: str) -> None:
     )
 
 
-def test_p0_document_migrates_to_1_2(
+def test_p0_document_migrates_to_1_3(
     sqlite_factory, storage, project_media, editing_service
 ) -> None:
     project_id, media_id = project_media
@@ -45,15 +46,15 @@ def test_p0_document_migrates_to_1_2(
         loaded = editing_service.ensure_document(db, project)
 
     document = loaded.document
-    assert document.schema_version == "1.2"
+    assert document.schema_version == "1.3"
     assert len(document.text_styles) == 1
     assert document.settings.default_text_style_id == document.text_styles[0].id
     item = document.sequences[0].tracks[0].items[0]
     assert item.timeline_start_ms == 1000
     assert item.source.in_ms == 1000
     assert item.source.out_ms == 7000
-    # +2 migrations (1.0→1.1→1.2), +1 for syncing the database project name.
-    assert document.meta.revision == 4
+    # +3 migrations (1.0→1.1→1.2→1.3), +1 for syncing the database project name.
+    assert document.meta.revision == 5
 
     backups = list(
         storage.editing_dir(project_id).glob("project.json.pre-1.0.*")
@@ -77,10 +78,30 @@ def test_migration_is_idempotent(
         project = db.get(Project, project_id)
         second = editing_service.ensure_document(db, project)
 
-    assert second.document.schema_version == "1.2"
+    assert second.document.schema_version == "1.3"
     assert second.document.meta.revision == revision
     assert second.document.settings.default_text_style_id == style_id
     assert len(second.document.text_styles) == 1
+
+
+def test_v1_2_document_stamps_v1_3_defaults() -> None:
+    document = make_document(
+        project_id="project_aaaaaaaaaaaa",
+        items=[make_item(start_ms=0, in_ms=0, out_ms=4000)],
+        assets=[make_asset(media_id="media_bbbbbbbbbbbb")],
+    )
+    document.schema_version = "1.2"
+    revision = document.meta.revision
+
+    migrated = migrate_document(document)
+
+    assert migrated.schema_version == "1.3"
+    assert migrated.meta.revision == revision + 1
+    item = migrated.sequences[0].tracks[0].items[0]
+    assert item.blend_mode == "normal"
+    assert item.speed_curve is None
+    assert migrated.meta.last_write is not None
+    assert migrated.meta.last_write.result["from"] == "1.2"
 
 
 def test_migration_failure_keeps_original(

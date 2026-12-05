@@ -2,128 +2,34 @@ from __future__ import annotations
 
 from typing import Any
 
-CATALOG_VERSION = "1.0"
+from app.effect_library.registry import get_effect_library
 
-TRANSITION_CATALOG: dict[str, dict[str, Any]] = {
-    "cross_dissolve": {
-        "label": "交叉叠化",
-        "track_types": ["video"],
-        "renderer": {"kind": "dissolve"},
-        "default_duration_ms": 500,
-        "min_duration_ms": 100,
-        "max_duration_ms": 5000,
-        "default_alignment": "center",
-        "alignments": ["center", "start", "end"],
-        "params": {
-            "curve": {
-                "label": "曲线",
-                "type": "enum",
-                "options": ["linear", "ease_in_out"],
-                "default": "linear",
-            }
-        },
-    },
-    "slide": {
-        "label": "滑动",
-        "track_types": ["video"],
-        "renderer": {"kind": "slide"},
-        "default_duration_ms": 500,
-        "min_duration_ms": 100,
-        "max_duration_ms": 5000,
-        "default_alignment": "center",
-        "alignments": ["center", "start", "end"],
-        "params": {
-            "direction": {
-                "label": "方向",
-                "type": "enum",
-                "options": ["left", "right", "up", "down"],
-                "default": "left",
-            },
-            "fade": {"label": "同时淡化", "type": "boolean", "default": False},
-        },
-    },
-    "wipe": {
-        "label": "擦除",
-        "track_types": ["video"],
-        "renderer": {"kind": "wipe"},
-        "default_duration_ms": 600,
-        "min_duration_ms": 100,
-        "max_duration_ms": 5000,
-        "default_alignment": "center",
-        "alignments": ["center", "start", "end"],
-        "params": {
-            "direction": {
-                "label": "方向",
-                "type": "enum",
-                "options": ["left", "right", "up", "down"],
-                "default": "right",
-            },
-            "softness_px": {
-                "label": "边缘柔化",
-                "type": "number",
-                "min": 0,
-                "max": 128,
-                "default": 16,
-            },
-        },
-    },
-    "zoom_dissolve": {
-        "label": "缩放叠化",
-        "track_types": ["video"],
-        "renderer": {"kind": "zoom_dissolve"},
-        "default_duration_ms": 700,
-        "min_duration_ms": 100,
-        "max_duration_ms": 5000,
-        "default_alignment": "center",
-        "alignments": ["center", "start", "end"],
-        "params": {
-            "zoom_from": {
-                "label": "起始缩放",
-                "type": "number",
-                "min": 0.5,
-                "max": 2.0,
-                "default": 1.15,
-            },
-            "curve": {
-                "label": "曲线",
-                "type": "enum",
-                "options": ["linear", "ease_in_out"],
-                "default": "ease_in_out",
-            },
-        },
-    },
-    "audio_crossfade": {
-        "label": "音频交叉淡化",
-        "track_types": ["audio"],
-        "renderer": {"kind": "audio_crossfade"},
-        "default_duration_ms": 250,
-        "min_duration_ms": 50,
-        "max_duration_ms": 10000,
-        "default_alignment": "center",
-        "alignments": ["center", "start", "end"],
-        "params": {
-            "curve": {
-                "label": "曲线",
-                "type": "enum",
-                "options": ["linear", "equal_power"],
-                "default": "equal_power",
-            }
-        },
-    },
-}
+CATALOG_VERSION = "1.1"
+
+
+def transition_specs() -> dict[str, dict[str, Any]]:
+    return get_effect_library().transitions
 
 
 def get_spec(transition_type: str) -> dict[str, Any] | None:
-    return TRANSITION_CATALOG.get(transition_type)
+    return transition_specs().get(transition_type)
 
 
 def catalog_payload() -> dict[str, Any]:
+    library = get_effect_library()
     types: list[dict[str, Any]] = []
-    for transition_type, spec in TRANSITION_CATALOG.items():
+    for transition_type, spec in library.transitions.items():
         types.append(
             {
                 "type": transition_type,
                 "label": spec["label"],
+                "description": spec.get("description", ""),
+                "author": spec.get("author", ""),
+                "version": spec.get("version", "1.0.0"),
+                "category": spec.get("category", ""),
+                "tags": list(spec.get("tags", [])),
+                "thumbnail": spec.get("thumbnail", ""),
+                "source": spec.get("source", "builtin"),
                 "track_types": list(spec["track_types"]),
                 "renderer": dict(spec["renderer"]),
                 "default_duration_ms": spec["default_duration_ms"],
@@ -137,7 +43,11 @@ def catalog_payload() -> dict[str, Any]:
                 ],
             }
         )
-    return {"version": CATALOG_VERSION, "types": types}
+    return {
+        "version": CATALOG_VERSION,
+        "types": types,
+        "errors": list(library.errors),
+    }
 
 
 def default_params(transition_type: str) -> dict[str, Any]:
@@ -168,15 +78,17 @@ def validate_transition_params(
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 issues.append(f"转场参数 {name} 必须是数字")
                 continue
-            if value < definition["min"] or value > definition["max"]:
-                issues.append(
-                    f"转场参数 {name} 超出范围 {definition['min']}–{definition['max']}"
-                )
+            minimum = definition.get("min")
+            maximum = definition.get("max")
+            if minimum is not None and value < minimum:
+                issues.append(f"转场参数 {name} 小于最小值 {minimum}")
+            if maximum is not None and value > maximum:
+                issues.append(f"转场参数 {name} 大于最大值 {maximum}")
         elif param_type == "boolean":
             if not isinstance(value, bool):
                 issues.append(f"转场参数 {name} 必须是布尔值")
         elif param_type == "enum":
-            if value not in definition["options"]:
+            if value not in (definition.get("options") or []):
                 issues.append(f"转场参数 {name} 取值不合法")
         elif param_type == "string":
             if not isinstance(value, str):

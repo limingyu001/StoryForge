@@ -20,6 +20,7 @@ if str(BACKEND_DIR) not in sys.path:
 TMP_DIR = Path(tempfile.mkdtemp(prefix="storyforge-director-tests-"))
 os.environ.setdefault("DATABASE_URL", f"sqlite+pysqlite:///{TMP_DIR / 'test.db'}")
 os.environ.setdefault("STORAGE_ROOT", str(TMP_DIR / "storage"))
+os.environ.setdefault("ASSET_LIBRARY_DIR", str(TMP_DIR / "asset_library"))
 os.environ.setdefault("AUTO_CREATE_TABLES", "false")
 os.environ.setdefault("DIRECTOR_LLM_BACKEND", "stub")
 

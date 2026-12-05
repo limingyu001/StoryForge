@@ -1,16 +1,22 @@
-# StoryForge 标准转场参数清单（v1.0）
+# StoryForge 标准转场参数清单（v1.1）
 
 本清单是工作台预览与后端导出的唯一转场契约。机器可读版本见
 [`transition-catalog.json`](./transition-catalog.json)，接口为
 `GET /api/projects/{project_id}/editing/transitions/catalog`。
 
-新增在线素材库转场时，必须同时更新：
+内置转场来自 `backend/app/effect_library/manifests/transitions/*.json`，
+用户/在线素材库转场放在 `ASSET_LIBRARY_DIR/transitions/*.json`，两者使用同一套
+`storyforge.transition/1` schema，详见
+[`asset-library-manifests.md`](./asset-library-manifests.md)。
 
-1. `backend/app/editing/transition_catalog.py`（校验、默认值、`renderer.kind`）；
-2. `docs/transition-catalog.json`（与接口 payload 完全一致）；
-3. 前端 `frontend/src/utils/transitionPreview.ts` 与后端
-   `backend/app/rendering/compositor.py` 中对应的渲染实现。
+新增转场分两种情况：
 
+1. **只组合已有渲染原语**：新增一个 manifest 即可，不需要改代码；`renderer.kind`
+   只能取 `dissolve` / `slide` / `wipe` / `zoom_dissolve` / `audio_crossfade`。
+2. **增加新的视觉效果算法**：需要同时更新前端 `transitionPreview.ts`、后端
+   `compositor.py`，并把新 kind 加入 manifest schema 的白名单。
+
+`docs/transition-catalog.json` 应与当前接口 payload 一致；添加/删除内置转场后需要重新生成。
 未在清单中声明的参数、越界值、非法枚举值一律拒绝（HTTP 422）。
 
 ## 公共字段
@@ -24,6 +30,9 @@
 | `min_duration_ms` / `max_duration_ms` | 允许的时长范围 |
 | `default_alignment` / `alignments` | 对齐方式：`center` / `start` / `end` |
 | `params` | 参数定义数组，字段为 `name/type/default/min/max/options` |
+| `source` | `builtin` 或 `library` |
+| `version` / `author` / `description` | 素材库元数据 |
+| `category` / `tags` / `thumbnail` | 在线素材库分类与展示预留字段 |
 
 实例字段：`type`、`duration_ms`、`alignment`、`params`。`params` 未提供时由
 服务端补默认值；渲染器不得自行发明参数。

@@ -17,10 +17,19 @@ from app.editing.schema import (
     EditingTrack,
     TextItem,
     TextVisualStyle,
+    item_timeline_duration_ms,
     item_timeline_end_ms,
     sequence_duration_ms,
 )
+from app.editing.speed import (
+    curve_area,
+    curve_progress_array,
+    edge_speed,
+    source_position_ms,
+)
 from app.editing.transition_catalog import renderer_kind
+from app.rendering.blending import composite_layer
+from app.rendering.filters import apply_filter_chain, compile_filter_chain
 from app.rendering.media import ClipFrameDecoder, VideoEncoder, decode_audio
 from app.rendering.text_render import TextBlock, render_text_block, render_text_layer
 
@@ -51,25 +60,51 @@ def _effect_number(item: ClipItem, effect_type: str, param: str, fallback: float
     return fallback
 
 
-def _resample_audio(samples: np.ndarray, speed: float) -> np.ndarray:
-    """Speed-change decoded audio by linear resampling.
+def _audio_timeline_samples(
+    samples: np.ndarray,
+    item: ClipItem,
+    *,
+    decode_start_ms: int,
+    place_ms: int,
+    output_samples: int,
+    sample_rate: int,
+    item_duration_ms: int,
+) -> np.ndarray:
+    """Map decoded asset audio onto the clip's timeline span.
 
-    Video frames are already mapped through ``item.speed``; without this the
-    exported audio would keep its original duration and drift away from the
-    picture. This is deliberately simple (pitch changes with speed), matching
-    the clip-level preview behaviour.
+    Constant speed is the historical linear remap. A speed curve redistributes
+    the same source range across the same timeline duration, and transition
+    handles keep using the curve's edge rate.
     """
-
-    if samples.size == 0 or speed <= 0 or abs(speed - 1.0) < 1e-6:
-        return samples
-    source_length = samples.shape[0]
-    target_length = max(1, int(round(source_length / speed)))
-    if target_length == source_length:
-        return samples
-    source_positions = np.linspace(0, source_length - 1, target_length)
-    base = np.arange(source_length)
+    if samples.size == 0 or output_samples <= 0:
+        return np.zeros((0, 2), dtype=np.float32)
+    speed = item.speed if item.speed > 0 else 1.0
+    times_ms = place_ms + np.arange(output_samples, dtype=np.float64) / sample_rate * 1000.0
+    local_ms = times_ms - item.timeline_start_ms
+    duration = max(1, item_duration_ms)
+    if item.speed_curve is None:
+        source_ms = item.source.in_ms + local_ms * speed
+    else:
+        progress = local_ms / duration
+        source_ms = item.source.in_ms + (
+            item.source.out_ms - item.source.in_ms
+        ) * curve_progress_array(item.speed_curve, progress)
+        left = local_ms < 0
+        right = local_ms > duration
+        area = curve_area(item.speed_curve)
+        if np.any(left):
+            source_ms[left] = item.source.in_ms + local_ms[left] * speed * (
+                edge_speed(item.speed_curve, start=True) / area
+            )
+        if np.any(right):
+            source_ms[right] = item.source.out_ms + (
+                local_ms[right] - duration
+            ) * speed * (edge_speed(item.speed_curve, start=False) / area)
+    positions = (source_ms - decode_start_ms) / 1000.0 * sample_rate
+    positions = np.clip(positions, 0.0, max(0, samples.shape[0] - 1))
+    base = np.arange(samples.shape[0])
     channels = [
-        np.interp(source_positions, base, samples[:, channel])
+        np.interp(positions, base, samples[:, channel])
         for channel in range(samples.shape[1])
     ]
     return np.stack(channels, axis=1).astype(np.float32)
@@ -150,6 +185,7 @@ class TimelineRenderer:
         self.decoders: dict[str, ClipFrameDecoder] = {}
         self.decoder_last_used: dict[str, int] = {}
         self.text_blocks: dict[str, TextBlock] = {}
+        self.filter_cache: dict[str, list] = {}
 
     # --- Lookups ---------------------------------------------------------
 
@@ -203,14 +239,15 @@ class TimelineRenderer:
         return None
 
     def source_ms(self, item: ClipItem, time_ms: float) -> float:
-        speed = item.speed if item.speed > 0 else 1.0
-        desired = item.source.in_ms + (time_ms - item.timeline_start_ms) * speed
+        local_ms = time_ms - item.timeline_start_ms
+        duration = item_timeline_duration_ms(item)
+        desired = source_position_ms(item, local_ms, duration)
         asset = self.assets.get(item.source.asset_id)
-        duration = _asset_duration_ms(asset)
+        asset_duration = _asset_duration_ms(asset)
         if desired < 0:
             return 0.0
-        if duration is not None:
-            return min(float(desired), float(max(0, duration - 20)))
+        if asset_duration is not None:
+            return min(float(desired), float(max(0, asset_duration - 20)))
         return float(desired)
 
     def decoder_for(self, item: ClipItem, source_ms: float, frame_index: int):
@@ -244,6 +281,10 @@ class TimelineRenderer:
             self.decoder_last_used.pop(item_id, None)
 
     # --- Video -----------------------------------------------------------
+
+    def apply_video_filters(self, frame: Image.Image, item: ClipItem) -> Image.Image:
+        chain = compile_filter_chain(item, self.filter_cache)
+        return apply_filter_chain(frame, chain)
 
     def apply_video_transform(
         self, frame: Image.Image, item: ClipItem, local_ms: float
@@ -356,9 +397,9 @@ class TimelineRenderer:
 
     def video_track_frame(
         self, track: EditingTrack, time_ms: float, frame_index: int
-    ) -> Image.Image | None:
+    ) -> tuple[Image.Image | None, str]:
         if track.type != "video" or track.state.hidden:
-            return None
+            return None, "normal"
         transition = self.active_transition(track, time_ms)
         if transition is not None:
             transition_obj, from_item, to_item, start, end = transition
@@ -374,7 +415,7 @@ class TimelineRenderer:
                 frame_index,
             )
             if from_decoder is None and to_decoder is None:
-                return None
+                return None, "normal"
             from_frame = (
                 from_decoder.frame_at(self.source_ms(from_item, time_ms))
                 if from_decoder is not None
@@ -387,40 +428,52 @@ class TimelineRenderer:
             )
             outgoing = (
                 self.apply_video_transform(
-                    from_frame, from_item, time_ms - from_item.timeline_start_ms
+                    self.apply_video_filters(from_frame, from_item),
+                    from_item,
+                    time_ms - from_item.timeline_start_ms,
                 )
                 if from_frame is not None
                 else Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
             )
             incoming = (
                 self.apply_video_transform(
-                    to_frame, to_item, time_ms - to_item.timeline_start_ms
+                    self.apply_video_filters(to_frame, to_item),
+                    to_item,
+                    time_ms - to_item.timeline_start_ms,
                 )
                 if to_frame is not None
                 else Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
             )
             kind = renderer_kind(transition_obj.type) or transition_obj.type
-            return self.transition_image(
-                kind,
-                outgoing,
-                incoming,
-                progress,
-                transition_obj.params or {},
+            return (
+                self.transition_image(
+                    kind,
+                    outgoing,
+                    incoming,
+                    progress,
+                    transition_obj.params or {},
+                ),
+                to_item.blend_mode,
             )
 
         item = self.clip_at(track, time_ms)
         if item is None:
-            return None
+            return None, "normal"
         decoder = self.decoder_for(
             item, self.source_ms(item, time_ms), frame_index
         )
         if decoder is None:
-            return None
+            return None, "normal"
         frame = decoder.frame_at(self.source_ms(item, time_ms))
         if frame is None:
-            return None
-        return self.apply_video_transform(
-            frame, item, time_ms - item.timeline_start_ms
+            return None, "normal"
+        return (
+            self.apply_video_transform(
+                self.apply_video_filters(frame, item),
+                item,
+                time_ms - item.timeline_start_ms,
+            ),
+            item.blend_mode,
         )
 
     # --- Text ------------------------------------------------------------
@@ -537,8 +590,23 @@ class TimelineRenderer:
                 )
                 if samples.size == 0:
                     continue
-                samples = _resample_audio(samples, item.speed)
                 place_ms = max(0, item.timeline_start_ms - left_handle)
+                span_ms = max(
+                    0,
+                    item_timeline_end_ms(item) + right_handle - place_ms,
+                )
+                output_samples = int(
+                    round(span_ms / 1000 * self.sample_rate)
+                )
+                samples = _audio_timeline_samples(
+                    samples,
+                    item,
+                    decode_start_ms=source_start,
+                    place_ms=place_ms,
+                    output_samples=output_samples,
+                    sample_rate=self.sample_rate,
+                    item_duration_ms=item_timeline_duration_ms(item),
+                )
                 offset = int(round(place_ms / 1000 * self.sample_rate))
                 length = min(samples.shape[0], total_samples - offset)
                 if length <= 0:
@@ -546,7 +614,6 @@ class TimelineRenderer:
                 gain = _effect_number(item, "audio_gain", "gain_db", 0.0)
                 base_gain = _clamp(10 ** (gain / 20), 0, 1)
                 envelope = np.full(length, base_gain, dtype=np.float32)
-                item_start = item.timeline_start_ms
                 for transition in self.sequence.transitions:
                     if transition.track_id != track.id:
                         continue
@@ -590,7 +657,51 @@ class TimelineRenderer:
 
     # --- Render loop -----------------------------------------------------
 
-    def render(self, output_path: Path, progress: ProgressCallback) -> None:
+    def compose_frame(self, time_ms: float, frame_index: int) -> Image.Image:
+        canvas = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+        video_tracks = sorted(
+            (
+                track
+                for track in self.sequence.tracks
+                if track.type == "video" and not track.state.hidden
+            ),
+            key=lambda track: track.index,
+        )
+        for track in video_tracks:
+            layer, blend_mode = self.video_track_frame(
+                track, time_ms, frame_index
+            )
+            if layer is not None:
+                canvas = composite_layer(canvas, layer, blend_mode)
+        text_layer = self.text_frame(time_ms)
+        if text_layer is not None:
+            canvas = Image.alpha_composite(canvas, text_layer)
+        return canvas
+
+    def flatten(self, canvas: Image.Image) -> Image.Image:
+        base = Image.new("RGB", (self.width, self.height), (0, 0, 0))
+        base.paste(canvas, mask=canvas.getchannel("A"))
+        return base
+
+    def render_cover_frame(self, time_ms: float) -> Image.Image:
+        duration = max(0, self.duration_ms)
+        clamped = max(0.0, min(float(max(0, duration - 1)), float(time_ms)))
+        frame_index = int(round(clamped * self.fps / 1000))
+        canvas = self.compose_frame(clamped, frame_index)
+        return self.flatten(canvas)
+
+    def close(self) -> None:
+        for decoder in self.decoders.values():
+            decoder.close()
+        self.decoders.clear()
+
+    def render(
+        self,
+        output_path: Path,
+        progress: ProgressCallback,
+        *,
+        cover_path: Path | None = None,
+    ) -> None:
         duration_ms = max(0, self.duration_ms)
         if duration_ms <= 0:
             raise RuntimeError("时间线为空，无法导出")
@@ -606,32 +717,16 @@ class TimelineRenderer:
             height=self.height,
             fps=self.fps,
             audio_path=audio_path if has_audio else None,
+            cover_path=cover_path,
             log_path=log_path,
             config=self.config,
         )
         try:
             for frame_index in range(total_frames):
                 time_ms = frame_index * 1000 / self.fps
-                canvas = Image.new(
-                    "RGBA", (self.width, self.height), (0, 0, 0, 0)
+                base = self.flatten(
+                    self.compose_frame(time_ms, frame_index)
                 )
-                video_tracks = sorted(
-                    (
-                        track
-                        for track in self.sequence.tracks
-                        if track.type == "video" and not track.state.hidden
-                    ),
-                    key=lambda track: track.index,
-                )
-                for track in video_tracks:
-                    layer = self.video_track_frame(track, time_ms, frame_index)
-                    if layer is not None:
-                        canvas = Image.alpha_composite(canvas, layer)
-                text_layer = self.text_frame(time_ms)
-                if text_layer is not None:
-                    canvas = Image.alpha_composite(canvas, text_layer)
-                base = Image.new("RGB", (self.width, self.height), (0, 0, 0))
-                base.paste(canvas, mask=canvas.getchannel("A"))
                 encoder.write(base)
                 if frame_index % 5 == 0:
                     progress(
@@ -641,10 +736,11 @@ class TimelineRenderer:
                     )
                 if frame_index % 30 == 0:
                     self.cleanup_decoders(frame_index)
+        except BaseException:
+            encoder.abort()
+            raise
         finally:
-            for decoder in self.decoders.values():
-                decoder.close()
-            self.decoders.clear()
+            self.close()
         encoder.close()
         if audio_path.exists():
             audio_path.unlink(missing_ok=True)

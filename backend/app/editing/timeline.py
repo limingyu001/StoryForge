@@ -16,14 +16,15 @@ from app.core.exceptions import (
 from app.editing.animation import normalize_transform, slice_transform
 from app.editing.core import asset_duration_ms
 from app.editing.effect_catalog import (
-    EFFECT_CATALOG,
     catalog_payload,
     contains_keyframes,
     default_params,
+    get_effect_spec,
     target_kind_for,
     validate_effect_instance,
 )
 from app.editing.ids import new_id
+from app.editing.speed import slice_speed_curve, source_position_ms
 from app.editing.schema import (
     ClipItem,
     ClipSource,
@@ -141,6 +142,12 @@ class TimelineMixin:
             name=None,
             timeline_start_ms=timeline_start,
             speed=1.0,
+            speed_curve=(
+                request.speed_curve.model_copy(deep=True)
+                if request.speed_curve is not None
+                else None
+            ),
+            blend_mode=request.blend_mode or "normal",
             enabled=True,
             source=ClipSource(
                 asset_id=asset.id, in_ms=source_in, out_ms=source_out
@@ -181,6 +188,11 @@ class TimelineMixin:
                     name=None,
                     timeline_start_ms=timeline_start,
                     speed=1.0,
+                    speed_curve=(
+                        request.speed_curve.model_copy(deep=True)
+                        if request.speed_curve is not None
+                        else None
+                    ),
                     enabled=True,
                     source=ClipSource(
                         asset_id=asset.id, in_ms=source_in, out_ms=source_out
@@ -348,6 +360,10 @@ class TimelineMixin:
             raise EditingValidationError(["字幕片段没有素材入出点"])
         if request.speed is not None:
             raise EditingValidationError(["字幕片段不支持变速"])
+        if "speed_curve" in request.model_fields_set:
+            raise EditingValidationError(["字幕片段不支持速度曲线"])
+        if "blend_mode" in request.model_fields_set:
+            raise EditingValidationError(["字幕片段不支持混合模式"])
         if request.shot_id is not None:
             raise EditingValidationError(["字幕片段不支持 shot_id"])
         candidate = item.model_copy(deep=True)
@@ -428,6 +444,19 @@ class TimelineMixin:
             else item.source.out_ms
         )
         new_speed = request.speed if request.speed is not None else item.speed
+        if "speed_curve" in request.model_fields_set:
+            new_curve = (
+                request.speed_curve.model_copy(deep=True)
+                if request.speed_curve is not None
+                else None
+            )
+        else:
+            new_curve = item.speed_curve
+        new_blend = (
+            request.blend_mode
+            if request.blend_mode is not None
+            else item.blend_mode
+        )
         if new_out <= new_in:
             raise EditingTimeRangeError("素材出点必须大于入点")
         if new_speed <= 0:
@@ -459,6 +488,8 @@ class TimelineMixin:
         candidate.source.in_ms = new_in
         candidate.source.out_ms = new_out
         candidate.speed = new_speed
+        candidate.speed_curve = new_curve
+        candidate.blend_mode = new_blend
         if request.transform is not None:
             candidate.transform = request.transform.model_copy(deep=True)
         candidate.transform = normalize_transform(
@@ -499,6 +530,7 @@ class TimelineMixin:
                 other_candidate.source.in_ms = other_item.source.in_ms + in_delta
                 other_candidate.source.out_ms = other_item.source.out_ms + out_delta
                 other_candidate.speed = new_speed
+                other_candidate.speed_curve = new_curve
                 if other_candidate.source.in_ms < 0:
                     raise EditingSourceRangeError("联动片段素材入点不能为负")
                 if other_candidate.source.out_ms <= other_candidate.source.in_ms:
@@ -520,6 +552,8 @@ class TimelineMixin:
         item.source.in_ms = new_in
         item.source.out_ms = new_out
         item.speed = new_speed
+        item.speed_curve = new_curve
+        item.blend_mode = new_blend
         item.transform = candidate.transform
         if request.enabled is not None:
             item.enabled = request.enabled
@@ -537,6 +571,7 @@ class TimelineMixin:
             other_item.source.in_ms = other_candidate.source.in_ms
             other_item.source.out_ms = other_candidate.source.out_ms
             other_item.speed = other_candidate.speed
+            other_item.speed_curve = other_candidate.speed_curve
             other_item.updated_at = now
             other_item.provenance.updated_by = "user"
             self._sort_track(other_track)
@@ -740,9 +775,13 @@ class TimelineMixin:
         frame_end = round(end * fps / 1000)
         if frame_at - frame_start < 1 or frame_end - frame_at < 1:
             raise EditingTimeRangeError("分割点距离片段边缘不足 1 帧")
-        source_split = item.source.in_ms + round((at_ms - start) * item.speed)
+        local_ms = at_ms - start
+        source_split = round(source_position_ms(item, local_ms, duration))
         if not (item.source.in_ms < source_split < item.source.out_ms):
             raise EditingTimeRangeError("分割后的素材范围不合法")
+        left_curve, right_curve = slice_speed_curve(
+            item.speed_curve, local_ms / max(1, duration)
+        )
 
         now = utc_now_iso()
         right = ClipItem(
@@ -751,6 +790,8 @@ class TimelineMixin:
             name=item.name,
             timeline_start_ms=at_ms,
             speed=item.speed,
+            speed_curve=right_curve,
+            blend_mode=item.blend_mode,
             enabled=item.enabled,
             source=ClipSource(
                 asset_id=item.source.asset_id,
@@ -768,6 +809,7 @@ class TimelineMixin:
             updated_at=now,
         )
         item.source.out_ms = source_split
+        item.speed_curve = left_curve
         item.transform = normalize_transform(item.transform, at_ms - start)
         item.updated_at = now
         item.provenance.updated_by = "user"
@@ -1298,7 +1340,7 @@ class TimelineMixin:
             self._ensure_sequence_unlocked(sequence)
             track, item = self._find_item(sequence, item_id)
             self._ensure_track_unlocked(track)
-            if request.type not in EFFECT_CATALOG:
+            if get_effect_spec(request.type) is None:
                 raise EditingEffectUnsupportedError(request.type)
             if contains_keyframes(request.params):
                 raise EditingKeyframesNotSupportedError()

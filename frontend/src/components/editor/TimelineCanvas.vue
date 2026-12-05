@@ -16,6 +16,7 @@ import {
   type EditingTrackState,
   type EditingTransition,
   type TrackType,
+  type TransitionCatalogEntry,
 } from '@/types/editing'
 import { transformKeyframeTimes } from '@/utils/keyframes'
 import { cachedThumbnail, loadThumbnail } from '@/utils/thumbnail'
@@ -25,6 +26,7 @@ const props = defineProps<{
   projectId: string
   sequence: EditingSequence
   assetsById: Record<string, EditingAsset>
+  transitionCatalog?: TransitionCatalogEntry[]
   playheadMs: number
   pxPerSecond: number
   scrollMs: number
@@ -76,7 +78,19 @@ const emit = defineEmits<{
   (event: 'update-track', payload: { trackId: string; state: EditingTrackState }): void
   (event: 'add-track', type: TrackType): void
   (event: 'delete-track', trackId: string): void
-  (event: 'move-item-to-track', payload: { itemId: string; trackId: string }): void
+  (
+    event: 'move-item-to-track',
+    payload: {
+      itemId: string
+      trackId: string
+      timelineStartMs?: number
+      followupMoves?: Array<{
+        itemId: string
+        trackId: string
+        timelineStartMs: number
+      }>
+    },
+  ): void
 }>()
 
 type DragMode = 'move' | 'trim-left' | 'trim-right'
@@ -101,6 +115,7 @@ interface DragState {
   item: EditingItem
   track: EditingTrack
   startX: number
+  startY: number
   originStart: number
   originDuration: number
   originIn: number
@@ -111,6 +126,8 @@ interface DragState {
   snapStart: number
   snapEnd: number
   moving: MovingItem[]
+  targetTrackId: string | null
+  targetTrackValid: boolean
 }
 
 interface MarqueeState {
@@ -148,6 +165,8 @@ const scrollEl = ref<HTMLDivElement | null>(null)
 const headsEl = ref<HTMLDivElement | null>(null)
 const headScrollTop = ref(0)
 const ghosts = reactive<Record<string, ItemGhost>>({})
+const dragTargetTrackId = ref<string | null>(null)
+const dragTargetValid = ref(false)
 
 let dragState: DragState | null = null
 let ghostTimer: number | undefined
@@ -292,6 +311,42 @@ function moveTargets(item: EditingItem, currentTrack: EditingTrack): EditingTrac
   )
 }
 
+function trackHasRoomFor(track: EditingTrack, item: EditingItem): boolean {
+  const start = item.timeline_start_ms
+  const end = item.timeline_end_ms
+  return !track.items.some(
+    (entry) =>
+      entry.id !== item.id &&
+      entry.timeline_start_ms < end &&
+      entry.timeline_end_ms > start,
+  )
+}
+
+function intervalFits(
+  track: EditingTrack,
+  start: number,
+  duration: number,
+  excludedIds: Set<string>,
+): boolean {
+  const end = start + duration
+  return !track.items.some(
+    (entry) =>
+      !excludedIds.has(entry.id) &&
+      entry.timeline_start_ms < end &&
+      entry.timeline_end_ms > start,
+  )
+}
+
+function trackUnderPointer(event: PointerEvent): EditingTrack | null {
+  const target = document.elementFromPoint(event.clientX, event.clientY)
+  const lane = (target as HTMLElement | null)?.closest<HTMLElement>(
+    '[data-track-id]',
+  )
+  const trackId = lane?.dataset.trackId
+  if (!trackId) return null
+  return props.sequence.tracks.find((track) => track.id === trackId) ?? null
+}
+
 function itemClass(item: EditingItem): Record<string, boolean> {
   return {
     'clip--selected': isItemSelected(item),
@@ -318,6 +373,15 @@ const TRANSITION_LABELS: Record<string, string> = {
   audio_crossfade: '音频淡化',
 }
 
+const transitionCatalogLabels = computed(
+  () =>
+    new Map(
+      (props.transitionCatalog ?? []).map(
+        (entry) => [entry.type, entry.label] as const,
+      ),
+    ),
+)
+
 function trackTransitions(track: EditingTrack) {
   return props.sequence.transitions
     .filter((transition) => transition.track_id === track.id)
@@ -335,7 +399,10 @@ function trackTransitions(track: EditingTrack) {
         transition,
         left: msToPx(left, props.pxPerSecond),
         width: Math.max(msToPx(transition.duration_ms, props.pxPerSecond), 8),
-        label: TRANSITION_LABELS[transition.type] ?? transition.type,
+        label:
+          transitionCatalogLabels.value.get(transition.type) ??
+          TRANSITION_LABELS[transition.type] ??
+          transition.type,
         audio: track.type === 'audio',
       }
     })
@@ -423,10 +490,13 @@ function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack)
     if (targets.length) {
       items.push({ id: 'divider-move', divider: true })
       for (const target of targets) {
+        const available = trackHasRoomFor(target, item)
         items.push({
           id: `move:${target.id}`,
-          label: `移动到 ${target.name}`,
-          disabled: props.disabled || target.state.locked,
+          label: available
+            ? `移动到 ${target.name}（轨道 ${target.index + 1}）`
+            : `移动到 ${target.name}（该位置被占用）`,
+          disabled: props.disabled || target.state.locked || !available,
         })
       }
     }
@@ -1005,6 +1075,7 @@ function startDrag(
     item,
     track,
     startX: event.clientX,
+    startY: event.clientY,
     originStart: item.timeline_start_ms,
     originDuration,
     originIn,
@@ -1015,6 +1086,8 @@ function startDrag(
     snapStart,
     snapEnd,
     moving,
+    targetTrackId: null,
+    targetTrackValid: false,
   }
 
   window.addEventListener('pointermove', onDragMove)
@@ -1027,7 +1100,13 @@ function onDragMove(event: PointerEvent): void {
   const state = dragState
   if (!state) return
   const dx = event.clientX - state.startX
-  if (!state.moved && Math.abs(dx) < DRAG_THRESHOLD_PX) return
+  const dy = event.clientY - state.startY
+  if (
+    !state.moved &&
+    Math.hypot(dx, dy) < DRAG_THRESHOLD_PX
+  ) {
+    return
+  }
   state.moved = true
 
   let delta = snapDelta(dx)
@@ -1051,6 +1130,29 @@ function onDragMove(event: PointerEvent): void {
         ...ghosts[entry.id],
         start: Math.max(0, entry.start + delta),
       }
+    }
+
+    const lane = trackUnderPointer(event)
+    if (!lane || lane.id === state.track.id) {
+      state.targetTrackId = null
+      state.targetTrackValid = false
+      dragTargetTrackId.value = null
+      dragTargetValid.value = false
+    } else {
+      const movingIds = new Set(state.moving.map((entry) => entry.id))
+      const compatible =
+        lane.type === compatibleTrackType(state.item, state.track)
+      const fits = intervalFits(
+        lane,
+        Math.max(0, primaryStart),
+        state.originDuration,
+        movingIds,
+      )
+      const valid = compatible && !lane.state.locked && fits
+      state.targetTrackId = lane.id
+      state.targetTrackValid = valid
+      dragTargetTrackId.value = lane.id
+      dragTargetValid.value = valid
     }
   } else if (state.mode === 'trim-left') {
     const nextDuration = state.originDuration - delta
@@ -1077,13 +1179,54 @@ function onDragEnd(): void {
   const state = dragState
   teardownDragListeners()
   dragState = null
+  dragTargetTrackId.value = null
+  dragTargetValid.value = false
   if (!state || !state.moved) return
 
   const ghost = ghosts[state.item.id] ?? {}
   if (state.mode === 'move') {
-    const start = ghost.start ?? state.originStart
+    const start = Math.max(0, ghost.start ?? state.originStart)
     const delta = start - state.originStart
-    if (delta !== 0) {
+    const target = state.targetTrackId
+      ? props.sequence.tracks.find((track) => track.id === state.targetTrackId) ??
+        null
+      : null
+    const movingIds = new Set(state.moving.map((entry) => entry.id))
+    const followupEntries = state.moving.filter(
+      (entry) =>
+        entry.id !== state.item.id &&
+        Math.max(0, entry.start + delta) !== entry.start,
+    )
+    const followupMoves = followupEntries.map((entry) => ({
+      itemId: entry.id,
+      trackId: entry.track.id,
+      timelineStartMs: Math.max(0, entry.start + delta),
+    }))
+    const followupsFit = followupEntries.every((entry) =>
+      intervalFits(
+        entry.track,
+        Math.max(0, entry.start + delta),
+        entry.duration,
+        movingIds,
+      ),
+    )
+    const targetFits =
+      target !== null &&
+      intervalFits(target, start, state.originDuration, movingIds)
+    if (
+      target !== null &&
+      target.id !== state.track.id &&
+      state.targetTrackValid &&
+      targetFits &&
+      followupsFit
+    ) {
+      emit('move-item-to-track', {
+        itemId: state.item.id,
+        trackId: target.id,
+        timelineStartMs: start,
+        followupMoves,
+      })
+    } else if (delta !== 0) {
       emit('move-items', {
         moves: state.moving.map((entry) => ({
           itemId: entry.id,
@@ -1307,12 +1450,18 @@ onBeforeUnmount(() => {
           v-for="track in displayTracks"
           :key="track.id"
           class="lane"
+          :data-track-id="track.id"
+          :data-track-type="track.type"
           :class="[
             `lane--${track.type}`,
             {
               'lane--locked': track.state.locked,
               'lane--muted': track.state.muted,
               'lane--hidden': track.state.hidden,
+              'lane--drop-target':
+                dragTargetTrackId === track.id && dragTargetValid,
+              'lane--drop-invalid':
+                dragTargetTrackId === track.id && !dragTargetValid,
             },
           ]"
           @pointerdown="onLanePointerDown"
@@ -1665,6 +1814,16 @@ onBeforeUnmount(() => {
 
 .lane--hidden .clip {
   opacity: 0.35;
+}
+
+.lane--drop-target {
+  background: #eef7f1;
+  box-shadow: inset 0 0 0 2px rgba(64, 130, 98, 0.55);
+}
+
+.lane--drop-invalid {
+  background: #fdf1ee;
+  box-shadow: inset 0 0 0 2px rgba(181, 95, 84, 0.45);
 }
 
 .lane-empty {

@@ -211,6 +211,7 @@ class VideoEncoder:
         height: int,
         fps: int,
         audio_path: Path | None,
+        cover_path: Path | None,
         log_path: Path,
         config: Any,
     ) -> None:
@@ -233,28 +234,51 @@ class VideoEncoder:
             "-i",
             "-",
         ]
+        audio_index: int | None = None
+        cover_index: int | None = None
         if audio_path is not None:
+            audio_index = 1
             command.extend(["-i", str(audio_path)])
+        if cover_path is not None:
+            cover_index = 2 if audio_index is not None else 1
+            command.extend(["-i", str(cover_path)])
+        command.extend(["-map", "0:v:0"])
+        if audio_index is not None:
+            command.extend(["-map", f"{audio_index}:a:0"])
+        if cover_index is not None:
+            command.extend(["-map", f"{cover_index}:v:0"])
         command.extend(
             [
-                "-c:v",
+                "-c:v:0",
                 "libx264",
-                "-pix_fmt",
+                "-pix_fmt:v:0",
                 "yuv420p",
-                "-preset",
+                "-preset:v:0",
                 "veryfast",
-                "-crf",
+                "-crf:v:0",
                 "18",
             ]
         )
-        if audio_path is not None:
+        if cover_index is not None:
             command.extend(
                 [
-                    "-c:a",
+                    "-c:v:1",
+                    "mjpeg",
+                    "-q:v",
+                    "2",
+                    "-disposition:v:1",
+                    "attached_pic",
+                    "-metadata:s:v:1",
+                    "title=Cover",
+                ]
+            )
+        if audio_index is not None:
+            command.extend(
+                [
+                    "-c:a:0",
                     "aac",
                     "-b:a",
                     "192k",
-                    "-shortest",
                 ]
             )
         command.extend(["-movflags", "+faststart", str(output_path)])
@@ -268,7 +292,40 @@ class VideoEncoder:
     def write(self, frame: Image.Image) -> None:
         if self.process.stdin is None:
             raise RuntimeError("ffmpeg 编码器已关闭")
-        self.process.stdin.write(frame.tobytes())
+        try:
+            self.process.stdin.write(frame.tobytes())
+        except OSError as exc:
+            self.log_file.flush()
+            try:
+                tail = self.log_path.read_text(
+                    encoding="utf-8", errors="replace"
+                )[-2000:]
+            except OSError:
+                tail = ""
+            raise RuntimeError(
+                f"FFmpeg 编码失败：{tail or exc}"
+            ) from exc
+
+    def abort(self) -> None:
+        process = self.process
+        if process.stdin is not None:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+        if process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+        try:
+            self.log_file.close()
+        except OSError:
+            pass
 
     def close(self) -> None:
         process = self.process

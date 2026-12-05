@@ -54,6 +54,7 @@ class LocalStorageService:
         "assets/audio",
         "editing",
         "renders",
+        "covers",
         "logs",
     )
     ANALYSIS_RUN_SUBDIRECTORIES = (
@@ -267,6 +268,27 @@ class LocalStorageService:
 
     def renders_dir(self, project_id: str) -> Path:
         return self._project_dir(project_id) / "renders"
+
+    def covers_dir(self, project_id: str) -> Path:
+        return self._project_dir(project_id) / "covers"
+
+    def cover_image_path(self, project_id: str, cover_id: str) -> Path:
+        return self.covers_dir(project_id) / f"{cover_id}.jpg"
+
+    def save_cover_image(
+        self, project_id: str, cover_id: str, data: bytes
+    ) -> Path:
+        directory = self.covers_dir(project_id)
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / f"{cover_id}.jpg"
+        part_path = directory / f".{uuid.uuid4().hex}.part"
+        try:
+            part_path.write_bytes(data)
+            part_path.replace(destination)
+        except Exception:
+            part_path.unlink(missing_ok=True)
+            raise
+        return destination
 
     def render_job_dir(self, project_id: str, job_id: str) -> Path:
         if not re.fullmatch(r"rnd_[a-f0-9]{12}", job_id):

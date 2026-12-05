@@ -60,11 +60,10 @@ def test_effect_catalog_static_params_and_keyframe_rejection(
     video_id = added.created_items[0].id
     audio_id = added.created_items[1].id
     catalog = editing_service.effect_catalog()
-    assert {entry["type"] for entry in catalog["types"]} == {
-        "opacity",
-        "audio_gain",
-        "color_correct",
-    }
+    types = {entry["type"] for entry in catalog["types"]}
+    assert {"opacity", "audio_gain", "color_correct"} <= types
+    assert {"warm_film", "mono", "cool_tone", "vivid"} <= types
+    assert catalog["version"] == "1.1"
 
     opacity = _call(
         editing_service,
