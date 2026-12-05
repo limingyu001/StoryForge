@@ -1,6 +1,7 @@
 from functools import lru_cache
 
 from app.agents.director.llm import build_director_llm
+from app.agents.editor.stub import StubEditingAgent
 from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.editing.service import EditingService
@@ -8,6 +9,9 @@ from app.rendering.service import RenderService
 from app.services.analysis_engine import AnalysisEngineRunner
 from app.services.analysis_ingest import AnalysisIngestService
 from app.services.analysis_service import AnalysisService
+from app.services.director_conversation_service import (
+    DirectorConversationService,
+)
 from app.services.director_service import DirectorService
 from app.services.embedding_service import create_embedding_service
 from app.services.media_service import MediaService
@@ -69,6 +73,29 @@ def get_editing_service() -> EditingService:
         config=settings,
         lock_timeout_seconds=settings.editing_lock_timeout_seconds,
         max_document_bytes=settings.editing_max_document_bytes,
+    )
+
+
+@lru_cache
+def get_editing_agent() -> StubEditingAgent:
+    """Return the editing-agent implementation.
+
+    Only the offline stub exists today. The real agent can replace this factory
+    without changing the director service.
+    """
+
+    return StubEditingAgent()
+
+
+@lru_cache
+def get_director_conversation_service() -> DirectorConversationService:
+    settings = get_settings()
+    return DirectorConversationService(
+        storage=get_storage_service(),
+        editing_service=get_editing_service(),
+        llm=build_director_llm(settings),
+        editing_agent=get_editing_agent(),
+        context_messages=settings.director_conversation_context_messages,
     )
 
 

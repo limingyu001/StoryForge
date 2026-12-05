@@ -15,6 +15,7 @@ from app.editing.validation import collect_warnings
 from app.schemas.editing import (
     EditingAssetRead,
     EditingClipSourceRead,
+    EditingDirectorBindingRead,
     EditingEffectRead,
     EditingItemRead,
     EditingMutationRead,
@@ -190,6 +191,43 @@ def build_sequence_read(sequence: EditingSequence) -> EditingSequenceRead:
     )
 
 
+def build_director_binding(
+    document: EditingDocument,
+) -> EditingDirectorBindingRead | None:
+    """Project ``extensions.director`` without requiring a schema change."""
+
+    raw = document.extensions.get("director") if document.extensions else None
+    if not isinstance(raw, dict):
+        return None
+    shot_map = raw.get("shot_map")
+    return EditingDirectorBindingRead(
+        session_id=(
+            str(raw.get("session_id")) if raw.get("session_id") else None
+        ),
+        plan_job_id=(
+            str(raw.get("plan_job_id")) if raw.get("plan_job_id") else None
+        ),
+        plan_revision=(
+            int(raw.get("plan_revision"))
+            if isinstance(raw.get("plan_revision"), (int, float))
+            else None
+        ),
+        first_cut_at=(
+            str(raw.get("first_cut_at")) if raw.get("first_cut_at") else None
+        ),
+        shot_map=shot_map if isinstance(shot_map, dict) else {},
+        applied_detail_instruction_ids=[
+            str(item)
+            for item in (
+                raw.get("applied_detail_instruction_ids")
+                or raw.get("applied_detail_instructions")
+                or []
+            )
+            if item
+        ],
+    )
+
+
 def build_projection(
     document: EditingDocument,
     storage: LocalStorageService,
@@ -230,6 +268,7 @@ def build_projection(
         transcripts=[
             transcript.model_dump(mode="json") for transcript in document.transcripts
         ],
+        director_binding=build_director_binding(document),
         warnings=collect_warnings(document, storage=storage),
     )
 

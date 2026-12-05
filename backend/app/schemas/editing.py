@@ -588,6 +588,15 @@ class EditingSequenceRead(BaseModel):
     markers: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class EditingDirectorBindingRead(BaseModel):
+    session_id: str | None = None
+    plan_job_id: str | None = None
+    plan_revision: int | None = None
+    first_cut_at: str | None = None
+    shot_map: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    applied_detail_instruction_ids: list[str] = Field(default_factory=list)
+
+
 class EditingProjectRead(BaseModel):
     schema_version: str
     project_id: str
@@ -600,6 +609,7 @@ class EditingProjectRead(BaseModel):
     storyboards: list[dict[str, Any]] = Field(default_factory=list)
     text_styles: list[dict[str, Any]] = Field(default_factory=list)
     transcripts: list[dict[str, Any]] = Field(default_factory=list)
+    director_binding: EditingDirectorBindingRead | None = None
     warnings: list[str] = Field(default_factory=list)
 
 

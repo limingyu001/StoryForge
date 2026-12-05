@@ -13,6 +13,7 @@ finished-film global timeline.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -195,6 +196,9 @@ class AudioDecision(_Strict):
 
 class Shot(_Strict):
     shot_id: str
+    # Stable identity across plan revisions. ``shot_id`` is display order and
+    # may be renumbered when acts are regenerated; ``shot_key`` must not.
+    shot_key: str = ""
     act_id: str
     source: Source
     role: Literal["hook", "build", "turn", "payoff", "outro"] = "build"
@@ -329,10 +333,34 @@ class Provenance(_Strict):
     index_hash: str = ""
 
 
+def _stable_shot_key(shot: Shot) -> str:
+    """Content-derived key used when a plan predates ``shot_key``.
+
+    It is deterministic for the same source slice and role, so re-running a
+    plan does not reshuffle identities. Revision code must preserve existing
+    keys explicitly when it edits a shot in place.
+    """
+
+    material = "|".join(
+        [
+            shot.act_id,
+            shot.source.media_id,
+            str(shot.source.in_ms),
+            str(shot.source.out_ms),
+            shot.role,
+        ]
+    )
+    return "shk_" + hashlib.sha1(material.encode("utf-8")).hexdigest()[:10]
+
+
 class DirectorPlan(_Strict):
     schema_version: str = PLAN_SCHEMA_VERSION
     job_id: str
     project_id: str
+    session_id: str = ""
+    plan_revision: int = Field(default=1, ge=1)
+    parent_plan_revision: int | None = Field(default=None, ge=1)
+    revision_reason: str = ""
     status: Literal["ok", "degraded"] = "ok"
     degraded_reason: str | None = None
     brief: Brief
@@ -348,6 +376,20 @@ class DirectorPlan(_Strict):
     def degraded_must_explain(self) -> DirectorPlan:
         if self.status == "degraded" and not self.degraded_reason:
             raise ValueError("status=degraded 时必须给出 degraded_reason")
+        return self
+
+    @model_validator(mode="after")
+    def ensure_shot_keys(self) -> DirectorPlan:
+        """Backfill stable keys for old plans and de-duplicate collisions."""
+
+        used: dict[str, int] = {}
+        for shot in self.shots:
+            key = shot.shot_key.strip() or _stable_shot_key(shot)
+            count = used.get(key, 0) + 1
+            used[key] = count
+            if count > 1:
+                key = f"{key}_{count}"
+            shot.shot_key = key
         return self
 
     @property

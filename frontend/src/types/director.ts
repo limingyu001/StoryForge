@@ -114,6 +114,7 @@ export interface DirectorEvidenceRefs {
 
 export interface DirectorShot {
   shot_id: string
+  shot_key?: string
   act_id: string
   source: {
     media_id: string
@@ -200,6 +201,10 @@ export interface DirectorPlan {
   schema_version: string
   job_id: string
   project_id: string
+  session_id?: string
+  plan_revision?: number
+  parent_plan_revision?: number | null
+  revision_reason?: string
   status: 'ok' | 'degraded'
   degraded_reason: string | null
   brief: DirectorIntent & { assumptions: string[] }

@@ -194,12 +194,59 @@ class VersionMixin:
                 "warnings": warnings,
             }
 
+    @staticmethod
+    def _merge_director_binding(
+        current: EditingDocument, restored: EditingDocument
+    ) -> None:
+        """Keep the first-cut binding alive across undo/version restore.
+
+        A snapshot may predate the director binding entirely, or may be older
+        than the latest applied detail instructions. Restoring the timeline must
+        not silently orphan the director session:
+
+        * if the snapshot has no binding, keep the current binding but mark it
+          for reconciliation;
+        * if both have one, restore the snapshot's map/list, filling missing
+          identity fields from the current binding.
+        """
+
+        current_binding = (
+            current.extensions.get("director") if current.extensions else None
+        )
+        if not isinstance(current_binding, dict):
+            return
+        restored_binding = (
+            restored.extensions.get("director") if restored.extensions else None
+        )
+        if not isinstance(restored_binding, dict):
+            preserved = dict(current_binding)
+            preserved["needs_reconcile"] = True
+            # The timeline moved back to a version that predates the detail
+            # instructions, so their records no longer describe the edit.
+            preserved["applied_detail_instruction_ids"] = []
+            preserved.pop("applied_detail_instructions", None)
+            restored.extensions["director"] = preserved
+            return
+
+        merged = dict(current_binding)
+        merged.update(restored_binding)
+        for key in ("session_id", "plan_job_id", "first_cut_at"):
+            if not merged.get(key):
+                merged[key] = current_binding.get(key)
+        merged["applied_detail_instruction_ids"] = list(
+            restored_binding.get("applied_detail_instruction_ids")
+            or restored_binding.get("applied_detail_instructions")
+            or []
+        )
+        restored.extensions["director"] = merged
+
     def _merge_restored(
         self, current: EditingDocument | None, snapshot: EditingDocument
     ) -> EditingDocument:
         restored = snapshot.model_copy(deep=True)
         now = utc_now_iso()
         if current is not None:
+            self._merge_director_binding(current, restored)
             restored.meta.name = current.meta.name
             restored.meta.description = current.meta.description
             restored.meta.status = current.meta.status

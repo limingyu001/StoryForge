@@ -68,6 +68,14 @@ class StubLLM:
             payload = {"shots": context.get("shots", [])}
         elif stage == "briefing":
             payload = context.get("intent", {})
+        elif stage == "revision_intent":
+            payload = context.get("intent", {})
+        elif stage == "change_classify":
+            payload = context.get("decision", {})
+        elif stage == "detail_instruction":
+            payload = context.get("instruction", {})
+        elif stage == "story_revision":
+            payload = context.get("revision", {})
         else:  # pragma: no cover - defensive
             payload = {}
         text = _json(payload)

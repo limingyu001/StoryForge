@@ -312,6 +312,15 @@ export interface EditingTranscript {
   updated_at?: string
 }
 
+export interface EditingDirectorBinding {
+  session_id?: string | null
+  plan_job_id?: string | null
+  plan_revision?: number | null
+  first_cut_at?: string | null
+  shot_map?: Record<string, Record<string, unknown>>
+  applied_detail_instruction_ids?: string[]
+}
+
 export interface EditingProject {
   schema_version: string
   project_id: string
@@ -324,6 +333,7 @@ export interface EditingProject {
   storyboards: EditingStoryboard[]
   text_styles: EditingTextStyle[]
   transcripts: EditingTranscript[]
+  director_binding?: EditingDirectorBinding | null
   warnings: string[]
 }
 

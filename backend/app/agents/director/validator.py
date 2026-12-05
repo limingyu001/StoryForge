@@ -89,6 +89,11 @@ def _r01(plan: DirectorPlan, report: ValidationReport) -> None:
         report.add("R01", "E010", "story.acts 不能为空")
     if plan.status == "degraded" and not plan.degraded_reason:
         report.add("R01", "E010", "degraded 方案缺少 degraded_reason")
+    keys = [shot.shot_key for shot in plan.shots]
+    if any(not key for key in keys):
+        report.add("R01", "E010", "每个镜头都必须有 shot_key")
+    if len(keys) != len(set(keys)):
+        report.add("R01", "E010", "shot_key 不能重复")
 
 
 def _r02_r03(

@@ -5,11 +5,18 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.deps import get_analysis_service, get_director_service
+from app.api.deps import (
+    get_analysis_service,
+    get_director_conversation_service,
+    get_director_service,
+    get_editing_agent,
+)
 from app.api.routes import (
     analysis,
     director,
+    director_conversation,
     editing,
+    editing_agent,
     editing_effects,
     editing_renders,
     editing_storyboard,
@@ -59,6 +66,8 @@ async def lifespan(app: FastAPI):
     # A closed ThreadPoolExecutor cannot be reused. Clearing the dependency
     # cache keeps repeated app lifespans (mainly the test suite) working.
     get_director_service.cache_clear()
+    get_director_conversation_service.cache_clear()
+    get_editing_agent.cache_clear()
     get_analysis_service().shutdown()
 
 
@@ -173,6 +182,8 @@ async def editing_error_handler(request: Request, exc: EditingError) -> JSONResp
 app.include_router(health.router, prefix=settings.api_prefix)
 app.include_router(projects.router, prefix=settings.api_prefix)
 app.include_router(director.router, prefix=settings.api_prefix)
+app.include_router(director_conversation.router, prefix=settings.api_prefix)
+app.include_router(editing_agent.router, prefix=settings.api_prefix)
 app.include_router(editing.router, prefix=settings.api_prefix)
 app.include_router(editing_effects.router, prefix=settings.api_prefix)
 app.include_router(editing_renders.router, prefix=settings.api_prefix)

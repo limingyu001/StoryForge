@@ -6,6 +6,11 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ProjectNotFoundError
 from app.models.analysis import AnalysisChunk, AnalysisDocument, AnalysisRun
 from app.models.director_job import DirectorEventRecord, DirectorJob
+from app.models.director_session import (
+    DirectorArtifact,
+    DirectorMessage,
+    DirectorSession,
+)
 from app.models.media_file import MediaFile
 from app.models.project import Project, ProjectStatus, generate_project_id
 from app.schemas.project import ProjectCreate
@@ -70,6 +75,13 @@ class ProjectService:
                 select(DirectorJob.id).where(DirectorJob.project_id == project_id)
             )
         )
+        session_ids = list(
+            db.scalars(
+                select(DirectorSession.id).where(
+                    DirectorSession.project_id == project_id
+                )
+            )
+        )
 
         db.execute(
             delete(AnalysisChunk).where(AnalysisChunk.project_id == project_id)
@@ -81,6 +93,24 @@ class ProjectService:
                 )
             )
             db.execute(delete(AnalysisRun).where(AnalysisRun.id.in_(run_ids)))
+        # Conversation rows must go before director_jobs: sessions reference
+        # jobs and SQLite tests often run without foreign-key cascades.
+        db.execute(
+            delete(DirectorArtifact).where(
+                DirectorArtifact.project_id == project_id
+            )
+        )
+        if session_ids:
+            db.execute(
+                delete(DirectorMessage).where(
+                    DirectorMessage.session_id.in_(session_ids)
+                )
+            )
+            db.execute(
+                delete(DirectorSession).where(
+                    DirectorSession.id.in_(session_ids)
+                )
+            )
         if job_ids:
             db.execute(
                 delete(DirectorEventRecord).where(

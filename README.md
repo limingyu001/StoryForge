@@ -328,6 +328,13 @@ cd backend
 | `DIRECTOR_LLM_MAX_TOKENS` | `8192` | 单次模型输出上限 |
 | `DIRECTOR_LLM_COST_PER_1K_TOKENS` | `0.002` | 仅用于导演内部成本上限估算，不是真实账单 |
 | `DIRECTOR_MAX_WORKERS` | `2` | 后台导演作业线程数 |
+| `DIRECTOR_CONVERSATION_CONTEXT_MESSAGES` | `12` | 每轮导演对话带回的历史消息数 |
+| `DIRECTOR_CONVERSATION_MAX_AFFECTED_SHOTS` | `40` | 单次修订最多影响的镜头数 |
+| `DIRECTOR_DETAIL_AUTO_APPLY_MAX_SHOTS` | `5` | 细节修改自动应用的影响上限 |
+| `DIRECTOR_CONVERSATION_TIMEOUT_SECONDS` | `120` | 单轮导演对话超时 |
+| `EDITING_AGENT_BACKEND` | `stub` | 剪辑 Agent 实现；当前只有离线 stub |
+| `EDITING_AGENT_BASE_URL` | 空 | 预留：独立部署的剪辑 Agent 地址 |
+| `EDITING_AGENT_TIMEOUT_SECONDS` | `120` | 剪辑 Agent 调用超时 |
 | `TTS_MODEL` | `mimo-v2.5-tts` | 文本转语音模型 |
 | `TTS_VOICE` | `mimo_default` | 默认预置音色 |
 | `TTS_TIMEOUT_SECONDS` | `120` | 单次 TTS 请求超时 |
@@ -375,6 +382,16 @@ cd backend
 | `GET` | `/projects/{project_id}/director/jobs/{job_id}/plan` | 读取 `DirectorPlan` JSON（未生成时 404） |
 | `POST` | `/projects/{project_id}/director/jobs/{job_id}/cancel` | 取消未结束的作业 |
 | `POST` | `/projects/{project_id}/director/jobs/{job_id}/review` | `{approve, feedback}`，用于 `policy.hitl=true` 的人工确认 |
+| `POST` | `/projects/{project_id}/director/sessions` | 创建/恢复导演对话会话；优先绑定剪辑工程里的首轮方案 |
+| `GET` | `/projects/{project_id}/director/sessions/{session_id}` | 会话状态、当前方案版本、首轮绑定状态 |
+| `GET` | `/projects/{project_id}/director/sessions/{session_id}/messages` | 对话历史 |
+| `POST` | `/projects/{project_id}/director/sessions/{session_id}/messages` | 发送修改意图；返回导演回复、`storyboard_revision` 或 `detail_edit` 产物 |
+| `GET` | `/projects/{project_id}/director/artifacts/{artifact_id}` | 修改产物详情与应用回执 |
+| `POST` | `/projects/{project_id}/director/artifacts/{artifact_id}/confirm` | 确认并应用修改 |
+| `POST` | `/projects/{project_id}/director/artifacts/{artifact_id}/cancel` | 取消未应用的修改 |
+| `GET` | `/projects/{project_id}/editing/agent/capabilities` | 剪辑 Agent 能力清单（当前为 stub） |
+| `POST` | `/projects/{project_id}/editing/agent/artifacts/dry-run` | 剪辑 Agent 预览修改 |
+| `POST` | `/projects/{project_id}/editing/agent/artifacts/apply` | 剪辑 Agent 应用修改（当前 stub 返回 `unsupported`） |
 | `POST` | `/projects/{project_id}/media/{media_id}/analysis?force=false` | 启动分析，202 + run；已有 active run 时普通启动 409 |
 | `POST` | `/projects/{project_id}/analysis/start-all` | 一键分析：把所有未完成视频加入队列；已分析跳过、失败重试、索引失败重建，返回逐视频动作汇总 |
 | `GET` | `/analysis/runs/{run_id}` | 查询状态、阶段、进度、warnings/error |

@@ -32,8 +32,11 @@ from app.agents.director.contracts import DirectorInput  # noqa: E402
 from app.db.session import Base, SessionLocal, engine  # noqa: E402
 from app.editing.service import EditingService  # noqa: E402
 from app.models import (  # noqa: E402
+    DirectorArtifact,
     DirectorEventRecord,
     DirectorJob,
+    DirectorMessage,
+    DirectorSession,
     MediaFile,
     Project,
 )
@@ -105,6 +108,9 @@ def sample_input(sample_index: dict) -> DirectorInput:
 def db_session():
     with SessionLocal() as session:
         for model in (
+            DirectorArtifact,
+            DirectorMessage,
+            DirectorSession,
             DirectorEventRecord,
             DirectorJob,
             AnalysisDocument,

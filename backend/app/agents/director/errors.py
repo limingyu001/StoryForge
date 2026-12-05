@@ -20,6 +20,13 @@ JOB_ERRORS: dict[str, tuple[bool, str]] = {
     "E401": (False, "本次生成超出成本上限"),
     "E501": (False, "方案多次未通过，请补充更明确的需求"),
     "E601": (True, "生成超时，请重试"),
+    # Conversation revisions (not part of the one-shot job state machine).
+    "E701": (False, "没有找到你要修改的镜头或片段，请选得更具体一些"),
+    "E702": (False, "剪辑 Agent 暂时不支持这类修改"),
+    "E703": (False, "这次修改需要改变镜头列表，请确认是否升级为框架级修改"),
+    "E704": (False, "方案或时间线已经变化，请刷新后重试"),
+    "E705": (False, "导演会话状态异常，请重新打开会话"),
+    "E706": (False, "剪辑 Agent 还没有接入，暂时只能预览修改"),
 }
 
 # Validation error codes emitted by R01-R14.
@@ -82,13 +89,15 @@ class ValidationReport(BaseModel):
         *,
         shot_id: str | None = None,
         act_id: str | None = None,
+        severity: Literal["error", "warning"] | None = None,
     ) -> None:
         self.issues.append(
             ValidationIssue(
                 rule=rule,
                 code=code,
                 message=message,
-                severity="warning" if code in WARNING_CODES else "error",
+                severity=severity
+                or ("warning" if code in WARNING_CODES else "error"),
                 shot_id=shot_id,
                 act_id=act_id,
             )

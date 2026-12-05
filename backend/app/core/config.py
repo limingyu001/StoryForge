@@ -76,6 +76,17 @@ class Settings(BaseSettings):
     director_llm_cost_per_1k_tokens: float = Field(default=0.002, ge=0)
     director_max_workers: int = Field(default=2, ge=1, le=8)
 
+    # --- Director conversation revisions ---
+    director_conversation_context_messages: int = Field(default=12, ge=1, le=50)
+    director_conversation_max_affected_shots: int = Field(default=40, ge=1)
+    director_detail_auto_apply_max_shots: int = Field(default=5, ge=1)
+    director_conversation_timeout_seconds: int = Field(default=120, ge=10)
+    # ``stub`` keeps the editing agent offline until the real implementation
+    # exists. ``internal`` / ``http`` are reserved for later phases.
+    editing_agent_backend: str = "stub"
+    editing_agent_base_url: str = ""
+    editing_agent_timeout_seconds: int = Field(default=120, ge=10)
+
     # --- Text-to-speech (Xiaomi MiMo) ---
     tts_model: str = "mimo-v2.5-tts"
     tts_voice: str = "mimo_default"

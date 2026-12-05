@@ -24,7 +24,7 @@ import { deleteMedia, uploadVideo } from '@/api/projects'
 import type { EditingAsset } from '@/types/editing'
 import AssetPool from '@/components/editor/AssetPool.vue'
 import ClipInspector from '@/components/editor/ClipInspector.vue'
-import DirectorPlanPanel from '@/components/editor/DirectorPlanPanel.vue'
+import DirectorWorkspacePanel from '@/components/editor/DirectorWorkspacePanel.vue'
 import EffectInspector from '@/components/editor/EffectInspector.vue'
 import FilterInspector from '@/components/editor/FilterInspector.vue'
 import PreviewStage from '@/components/editor/PreviewStage.vue'
@@ -681,7 +681,7 @@ function handleKeydown(event: KeyboardEvent): void {
               :class="{ active: leftTab === 'director' }"
               @click="leftTab = 'director'"
             >
-              导演方案
+              导演
               <span v-if="directorPlanAvailable" class="tab-dot" aria-hidden="true"></span>
             </button>
             <button
@@ -719,7 +719,7 @@ function handleKeydown(event: KeyboardEvent): void {
             @delete="handleDeleteAsset"
           />
           <StoryboardPanel v-else-if="leftTab === 'storyboard'" />
-          <DirectorPlanPanel
+          <DirectorWorkspacePanel
             v-else-if="leftTab === 'director'"
             :project-id="projectId"
             :assets-by-id="store.assetsById"

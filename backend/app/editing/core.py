@@ -351,6 +351,28 @@ class EditingCore:
             self._persist_loaded_if_needed(loaded)
             return loaded
 
+    def read_document_for_view(self, project_id: str) -> EditingDocument | None:
+        """Read the current document without bootstrapping, migrating or writing.
+
+        Director-side context assembly only needs a snapshot of the project.
+        Calling :meth:`ensure_document` there would create a default project or
+        bump its revision as a side effect, so this method deliberately skips
+        ``_load_or_bootstrap_locked`` and never touches the store.
+        """
+
+        if not self.store.document_exists(project_id):
+            return None
+        try:
+            document, _recovered_from = self.store.read_or_recover(project_id)
+        except EditingDocumentUnrecoverableError:
+            logger.warning(
+                "Editing document for %s is unreadable; using an empty view",
+                project_id,
+                exc_info=True,
+            )
+            return None
+        return document
+
     # --- Write windows ---------------------------------------------------
 
     def _is_replay(self, loaded: LoadedDocument, key: str | None) -> bool:
