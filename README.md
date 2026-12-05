@@ -7,11 +7,12 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 ## 已实现
 
 - 深色风格的 Vue 3 项目工作台（首页项目列表、创建项目、项目详情）
-- 上传视频并创建项目；也可以在详情页补充素材
+- 上传视频并创建项目；创建时和详情页都可以一次选择多个视频批量上传，逐个显示上传进度与失败原因
+- 一键分析：项目详情点一次即可把所有未完成的视频加入分析队列（已分析跳过、失败重试、索引失败自动重建）
 - 项目详情中的原始素材预览、项目元信息、处理流程、分析进度/摘要/场景面板、成片预览占位区
 - 导演 Agent：后端从 `analysis_documents` 汇总全局 index（素材清单、场景、高光、台词），调用 DashScope `qwen3.8-flash` 生成故事板与镜头表；前端选择成片时长、启动、轮询进度、查看方案与警告
 - 导演作业后台执行：`background=true` 时立即返回，状态按 `queued/loading/briefing/planning/scripting/validating/repairing` 推进；同一项目同时只允许一个作业。前端每 2 秒读取进度，显示已用时、动态进度条、阶段步骤、已读取素材/场景数，以及“第几幕 / 已产出多少镜头”
-- 导演方案审阅：前端按幕展示 logline、结构、镜头数、总时长、降级原因、自检 warnings 和每个镜头的素材区间/角色/置信度
+- 导演方案审阅：项目详情页和剪辑工作台左栏「导演方案」都能查看；工作台会读取最近一版完成的方案，按幕展示 logline、结构、镜头数、总时长、降级原因、自检 warnings 和每个镜头的素材区间/角色/置信度。项目还没有编辑故事板时，进入工作台会自动打开导演方案
 - FastAPI 项目 CRUD 基础接口、视频上传、受控媒体流、健康检查
 - SQLAlchemy + PostgreSQL 的 `projects` / `media_files` 两张表
 - 每个项目独立的文件目录，统一由后端存储服务管理
@@ -26,9 +27,11 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - 多轨连续预览：主时钟驱动播放头，所有可见视频轨按 index 叠加，所有音轨混音，所有字幕轨可同时显示文字
 - 元素基础属性：x/y、缩放、旋转、透明度、锚点；变换与透明度支持关键帧（线性/缓入/缓出/缓入缓出）
 - 自定义文字：工具栏「文字」在播放头新建；支持字体、字号、字重、斜体、颜色、描边、阴影、背景、对齐、行高、安全区
+- 文本转语音：选中文字后在右栏「文字」选择音色与可选语气，调用 MiMo `mimo-v2.5-tts` 生成 WAV 配音；配音作为音频素材保存到项目，并自动放到文字起点所在的音频轨，可在检查器里试听
 - 标准转场：`cross_dissolve` / `slide` / `wipe` / `zoom_dissolve` / `audio_crossfade`，参数清单见 `docs/transition-catalog.md` 与 `docs/transition-catalog.json`；不同素材之间也可转场，余量不足时冻结画面并警告
 - 导出成片：后端逐帧合成多轨、文字、变换、关键帧与转场，FFmpeg 编码 MP4（H.264/AAC），后台任务、进度轮询与下载
 - 时间线片段操作：添加、移动、左右修剪、分割、删除（留空/波纹）、轨道锁定/静音/独奏/隐藏；右键菜单、拖动播放头、快捷键说明
+- 片段检查器精确输入：时间线起点、素材入/出点、字幕时长按秒输入（保留毫秒），速度按倍率输入（0.25×–4×）；变速会同步联动音频，预览与导出都会按新速度处理
 - 时间线导航与多选：轨道区滚轮横向滚动、Ctrl+滚轮以指针为锚缩放；Ctrl+点击片段多选，轨道空白处拖动框选；多选后 Delete 批量删除、拖动整组移动，均只产生一个撤销点
 - 撤销：每次编辑前保存上一版工程，`Ctrl+Z` / 工具栏「撤销」恢复删除、分割、移动、A/V 联动、轨道状态等操作；历史上限 50 步，保存在 `editing/undo/`
 - 素材缩略图：素材池和视频/音频片段显示首帧/音频占位（前端离屏解码生成，缓存复用）
@@ -246,7 +249,7 @@ npm run dev
 
 ### 4. 验证闭环
 
-1. 首页点击「新建项目」，输入名称并可选择一个本地视频。
+1. 首页点击「新建项目」，输入名称并可一次选择多个本地视频。
 2. 创建成功后进入项目详情页，视频通过受控 API 播放。
 3. 检查文件系统中出现：
 
@@ -262,7 +265,7 @@ npm run dev
    ```
 
 4. 刷新首页，可以看到项目、素材数量、体积和上传状态。
-5. 在项目详情页点击某个视频的「开始分析」，观察状态 `queued → running → succeeded/partial`，项目状态变为 `analyzing → analyzed`。
+5. 在项目详情页点击某个视频的「开始分析」，或直接点「一键分析 N 个视频」把所有未完成的视频一起加入队列；观察状态 `queued → running → succeeded/partial`，项目状态变为 `analyzing → analyzed`。
 6. 完成后右侧显示 overall 摘要与场景列表；点击场景，原始视频会跳到对应时间。
 7. 文件系统中出现 `analysis/{media_id}/{run_id}/analysis_detail.json`、`search_index.json` 和中间产物。
 8. 回到项目详情，点击「进入剪辑工作台」；首次打开会生成 `editing/project.json`，包含素材库和一条默认序列（V1/A1/S1）。
@@ -277,6 +280,7 @@ npm run dev
 17. 效果/标记：右栏「效果」加 `opacity`/`audio_gain`；播放头放在标尺上按 `M` 加标记。
 18. 版本/界面恢复：右栏「版本」创建命名版本并恢复；播放头、缩放、横向滚动与选中状态会写入 `editing/workspace/<client_id>.json`，刷新后恢复。
 19. 导演 Agent：完成所有视频分析后，在项目详情右栏填写需求、选择成片时长并「启动导演 Agent」。后端先从数据库汇总素材与分析结果，再调用 `DIRECTOR_LLM_MODEL` 生成方案；右侧状态会按读取素材 → 规划故事板 → 生成分镜推进，完成后可「查看完整方案」。真实模型一次运行通常需要数分钟，页面刷新后会自动恢复轮询。
+20. 文本转语音：选中一条文字，在右栏「文字」里选择 MiMo 音色、可选填写语气，点「生成配音」。生成的 WAV 会保存为项目音频素材，并自动放到这条文字起点所在的音频轨；检查器里可以直接试听，音频片段也能继续移动、修剪和导出。
 
 如果不想重新跑分析，可用已有样例 JSON 回填演示项目：
 
@@ -314,6 +318,12 @@ cd backend
 | `DIRECTOR_LLM_MAX_TOKENS` | `8192` | 单次模型输出上限 |
 | `DIRECTOR_LLM_COST_PER_1K_TOKENS` | `0.002` | 仅用于导演内部成本上限估算，不是真实账单 |
 | `DIRECTOR_MAX_WORKERS` | `2` | 后台导演作业线程数 |
+| `TTS_MODEL` | `mimo-v2.5-tts` | 文本转语音模型 |
+| `TTS_VOICE` | `mimo_default` | 默认预置音色 |
+| `TTS_TIMEOUT_SECONDS` | `120` | 单次 TTS 请求超时 |
+| `TTS_MAX_CHARS` | `2000` | 单次朗读字数上限 |
+| `MIMO_API_KEY` | 空 | 为空时复用 `analysis_engine/api_keys.json -> mimo.api_key` |
+| `MIMO_BASE_URL` | 空 | 为空时复用 `analysis_engine/api_keys.json -> mimo.base_url` |
 | `VECTOR_BACKEND` | `pgvector` | 向量存储后端 |
 | `EMBEDDING_PROVIDER` | `dashscope` | `dashscope` 或测试用 `fake` |
 | `EMBEDDING_MODEL` | `qwen3.7-text-embedding-flash` | Embedding 模型 |
@@ -355,6 +365,7 @@ cd backend
 | `POST` | `/projects/{project_id}/director/jobs/{job_id}/cancel` | 取消未结束的作业 |
 | `POST` | `/projects/{project_id}/director/jobs/{job_id}/review` | `{approve, feedback}`，用于 `policy.hitl=true` 的人工确认 |
 | `POST` | `/projects/{project_id}/media/{media_id}/analysis?force=false` | 启动分析，202 + run；已有 active run 时普通启动 409 |
+| `POST` | `/projects/{project_id}/analysis/start-all` | 一键分析：把所有未完成视频加入队列；已分析跳过、失败重试、索引失败重建，返回逐视频动作汇总 |
 | `GET` | `/analysis/runs/{run_id}` | 查询状态、阶段、进度、warnings/error |
 | `GET` | `/projects/{project_id}/analysis` | 每个视频的最新 run 列表 |
 | `GET` | `/analysis/runs/{run_id}/detail` | 返回 `analysis_detail.json` payload |
@@ -383,6 +394,7 @@ cd backend
 | `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/subtitles/generate` | 从转录生成 S1 字幕 |
 | `GET` | `/projects/{project_id}/editing/sequences/{sequence_id}/subtitles/export` | 导出 SRT |
 | `PATCH` | `/projects/{project_id}/editing/text-styles/{style_id}` | 修改字幕样式 |
+| `POST` | `/projects/{project_id}/editing/tts` | 文本转语音：`{text, voice?, style?}`，调用 MiMo `mimo-v2.5-tts`，返回生成的音频 `media_id`/时长；音频落盘为项目音频素材 |
 | `GET/POST` | `/projects/{project_id}/editing/effects/catalog`、`.../items/{item_id}/effects` | 效果目录与效果增删改 |
 | `GET` | `/projects/{project_id}/editing/transitions/catalog` | 标准转场参数清单 |
 | `POST/PATCH/DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/transitions...` | 转场增删改，支持 `type` / `params` |

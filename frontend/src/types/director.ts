@@ -126,6 +126,10 @@ export interface DirectorShot {
   speed: number
   transition_in: 'cut' | 'fade' | 'dissolve' | 'whip'
   transition_ms: number
+  framing: {
+    mode: 'original' | 'crop_center' | 'kenburns'
+    scale: number
+  }
   subtitle: {
     text: string
     style: string
@@ -133,8 +137,41 @@ export interface DirectorShot {
     in_offset_ms: number
     out_offset_ms: number
   } | null
+  audio: {
+    keep_native: boolean
+    native_gain_db: number
+    music_cue_id: string | null
+    duck_db: number
+  }
   confidence: number
   uncertain_reason: string | null
+}
+
+export interface DirectorMusicCue {
+  cue_id: string
+  asset_id: string | null
+  act_id: string | null
+  in_ms: number
+  out_ms: number
+  gain_db: number
+  fade_in_ms: number
+  fade_out_ms: number
+  mood: string
+}
+
+export interface DirectorAudioPlan {
+  mode: 'native_only' | 'music_over' | 'music_only' | 'ducked_mix'
+  music_cues: DirectorMusicCue[]
+  native_policy: {
+    keep_dialogue: boolean
+    mute_original: boolean
+    normalize_lufs: number
+  }
+  silence_ranges: Array<{
+    start_ms: number
+    end_ms: number
+    reason: string
+  }>
 }
 
 export interface DirectorSelfCheck {
@@ -168,6 +205,7 @@ export interface DirectorPlan {
   brief: DirectorIntent & { assumptions: string[] }
   story: DirectorStory
   shots: DirectorShot[]
+  audio_plan: DirectorAudioPlan
   render_spec: {
     width: number
     height: number

@@ -351,3 +351,36 @@ def test_recovery_marks_running_failed_and_queues(
             EngineStatus.PARTIAL.value,
         )
         assert recovered.is_active is True
+
+def test_start_all_queues_every_video_once(
+    fixtures_dir, sqlite_factory, storage, project_media, second_media
+) -> None:
+    service, executor, _runner = _build_service(fixtures_dir, sqlite_factory, storage)
+    project_id, first_media = project_media
+
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        results = service.start_all_analysis(db, project=project)
+    actions = {item["media_id"]: item["action"] for item in results}
+    assert actions == {first_media: "started", second_media: "started"}
+
+    with sqlite_factory() as db:
+        runs = db.scalars(
+            select(AnalysisRun).where(AnalysisRun.project_id == project_id)
+        ).all()
+        assert len(runs) == 2
+        assert all(run.engine_status == EngineStatus.QUEUED.value for run in runs)
+
+        # A second click while both are queued must not create duplicates.
+        project = db.get(Project, project_id)
+        again = service.start_all_analysis(db, project=project)
+    assert all(item["action"] == "skipped" for item in again)
+    assert all(item["message"] == "已有分析任务进行中" for item in again)
+
+    executor.run_all()
+
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        finished = service.start_all_analysis(db, project=project)
+    assert all(item["action"] == "skipped" for item in finished)
+    assert all(item["message"] == "已经分析完成" for item in finished)

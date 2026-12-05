@@ -13,6 +13,7 @@ from app.services.embedding_service import create_embedding_service
 from app.services.media_service import MediaService
 from app.services.project_service import ProjectService
 from app.services.retrieval_service import RetrievalService
+from app.services.tts_service import TTSService
 from app.storage.local import LocalStorageService
 
 
@@ -52,6 +53,12 @@ def get_director_service() -> DirectorService:
         session_factory=SessionLocal,
         max_workers=settings.director_max_workers,
     )
+
+
+@lru_cache
+def get_tts_service() -> TTSService:
+    settings = get_settings()
+    return TTSService(settings=settings, storage=get_storage_service())
 
 
 @lru_cache

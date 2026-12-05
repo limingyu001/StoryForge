@@ -51,6 +51,30 @@ def _effect_number(item: ClipItem, effect_type: str, param: str, fallback: float
     return fallback
 
 
+def _resample_audio(samples: np.ndarray, speed: float) -> np.ndarray:
+    """Speed-change decoded audio by linear resampling.
+
+    Video frames are already mapped through ``item.speed``; without this the
+    exported audio would keep its original duration and drift away from the
+    picture. This is deliberately simple (pitch changes with speed), matching
+    the clip-level preview behaviour.
+    """
+
+    if samples.size == 0 or speed <= 0 or abs(speed - 1.0) < 1e-6:
+        return samples
+    source_length = samples.shape[0]
+    target_length = max(1, int(round(source_length / speed)))
+    if target_length == source_length:
+        return samples
+    source_positions = np.linspace(0, source_length - 1, target_length)
+    base = np.arange(source_length)
+    channels = [
+        np.interp(source_positions, base, samples[:, channel])
+        for channel in range(samples.shape[1])
+    ]
+    return np.stack(channels, axis=1).astype(np.float32)
+
+
 def _transition_window(
     transition, cut_ms: int
 ) -> tuple[int, int]:
@@ -513,6 +537,7 @@ class TimelineRenderer:
                 )
                 if samples.size == 0:
                     continue
+                samples = _resample_audio(samples, item.speed)
                 place_ms = max(0, item.timeline_start_ms - left_handle)
                 offset = int(round(place_ms / 1000 * self.sample_rate))
                 length = min(samples.shape[0], total_samples - offset)

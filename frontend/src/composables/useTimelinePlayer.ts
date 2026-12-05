@@ -53,6 +53,7 @@ export interface VideoSlotState {
   transformStyle: CSSProperties
   wantPlaying: boolean
   frozen: boolean
+  speed: number
   lastUsedMs: number
 }
 
@@ -90,6 +91,17 @@ interface SourcePosition {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
+}
+
+function setPlaybackRate(element: HTMLMediaElement, speed: number): void {
+  const rate = clamp(speed, 0.25, 4)
+  if (Math.abs(element.playbackRate - rate) < 0.001) return
+  try {
+    element.playbackRate = rate
+  } catch {
+    // Some browsers reject rates outside their supported range; the drift
+    // correction loop keeps the media close enough to the master clock.
+  }
 }
 
 function effectNumber(
@@ -161,6 +173,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       transformStyle: {},
       wantPlaying: false,
       frozen: false,
+      speed: 1,
       lastUsedMs: 0,
     })),
   )
@@ -377,6 +390,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       transformStyle: {},
       wantPlaying: false,
       frozen: false,
+      speed: 1,
       lastUsedMs: 0,
     }
     slotSequence += 1
@@ -402,6 +416,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     slot.visible = false
     slot.wantPlaying = false
     slot.frozen = false
+    slot.speed = 1
     slot.transitionStyle = {}
     slot.transformStyle = {}
   }
@@ -483,6 +498,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
         Math.max(0, (element.duration || desired) - 0.02),
       )
     }
+    setPlaybackRate(element, slot.speed)
     if (slot.visible && slot.wantPlaying && !slot.frozen) {
       if (element.paused) {
         void element.play().catch(() => undefined)
@@ -529,6 +545,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       slot.transitionStyle = layer.transitionStyle
       slot.transformStyle = layer.transformStyle
       slot.frozen = layer.frozen
+      slot.speed = clamp(layer.item.speed, 0.25, 4)
       slot.wantPlaying = isPlaying.value
       slot.lastUsedMs = timeMs
       applySlotSource(slot, index, layer.item, layer.sourceSeconds)
@@ -548,6 +565,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       slot.transitionStyle = {}
       slot.transformStyle = {}
       slot.frozen = false
+      slot.speed = 1
       slot.wantPlaying = false
       slot.lastUsedMs = timeMs
       applySlotSource(slot, index, item, item.source.in_ms / 1000)
@@ -649,6 +667,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
       slot.lastUsedMs = timeMs
       slot.gain = descriptor.gain * audioVolume(item)
       slot.assetId = item.source.asset_id
+      setPlaybackRate(slot.element, item.speed)
       const url = mediaUrlFor(item)
       if (!url) {
         slot.element.pause()

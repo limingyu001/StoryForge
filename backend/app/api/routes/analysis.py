@@ -15,6 +15,8 @@ from app.db.session import get_db
 from app.models.analysis import AnalysisRun
 from app.models.media_file import MediaFile
 from app.schemas.analysis import (
+    AnalysisBatchItem,
+    AnalysisBatchResponse,
     AnalysisRunRead,
     AnalysisSearchRequest,
     RetrievalResponse,
@@ -87,6 +89,31 @@ def start_analysis(
         db, project=project, media=media, force=force
     )
     return _to_run_read(run, media.file_name)
+
+
+@router.post(
+    "/projects/{project_id}/analysis/start-all",
+    response_model=AnalysisBatchResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="把所有未完成的视频加入分析队列",
+)
+def start_all_analysis(
+    project_id: str,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    analysis_service: AnalysisService = Depends(get_analysis_service),
+) -> AnalysisBatchResponse:
+    project = project_service.get_project(db, project_id)
+    results = analysis_service.start_all_analysis(db, project=project)
+    items = [AnalysisBatchItem(**item) for item in results]
+    return AnalysisBatchResponse(
+        total=len(items),
+        started=sum(item.action == "started" for item in items),
+        reindexed=sum(item.action == "reindexed" for item in items),
+        skipped=sum(item.action == "skipped" for item in items),
+        failed=sum(item.action == "failed" for item in items),
+        items=items,
+    )
 
 
 @router.get("/analysis/runs/{run_id}", response_model=AnalysisRunRead)

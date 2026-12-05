@@ -503,6 +503,21 @@ export interface RenderListResponse {
 
 // --- Request payloads -----------------------------------------------------
 
+export interface TTSSynthesisRequest {
+  text: string
+  voice?: string | null
+  style?: string | null
+}
+
+export interface TTSSynthesisResult {
+  media_id: string
+  file_name: string
+  duration_ms: number
+  size_bytes: number
+  voice: string
+  model: string
+}
+
 export interface AddItemPayload {
   kind?: 'clip' | 'text'
   asset_id?: string | null
@@ -549,6 +564,7 @@ export interface UpdateItemPayload {
   timeline_start_ms?: number | null
   source_in_ms?: number | null
   source_out_ms?: number | null
+  speed?: number | null
   enabled?: boolean | null
   content?: string | null
   role?: TextRole | null

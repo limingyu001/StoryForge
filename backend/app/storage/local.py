@@ -175,6 +175,41 @@ class LocalStorageService:
             media_type=media_type,
         )
 
+    def save_generated_audio(
+        self, project_id: str, data: bytes, *, file_name: str
+    ) -> StoredFile:
+        """Persist a generated audio asset under ``assets/audio``.
+
+        Used by TTS. The bytes are validated by the caller; this method only
+        keeps them inside the project directory and returns a project-relative
+        path that the editing document and media stream can resolve.
+        """
+
+        if not data:
+            raise UnsupportedMediaTypeError("生成的音频为空")
+        raw_name = Path(file_name.replace("\\", "/")).name
+        suffix = Path(raw_name).suffix.lower()
+        if suffix != ".wav":
+            raise UnsupportedMediaTypeError("生成的音频只支持 WAV")
+        sanitized = self._sanitize_filename(raw_name)
+        project_dir = self.create_project_structure(project_id)
+        audio_dir = project_dir / "assets" / "audio"
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        destination = self._unique_destination(audio_dir, sanitized)
+        part_path = audio_dir / f".{uuid.uuid4().hex}.part"
+        try:
+            part_path.write_bytes(data)
+            part_path.replace(destination)
+        except Exception:
+            part_path.unlink(missing_ok=True)
+            raise
+        return StoredFile(
+            file_name=sanitized,
+            relative_path=f"assets/audio/{destination.name}",
+            size=len(data),
+            media_type="audio",
+        )
+
     # --- Analysis run storage ------------------------------------------------
 
     def project_dir(self, project_id: str) -> Path:

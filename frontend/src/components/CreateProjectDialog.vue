@@ -17,15 +17,19 @@ const emit = defineEmits<{
 
 const store = useProjectStore()
 const name = ref('')
-const selectedFile = ref<File | null>(null)
+const selectedFiles = ref<File[]>([])
 const formError = ref('')
 const uploadRef = ref<UploadInstance>()
 
 const progress = computed(() => store.uploadProgress)
 const isBusy = computed(() => store.creating || store.uploading)
-const fileExtension = computed(() =>
-  selectedFile.value ? formatFileExtension(selectedFile.value.name) : '',
+const totalSelectedSize = computed(() =>
+  selectedFiles.value.reduce((total, file) => total + file.size, 0),
 )
+
+function fileKey(file: File): string {
+  return `${file.name}:${file.size}:${file.lastModified}`
+}
 
 function handleFileChange(uploadFile: UploadFile) {
   const raw = uploadFile.raw
@@ -33,25 +37,25 @@ function handleFileChange(uploadFile: UploadFile) {
 
   const error = validateVideoFile(raw)
   if (error) {
-    ElMessage.error(error)
-    uploadRef.value?.clearFiles()
+    ElMessage.error(`${raw.name}：${error}`)
     return
   }
 
-  selectedFile.value = raw
+  const key = fileKey(raw)
+  if (!selectedFiles.value.some((file) => fileKey(file) === key)) {
+    selectedFiles.value = [...selectedFiles.value, raw]
+  }
   formError.value = ''
-  uploadRef.value?.clearFiles()
 }
 
-function clearSelectedFile() {
-  selectedFile.value = null
-  uploadRef.value?.clearFiles()
+function removeFile(index: number) {
+  selectedFiles.value = selectedFiles.value.filter((_, itemIndex) => itemIndex !== index)
 }
 
 function resetForm() {
   if (isBusy.value) return
   name.value = ''
-  selectedFile.value = null
+  selectedFiles.value = []
   formError.value = ''
   uploadRef.value?.clearFiles()
 }
@@ -71,13 +75,15 @@ async function submit() {
 
   formError.value = ''
   try {
-    const result = await store.createProject(projectName, selectedFile.value)
+    const result = await store.createProject(projectName, selectedFiles.value)
     if (result.uploadError) {
-      ElMessage.warning(`项目建好了，但视频没有传上去：${result.uploadError}`)
-    } else {
+      ElMessage.warning(`项目建好了，但部分视频没有传上去：${result.uploadError}`)
+    } else if (selectedFiles.value.length) {
       ElMessage.success(
-        selectedFile.value ? '项目建好了，视频也放进去了' : '项目建好了，视频可以稍后再传',
+        `项目建好了，${selectedFiles.value.length} 个视频也放进去了`,
       )
+    } else {
+      ElMessage.success('项目建好了，视频可以稍后再传')
     }
     visible.value = false
     emit('created', result.project)
@@ -132,48 +138,64 @@ async function submit() {
         <div class="section-label">
           <span class="step-index">2</span>
           <div>
-            <h3>第一段视频 <span class="optional">可以不选</span></h3>
-            <p>选好的视频会安全地放进这个项目里。</p>
+            <h3>视频素材 <span class="optional">可以一次选多个</span></h3>
+            <p>拖进来或一次选择多个视频，它们会一起放进这个项目。</p>
           </div>
         </div>
 
-        <div v-if="selectedFile" class="selected-file">
-          <span class="file-type">{{ fileExtension }}</span>
-          <div class="file-copy">
-            <strong :title="selectedFile.name">{{ selectedFile.name }}</strong>
-            <span>{{ formatBytes(selectedFile.size) }}，准备放进项目</span>
+        <div v-if="selectedFiles.length" class="selected-files">
+          <div class="selected-files-head">
+            <span>已选 {{ selectedFiles.length }} 个视频</span>
+            <span>{{ formatBytes(totalSelectedSize) }}</span>
           </div>
-          <button
-            type="button"
-            class="remove-file"
-            :disabled="isBusy"
-            aria-label="移除所选文件"
-            @click="clearSelectedFile"
+          <div
+            v-for="(file, index) in selectedFiles"
+            :key="fileKey(file)"
+            class="selected-file"
           >
-            <el-icon><Close /></el-icon>
-          </button>
+            <span class="file-type">{{ formatFileExtension(file.name) }}</span>
+            <div class="file-copy">
+              <strong :title="file.name">{{ file.name }}</strong>
+              <span>{{ formatBytes(file.size) }}，准备放进项目</span>
+            </div>
+            <button
+              type="button"
+              class="remove-file"
+              :disabled="isBusy"
+              aria-label="移除所选文件"
+              @click="removeFile(index)"
+            >
+              <el-icon><Close /></el-icon>
+            </button>
+          </div>
         </div>
 
         <el-upload
-          v-else
           ref="uploadRef"
           class="video-uploader"
           drag
+          multiple
           :auto-upload="false"
           :show-file-list="false"
           :accept="MEDIA_ACCEPT"
+          :disabled="isBusy"
           :on-change="handleFileChange"
         >
           <div class="drop-icon">
             <el-icon :size="22"><UploadFilled /></el-icon>
           </div>
-          <p class="drop-title">把视频拖到这里，或者 <span>选一个文件</span></p>
-          <p class="drop-hint">MP4、MOV、AVI、MKV、WEBM、M4V，最大 2 GB</p>
+          <p class="drop-title">
+            {{ selectedFiles.length ? '继续添加视频，或者拖到这里' : '把视频拖到这里，或者一次选多个文件' }}
+          </p>
+          <p class="drop-hint">MP4、MOV、AVI、MKV、WEBM、M4V，单个最大 2 GB</p>
         </el-upload>
 
         <div v-if="store.uploading" class="upload-progress">
           <div class="progress-copy">
-            <span>正在放进项目</span>
+            <span>
+              正在上传 {{ Math.min(store.uploadQueueCompleted + 1, store.uploadQueueTotal) }}/{{ store.uploadQueueTotal }}
+              <template v-if="store.uploadCurrentName"> · {{ store.uploadCurrentName }}</template>
+            </span>
             <span>{{ progress }}%</span>
           </div>
           <el-progress
@@ -350,6 +372,20 @@ async function submit() {
 .drop-hint {
   margin-top: 4px;
   color: var(--faint);
+  font-size: 10px;
+}
+
+.selected-files {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.selected-files-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
   font-size: 10px;
 }
 

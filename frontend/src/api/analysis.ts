@@ -1,5 +1,10 @@
 import { apiClient } from '@/api/client'
-import type { AnalysisIndex, AnalysisRun, RetrievalResponse } from '@/types/analysis'
+import type {
+  AnalysisBatchResponse,
+  AnalysisIndex,
+  AnalysisRun,
+  RetrievalResponse,
+} from '@/types/analysis'
 
 export async function getProjectAnalysis(projectId: string): Promise<AnalysisRun[]> {
   const { data } = await apiClient.get<AnalysisRun[]>(
@@ -24,6 +29,17 @@ export async function startAnalysis(
     `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/analysis`,
     null,
     { params: force ? { force: true } : undefined },
+  )
+  return data
+}
+
+export async function startAllAnalysis(
+  projectId: string,
+): Promise<AnalysisBatchResponse> {
+  const { data } = await apiClient.post<AnalysisBatchResponse>(
+    `/projects/${encodeURIComponent(projectId)}/analysis/start-all`,
+    null,
+    { timeout: 60_000 },
   )
   return data
 }

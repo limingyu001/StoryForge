@@ -88,6 +88,9 @@ class UpdateItemRequest(BaseModel):
     timeline_start_ms: int | None = Field(default=None, ge=0)
     source_in_ms: int | None = Field(default=None, ge=0)
     source_out_ms: int | None = None
+    # Editor speed control. The renderer and preview already read ClipItem.speed;
+    # accepting it here makes the numeric input in the clip inspector real.
+    speed: float | None = Field(default=None, ge=0.25, le=4.0)
     enabled: bool | None = None
     content: str | None = None
     role: TextRole | None = None
@@ -109,6 +112,7 @@ class UpdateItemRequest(BaseModel):
             self.timeline_start_ms,
             self.source_in_ms,
             self.source_out_ms,
+            self.speed,
             self.enabled,
             self.content,
             self.role,

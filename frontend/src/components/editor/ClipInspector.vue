@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { Delete, Link, Scissor } from '@element-plus/icons-vue'
 
 import TransformInspector from '@/components/editor/TransformInspector.vue'
+import { useEditingStore } from '@/stores/editing'
 import {
   isClipItem,
   isTextItem,
   type EditingAsset,
   type EditingItem,
+  type UpdateItemPayload,
 } from '@/types/editing'
 import { formatDuration, formatTimecode } from '@/utils/time'
 
@@ -26,6 +29,171 @@ const emit = defineEmits<{
   (event: 'delete'): void
   (event: 'unlink'): void
 }>()
+
+type ClipPatch = Omit<UpdateItemPayload, 'expected_revision' | 'idempotency_key'>
+
+const store = useEditingStore()
+
+const startSeconds = ref(0)
+const inSeconds = ref(0)
+const outSeconds = ref(0)
+const speedValue = ref(1)
+const durationSeconds = ref(0)
+
+const assetDurationSeconds = computed<number | undefined>(() => {
+  const duration = props.asset?.duration_ms
+  if (!duration || duration <= 0) return undefined
+  return Number((duration / 1000).toFixed(3))
+})
+const frameStepSeconds = computed(() =>
+  Number((1 / Math.max(props.fps, 1)).toFixed(3)),
+)
+
+const itemSignature = computed(() => {
+  const item = props.item
+  if (!item) return ''
+  if (isClipItem(item)) {
+    return [
+      item.id,
+      item.timeline_start_ms,
+      item.source.in_ms,
+      item.source.out_ms,
+      item.speed,
+      item.duration_ms,
+    ].join(':')
+  }
+  return [item.id, item.timeline_start_ms, item.duration_ms].join(':')
+})
+
+function toSeconds(ms: number): number {
+  return Number((ms / 1000).toFixed(3))
+}
+
+function toMs(seconds: number | undefined): number | null {
+  if (seconds === undefined || Number.isNaN(seconds)) return null
+  return Math.max(0, Math.round(seconds * 1000))
+}
+
+function syncFromItem(): void {
+  const item = props.item
+  if (!item) return
+  startSeconds.value = toSeconds(item.timeline_start_ms)
+  durationSeconds.value = toSeconds(item.duration_ms)
+  if (isClipItem(item)) {
+    inSeconds.value = toSeconds(item.source.in_ms)
+    outSeconds.value = toSeconds(item.source.out_ms)
+    speedValue.value = Number(item.speed.toFixed(2))
+  } else {
+    inSeconds.value = 0
+    outSeconds.value = 0
+    speedValue.value = 1
+  }
+}
+
+watch(itemSignature, syncFromItem, { immediate: true })
+
+const startTimecode = computed(() =>
+  formatTimecode(Math.round(startSeconds.value * 1000), props.fps),
+)
+const inTimecode = computed(() =>
+  formatTimecode(Math.round(inSeconds.value * 1000), props.fps),
+)
+const outTimecode = computed(() =>
+  formatTimecode(Math.round(outSeconds.value * 1000), props.fps),
+)
+const durationHint = computed(() =>
+  formatDuration(Math.round(durationSeconds.value * 1000)),
+)
+const speedDurationHint = computed(() => {
+  const item = props.item
+  if (!item || !isClipItem(item)) return ''
+  const speed = Math.max(speedValue.value, 0.01)
+  return `成片 ${formatDuration(
+    Math.round((item.source.out_ms - item.source.in_ms) / speed),
+  )}`
+})
+
+async function applyPatch(patch: ClipPatch): Promise<void> {
+  const item = props.item
+  if (!item || props.disabled) return
+  const ok = await store.updateClip(item.id, patch)
+  if (!ok) {
+    syncFromItem()
+    if (store.error) ElMessage.error(store.error)
+  }
+}
+
+async function commitStart(value: number | undefined): Promise<void> {
+  const ms = toMs(value)
+  if (ms === null) {
+    syncFromItem()
+    return
+  }
+  startSeconds.value = toSeconds(ms)
+  await applyPatch({ timeline_start_ms: ms })
+}
+
+async function commitIn(value: number | undefined): Promise<void> {
+  const item = props.item
+  const ms = toMs(value)
+  if (!item || !isClipItem(item) || ms === null) {
+    syncFromItem()
+    return
+  }
+  if (ms >= item.source.out_ms) {
+    ElMessage.warning('素材入点必须小于出点')
+    syncFromItem()
+    return
+  }
+  if (assetDurationSeconds.value !== undefined && ms > assetDurationSeconds.value * 1000) {
+    ElMessage.warning('素材入点超出素材时长')
+    syncFromItem()
+    return
+  }
+  inSeconds.value = toSeconds(ms)
+  await applyPatch({ source_in_ms: ms })
+}
+
+async function commitOut(value: number | undefined): Promise<void> {
+  const item = props.item
+  const ms = toMs(value)
+  if (!item || !isClipItem(item) || ms === null) {
+    syncFromItem()
+    return
+  }
+  if (ms <= item.source.in_ms) {
+    ElMessage.warning('素材出点必须大于入点')
+    syncFromItem()
+    return
+  }
+  if (assetDurationSeconds.value !== undefined && ms > assetDurationSeconds.value * 1000) {
+    ElMessage.warning('素材出点超出素材时长')
+    syncFromItem()
+    return
+  }
+  outSeconds.value = toSeconds(ms)
+  await applyPatch({ source_out_ms: ms })
+}
+
+async function commitSpeed(value: number | undefined): Promise<void> {
+  if (value === undefined || Number.isNaN(value)) {
+    syncFromItem()
+    return
+  }
+  const speed = Number(Math.min(4, Math.max(0.25, value)).toFixed(2))
+  speedValue.value = speed
+  await applyPatch({ speed })
+}
+
+async function commitDuration(value: number | undefined): Promise<void> {
+  const ms = toMs(value)
+  if (ms === null || ms <= 0) {
+    syncFromItem()
+    return
+  }
+  durationSeconds.value = toSeconds(ms)
+  await applyPatch({ duration_ms: ms })
+}
 
 const assetName = computed(() => {
   if (props.item && isTextItem(props.item)) return '字幕片段'
@@ -74,38 +242,132 @@ const kindLabel = computed(() => {
       </div>
 
       <dl class="inspector-rows">
-        <div class="inspector-row">
+        <div class="inspector-row inspector-row--edit">
           <dt>时间线起点</dt>
-          <dd>{{ formatTimecode(item.timeline_start_ms, fps) }}</dd>
+          <dd class="edit-field">
+            <div class="edit-line">
+              <el-input-number
+                v-model="startSeconds"
+                class="edit-number"
+                size="small"
+                :min="0"
+                :step="frameStepSeconds"
+                :precision="3"
+                :controls="false"
+                :disabled="disabled"
+                @change="commitStart"
+              />
+              <span class="edit-unit">秒</span>
+            </div>
+            <span class="edit-timecode">{{ startTimecode }}</span>
+          </dd>
         </div>
+
         <template v-if="isClipItem(item)">
-          <div class="inspector-row">
+          <div class="inspector-row inspector-row--edit">
             <dt>素材入点</dt>
-            <dd>{{ formatTimecode(item.source.in_ms, fps) }}</dd>
+            <dd class="edit-field">
+              <div class="edit-line">
+                <el-input-number
+                  v-model="inSeconds"
+                  class="edit-number"
+                size="small"
+                  :min="0"
+                  :max="assetDurationSeconds"
+                  :step="frameStepSeconds"
+                  :precision="3"
+                  :controls="false"
+                  :disabled="disabled"
+                  @change="commitIn"
+                />
+                <span class="edit-unit">秒</span>
+              </div>
+              <span class="edit-timecode">{{ inTimecode }}</span>
+            </dd>
+          </div>
+          <div class="inspector-row inspector-row--edit">
+            <dt>素材出点</dt>
+            <dd class="edit-field">
+              <div class="edit-line">
+                <el-input-number
+                  v-model="outSeconds"
+                  class="edit-number"
+                size="small"
+                  :min="0"
+                  :max="assetDurationSeconds"
+                  :step="frameStepSeconds"
+                  :precision="3"
+                  :controls="false"
+                  :disabled="disabled"
+                  @change="commitOut"
+                />
+                <span class="edit-unit">秒</span>
+              </div>
+              <span class="edit-timecode">{{ outTimecode }}</span>
+            </dd>
+          </div>
+          <div class="inspector-row inspector-row--edit">
+            <dt>速度</dt>
+            <dd class="edit-field">
+              <div class="edit-line">
+                <el-input-number
+                  v-model="speedValue"
+                  class="edit-number"
+                size="small"
+                  :min="0.25"
+                  :max="4"
+                  :step="0.05"
+                  :precision="2"
+                  :controls="false"
+                  :disabled="disabled"
+                  @change="commitSpeed"
+                />
+                <span class="edit-unit">×</span>
+              </div>
+              <span class="edit-timecode">{{ speedDurationHint }}</span>
+            </dd>
           </div>
           <div class="inspector-row">
-            <dt>素材出点</dt>
-            <dd>{{ formatTimecode(item.source.out_ms, fps) }}</dd>
+            <dt>片段时长</dt>
+            <dd>{{ formatDuration(item.duration_ms) }}</dd>
+          </div>
+          <div class="inspector-row">
+            <dt>结束位置</dt>
+            <dd>{{ formatTimecode(item.timeline_end_ms, fps) }}</dd>
           </div>
         </template>
-        <div class="inspector-row">
-          <dt>片段时长</dt>
-          <dd>{{ formatDuration(item.duration_ms) }}</dd>
-        </div>
-        <div class="inspector-row">
-          <dt>速度</dt>
-          <dd>{{ item.speed.toFixed(2) }}×</dd>
-        </div>
-        <div class="inspector-row">
-          <dt>结束位置</dt>
-          <dd>{{ formatTimecode(item.timeline_end_ms, fps) }}</dd>
-        </div>
-        <template v-if="isTextItem(item)">
+
+        <template v-else-if="isTextItem(item)">
+          <div class="inspector-row inspector-row--edit">
+            <dt>时长</dt>
+            <dd class="edit-field">
+              <div class="edit-line">
+                <el-input-number
+                  v-model="durationSeconds"
+                  class="edit-number"
+                size="small"
+                  :min="0.001"
+                  :step="0.1"
+                  :precision="3"
+                  :controls="false"
+                  :disabled="disabled"
+                  @change="commitDuration"
+                />
+                <span class="edit-unit">秒</span>
+              </div>
+              <span class="edit-timecode">{{ durationHint }}</span>
+            </dd>
+          </div>
+          <div class="inspector-row">
+            <dt>结束位置</dt>
+            <dd>{{ formatTimecode(item.timeline_end_ms, fps) }}</dd>
+          </div>
           <div class="inspector-row">
             <dt>字幕内容</dt>
             <dd class="text-cell">{{ item.text.content }}</dd>
           </div>
         </template>
+
         <template v-if="linked">
           <div class="inspector-row">
             <dt>联动</dt>
@@ -271,6 +533,55 @@ const kindLabel = computed(() => {
   font-family: var(--font-mono);
   font-size: 10px;
   text-align: right;
+}
+
+.inspector-row--edit {
+  align-items: flex-start;
+}
+
+.inspector-row--edit dt {
+  padding-top: 3px;
+}
+
+.edit-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.edit-line {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.edit-number {
+  width: 92px;
+}
+
+.edit-number :deep(.el-input__wrapper) {
+  padding: 0 6px;
+}
+
+.edit-number :deep(.el-input__inner) {
+  height: 24px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-align: right;
+}
+
+.edit-unit {
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.edit-timecode {
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  white-space: nowrap;
 }
 
 .text-cell {

@@ -14,6 +14,7 @@ from app.api.routes import (
     editing_renders,
     editing_storyboard,
     editing_subtitles,
+    editing_tts,
     editing_versions,
     editing_workspace,
     health,
@@ -177,6 +178,7 @@ app.include_router(editing_effects.router, prefix=settings.api_prefix)
 app.include_router(editing_renders.router, prefix=settings.api_prefix)
 app.include_router(editing_storyboard.router, prefix=settings.api_prefix)
 app.include_router(editing_subtitles.router, prefix=settings.api_prefix)
+app.include_router(editing_tts.router, prefix=settings.api_prefix)
 app.include_router(editing_versions.router, prefix=settings.api_prefix)
 app.include_router(editing_workspace.router, prefix=settings.api_prefix)
 app.include_router(analysis.router, prefix=settings.api_prefix)

@@ -415,6 +415,41 @@ export const useEditingStore = defineStore('editing', () => {
     return loadEditor(projectId.value)
   }
 
+  /**
+   * Refresh the project document without unmounting the editor.
+   *
+   * Used after server-side asset generation (TTS): ``GET /editing`` syncs the
+   * new media into ``project.json`` and returns the updated document, but the
+   * full ``loadEditor`` path would show the loading skeleton and destroy local
+   * inspector state (including the generated voice audition).
+   */
+  async function syncAssets(): Promise<boolean> {
+    if (!projectId.value) return false
+    try {
+      const data = await getEditingProject(projectId.value)
+      if (!project.value) {
+        project.value = data
+        return true
+      }
+      project.value = {
+        ...project.value,
+        assets: data.assets,
+        sequences: data.sequences,
+        storyboards: data.storyboards,
+        text_styles: data.text_styles,
+        transcripts: data.transcripts,
+        revision: data.revision,
+        warnings: data.warnings,
+        recovered_from: data.recovered_from,
+      }
+      pruneSelection()
+      return true
+    } catch (raw) {
+      error.value = extractErrorMessage(raw)
+      return false
+    }
+  }
+
   type UndoOutcome = 'ok' | 'empty' | 'error'
 
   /**
@@ -609,6 +644,9 @@ export const useEditingStore = defineStore('editing', () => {
       sourceInMs?: number
       sourceOutMs?: number
       trackId?: string | null
+      // Keep the current selection/playhead, e.g. when TTS inserts a voiceover
+      // while the user is still editing the source text item.
+      select?: boolean
     },
   ): Promise<boolean> {
     const current = sequence.value
@@ -636,7 +674,7 @@ export const useEditingStore = defineStore('editing', () => {
           idempotency_key: key,
         }),
       (response) => {
-        if (response.created_item) {
+        if (response.created_item && options?.select !== false) {
           selectedItemId.value = response.created_item.id
           selectedItemIds.value = [response.created_item.id]
           playheadMs.value = response.created_item.timeline_start_ms
@@ -1311,6 +1349,7 @@ export const useEditingStore = defineStore('editing', () => {
     readOnly,
     loadEditor,
     reload,
+    syncAssets,
     undo,
     selectItem,
     selectItemOnly,

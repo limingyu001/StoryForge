@@ -284,11 +284,13 @@ def api_client(sqlite_factory, storage, editing_config):
         get_media_service,
         get_project_service,
         get_storage_service,
+        get_tts_service,
     )
     from app.db.session import get_db
     from app.main import app
     from app.services.media_service import MediaService
     from app.services.project_service import ProjectService
+    from app.services.tts_service import TTSService
 
     def override_db():
         db = sqlite_factory()
@@ -310,6 +312,18 @@ def api_client(sqlite_factory, storage, editing_config):
     app.dependency_overrides[get_storage_service] = lambda: storage
     app.dependency_overrides[get_editing_service] = lambda: editing_service
     app.dependency_overrides[get_media_service] = lambda: MediaService(storage=storage)
+    tts_service = TTSService(
+        settings=SimpleNamespace(
+            tts_model="mimo-v2.5-tts",
+            tts_voice="mimo_default",
+            tts_timeout_seconds=30,
+            tts_max_chars=2000,
+            resolved_mimo_api_key="test-key",
+            resolved_mimo_base_url="https://example.invalid/v1",
+        ),
+        storage=storage,
+    )
+    app.dependency_overrides[get_tts_service] = lambda: tts_service
 
     try:
         # Not used as a context manager, so lifespan (real DB/analysis) is not

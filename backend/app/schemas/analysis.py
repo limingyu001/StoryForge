@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -22,6 +22,22 @@ class AnalysisRunRead(BaseModel):
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
+
+
+class AnalysisBatchItem(BaseModel):
+    media_id: str
+    media_file_name: str
+    action: Literal["started", "reindexed", "skipped", "failed"]
+    message: str | None = None
+
+
+class AnalysisBatchResponse(BaseModel):
+    total: int = 0
+    started: int = 0
+    reindexed: int = 0
+    skipped: int = 0
+    failed: int = 0
+    items: list[AnalysisBatchItem] = Field(default_factory=list)
 
 
 class AnalysisSearchRequest(BaseModel):

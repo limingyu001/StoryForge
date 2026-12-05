@@ -3,10 +3,17 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete } from '@element-plus/icons-vue'
 
+import { extractErrorMessage } from '@/api/client'
+import { synthesizeTextToSpeech } from '@/api/editing'
+import { getMediaContentUrl } from '@/api/projects'
 import TransformInspector from '@/components/editor/TransformInspector.vue'
 import { useEditingStore } from '@/stores/editing'
 import { useSubtitleStore } from '@/stores/subtitles'
-import type { TextRole, TextVisualStyle } from '@/types/editing'
+import type {
+  TTSSynthesisResult,
+  TextRole,
+  TextVisualStyle,
+} from '@/types/editing'
 import { formatDuration } from '@/utils/time'
 
 const editing = useEditingStore()
@@ -39,6 +46,24 @@ const draft = reactive<TextVisualStyle>({
   safe_area: { width_pct: 90, height_pct: 90 },
   animation: null,
 })
+
+const ttsVoice = ref('mimo_default')
+const ttsStyle = ref('')
+const ttsGenerating = ref(false)
+const ttsResult = ref<TTSSynthesisResult | null>(null)
+const ttsError = ref('')
+
+const ttsVoiceOptions = [
+  { value: 'mimo_default', label: '默认音色（中/英）' },
+  { value: '冰糖', label: '冰糖 · 中文女声' },
+  { value: '茉莉', label: '茉莉 · 中文女声' },
+  { value: '苏打', label: '苏打 · 中文男声' },
+  { value: '白桦', label: '白桦 · 中文男声' },
+  { value: 'Mia', label: 'Mia · 英文女声' },
+  { value: 'Chloe', label: 'Chloe · 英文女声' },
+  { value: 'Milo', label: 'Milo · 英文男声' },
+  { value: 'Dean', label: 'Dean · 英文男声' },
+]
 
 const roleOptions: Array<{ value: TextRole; label: string }> = [
   { value: 'subtitle', label: '字幕' },
@@ -84,6 +109,11 @@ const styleSource = computed<TextVisualStyle | null>(() => {
   )
 })
 
+const ttsAudioUrl = computed(() => {
+  if (!ttsResult.value || !editing.projectId) return ''
+  return getMediaContentUrl(editing.projectId, ttsResult.value.media_id)
+})
+
 const warnings = computed(() =>
   (editing.project?.warnings ?? []).filter(
     (warning) =>
@@ -111,6 +141,8 @@ function copyStyle(style: TextVisualStyle): TextVisualStyle {
 function resetDraft(): void {
   const target = textItem.value
   if (!target) return
+  ttsResult.value = null
+  ttsError.value = ''
   content.value = target.text.content
   independent.value = Boolean(target.text.style)
   editingShared.value = false
@@ -206,6 +238,60 @@ async function changeRole(role: TextRole): Promise<void> {
   if (!ok && editing.error) ElMessage.error(editing.error)
 }
 
+async function generateVoice(): Promise<void> {
+  const target = textItem.value
+  if (!target || ttsGenerating.value) return
+  const text = (content.value.trim() || target.text.content).trim()
+  if (!text) {
+    ElMessage.warning('先写一点要朗读的文字')
+    return
+  }
+
+  ttsGenerating.value = true
+  ttsError.value = ''
+  try {
+    if (content.value.trim() && content.value.trim() !== target.text.content) {
+      const saved = await editing.updateClip(target.id, {
+        content: content.value.trim(),
+      })
+      if (!saved) throw new Error(editing.error || '文字保存失败')
+    }
+
+    const result = await synthesizeTextToSpeech(editing.projectId, {
+      text,
+      voice: ttsVoice.value,
+      style: ttsStyle.value.trim() || null,
+    })
+    ttsResult.value = result
+
+    const reloaded = await editing.syncAssets()
+    if (!reloaded) {
+      throw new Error(editing.error || '配音素材同步失败，请刷新后再试')
+    }
+    const asset = editing.project?.assets.find(
+      (item) => item.media_id === result.media_id,
+    )
+    if (!asset) {
+      throw new Error('配音素材还没有同步到工程里，请刷新后再试')
+    }
+    const placed = await editing.addClip(asset.id, target.timeline_start_ms, {
+      linkAudio: false,
+      sourceInMs: 0,
+      sourceOutMs: result.duration_ms,
+      select: false,
+    })
+    if (!placed) throw new Error(editing.error || '配音没有放到时间线')
+    ElMessage.success(
+      `配音已生成，并放到 ${formatDuration(target.timeline_start_ms)} 的音轨`,
+    )
+  } catch (error) {
+    ttsError.value = extractErrorMessage(error)
+    ElMessage.error(ttsError.value)
+  } finally {
+    ttsGenerating.value = false
+  }
+}
+
 async function removeItem(): Promise<void> {
   const ok = await editing.deleteSelected()
   if (!ok && editing.error) ElMessage.error(editing.error)
@@ -217,7 +303,7 @@ async function removeItem(): Promise<void> {
     <header class="panel-head">
       <div>
         <h2>文字</h2>
-        <p>编辑内容、排版与基础属性</p>
+        <p>编辑内容、排版、配音与基础属性</p>
       </div>
       <el-button
         v-if="textItem"
@@ -251,6 +337,67 @@ async function removeItem(): Promise<void> {
         placeholder="输入文字内容"
         @input="scheduleContentSave"
       />
+
+      <div class="tts-panel">
+        <div class="tts-head">
+          <div>
+            <strong>文本转语音</strong>
+            <span>MiMo mimo-v2.5-tts</span>
+          </div>
+          <el-button
+            size="small"
+            type="primary"
+            :loading="ttsGenerating"
+            :disabled="editing.saving || !content.trim()"
+            @click="generateVoice"
+          >
+            生成配音
+          </el-button>
+        </div>
+
+        <div class="tts-row">
+          <span>音色</span>
+          <el-select
+            v-model="ttsVoice"
+            size="small"
+            :disabled="ttsGenerating"
+          >
+            <el-option
+              v-for="option in ttsVoiceOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </div>
+
+        <el-input
+          v-model="ttsStyle"
+          size="small"
+          maxlength="200"
+          :disabled="ttsGenerating"
+          placeholder="语气/风格，可选。例如：轻快、语速稍快"
+        />
+
+        <p class="tts-hint">
+          生成后会把配音作为音频素材放到这条文字的起点；朗读内容就是上面的文字。
+        </p>
+
+        <div v-if="ttsResult" class="tts-result">
+          <div class="tts-result-meta">
+            <span :title="ttsResult.file_name">{{ ttsResult.file_name }}</span>
+            <span>{{ formatDuration(ttsResult.duration_ms) }}</span>
+          </div>
+          <audio
+            class="tts-audio"
+            :src="ttsAudioUrl"
+            controls
+            preload="none"
+          ></audio>
+        </div>
+
+        <p v-if="ttsError" class="tts-error">{{ ttsError }}</p>
+      </div>
 
       <div class="text-row">
         <span>角色</span>
@@ -585,6 +732,98 @@ async function removeItem(): Promise<void> {
   color: var(--faint);
   font-family: var(--font-mono);
   font-size: 9px;
+}
+
+.tts-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid #d8e9e0;
+  border-radius: 10px;
+  background: #f4faf6;
+}
+
+.tts-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tts-head strong {
+  display: block;
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.tts-head span {
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 8px;
+}
+
+.tts-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.tts-row > span {
+  flex: 0 0 28px;
+}
+
+.tts-row :deep(.el-select) {
+  flex: 1;
+}
+
+.tts-hint {
+  color: var(--faint);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.tts-result {
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.tts-result-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.tts-result-meta span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tts-result-meta span:last-child {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+}
+
+.tts-audio {
+  width: 100%;
+  height: 30px;
+  margin-top: 5px;
+}
+
+.tts-error {
+  padding: 6px 8px;
+  border-radius: 7px;
+  color: #a8584d;
+  font-size: 9px;
+  line-height: 1.5;
+  background: #fdf4f2;
 }
 
 .text-row {

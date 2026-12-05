@@ -75,6 +75,17 @@ def run_elapsed_seconds(run: AnalysisRun) -> int:
     return max(0, int((end - start).total_seconds()))
 
 
+def _batch_item(
+    media: MediaFile, action: str, message: str | None = None
+) -> dict[str, Any]:
+    return {
+        "media_id": media.id,
+        "media_file_name": media.file_name,
+        "action": action,
+        "message": message,
+    }
+
+
 def read_progress_events(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
@@ -211,6 +222,96 @@ class AnalysisService:
         for run, file_name in rows:
             latest.setdefault(run.media_id, (run, file_name))
         return list(latest.values())
+
+    def start_all_analysis(
+        self, db: Session, *, project: Project
+    ) -> list[dict[str, Any]]:
+        """Queue every project video that still needs content analysis.
+
+        Already analysed videos are skipped rather than re-run (re-analysis is
+        an explicit per-video action), while failed videos are retried and
+        successful runs with a broken index are re-indexed. The result is one
+        per-video record the API can summarise.
+        """
+
+        media_files = list(
+            db.scalars(
+                select(MediaFile)
+                .where(
+                    MediaFile.project_id == project.id,
+                    MediaFile.file_type == "video",
+                )
+                .order_by(MediaFile.created_at.asc(), MediaFile.id.asc())
+            ).all()
+        )
+
+        latest: dict[str, AnalysisRun] = {}
+        runs = db.scalars(
+            select(AnalysisRun)
+            .where(AnalysisRun.project_id == project.id)
+            .order_by(AnalysisRun.created_at.desc(), AnalysisRun.id.desc())
+        ).all()
+        for run in runs:
+            latest.setdefault(run.media_id, run)
+
+        results: list[dict[str, Any]] = []
+        for media in media_files:
+            run = latest.get(media.id)
+            try:
+                if run is not None and (
+                    run.engine_status
+                    in (EngineStatus.QUEUED.value, EngineStatus.RUNNING.value)
+                    or run.index_status == IndexStatus.INDEXING.value
+                ):
+                    results.append(
+                        _batch_item(media, "skipped", "已有分析任务进行中")
+                    )
+                    continue
+                if (
+                    run is not None
+                    and run.engine_status
+                    in (EngineStatus.SUCCEEDED.value, EngineStatus.PARTIAL.value)
+                    and run.index_status == IndexStatus.READY.value
+                ):
+                    results.append(
+                        _batch_item(media, "skipped", "已经分析完成")
+                    )
+                    continue
+                if (
+                    run is not None
+                    and run.engine_status
+                    in (EngineStatus.SUCCEEDED.value, EngineStatus.PARTIAL.value)
+                ):
+                    self.reindex(db, run.id)
+                    results.append(
+                        _batch_item(media, "reindexed", "重新整理分析索引")
+                    )
+                    continue
+
+                self.start_analysis(
+                    db,
+                    project=project,
+                    media=media,
+                    force=run is not None,
+                )
+                results.append(
+                    _batch_item(
+                        media,
+                        "started",
+                        "重新分析" if run is not None else "加入分析队列",
+                    )
+                )
+            except AnalysisConflictError as exc:
+                db.rollback()
+                results.append(_batch_item(media, "failed", str(exc)))
+            except StorageError as exc:
+                db.rollback()
+                results.append(_batch_item(media, "failed", str(exc)))
+            except Exception:  # pragma: no cover - defensive per-video isolation
+                db.rollback()
+                logger.exception("Failed to queue analysis for %s", media.id)
+                results.append(_batch_item(media, "failed", "无法启动分析"))
+        return results
 
     def get_document_payload(self, db: Session, run_id: str, kind: str) -> dict[str, Any] | None:
         self.get_run(db, run_id)

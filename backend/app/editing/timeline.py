@@ -346,6 +346,8 @@ class TimelineMixin:
         # belong to an A/V group, so it is simply ignored here.
         if request.source_in_ms is not None or request.source_out_ms is not None:
             raise EditingValidationError(["字幕片段没有素材入出点"])
+        if request.speed is not None:
+            raise EditingValidationError(["字幕片段不支持变速"])
         if request.shot_id is not None:
             raise EditingValidationError(["字幕片段不支持 shot_id"])
         candidate = item.model_copy(deep=True)
@@ -425,8 +427,11 @@ class TimelineMixin:
             if request.source_out_ms is not None
             else item.source.out_ms
         )
+        new_speed = request.speed if request.speed is not None else item.speed
         if new_out <= new_in:
             raise EditingTimeRangeError("素材出点必须大于入点")
+        if new_speed <= 0:
+            raise EditingTimeRangeError("速度必须大于 0")
 
         asset = self._find_asset(loaded.document, item.source.asset_id)
         known_duration = asset_duration_ms(asset)
@@ -453,6 +458,7 @@ class TimelineMixin:
         candidate.timeline_start_ms = new_start
         candidate.source.in_ms = new_in
         candidate.source.out_ms = new_out
+        candidate.speed = new_speed
         if request.transform is not None:
             candidate.transform = request.transform.model_copy(deep=True)
         candidate.transform = normalize_transform(
@@ -492,6 +498,7 @@ class TimelineMixin:
                 )
                 other_candidate.source.in_ms = other_item.source.in_ms + in_delta
                 other_candidate.source.out_ms = other_item.source.out_ms + out_delta
+                other_candidate.speed = new_speed
                 if other_candidate.source.in_ms < 0:
                     raise EditingSourceRangeError("联动片段素材入点不能为负")
                 if other_candidate.source.out_ms <= other_candidate.source.in_ms:
@@ -512,6 +519,7 @@ class TimelineMixin:
         item.timeline_start_ms = new_start
         item.source.in_ms = new_in
         item.source.out_ms = new_out
+        item.speed = new_speed
         item.transform = candidate.transform
         if request.enabled is not None:
             item.enabled = request.enabled
@@ -528,6 +536,7 @@ class TimelineMixin:
             other_item.timeline_start_ms = other_candidate.timeline_start_ms
             other_item.source.in_ms = other_candidate.source.in_ms
             other_item.source.out_ms = other_candidate.source.out_ms
+            other_item.speed = other_candidate.speed
             other_item.updated_at = now
             other_item.provenance.updated_by = "user"
             self._sort_track(other_track)

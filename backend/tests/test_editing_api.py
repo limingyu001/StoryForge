@@ -186,3 +186,69 @@ def test_analyzing_status_is_not_overwritten(
     )
     assert response.status_code == 201
     assert _status(sqlite_factory, project_id) == "analyzing"
+
+def test_clip_speed_update_and_linked_audio_sync(
+    api_client, project_media, analysis_run
+) -> None:
+    project_id, _ = project_media
+    initial = api_client.get(_editing_url(project_id)).json()
+    asset_id = initial["assets"][0]["id"]
+    sequence_id = initial["sequences"][0]["id"]
+    base = f"{_editing_url(project_id)}/sequences/{sequence_id}/items"
+
+    added = api_client.post(
+        base,
+        json={
+            "asset_id": asset_id,
+            "link_audio": True,
+            "expected_revision": 1,
+            "idempotency_key": "speed-add-01",
+        },
+    )
+    assert added.status_code == 201
+    added_payload = added.json()
+    item_id = added_payload["created_item"]["id"]
+    assert added_payload["created_item"]["speed"] == 1.0
+    assert added_payload["created_item"]["linked_group_id"]
+
+    patched = api_client.patch(
+        f"{base}/{item_id}",
+        json={
+            "speed": 2.0,
+            "expected_revision": 2,
+            "idempotency_key": "speed-update-01",
+        },
+    )
+    assert patched.status_code == 200, patched.text
+    updated = patched.json()["updated_items"]
+    assert len(updated) == 2
+    assert all(item["speed"] == 2.0 for item in updated)
+    # Source duration is unchanged; the timeline duration halves.
+    for item in updated:
+        assert item["duration_ms"] == 30000
+        assert item["timeline_end_ms"] == 30000
+
+
+def test_clip_speed_out_of_range_is_rejected(
+    api_client, project_media, analysis_run
+) -> None:
+    project_id, _ = project_media
+    initial = api_client.get(_editing_url(project_id)).json()
+    asset_id = initial["assets"][0]["id"]
+    sequence_id = initial["sequences"][0]["id"]
+    base = f"{_editing_url(project_id)}/sequences/{sequence_id}/items"
+
+    added = api_client.post(
+        base,
+        json={
+            "asset_id": asset_id,
+            "link_audio": False,
+            "expected_revision": 1,
+        },
+    )
+    item_id = added.json()["created_item"]["id"]
+    rejected = api_client.patch(
+        f"{base}/{item_id}",
+        json={"speed": 0.1, "expected_revision": 2},
+    )
+    assert rejected.status_code == 422

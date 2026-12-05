@@ -35,6 +35,24 @@ export interface AnalysisSpan {
   end_ms: number | null
 }
 
+export type AnalysisBatchAction = 'started' | 'reindexed' | 'skipped' | 'failed'
+
+export interface AnalysisBatchItem {
+  media_id: string
+  media_file_name: string
+  action: AnalysisBatchAction
+  message: string | null
+}
+
+export interface AnalysisBatchResponse {
+  total: number
+  started: number
+  reindexed: number
+  skipped: number
+  failed: number
+  items: AnalysisBatchItem[]
+}
+
 export interface AnalysisOverall {
   title?: string
   one_line_summary?: string

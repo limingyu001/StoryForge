@@ -461,11 +461,29 @@ function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack)
   })
 }
 
+function trackPeers(track: EditingTrack): EditingTrack[] {
+  return props.sequence.tracks.filter((entry) => entry.type === track.type)
+}
+
+function canDeleteTrack(track: EditingTrack): boolean {
+  return (
+    !props.disabled &&
+    !track.state.locked &&
+    !track.items.length &&
+    trackPeers(track).length > 1
+  )
+}
+
+function deleteTrackLabel(track: EditingTrack): string {
+  if (track.items.length) return '删除轨道（需先清空轨道）'
+  if (track.state.locked) return '删除轨道（先解锁轨道）'
+  if (trackPeers(track).length <= 1) return '删除轨道（同类型至少保留一条）'
+  return '删除这条空轨道'
+}
+
 function openTrackMenu(event: MouseEvent, track: EditingTrack): void {
   const state = track.state
-  const peers = props.sequence.tracks.filter((entry) => entry.type === track.type)
-  const canDelete =
-    !props.disabled && !track.items.length && peers.length > 1
+  const canDelete = canDeleteTrack(track)
   openMenu(
     event,
     [
@@ -480,7 +498,7 @@ function openTrackMenu(event: MouseEvent, track: EditingTrack): void {
       { id: 'add-subtitle', label: '添加字幕轨', disabled: props.disabled },
       {
         id: 'delete-track',
-        label: '删除这条空轨道',
+        label: deleteTrackLabel(track),
         danger: true,
         disabled: !canDelete,
       },
@@ -501,33 +519,44 @@ function openTrackMenu(event: MouseEvent, track: EditingTrack): void {
   )
 }
 
-function openLaneMenu(event: MouseEvent): void {
+function openLaneMenu(event: MouseEvent, track?: EditingTrack): void {
   const atMs = clampPlayhead(frameTimeAt(event.clientX))
-  openMenu(
-    event,
-    [
-      { id: 'seek', label: '把播放头移到这里', hint: '点击' },
-      { id: 'marker', label: '在这里添加标记', hint: 'M', disabled: props.disabled },
-      { id: 'divider-actions', divider: true },
-      { id: 'add-video', label: '添加视频轨', disabled: props.disabled },
-      { id: 'add-audio', label: '添加音频轨', disabled: props.disabled },
-      { id: 'add-subtitle', label: '添加字幕轨', disabled: props.disabled },
-      { id: 'divider-more', divider: true },
-      { id: 'undo', label: '撤销上一步操作', hint: 'Ctrl+Z', disabled: props.disabled },
-      { id: 'fit', label: '让整条时间线适配窗口' },
-      { id: 'shortcuts', label: '快捷键说明', hint: '?' },
-    ],
-    (id) => {
-      if (id === 'seek') emit('set-playhead', atMs)
-      else if (id === 'marker') emit('add-marker-at', atMs)
-      else if (id === 'add-video') emit('add-track', 'video')
-      else if (id === 'add-audio') emit('add-track', 'audio')
-      else if (id === 'add-subtitle') emit('add-track', 'subtitle')
-      else if (id === 'undo') emit('undo')
-      else if (id === 'fit') emit('fit-timeline')
-      else if (id === 'shortcuts') emit('show-shortcuts')
-    },
+  const items: ContextMenuItem[] = [
+    { id: 'seek', label: '把播放头移到这里', hint: '点击' },
+    { id: 'marker', label: '在这里添加标记', hint: 'M', disabled: props.disabled },
+    { id: 'divider-actions', divider: true },
+    { id: 'add-video', label: '添加视频轨', disabled: props.disabled },
+    { id: 'add-audio', label: '添加音频轨', disabled: props.disabled },
+    { id: 'add-subtitle', label: '添加字幕轨', disabled: props.disabled },
+  ]
+  if (track) {
+    items.push(
+      { id: 'divider-track', divider: true },
+      {
+        id: 'delete-track',
+        label: deleteTrackLabel(track),
+        danger: true,
+        disabled: !canDeleteTrack(track),
+      },
+    )
+  }
+  items.push(
+    { id: 'divider-more', divider: true },
+    { id: 'undo', label: '撤销上一步操作', hint: 'Ctrl+Z', disabled: props.disabled },
+    { id: 'fit', label: '让整条时间线适配窗口' },
+    { id: 'shortcuts', label: '快捷键说明', hint: '?' },
   )
+  openMenu(event, items, (id) => {
+    if (id === 'seek') emit('set-playhead', atMs)
+    else if (id === 'marker') emit('add-marker-at', atMs)
+    else if (id === 'add-video') emit('add-track', 'video')
+    else if (id === 'add-audio') emit('add-track', 'audio')
+    else if (id === 'add-subtitle') emit('add-track', 'subtitle')
+    else if (id === 'delete-track' && track) emit('delete-track', track.id)
+    else if (id === 'undo') emit('undo')
+    else if (id === 'fit') emit('fit-timeline')
+    else if (id === 'shortcuts') emit('show-shortcuts')
+  })
 }
 
 function openMarkerMenu(event: MouseEvent, marker: EditingMarker): void {
@@ -1287,7 +1316,7 @@ onBeforeUnmount(() => {
             },
           ]"
           @pointerdown="onLanePointerDown"
-          @contextmenu.stop.prevent="openLaneMenu($event)"
+          @contextmenu.stop.prevent="openLaneMenu($event, track)"
           @dragover="onDragOver"
           @drop.stop="onDrop($event, track)"
         >
@@ -1295,13 +1324,18 @@ onBeforeUnmount(() => {
             v-if="!track.items.length"
             class="lane-empty"
           >
-            {{
-              track.type === 'video'
-                ? '把视频素材拖到这条视频轨。'
-                : track.type === 'audio'
-                  ? '把音频素材或联动音频拖到这条音轨。'
-                  : '自定义文字或生成的字幕会出现在这里。'
-            }}
+            <span>
+              {{
+                track.type === 'video'
+                  ? '把视频素材拖到这条视频轨。'
+                  : track.type === 'audio'
+                    ? '把音频素材或联动音频拖到这条音轨。'
+                    : '自定义文字或生成的字幕会出现在这里。'
+              }}
+            </span>
+            <span v-if="canDeleteTrack(track)" class="lane-empty-hint">
+              右键可删除这条空轨道
+            </span>
           </div>
 
           <div
@@ -1636,11 +1670,20 @@ onBeforeUnmount(() => {
 .lane-empty {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
   color: var(--faint);
   font-size: 11px;
   pointer-events: none;
+}
+
+.lane-empty-hint {
+  color: var(--faint);
+  font-size: 9px;
+  opacity: 0.85;
 }
 
 .clip {

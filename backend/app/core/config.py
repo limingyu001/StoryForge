@@ -75,6 +75,16 @@ class Settings(BaseSettings):
     director_llm_cost_per_1k_tokens: float = Field(default=0.002, ge=0)
     director_max_workers: int = Field(default=2, ge=1, le=8)
 
+    # --- Text-to-speech (Xiaomi MiMo) ---
+    tts_model: str = "mimo-v2.5-tts"
+    tts_voice: str = "mimo_default"
+    tts_timeout_seconds: int = Field(default=120, ge=10)
+    tts_max_chars: int = Field(default=2000, ge=1)
+    # Empty means: reuse ``analysis_api_keys_file -> mimo.api_key``.
+    mimo_api_key: str = ""
+    # Empty means: reuse ``analysis_api_keys_file -> mimo.base_url``.
+    mimo_base_url: str = ""
+
     # --- Embedding / vector storage ---
     vector_backend: str = "pgvector"
     embedding_provider: str = "dashscope"
@@ -118,6 +128,15 @@ class Settings(BaseSettings):
             return (BACKEND_DIR / value).resolve()
         return value.resolve()
 
+    def _analysis_api_keys(self) -> dict:
+        try:
+            payload = json.loads(
+                self.analysis_api_keys_file.read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
     @property
     def resolved_director_llm_api_key(self) -> str:
         """Explicit env wins; otherwise reuse the analysis DashScope key.
@@ -128,19 +147,34 @@ class Settings(BaseSettings):
 
         if self.director_llm_api_key.strip():
             return self.director_llm_api_key.strip()
-        try:
-            payload = json.loads(
-                self.analysis_api_keys_file.read_text(encoding="utf-8")
-            )
-        except (OSError, ValueError):
-            return ""
-        if not isinstance(payload, dict):
-            return ""
-        dashscope = payload.get("dashscope")
+        dashscope = self._analysis_api_keys().get("dashscope")
         if not isinstance(dashscope, dict):
             return ""
         key = dashscope.get("api_key")
         return key.strip() if isinstance(key, str) else ""
+
+    @property
+    def resolved_mimo_api_key(self) -> str:
+        """Explicit env wins; otherwise reuse ``mimo.api_key``."""
+
+        if self.mimo_api_key.strip():
+            return self.mimo_api_key.strip()
+        mimo = self._analysis_api_keys().get("mimo")
+        if not isinstance(mimo, dict):
+            return ""
+        key = mimo.get("api_key")
+        return key.strip() if isinstance(key, str) else ""
+
+    @property
+    def resolved_mimo_base_url(self) -> str:
+        if self.mimo_base_url.strip():
+            return self.mimo_base_url.strip().rstrip("/")
+        mimo = self._analysis_api_keys().get("mimo")
+        if isinstance(mimo, dict):
+            base = mimo.get("base_url")
+            if isinstance(base, str) and base.strip():
+                return base.strip().rstrip("/")
+        return "https://api.xiaomimimo.com/v1"
 
     @property
     def embedding_endpoint(self) -> str:

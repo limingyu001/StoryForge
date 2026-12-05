@@ -47,6 +47,8 @@ import type {
   UpdateTrackPayload,
   UpdateTransitionPayload,
   TransitionCatalogResponse,
+  TTSSynthesisRequest,
+  TTSSynthesisResult,
 } from '@/types/editing'
 
 export interface ParsedEditingError {
@@ -79,6 +81,18 @@ export async function getEditingProject(projectId: string): Promise<EditingProje
 
 export async function undoEditing(projectId: string): Promise<EditingProject> {
   const { data } = await apiClient.post<EditingProject>(`${base(projectId)}/undo`)
+  return data
+}
+
+export async function synthesizeTextToSpeech(
+  projectId: string,
+  payload: TTSSynthesisRequest,
+): Promise<TTSSynthesisResult> {
+  const { data } = await apiClient.post<TTSSynthesisResult>(
+    `${base(projectId)}/tts`,
+    payload,
+    { timeout: 180_000 },
+  )
   return data
 }
 

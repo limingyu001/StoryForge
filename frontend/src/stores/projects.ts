@@ -15,6 +15,21 @@ export interface CreateProjectResult {
   uploadError: string | null
 }
 
+export interface UploadFailure {
+  fileName: string
+  message: string
+}
+
+export interface UploadBatchResult {
+  uploaded: MediaFile[]
+  errors: UploadFailure[]
+}
+
+function normalizeFiles(input?: File[] | File | null): File[] {
+  if (!input) return []
+  return Array.isArray(input) ? input : [input]
+}
+
 export const useProjectStore = defineStore('projects', () => {
   const projects = ref<Project[]>([])
   const currentProject = ref<Project | null>(null)
@@ -23,6 +38,10 @@ export const useProjectStore = defineStore('projects', () => {
   const creating = ref(false)
   const uploading = ref(false)
   const uploadProgress = ref(0)
+  const uploadQueueTotal = ref(0)
+  const uploadQueueCompleted = ref(0)
+  const uploadCurrentName = ref('')
+  const uploadErrors = ref<UploadFailure[]>([])
   const listError = ref('')
   const detailError = ref('')
   let detailRequestSequence = 0
@@ -72,7 +91,11 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  async function createProject(name: string, file?: File | null): Promise<CreateProjectResult> {
+  async function createProject(
+    name: string,
+    filesInput?: File[] | File | null,
+  ): Promise<CreateProjectResult> {
+    const files = normalizeFiles(filesInput)
     creating.value = true
     uploadProgress.value = 0
 
@@ -80,16 +103,10 @@ export const useProjectStore = defineStore('projects', () => {
       const project = await createProjectRequest({ name })
       let uploadError: string | null = null
 
-      if (file) {
-        uploading.value = true
-        try {
-          await uploadVideoRequest(project.id, file, (percent) => {
-            uploadProgress.value = percent
-          })
-        } catch (error) {
-          uploadError = extractErrorMessage(error)
-        } finally {
-          uploading.value = false
+      if (files.length) {
+        const result = await uploadVideos(project.id, files)
+        if (result.errors.length) {
+          uploadError = `${result.errors.length} 个文件没有传上去：${result.errors[0].message}`
         }
       }
 
@@ -102,21 +119,61 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  async function uploadVideo(projectId: string, file: File): Promise<MediaFile> {
+  async function uploadVideos(
+    projectId: string,
+    files: File[],
+  ): Promise<UploadBatchResult> {
+    const uploaded: MediaFile[] = []
+    const errors: UploadFailure[] = []
     uploading.value = true
     uploadProgress.value = 0
+    uploadQueueTotal.value = files.length
+    uploadQueueCompleted.value = 0
+    uploadCurrentName.value = ''
+    uploadErrors.value = []
 
     try {
-      const media = await uploadVideoRequest(projectId, file, (percent) => {
-        uploadProgress.value = percent
-      })
-      const project = await getProject(projectId)
-      currentProject.value = project
-      upsertProject(project)
-      return media
+      for (let index = 0; index < files.length; index += 1) {
+        const file = files[index]
+        uploadCurrentName.value = file.name
+        uploadQueueCompleted.value = index
+        try {
+          const media = await uploadVideoRequest(projectId, file, (percent) => {
+            uploadProgress.value = Math.min(
+              99,
+              Math.round(((index + percent / 100) / files.length) * 100),
+            )
+          })
+          uploaded.push(media)
+        } catch (error) {
+          errors.push({ fileName: file.name, message: extractErrorMessage(error) })
+        }
+        uploadQueueCompleted.value = index + 1
+        uploadProgress.value = Math.round(((index + 1) / files.length) * 100)
+      }
+
+      if (uploaded.length) {
+        const project = await getProject(projectId)
+        currentProject.value = project
+        upsertProject(project)
+      }
+      uploadErrors.value = errors
+      return { uploaded, errors }
     } finally {
       uploading.value = false
+      uploadCurrentName.value = ''
     }
+  }
+
+  async function uploadVideo(projectId: string, file: File): Promise<MediaFile> {
+    const result = await uploadVideos(projectId, [file])
+    if (result.errors.length) {
+      throw new Error(result.errors[0].message)
+    }
+    if (!result.uploaded.length) {
+      throw new Error('文件没有上传成功')
+    }
+    return result.uploaded[0]
   }
 
   return {
@@ -127,6 +184,10 @@ export const useProjectStore = defineStore('projects', () => {
     creating,
     uploading,
     uploadProgress,
+    uploadQueueTotal,
+    uploadQueueCompleted,
+    uploadCurrentName,
+    uploadErrors,
     listError,
     detailError,
     hasProjects,
@@ -134,5 +195,6 @@ export const useProjectStore = defineStore('projects', () => {
     loadProject,
     createProject,
     uploadVideo,
+    uploadVideos,
   }
 })

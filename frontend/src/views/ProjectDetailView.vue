@@ -19,6 +19,7 @@ import {
   getAnalysisRun,
   getProjectAnalysis,
   reindexAnalysis,
+  startAllAnalysis,
   startAnalysis as startAnalysisRequest,
 } from '@/api/analysis'
 import { extractErrorMessage } from '@/api/client'
@@ -231,9 +232,12 @@ const analysisIndex = ref<AnalysisIndex | null>(null)
 const analysisIndexRunId = ref('')
 const analysisError = ref('')
 const startingMediaId = ref('')
+const startingAllAnalysis = ref(false)
 const reindexingRunId = ref('')
 let pollTimer: number | null = null
 let polling = false
+let pendingUploads: File[] = []
+let uploadFlushTimer: number | null = null
 
 watch(
   projectId,
@@ -248,6 +252,11 @@ watch(
     analysisIndexRunId.value = ''
     analysisError.value = ''
     stopPolling()
+    pendingUploads = []
+    if (uploadFlushTimer !== null) {
+      window.clearTimeout(uploadFlushTimer)
+      uploadFlushTimer = null
+    }
     stopDirectorPolling()
     stopDirectorElapsed()
     directorJob.value = null
@@ -279,6 +288,9 @@ onBeforeUnmount(() => {
   stopPolling()
   stopDirectorPolling()
   stopDirectorElapsed()
+  if (uploadFlushTimer !== null) {
+    window.clearTimeout(uploadFlushTimer)
+  }
 })
 
 const mediaCount = computed(() =>
@@ -329,6 +341,22 @@ const allVideosAnalyzed = computed(() => {
   )
 })
 const agentEnabled = computed(() => allVideosAnalyzed.value)
+const pendingAnalysisMedia = computed(() =>
+  videoMedia.value.filter((media) => {
+    const run = analysisRuns.value[media.id]
+    if (!run) return true
+    if (isRunActive(run)) return false
+    return !run.index_available
+  }),
+)
+const analyzableMediaCount = computed(() => pendingAnalysisMedia.value.length)
+const analyzeAllLabel = computed(() => {
+  if (analyzableMediaCount.value) {
+    return `一键分析 ${analyzableMediaCount.value} 个视频`
+  }
+  if (analysisActive.value) return '分析进行中'
+  return '都已分析'
+})
 
 const directorBusy = computed(
   () =>
@@ -715,6 +743,44 @@ async function handleReindex(runId: string) {
   }
 }
 
+async function handleAnalyzeAll() {
+  if (!project.value || startingAllAnalysis.value) return
+  startingAllAnalysis.value = true
+  analysisError.value = ''
+  try {
+    const result = await startAllAnalysis(project.value.id)
+    await loadProjectAnalysis(project.value.id)
+    try {
+      const fresh = await getProject(project.value.id)
+      if (store.currentProject?.id === fresh.id) {
+        store.currentProject = fresh
+      }
+    } catch {
+      // The run list already reflects the queue; status refresh is best effort.
+    }
+
+    if (result.failed > 0) {
+      const firstFailure = result.items.find((item) => item.action === 'failed')
+      ElMessage.warning(
+        `${result.started + result.reindexed} 个视频已加入，${result.failed} 个失败${
+          firstFailure?.message ? `：${firstFailure.message}` : ''
+        }`,
+      )
+    } else if (result.started || result.reindexed) {
+      const parts: string[] = []
+      if (result.started) parts.push(`${result.started} 个视频加入分析队列`)
+      if (result.reindexed) parts.push(`${result.reindexed} 个视频重新整理索引`)
+      ElMessage.success(parts.join('，'))
+    } else {
+      ElMessage.info('所有视频都已经分析过了')
+    }
+  } catch (error) {
+    ElMessage.error(extractErrorMessage(error))
+  } finally {
+    startingAllAnalysis.value = false
+  }
+}
+
 async function seekToScene(scene: AnalysisScene) {
   const run = selectedAnalysis.value
   if (run && run.media_id !== selectedMediaId.value) {
@@ -729,22 +795,61 @@ async function seekToScene(scene: AnalysisScene) {
   }
 }
 
-async function handleUpload(uploadFile: UploadFile) {
+function handleUpload(uploadFile: UploadFile) {
   const raw = uploadFile.raw
   if (!raw || !project.value) return
 
   const error = validateVideoFile(raw)
   if (error) {
-    ElMessage.error(error)
+    ElMessage.error(`${raw.name}：${error}`)
     return
   }
 
+  // Element Plus emits one change event per selected file, so collect the
+  // batch and flush it once after the picker finishes.
+  pendingUploads.push(raw)
+  if (uploadFlushTimer !== null) {
+    window.clearTimeout(uploadFlushTimer)
+  }
+  uploadFlushTimer = window.setTimeout(() => {
+    void flushUploadQueue()
+  }, 0)
+}
+
+async function flushUploadQueue() {
+  uploadFlushTimer = null
+  const files = pendingUploads
+  pendingUploads = []
+  if (!files.length || !project.value) return
+
+  const unique = files.filter(
+    (file, index) =>
+      files.findIndex(
+        (item) =>
+          item.name === file.name &&
+          item.size === file.size &&
+          item.lastModified === file.lastModified,
+      ) === index,
+  )
+
   try {
-    const media = await store.uploadVideo(project.value.id, raw)
-    selectedMediaId.value = media.id
-    previewMode.value = 'source'
+    const result = await store.uploadVideos(project.value.id, unique)
+    if (result.uploaded.length) {
+      selectedMediaId.value = result.uploaded[result.uploaded.length - 1].id
+      previewMode.value = 'source'
+    }
     await loadProjectAnalysis(project.value.id)
-    ElMessage.success('素材已经放进这个项目了')
+    if (result.errors.length) {
+      const names = result.errors
+        .slice(0, 3)
+        .map((item) => item.fileName)
+        .join('、')
+      ElMessage.warning(
+        `${result.uploaded.length} 个视频放进来了，${result.errors.length} 个失败：${names}`,
+      )
+    } else if (result.uploaded.length) {
+      ElMessage.success(`${result.uploaded.length} 个视频已经放进这个项目了`)
+    }
   } catch (uploadError) {
     ElMessage.error(extractErrorMessage(uploadError))
   }
@@ -1029,6 +1134,7 @@ function retryLoad() {
           </el-button>
           <el-upload
             class="upload-action"
+            multiple
             :auto-upload="false"
             :show-file-list="false"
             :accept="MEDIA_ACCEPT"
@@ -1096,7 +1202,11 @@ function retryLoad() {
 
             <div v-if="store.uploading" class="upload-strip">
               <div class="upload-strip-copy">
-                <span>正在上传素材</span>
+                <span>
+                  正在上传
+                  {{ Math.min(store.uploadQueueCompleted + 1, store.uploadQueueTotal) }}/{{ store.uploadQueueTotal }}
+                  <template v-if="store.uploadCurrentName"> · {{ store.uploadCurrentName }}</template>
+                </span>
                 <span>{{ store.uploadProgress }}%</span>
               </div>
               <el-progress
@@ -1125,8 +1235,9 @@ function retryLoad() {
                   <el-icon :size="24"><UploadFilled /></el-icon>
                 </span>
                 <h3>还没有视频</h3>
-                <p>放一段视频进来，让这个项目开始。</p>
+                <p>放一些视频进来，让这个项目开始。</p>
                 <el-upload
+                  multiple
                   :auto-upload="false"
                   :show-file-list="false"
                   :accept="MEDIA_ACCEPT"
@@ -1171,9 +1282,22 @@ function retryLoad() {
                 <h2>内容分析</h2>
                 <p class="panel-sub">看看视频里有什么</p>
               </div>
-              <span class="panel-state" :class="`panel-state--${analysisStateTone}`">
-                {{ analysisStateLabel }}
-              </span>
+              <div class="analysis-head-actions">
+                <el-button
+                  v-if="videoMedia.length"
+                  size="small"
+                  class="analysis-all-button"
+                  :loading="startingAllAnalysis"
+                  :disabled="!analyzableMediaCount"
+                  @click="handleAnalyzeAll"
+                >
+                  <el-icon v-if="!startingAllAnalysis"><MagicStick /></el-icon>
+                  {{ analyzeAllLabel }}
+                </el-button>
+                <span class="panel-state" :class="`panel-state--${analysisStateTone}`">
+                  {{ analysisStateLabel }}
+                </span>
+              </div>
             </div>
 
             <div v-if="!project.media_files.length" class="analysis-empty">
@@ -2001,9 +2125,16 @@ function retryLoad() {
 .upload-strip-copy {
   display: flex;
   justify-content: space-between;
+  gap: 12px;
   margin-bottom: 6px;
   color: var(--muted);
   font-size: 11px;
+}
+
+.upload-strip-copy span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .upload-strip-copy span:last-child {
@@ -2183,6 +2314,22 @@ function retryLoad() {
 .panel-sub {
   margin-top: 2px;
   color: var(--muted);
+  font-size: 11px;
+}
+
+.analysis-head-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.analysis-all-button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9px;
   font-size: 11px;
 }
 
