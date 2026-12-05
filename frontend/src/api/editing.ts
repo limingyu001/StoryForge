@@ -304,6 +304,18 @@ export async function getEffectCatalog(projectId: string): Promise<EffectCatalog
   return data
 }
 
+export async function getFilterLut(
+  projectId: string,
+  filterType: string,
+): Promise<{ size: number; data: Uint8Array }> {
+  const response = await apiClient.get<ArrayBuffer>(
+    `${base(projectId)}/effects/luts/${encodeURIComponent(filterType)}`,
+    { responseType: 'arraybuffer', timeout: 60_000 },
+  )
+  const size = Number(response.headers['x-lut-size'] ?? 0)
+  return { size, data: new Uint8Array(response.data) }
+}
+
 export async function getTransitionCatalog(
   projectId: string,
 ): Promise<TransitionCatalogResponse> {

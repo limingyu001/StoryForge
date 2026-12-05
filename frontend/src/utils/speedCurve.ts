@@ -96,6 +96,23 @@ export function curveArea(curve: SpeedCurve | null | undefined): number {
   return total > EPSILON ? total : 1
 }
 
+/** Timeline duration for a clip's source range, speed and curve. */
+export function clipDurationForRange(
+  item: EditingClipItem,
+  inMs: number,
+  outMs: number,
+): number {
+  const sourceMs = Math.max(0, outMs - inMs)
+  const speed = item.speed > 0 ? item.speed : 1
+  const area = item.speed_curve ? curveArea(item.speed_curve) : 1
+  return Math.max(0, Math.round(sourceMs / (speed * area)))
+}
+
+/** Timeline duration of a clip after applying its constant speed and curve. */
+export function clipTimelineDurationMs(item: EditingClipItem): number {
+  return clipDurationForRange(item, item.source.in_ms, item.source.out_ms)
+}
+
 export function curveProgress(
   curve: SpeedCurve | null | undefined,
   progress: number,
@@ -155,13 +172,12 @@ export function timelineLocalMs(item: EditingClipItem, sourceMs: number): number
   const speed = item.speed > 0 ? item.speed : 1
   const duration = Math.max(1, item.duration_ms)
   if (!item.speed_curve) return (sourceMs - item.source.in_ms) / speed
-  const area = curveArea(item.speed_curve)
   if (sourceMs <= item.source.in_ms) {
-    const rate = (speed * speedAt(item.speed_curve, 0)) / area
+    const rate = speed * speedAt(item.speed_curve, 0)
     return (sourceMs - item.source.in_ms) / Math.max(rate, 0.01)
   }
   if (sourceMs >= item.source.out_ms) {
-    const rate = (speed * speedAt(item.speed_curve, 1)) / area
+    const rate = speed * speedAt(item.speed_curve, 1)
     return duration + (sourceMs - item.source.out_ms) / Math.max(rate, 0.01)
   }
   const span = Math.max(1, item.source.out_ms - item.source.in_ms)
@@ -179,13 +195,13 @@ export function timelineLocalMs(item: EditingClipItem, sourceMs: number): number
   return ((low + high) / 2) * duration
 }
 
-/** Instantaneous source rate relative to the clip's base speed slider. */
+/** Instantaneous playback rate multiplier from the curve itself. */
 export function playbackRateFactor(
   curve: SpeedCurve | null | undefined,
   progress: number,
 ): number {
   if (!curve) return 1
-  return speedAt(curve, progress) / curveArea(curve)
+  return speedAt(curve, progress)
 }
 
 export function defaultSpeedCurve(): SpeedCurve {

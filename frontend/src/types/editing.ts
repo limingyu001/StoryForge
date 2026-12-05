@@ -465,10 +465,19 @@ export interface EditingValidateResponse {
   warnings: string[]
 }
 
+export interface FilterSpatialDefinition {
+  kind: 'gaussian_blur' | 'sharpen'
+  param?: string | null
+  radius?: number
+  amount?: number
+}
+
 export interface FilterRendererDefinition {
   kind: 'color_pipeline'
   matrix?: Array<number | string> | null
   curves?: Partial<Record<'r' | 'g' | 'b', string>> | null
+  lut_size?: number
+  spatial?: FilterSpatialDefinition[]
   mix?: number
   mix_param?: string | null
 }
@@ -550,6 +559,10 @@ export type CoverSelection =
 
 export interface RenderCreatePayload {
   cover?: CoverSelection | null
+  width?: number
+  height?: number
+  fps?: number
+  video_bitrate_kbps?: number
 }
 
 export interface RenderJob {
@@ -565,6 +578,10 @@ export interface RenderJob {
   width: number
   height: number
   fps: number
+  video_bitrate_kbps?: number
+  audio_bitrate_kbps?: number
+  estimated_size_bytes?: number | null
+  size_bytes?: number | null
   duration_ms: number
   created_at: string
   updated_at: string

@@ -5,7 +5,11 @@ import { Close, UploadFilled } from '@element-plus/icons-vue'
 
 import { extractErrorMessage } from '@/api/client'
 import { useProjectStore } from '@/stores/projects'
-import type { Project } from '@/types/project'
+import type {
+  Project,
+  ProjectOrientation,
+} from '@/types/project'
+import { ORIENTATION_LABELS } from '@/types/project'
 import { formatBytes, formatFileExtension } from '@/utils/format'
 import { validateVideoFile, MEDIA_ACCEPT } from '@/utils/upload'
 
@@ -17,9 +21,20 @@ const emit = defineEmits<{
 
 const store = useProjectStore()
 const name = ref('')
+const orientation = ref<ProjectOrientation | ''>('')
 const selectedFiles = ref<File[]>([])
 const formError = ref('')
 const uploadRef = ref<UploadInstance>()
+
+const orientationOptions: {
+  value: ProjectOrientation
+  ratio: string
+  hint: string
+}[] = [
+  { value: 'landscape', ratio: '16 / 9', hint: '适合横屏播放、电脑和电视' },
+  { value: 'portrait', ratio: '9 / 16', hint: '适合手机竖屏、短视频' },
+  { value: 'square', ratio: '1 / 1', hint: '适合社交平台方形画幅' },
+]
 
 const progress = computed(() => store.uploadProgress)
 const isBusy = computed(() => store.creating || store.uploading)
@@ -55,6 +70,7 @@ function removeFile(index: number) {
 function resetForm() {
   if (isBusy.value) return
   name.value = ''
+  orientation.value = ''
   selectedFiles.value = []
   formError.value = ''
   uploadRef.value?.clearFiles()
@@ -72,10 +88,18 @@ async function submit() {
     formError.value = '项目名称不能超过 120 个字'
     return
   }
+  if (!orientation.value) {
+    formError.value = '先选择视频方向，画幅确定后整条时间线都会按它输出'
+    return
+  }
 
   formError.value = ''
   try {
-    const result = await store.createProject(projectName, selectedFiles.value)
+    const result = await store.createProject(
+      projectName,
+      orientation.value,
+      selectedFiles.value,
+    )
     if (result.uploadError) {
       ElMessage.warning(`项目建好了，但部分视频没有传上去：${result.uploadError}`)
     } else if (selectedFiles.value.length) {
@@ -108,7 +132,7 @@ async function submit() {
       <div class="create-header">
         <p class="eyebrow">新项目</p>
         <h2>给这个故事一个名字</h2>
-        <p>先写个名字，再放一段视频。之后想改也来得及。</p>
+        <p>先写个名字、选好画幅，再放一段视频。画幅会在建项目时定下来。</p>
       </div>
     </template>
 
@@ -137,6 +161,37 @@ async function submit() {
       <section class="form-section">
         <div class="section-label">
           <span class="step-index">2</span>
+          <div>
+            <h3>视频方向 <span class="required">必选</span></h3>
+            <p>画幅在建项目时定下来，之后的时间线、预览和导出都按它工作。</p>
+          </div>
+        </div>
+
+        <div class="orientation-grid" role="radiogroup" aria-label="视频方向">
+          <button
+            v-for="option in orientationOptions"
+            :key="option.value"
+            type="button"
+            class="orientation-card"
+            :class="{ 'orientation-card--active': orientation === option.value }"
+            role="radio"
+            :aria-checked="orientation === option.value"
+            :disabled="isBusy"
+            @click="orientation = option.value"
+          >
+            <span class="orientation-frame" :style="{ aspectRatio: option.ratio }" />
+            <span class="orientation-copy">
+              <strong>{{ ORIENTATION_LABELS[option.value] }}</strong>
+              <small>{{ option.hint }}</small>
+            </span>
+            <span class="orientation-check" aria-hidden="true">✓</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="form-section">
+        <div class="section-label">
+          <span class="step-index">3</span>
           <div>
             <h3>视频素材 <span class="optional">可以一次选多个</span></h3>
             <p>拖进来或一次选择多个视频，它们会一起放进这个项目。</p>
@@ -212,7 +267,7 @@ async function submit() {
 
     <template #footer>
       <div class="dialog-footer">
-        <p class="footer-note">视频也可以稍后再补。</p>
+        <p class="footer-note">视频可以稍后再补，视频方向必须现在选。</p>
         <div class="footer-actions">
           <el-button text :disabled="isBusy" @click="visible = false">取消</el-button>
           <el-button type="primary" :loading="store.creating" :disabled="isBusy" @click="submit">
@@ -298,6 +353,109 @@ async function submit() {
   color: var(--faint);
   font-size: 10px;
   font-weight: 400;
+}
+
+.required {
+  margin-left: 5px;
+  color: var(--ember);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.orientation-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.orientation-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+  background: #fbfcfa;
+  transition:
+    border-color 160ms ease,
+    background 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.orientation-card:hover:not(:disabled) {
+  border-color: #cfe3d7;
+  background: #ffffff;
+}
+
+.orientation-card--active {
+  border-color: var(--ember);
+  background: var(--ember-soft);
+  box-shadow: 0 0 0 1px var(--ember);
+}
+
+.orientation-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.orientation-frame {
+  width: 46px;
+  border: 2px solid var(--line-strong);
+  border-radius: 4px;
+  background: #ffffff;
+  transition: border-color 160ms ease;
+}
+
+.orientation-card--active .orientation-frame {
+  border-color: var(--ember);
+  background: #ffffff;
+}
+
+.orientation-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.orientation-copy strong {
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.orientation-copy small {
+  color: var(--faint);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.orientation-check {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  display: grid;
+  width: 15px;
+  height: 15px;
+  place-items: center;
+  border-radius: 50%;
+  color: #ffffff;
+  font-size: 9px;
+  background: var(--ember);
+  opacity: 0;
+  transform: scale(0.7);
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease;
+}
+
+.orientation-card--active .orientation-check {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .name-input :deep(.el-input__wrapper) {
@@ -519,6 +677,10 @@ async function submit() {
 @media (max-width: 640px) {
   .create-header h2 {
     font-size: 24px;
+  }
+
+  .orientation-grid {
+    grid-template-columns: 1fr;
   }
 
   .dialog-footer {

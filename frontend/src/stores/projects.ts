@@ -4,11 +4,12 @@ import { computed, ref } from 'vue'
 import { extractErrorMessage } from '@/api/client'
 import {
   createProject as createProjectRequest,
+  deleteProject as deleteProjectRequest,
   getProject,
   getProjects,
   uploadVideo as uploadVideoRequest,
 } from '@/api/projects'
-import type { MediaFile, Project } from '@/types/project'
+import type { MediaFile, Project, ProjectOrientation } from '@/types/project'
 
 export interface CreateProjectResult {
   project: Project
@@ -47,6 +48,12 @@ export const useProjectStore = defineStore('projects', () => {
   let detailRequestSequence = 0
 
   const hasProjects = computed(() => projects.value.length > 0)
+
+  async function deleteProject(projectId: string): Promise<void> {
+    await deleteProjectRequest(projectId)
+    projects.value = projects.value.filter((project) => project.id !== projectId)
+    if (currentProject.value?.id === projectId) currentProject.value = null
+  }
 
   function upsertProject(project: Project) {
     const index = projects.value.findIndex((item) => item.id === project.id)
@@ -93,6 +100,7 @@ export const useProjectStore = defineStore('projects', () => {
 
   async function createProject(
     name: string,
+    orientation: ProjectOrientation,
     filesInput?: File[] | File | null,
   ): Promise<CreateProjectResult> {
     const files = normalizeFiles(filesInput)
@@ -100,7 +108,7 @@ export const useProjectStore = defineStore('projects', () => {
     uploadProgress.value = 0
 
     try {
-      const project = await createProjectRequest({ name })
+      const project = await createProjectRequest({ name, orientation })
       let uploadError: string | null = null
 
       if (files.length) {
@@ -194,6 +202,7 @@ export const useProjectStore = defineStore('projects', () => {
     loadProjects,
     loadProject,
     createProject,
+    deleteProject,
     uploadVideo,
     uploadVideos,
   }

@@ -16,6 +16,10 @@ export async function createProject(payload: ProjectCreatePayload): Promise<Proj
   return data
 }
 
+export async function deleteProject(projectId: string): Promise<void> {
+  await apiClient.delete(`/projects/${encodeURIComponent(projectId)}`)
+}
+
 export async function uploadVideo(
   projectId: string,
   file: File,
@@ -37,6 +41,21 @@ export async function uploadVideo(
     },
   )
   return data
+}
+
+export async function deleteMedia(
+  projectId: string,
+  mediaId: string,
+  expectedRevision?: number | null,
+): Promise<void> {
+  await apiClient.delete(
+    `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}`,
+    {
+      params: {
+        expected_revision: expectedRevision ?? undefined,
+      },
+    },
+  )
 }
 
 export function getMediaContentUrl(projectId: string, mediaId: string): string {

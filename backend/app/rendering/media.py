@@ -214,6 +214,7 @@ class VideoEncoder:
         cover_path: Path | None,
         log_path: Path,
         config: Any,
+        video_bitrate_kbps: int | None = None,
     ) -> None:
         self.output_path = output_path
         self.log_path = log_path
@@ -255,10 +256,22 @@ class VideoEncoder:
                 "yuv420p",
                 "-preset:v:0",
                 "veryfast",
-                "-crf:v:0",
-                "18",
             ]
         )
+        if video_bitrate_kbps:
+            target = max(100, int(video_bitrate_kbps))
+            command.extend(
+                [
+                    "-b:v:0",
+                    f"{target}k",
+                    "-maxrate:v:0",
+                    f"{int(target * 1.15)}k",
+                    "-bufsize:v:0",
+                    f"{int(target * 2)}k",
+                ]
+            )
+        else:
+            command.extend(["-crf:v:0", "18"])
         if cover_index is not None:
             command.extend(
                 [

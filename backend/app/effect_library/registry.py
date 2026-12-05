@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.effect_library.lut import LutError, parse_cube
 from app.effect_library.schemas import FilterManifest, TransitionManifest
 
 logger = logging.getLogger(__name__)
@@ -70,11 +71,18 @@ class EffectLibrary:
         filters: dict[str, dict[str, Any]] = {}
         transitions: dict[str, dict[str, Any]] = {}
         errors: list[str] = []
-        for directory, source in [
-            (self.filters_dirs[0], "builtin"),
-            *[(path, "library") for path in self.filters_dirs[1:]],
+        for directory, source, allowed_root in [
+            (
+                self.filters_dirs[0],
+                "builtin",
+                PACKAGE_ROOT / "manifests",
+            ),
+            *[
+                (path, "library", path.parent)
+                for path in self.filters_dirs[1:]
+            ],
         ]:
-            self._load_filters(directory, source, filters, errors)
+            self._load_filters(directory, source, allowed_root, filters, errors)
         for directory, source in [
             (self.transitions_dirs[0], "builtin"),
             *[(path, "library") for path in self.transitions_dirs[1:]],
@@ -83,6 +91,14 @@ class EffectLibrary:
         self.filters = filters
         self.transitions = transitions
         self.errors = errors
+
+    def filter_lut_bytes(self, filter_type: str) -> bytes | None:
+        self.ensure_loaded()
+        spec = self.filters.get(filter_type)
+        if spec is None:
+            return None
+        lut = spec.get("_lut")
+        return None if lut is None else lut.rgba_bytes()
 
     def _read_json(self, path: Path, errors: list[str]) -> Any | None:
         try:
@@ -98,6 +114,7 @@ class EffectLibrary:
         self,
         directory: Path,
         source: str,
+        allowed_root: Path,
         target: dict[str, dict[str, Any]],
         errors: list[str],
     ) -> None:
@@ -118,7 +135,32 @@ class EffectLibrary:
             if manifest.id in target:
                 errors.append(f"{path.name}: 滤镜 ID 重复：{manifest.id}")
                 continue
-            target[manifest.id] = manifest.spec(source=source)
+            spec = manifest.spec(source=source)
+            lut_path = manifest.renderer.lut
+            if lut_path:
+                try:
+                    spec["_lut"] = self._load_lut(
+                        path, lut_path, allowed_root
+                    )
+                    spec["renderer"].pop("lut", None)
+                    spec["renderer"]["lut_size"] = spec["_lut"].size
+                except LutError as exc:
+                    errors.append(f"{path.name}: {exc}")
+                    continue
+            target[manifest.id] = spec
+
+    @staticmethod
+    def _load_lut(manifest_path: Path, reference: str, allowed_root: Path):
+        candidate = Path(reference)
+        if candidate.is_absolute():
+            raise LutError("LUT 路径必须相对 manifest 文件")
+        resolved = (manifest_path.parent / candidate).resolve()
+        root = allowed_root.resolve()
+        if not resolved.is_relative_to(root):
+            raise LutError("LUT 路径越界")
+        if not resolved.is_file():
+            raise LutError(f"LUT 文件不存在：{reference}")
+        return parse_cube(resolved)
 
     def _load_transitions(
         self,

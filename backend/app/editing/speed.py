@@ -11,6 +11,7 @@ from app.editing.schema import (
     SpeedCurve,
     SpeedPoint,
     item_timeline_duration_ms,
+    speed_curve_area,
 )
 
 _EPSILON = 1e-9
@@ -76,18 +77,8 @@ def _segment_area(
 
 
 def curve_area(curve: SpeedCurve | None) -> float:
-    points = _ordered_points(curve)
-    total = 0.0
-    for index in range(len(points) - 1):
-        left = points[index]
-        right = points[index + 1]
-        total += _segment_area(
-            left.speed,
-            right.speed,
-            left.easing,
-            right.at - left.at,
-        )
-    return total if total > _EPSILON else 1.0
+    """Integrated average speed; shared with the duration helper."""
+    return speed_curve_area(curve)
 
 
 def curve_progress(curve: SpeedCurve | None, progress: float) -> float:
@@ -176,18 +167,10 @@ def source_position_ms(
         return item.source.in_ms + local_ms * base_speed
     duration = max(1.0, duration_ms)
     if local_ms < 0:
-        rate = (
-            base_speed
-            * edge_speed(item.speed_curve, start=True)
-            / curve_area(item.speed_curve)
-        )
+        rate = base_speed * edge_speed(item.speed_curve, start=True)
         return item.source.in_ms + local_ms * rate
     if local_ms > duration:
-        rate = (
-            base_speed
-            * edge_speed(item.speed_curve, start=False)
-            / curve_area(item.speed_curve)
-        )
+        rate = base_speed * edge_speed(item.speed_curve, start=False)
         return item.source.out_ms + (local_ms - duration) * rate
     progress = curve_progress(item.speed_curve, local_ms / duration)
     return item.source.in_ms + (item.source.out_ms - item.source.in_ms) * progress
@@ -200,18 +183,10 @@ def timeline_local_ms(item: ClipItem, source_ms: float) -> float:
     if item.speed_curve is None:
         return (source_ms - item.source.in_ms) / base_speed
     if source_ms <= item.source.in_ms:
-        rate = (
-            base_speed
-            * edge_speed(item.speed_curve, start=True)
-            / curve_area(item.speed_curve)
-        )
+        rate = base_speed * edge_speed(item.speed_curve, start=True)
         return (source_ms - item.source.in_ms) / max(rate, 0.01)
     if source_ms >= item.source.out_ms:
-        rate = (
-            base_speed
-            * edge_speed(item.speed_curve, start=False)
-            / curve_area(item.speed_curve)
-        )
+        rate = base_speed * edge_speed(item.speed_curve, start=False)
         return duration + (source_ms - item.source.out_ms) / max(rate, 0.01)
     span = max(1, item.source.out_ms - item.source.in_ms)
     target = max(0.0, min(1.0, (source_ms - item.source.in_ms) / span))

@@ -2,12 +2,27 @@ import mimetypes
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_media_service, get_project_service, get_storage_service
+from app.api.deps import (
+    get_editing_service,
+    get_media_service,
+    get_project_service,
+    get_storage_service,
+)
 from app.core.exceptions import StorageError
+from app.editing.service import EditingService
 from app.db.session import get_db
 from app.schemas.media import MediaFileRead
 from app.schemas.project import ProjectCreate, ProjectRead
@@ -53,6 +68,16 @@ def get_project(
     return project_service.get_project(db, project_id)
 
 
+@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project(
+    project_id: str,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+) -> Response:
+    project_service.delete_project(db, project_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post(
     "/{project_id}/upload",
     response_model=MediaFileRead,
@@ -67,6 +92,50 @@ async def upload_video(
 ) -> MediaFileRead:
     project = project_service.get_project(db, project_id)
     return await media_service.upload_video(db, project, file)
+
+
+@router.delete(
+    "/{project_id}/media/{media_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_media(
+    project_id: str,
+    media_id: str,
+    expected_revision: int | None = Query(default=None, ge=1),
+    idempotency_key: str | None = Query(default=None, max_length=200),
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    media_service: MediaService = Depends(get_media_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> Response:
+    project = project_service.get_project(db, project_id)
+    media = media_service.get_media(db, project_id, media_id)
+    try:
+        media_service.assert_deletable(db, media)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    # Remove the asset from the editing document first. If the timeline still
+    # references it this raises and the media row/file are left untouched.
+    editing_service.remove_media_asset(
+        db,
+        project,
+        media_id,
+        expected_revision=expected_revision,
+        idempotency_key=idempotency_key,
+    )
+
+    try:
+        media_service.delete_media(db, project, media)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{project_id}/media/{media_id}/content")

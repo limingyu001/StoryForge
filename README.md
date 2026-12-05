@@ -7,7 +7,8 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 ## 已实现
 
 - 深色风格的 Vue 3 项目工作台（首页项目列表、创建项目、项目详情）
-- 上传视频并创建项目；创建时和详情页都可以一次选择多个视频批量上传，逐个显示上传进度与失败原因
+- 上传视频并创建项目；创建时必须选择视频方向（横屏 16:9 / 竖屏 9:16 / 方形 1:1），项目时间线、预览、AI 导演画幅和导出都会沿用它；创建时和详情页都可以一次选择多个视频批量上传，逐个显示上传进度与失败原因
+- 项目删除：首页卡片和项目详情页都可以删除项目，二次确认后清理数据库记录、分析结果、导演作业、剪辑工程与整个项目目录
 - 一键分析：项目详情点一次即可把所有未完成的视频加入分析队列（已分析跳过、失败重试、索引失败自动重建）
 - 项目详情中的原始素材预览、项目元信息、处理流程、分析进度/摘要/场景面板、成片预览占位区
 - 导演 Agent：后端从 `analysis_documents` 汇总全局 index（素材清单、场景、高光、台词），调用 DashScope `qwen3.8-flash` 生成故事板与镜头表；前端选择成片时长、启动、轮询进度、查看方案与警告
@@ -29,28 +30,29 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - 自定义文字：工具栏「文字」在播放头新建；支持字体、字号、字重、斜体、颜色、描边、阴影、背景、对齐、行高、安全区
 - 文本转语音：选中文字后在右栏「文字」选择音色与可选语气，调用 MiMo `mimo-v2.5-tts` 生成 WAV 配音；配音作为音频素材保存到项目，并自动放到文字起点所在的音频轨，可在检查器里试听
 - 标准转场：`cross_dissolve` / `slide` / `wipe` / `zoom_dissolve` / `audio_crossfade`，参数清单见 `docs/transition-catalog.md` 与 `docs/transition-catalog.json`；不同素材之间也可转场，余量不足时冻结画面并警告
-- 导出成片：后端逐帧合成多轨、文字、变换、关键帧与转场，FFmpeg 编码 MP4（H.264/AAC），后台任务、进度轮询与下载
+- 导出成片：可自由选择分辨率、帧率和视频码率（含常用预设与自定义），界面实时显示按“视频码率 + 音频 192 kbps”估算的文件大小；后端逐帧合成多轨、文字、变换、关键帧与转场，FFmpeg 编码 MP4（H.264/AAC），后台任务、进度轮询与下载
 - 时间线片段操作：添加、移动、左右修剪、分割、删除（留空/波纹）、轨道锁定/静音/独奏/隐藏；右键菜单、拖动播放头、快捷键说明
 - 片段检查器精确输入：时间线起点、素材入/出点、字幕时长按秒输入（保留毫秒），速度按倍率输入（0.25×–4×）；变速会同步联动音频，预览与导出都会按新速度处理
 - 混合模式：视频片段支持正常、正片叠底、滤色、叠加、变暗/变亮、颜色减淡/加深、强光、柔光、差值、排除；预览用 CSS `mix-blend-mode`，导出用同一套 W3C 公式逐帧合成
-- 曲线变速：每条视频/音频片段可启用速度曲线（预设 + 鼠标拖动控制点），曲线只改变片段内部的快慢节奏，总时长仍由速度倍率决定；预览与导出使用同一套积分映射
+- 变速：每条视频/音频片段在片段检查器的“变速”区选择匀速倍速或曲线；曲线用预设或鼠标拖动控制点，按平均速度积分改变片段总时长，整体倍速会与曲线叠加；预览与导出使用同一套源时间映射
 - 视频封面：导出时可选“不设置 / 截取时间线某一帧 / 导入图片”，封面会作为 `attached_pic` 流写入 MP4，并可在导出记录里单独查看
 - 时间线导航与多选：轨道区滚轮横向滚动、Ctrl+滚轮以指针为锚缩放；Ctrl+点击片段多选，轨道空白处拖动框选；多选后 Delete 批量删除、拖动整组移动，均只产生一个撤销点
 - 撤销：每次编辑前保存上一版工程，`Ctrl+Z` / 工具栏「撤销」恢复删除、分割、移动、A/V 联动、轨道状态等操作；历史上限 50 步，保存在 `editing/undo/`
 - 素材缩略图：素材池和视频/音频片段显示首帧/音频占位（前端离屏解码生成，缓存复用）
+- 素材删除：素材池和项目详情可删除未被时间线引用的素材，连带清理源文件、分析目录、检索块、转录和故事板候选引用；素材仍在时间线使用时拒绝并提示
 - 故事板与镜头：创建/编辑/批准、候选区间、从候选铺到 V1、`shot_id` 溯源、时间线对账
 - 转录与字幕：从 active 分析 run 导入 VAD 句段、编辑句段、生成字幕、样式与 SRT 导出；生成字幕继续使用共享样式
 - A/V 联动：视频片段同时创建音频、联动组的移动/修剪/分割/删除、解除后独立移动
-- 素材库滤镜：`warm_film` / `mono` / `cool_tone` / `vivid` 内置，支持颜色矩阵、通道曲线与安全表达式；在线素材库把 JSON manifest 放入 `ASSET_LIBRARY_DIR/filters/` 即可加载。滤镜进入预览和导出，详见 [docs/asset-library-manifests.md](docs/asset-library-manifests.md)
+- 素材库滤镜：内置 `warm_film` / `mono` / `cool_tone` / `vivid` / `soft_blur` / `sharpen` / `warm_lut` / `color_correct`，支持颜色矩阵、通道曲线、安全表达式、高斯模糊、锐化和 `.cube` 3D LUT；右侧检查器有独立「滤镜」标签页。在线素材库把 JSON manifest 放入 `ASSET_LIBRARY_DIR/filters/` 即可加载，详见 [docs/asset-library-manifests.md](docs/asset-library-manifests.md)
 - 素材库转场：转场 manifest 可选择 `dissolve` / `slide` / `wipe` / `zoom_dissolve` / `audio_crossfade` 渲染原语并配置参数、时长和轨道类型；放到 `ASSET_LIBRARY_DIR/transitions/` 即可加载
-- 静态效果：`opacity` / `audio_gain` / `color_correct`；`color_correct` 仍只在数据层保存，预览/导出暂不渲染
+- 核心效果：`opacity` / `audio_gain`；`color_correct` 已迁移为内置滤镜，旧工程直接按滤镜渲染
 - 标记：时间线绝对时间标记，增删改、不随波纹删除移动
 - 命名版本与检查点：项目级完整快照、恢复；`changes.jsonl` change feed 与 409 字段级变更；`workspace/<client_id>.json` 视图状态
 - 乐观并发：写请求带 `expected_revision`，冲突返回 409；`idempotency.json` + `meta.last_write` 幂等重放
 - 工程文件原子写、`.bak` 与快照恢复；响应 DTO 不暴露 `relative_path` / `provenance` / 快照路径等服务器字段
 - UI 动画：当前版本忽略系统“减少动态效果”偏好，强制播放动画
 
-以下内容 **明确未实现**：剪辑 Agent（把导演方案自动铺到时间线）、LangGraph、项目级合并 overall、多序列、效果参数关键帧、图片/文字卡、评论审阅、自动故事板候选检索、多用户与权限系统、多码率/多分辨率导出。
+以下内容 **明确未实现**：剪辑 Agent（把导演方案自动铺到时间线）、LangGraph、项目级合并 overall、多序列、效果参数关键帧、图片/文字卡、评论审阅、自动故事板候选检索、多用户与权限系统。
 
 ## 技术栈
 
@@ -283,7 +285,7 @@ npm run dev
 13. P1 音频/联动：素材池默认开启「同时创建音频」，加入视频后 A1 自动出现音频片段；检查器可解除联动后单独移动音频。
 14. 多轨/文字/关键帧：工具栏「轨道」添加 V2/A2/S2；「文字」在播放头新建文字，可在右侧改字体/描边/阴影；片段或文字的「基础属性」里点菱形添加关键帧。
 15. 转场：选中同一轨道首尾相接的两个片段（可以不同素材），在右栏「转场」选类型、时长、对齐与参数；时间线上会显示转场条。
-16. 导出：点标题栏「导出成片」，按需选择封面（当前时间线画面或导入图片），再点「开始导出」；后台逐帧合成并显示进度，完成后下载 MP4，也可单独查看封面。静音/隐藏轨道会反映到成片。
+16. 导出：点标题栏「导出成片」，先选分辨率和帧率（竖屏项目会给出 1080×1920、720×1280 等预设，也可直接输入宽高），再调视频码率；界面会实时显示预估文件大小。按需选择封面（当前时间线画面或导入图片），点「开始导出」。后台逐帧合成并显示进度，完成后下载 MP4，也可单独查看封面。静音/隐藏轨道会反映到成片。
 17. 效果/标记：右栏「效果」加 `opacity`/`audio_gain`；播放头放在标尺上按 `M` 加标记。
 18. 版本/界面恢复：右栏「版本」创建命名版本并恢复；播放头、缩放、横向滚动与选中状态会写入 `editing/workspace/<client_id>.json`，刷新后恢复。
 19. 导演 Agent：完成所有视频分析后，在项目详情右栏填写需求、选择成片时长并「启动导演 Agent」。后端先从数据库汇总素材与分析结果，再调用 `DIRECTOR_LLM_MODEL` 生成方案；右侧状态会按读取素材 → 规划故事板 → 生成分镜推进，完成后可「查看完整方案」。真实模型一次运行通常需要数分钟，页面刷新后会自动恢复轮询。
@@ -344,8 +346,8 @@ cd backend
 | `EDITING_LOCK_TIMEOUT_SECONDS` | `5` | 剪辑工程文件锁等待上限；超时返回 503 |
 | `EDITING_MAX_DOCUMENT_MB` | `32` | `project.json` 读取/写入大小上限 |
 | `EDITING_DEFAULT_FPS` | `30` | 新建序列的默认帧率 |
-| `EDITING_DEFAULT_WIDTH` | `1920` | 新建序列的默认宽 |
-| `EDITING_DEFAULT_HEIGHT` | `1080` | 新建序列的默认高 |
+| `EDITING_DEFAULT_WIDTH` | `1920` | 新建序列的默认宽（横屏长边；竖屏/方形按项目方向换算） |
+| `EDITING_DEFAULT_HEIGHT` | `1080` | 新建序列的默认高（横屏短边；竖屏/方形按项目方向换算） |
 | `EDITING_DEFAULT_SAMPLE_RATE` | `48000` | 新建序列的默认音频采样率 |
 | `EDITING_DEFAULT_COLOR_SPACE` | `sdr_rec709` | 新建序列的默认色彩空间 |
 | `EDITING_DEFAULT_LANGUAGE` | `zh-CN` | 工程文档语言默认值 |
@@ -360,7 +362,8 @@ cd backend
 | --- | --- | --- |
 | `GET` | `/health` | 返回 API、数据库、存储健康状态 |
 | `GET` | `/projects` | 项目列表（含素材摘要） |
-| `POST` | `/projects` | 创建项目，请求体 `{ "name": "项目名称" }` |
+| `POST` | `/projects` | 创建项目，请求体 `{ "name": "项目名称", "orientation": "landscape" \| "portrait" \| "square" }`；`orientation` 必填 |
+| `DELETE` | `/projects/{project_id}` | 删除项目，同时清理素材文件、分析数据、导演作业和整个项目目录，不可恢复 |
 | `GET` | `/projects/{project_id}` | 项目详情（含 `media_files`） |
 | `POST` | `/projects/{project_id}/upload` | `multipart/form-data` 上传视频，字段名 `file` |
 | `GET` | `/projects/{project_id}/media/{media_id}/content` | 受控读取素材内容，支持 HTTP Range，用于播放器预览 |
@@ -383,6 +386,7 @@ cd backend
 | `GET` | `/projects/{project_id}/editing` | 打开剪辑工作台；首次调用生成 `editing/project.json`，返回素材、序列、settings、warnings |
 | `POST` | `/projects/{project_id}/editing/undo` | 撤销上一步编辑，返回恢复后的完整工程；没有历史时 409 `EDITING_UNDO_UNAVAILABLE` |
 | `POST` | `/projects/{project_id}/upload` | 上传视频或音频素材（MP4/MOV/… 或 MP3/WAV/M4A/AAC/FLAC/OGG） |
+| `DELETE` | `/projects/{project_id}/media/{media_id}` | 删除未被时间线使用的素材；同时清理源文件、分析结果和引用 |
 | `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items` | 添加视频/音频/文字片段；`expected_revision` 必填，可省略 `track_id`（自动选空闲同类轨，必要时补轨）和 `timeline_start_ms`（默认追加） |
 | `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/items/{item_id}/move-to-track` | 把片段移动到另一条兼容轨道 |
 | `POST` | `/projects/{project_id}/editing/sequences/{sequence_id}/tracks` | 添加视频/音频/字幕轨道 |
@@ -404,9 +408,10 @@ cd backend
 | `PATCH` | `/projects/{project_id}/editing/text-styles/{style_id}` | 修改字幕样式 |
 | `POST` | `/projects/{project_id}/editing/tts` | 文本转语音：`{text, voice?, style?}`，调用 MiMo `mimo-v2.5-tts`，返回生成的音频 `media_id`/时长；音频落盘为项目音频素材 |
 | `GET/POST` | `/projects/{project_id}/editing/effects/catalog`、`.../items/{item_id}/effects` | 核心效果 + 素材库滤镜目录，以及效果增删改 |
+| `GET` | `/projects/{project_id}/editing/effects/luts/{filter_type}` | 获取 LUT 滤镜的 RGBA8 3D 纹理（供预览 WebGL 使用） |
 | `GET` | `/projects/{project_id}/editing/transitions/catalog` | 内置 + 素材库转场参数清单；含 `source`、`version`、`errors` |
 | `POST/PATCH/DELETE` | `/projects/{project_id}/editing/sequences/{sequence_id}/transitions...` | 转场增删改，支持 `type` / `params` |
-| `POST` | `/projects/{project_id}/editing/renders` | 后台导出 MP4（可带 `cover`），返回任务状态 |
+| `POST` | `/projects/{project_id}/editing/renders` | 后台导出 MP4；可带 `cover`，以及可选的 `width` / `height` / `fps` / `video_bitrate_kbps` 覆盖序列规格，返回任务状态 |
 | `POST` | `/projects/{project_id}/editing/renders/covers` | 上传封面图片，返回 `cover_id` |
 | `POST` | `/projects/{project_id}/editing/renders/cover-preview` | 截取时间线某一帧作为封面预览（PNG） |
 | `GET` | `/projects/{project_id}/editing/renders`、`.../renders/{job_id}` | 导出任务列表/进度 |

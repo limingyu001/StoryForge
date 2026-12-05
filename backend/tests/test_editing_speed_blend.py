@@ -40,6 +40,30 @@ def test_curve_progress_is_normalized() -> None:
     assert 0.15 < curve_progress(curve, 0.25) < 0.25
 
 
+def test_curve_changes_total_timeline_duration() -> None:
+    item = make_item(start_ms=0, in_ms=0, out_ms=4000)
+    item.speed_curve = SpeedCurve(
+        points=[
+            SpeedPoint(at=0.0, speed=2.0, easing="linear"),
+            SpeedPoint(at=1.0, speed=2.0, easing="linear"),
+        ]
+    )
+    # A 4000 ms source at an average 2× curve lasts 2000 ms.
+    assert item_timeline_duration_ms(item) == 2000
+
+    item.speed_curve = SpeedCurve(
+        points=[
+            SpeedPoint(at=0.0, speed=0.5, easing="linear"),
+            SpeedPoint(at=1.0, speed=0.5, easing="linear"),
+        ]
+    )
+    assert item_timeline_duration_ms(item) == 8000
+
+    # The constant speed multiplier stacks on top of the curve average.
+    item.speed = 2.0
+    assert item_timeline_duration_ms(item) == 4000
+
+
 def test_timeline_source_mapping_round_trips() -> None:
     curve = SpeedCurve(
         points=[

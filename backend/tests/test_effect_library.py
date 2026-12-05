@@ -342,3 +342,90 @@ def test_add_custom_transition(
     transition = result.sequence.transitions[0]
     assert transition.type == "soft_wipe"
     assert transition.params["direction"] == "right"
+
+
+def test_builtin_spatial_and_lut_specs() -> None:
+    specs = effect_specs()
+    assert specs["soft_blur"]["renderer"]["spatial"][0]["kind"] == "gaussian_blur"
+    assert specs["sharpen"]["renderer"]["spatial"][0]["kind"] == "sharpen"
+    assert specs["warm_lut"]["renderer"]["lut_size"] == 17
+    assert specs["color_correct"]["kind"] == "filter"
+
+
+def test_blur_sharpen_lut_and_color_correct_render() -> None:
+    def make_filter_item(type_name: str, **params):
+        item = make_item()
+        item.effects = [
+            EffectInstance(
+                id="fx_0123456789ab",
+                type=type_name,
+                enabled=True,
+                params={
+                    name: EffectParam(mode="static", value=value)
+                    for name, value in params.items()
+                },
+            )
+        ]
+        return item
+
+    blur_item = make_filter_item("soft_blur", radius=4)
+    sharp_item = make_filter_item("sharpen", amount=1.0)
+    lut_item = make_filter_item("warm_lut", strength=1.0)
+    correct_item = make_filter_item(
+        "color_correct",
+        exposure=1.0,
+        contrast=1.0,
+        saturation=1.0,
+        temperature=0,
+    )
+
+    canvas = Image.new("RGB", (41, 41), (20, 20, 20))
+    canvas.putpixel((20, 20), (255, 255, 255))
+    blurred = apply_filter_chain(
+        canvas.convert("RGBA"), compile_filter_chain(blur_item)
+    )
+    assert blurred.getpixel((18, 20))[0] > 20
+    assert blurred.getpixel((0, 0))[0] <= blurred.getpixel((18, 20))[0]
+
+    sharpened = apply_filter_chain(
+        canvas.convert("RGBA"), compile_filter_chain(sharp_item)
+    )
+    assert sharpened.getpixel((20, 20))[0] >= 255
+
+    red = Image.new("RGBA", (1, 1), (255, 0, 0, 255))
+    lutted = apply_filter_chain(red, compile_filter_chain(lut_item)).getpixel((0, 0))
+    assert lutted[0] == 255
+    assert lutted[1] < lutted[0]
+    assert lutted[2] < lutted[1]
+
+    grey = Image.new("RGBA", (1, 1), (64, 64, 64, 255))
+    corrected = apply_filter_chain(
+        grey, compile_filter_chain(correct_item)
+    ).getpixel((0, 0))
+    assert corrected[0] == pytest.approx(128, abs=2)
+    assert corrected[1] == pytest.approx(128, abs=2)
+    assert corrected[2] == pytest.approx(128, abs=2)
+
+
+def test_lut_binary_payload() -> None:
+    from app.effect_library.registry import get_effect_library
+
+    data = get_effect_library().filter_lut_bytes("warm_lut")
+    assert data is not None
+    assert len(data) == 17**3 * 4
+
+
+def test_lut_api_endpoint(api_client, project_media) -> None:
+    project_id, _ = project_media
+    api_client.get(f"/api/projects/{project_id}/editing")
+    response = api_client.get(
+        f"/api/projects/{project_id}/editing/effects/luts/warm_lut"
+    )
+    assert response.status_code == 200
+    assert response.headers["x-lut-size"] == "17"
+    assert len(response.content) == 17**3 * 4
+
+    missing = api_client.get(
+        f"/api/projects/{project_id}/editing/effects/luts/mono"
+    )
+    assert missing.status_code == 404

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, RefreshRight, Search } from '@element-plus/icons-vue'
 
+import { extractErrorMessage } from '@/api/client'
 import CreateProjectDialog from '@/components/CreateProjectDialog.vue'
 import ProjectCard from '@/components/ProjectCard.vue'
 import { useProjectStore } from '@/stores/projects'
@@ -63,6 +65,29 @@ const filterCounts = computed<Record<FilterKey, number>>(() => {
     done: store.projects.filter((project) => DONE_STATUSES.includes(project.status)).length,
   }
 })
+
+async function handleDeleteProject(project: Project): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `删除「${project.name}」？项目里的素材、分析结果和剪辑工程都会一起删除，无法恢复。`,
+      '删除项目',
+      {
+        type: 'warning',
+        confirmButtonText: '删除项目',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  try {
+    await store.deleteProject(project.id)
+    ElMessage.success('项目已删除')
+  } catch (error) {
+    ElMessage.error(extractErrorMessage(error))
+  }
+}
 
 const filteredProjects = computed(() => {
   const query = searchQuery.value.trim().toLowerCase()
@@ -247,6 +272,7 @@ function handleCreated(project: Project) {
           v-for="project in filteredProjects"
           :key="project.id"
           :project="project"
+          @delete="handleDeleteProject"
         />
       </div>
 

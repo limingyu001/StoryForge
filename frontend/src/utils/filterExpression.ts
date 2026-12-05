@@ -277,11 +277,19 @@ export function evaluateFilterExpression(
   return Math.min(1e6, Math.max(-1e6, value))
 }
 
+export interface ResolvedSpatialOperation {
+  kind: 'gaussian_blur' | 'sharpen'
+  value: number
+}
+
 export interface ResolvedFilterPrimitive {
   matrix: number[] | null
-  curveR: string | null
-  curveG: string | null
-  curveB: string | null
+  curveR: number[] | null
+  curveG: number[] | null
+  curveB: number[] | null
+  spatial: ResolvedSpatialOperation[]
+  lutSize: number | null
+  lutMix: number
 }
 
 const IDENTITY_MATRIX = [
@@ -323,7 +331,7 @@ function resolveCurve(
   channel: 'r' | 'g' | 'b',
   variables: Record<string, number>,
   mix: number,
-): string {
+): number[] {
   const samples: number[] = []
   for (let index = 0; index < 256; index += 1) {
     const x = index / 255
@@ -331,7 +339,7 @@ function resolveCurve(
     value = Math.min(1, Math.max(0, value))
     samples.push(x * (1 - mix) + value * mix)
   }
-  return samples.map((value) => value.toFixed(5)).join(' ')
+  return samples
 }
 
 export function resolveFilterPrimitive(
@@ -358,8 +366,23 @@ export function resolveFilterPrimitive(
     const curveR = curves.r ? resolveCurve(curves.r, 'r', variables, mix) : null
     const curveG = curves.g ? resolveCurve(curves.g, 'g', variables, mix) : null
     const curveB = curves.b ? resolveCurve(curves.b, 'b', variables, mix) : null
-    if (!matrix && !curveR && !curveG && !curveB) return null
-    return { matrix, curveR, curveG, curveB }
+    const spatial = (renderer.spatial ?? []).map((operation) => {
+      const value =
+        operation.param && variables[`p_${operation.param}`] !== undefined
+          ? variables[`p_${operation.param}`]
+          : operation.kind === 'gaussian_blur'
+            ? operation.radius ?? 4
+            : operation.amount ?? 0.5
+      return {
+        kind: operation.kind,
+        value: Math.max(0, Math.min(operation.kind === 'gaussian_blur' ? 128 : 4, value)),
+      }
+    })
+    const lutSize = renderer.lut_size && renderer.lut_size > 1 ? renderer.lut_size : null
+    if (!matrix && !curveR && !curveG && !curveB && !spatial.length && !lutSize) {
+      return null
+    }
+    return { matrix, curveR, curveG, curveB, spatial, lutSize, lutMix: mix }
   } catch {
     return null
   }

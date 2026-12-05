@@ -21,7 +21,7 @@ SUPPORTED_RENDERER_KINDS = {
 VIDEO_RENDERER_KINDS = {"dissolve", "slide", "wipe", "zoom_dissolve"}
 AUDIO_RENDERER_KINDS = {"audio_crossfade"}
 
-RESERVED_FILTER_IDS = {"opacity", "audio_gain", "color_correct"}
+RESERVED_FILTER_IDS = {"opacity", "audio_gain"}
 
 
 class LibraryParamDefinition(BaseModel):
@@ -87,12 +87,23 @@ def _default_variables(
     return variables
 
 
+class SpatialOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["gaussian_blur", "sharpen"]
+    param: str | None = None
+    radius: float = Field(default=4.0, ge=0.0, le=128.0)
+    amount: float = Field(default=0.5, ge=0.0, le=4.0)
+
+
 class FilterRenderer(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["color_pipeline"] = "color_pipeline"
     matrix: list[float | str] | None = None
     curves: dict[Literal["r", "g", "b"], str] | None = None
+    lut: str | None = None
+    spatial: list[SpatialOperation] = Field(default_factory=list)
     mix: float = Field(default=1.0, ge=0.0, le=1.0)
     mix_param: str | None = None
 
@@ -100,8 +111,13 @@ class FilterRenderer(BaseModel):
     def check_renderer(self) -> "FilterRenderer":
         if self.matrix is not None and len(self.matrix) != 20:
             raise ValueError("matrix 必须是 4x5 共 20 个数")
-        if self.matrix is None and not self.curves:
-            raise ValueError("滤镜至少需要 matrix 或 curves")
+        if self.matrix is None and not self.curves and not self.lut and not self.spatial:
+            raise ValueError("滤镜至少需要 matrix、curves、lut 或 spatial 之一")
+        if self.lut is not None:
+            if not self.lut.strip().lower().endswith(".cube"):
+                raise ValueError("lut 目前只支持 .cube 文件")
+            if len(self.lut) > 512:
+                raise ValueError("lut 路径过长")
         return self
 
 
@@ -165,6 +181,14 @@ class FilterManifest(BaseModel):
                 raise ValueError("mix_param 的 min 不能小于 0")
             if definition.max is not None and definition.max > 1:
                 raise ValueError("mix_param 的 max 不能大于 1")
+        for operation in self.renderer.spatial:
+            if operation.param is None:
+                continue
+            definition = self.params.get(operation.param)
+            if definition is None or definition.type != "number":
+                raise ValueError(
+                    f"spatial.param 必须引用数字参数：{operation.param}"
+                )
         return self
 
     def spec(self, *, source: str) -> dict[str, Any]:

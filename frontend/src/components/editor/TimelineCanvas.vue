@@ -19,6 +19,10 @@ import {
   type TransitionCatalogEntry,
 } from '@/types/editing'
 import { transformKeyframeTimes } from '@/utils/keyframes'
+import {
+  clipDurationForRange,
+  clipTimelineDurationMs,
+} from '@/utils/speedCurve'
 import { cachedThumbnail, loadThumbnail } from '@/utils/thumbnail'
 import { formatDuration, msToPx, pxToMs, snapToFrame } from '@/utils/time'
 
@@ -237,7 +241,7 @@ function ghostDuration(item: EditingItem): number {
   if (isTextItem(item)) return ghost?.duration ?? item.duration_ms
   const inMs = ghost?.inMs ?? item.source.in_ms
   const outMs = ghost?.outMs ?? item.source.out_ms
-  return Math.max(0, Math.round((outMs - inMs) / item.speed))
+  return clipDurationForRange(item, inMs, outMs)
 }
 
 function itemStyle(item: EditingItem): Record<string, string> {
@@ -896,11 +900,7 @@ function teardownDragListeners(): void {
 
 function itemTimelineDuration(item: EditingItem): number {
   if (isTextItem(item)) return item.duration_ms
-  const speed = item.speed > 0 ? item.speed : 1
-  return Math.max(
-    0,
-    Math.round((item.source.out_ms - item.source.in_ms) / speed),
-  )
+  return clipTimelineDurationMs(item)
 }
 
 function findItemWithTrack(

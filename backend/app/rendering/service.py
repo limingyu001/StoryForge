@@ -15,6 +15,23 @@ from app.rendering.covers import fit_cover
 from app.rendering.jobs import RenderJobStore
 from app.storage.local import LocalStorageService
 
+AUDIO_BITRATE_KBPS = 192
+
+
+def default_video_bitrate_kbps(width: int, height: int, fps: int) -> int:
+    """A practical default that keeps 1080p30 around 6-7 Mbps."""
+    pixels_per_second = max(1, width) * max(1, height) * max(1, fps)
+    bitrate = round(pixels_per_second * 0.10 / 1000 / 500) * 500
+    return max(2000, min(40_000, int(bitrate)))
+
+
+def estimate_size_bytes(
+    duration_ms: int, video_bitrate_kbps: int, audio_bitrate_kbps: int
+) -> int:
+    seconds = max(0, duration_ms) / 1000
+    bits = (video_bitrate_kbps + audio_bitrate_kbps) * 1000 * seconds
+    return int(bits / 8 * 1.03)
+
 
 class RenderService:
     """Filesystem-backed render jobs, executed in a daemon thread."""
@@ -33,6 +50,10 @@ class RenderService:
         *,
         revision: int,
         cover: dict[str, Any] | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        fps: int | None = None,
+        video_bitrate_kbps: int | None = None,
     ) -> dict[str, Any]:
         if not document.sequences:
             raise ValueError("工程没有可导出的序列")
@@ -40,6 +61,21 @@ class RenderService:
         duration = sequence_duration_ms(sequence)
         if duration <= 0:
             raise ValueError("时间线为空，无法导出")
+        out_width = int(width or sequence.format.width)
+        out_height = int(height or sequence.format.height)
+        out_fps = int(fps or sequence.format.fps)
+        if out_width < 16 or out_height < 16 or out_width > 8192 or out_height > 8192:
+            raise ValueError("导出分辨率需要在 16-8192 像素之间")
+        if out_width % 2 or out_height % 2:
+            raise ValueError("导出宽高必须是偶数")
+        if out_fps < 1 or out_fps > 120:
+            raise ValueError("导出帧率需要在 1-120 fps 之间")
+        out_bitrate = int(
+            video_bitrate_kbps
+            or default_video_bitrate_kbps(out_width, out_height, out_fps)
+        )
+        if out_bitrate < 100 or out_bitrate > 100_000:
+            raise ValueError("导出码率需要在 100-100000 kbps 之间")
         if cover is not None:
             if cover.get("mode") == "image":
                 cover_id = str(cover.get("cover_id", ""))
@@ -64,9 +100,15 @@ class RenderService:
             "cover": None,
             "cover_mode": cover.get("mode") if cover else None,
             "revision": revision,
-            "width": sequence.format.width,
-            "height": sequence.format.height,
-            "fps": sequence.format.fps,
+            "width": out_width,
+            "height": out_height,
+            "fps": out_fps,
+            "video_bitrate_kbps": out_bitrate,
+            "audio_bitrate_kbps": AUDIO_BITRATE_KBPS,
+            "estimated_size_bytes": estimate_size_bytes(
+                duration, out_bitrate, AUDIO_BITRATE_KBPS
+            ),
+            "size_bytes": None,
             "duration_ms": duration,
             "created_at": now,
             "updated_at": now,
@@ -79,7 +121,19 @@ class RenderService:
             self.active.add(job_id)
         thread = threading.Thread(
             target=self._run,
-            args=(project_id, job_id, document, status, cover),
+            args=(
+                project_id,
+                job_id,
+                document,
+                status,
+                cover,
+                {
+                    "width": out_width,
+                    "height": out_height,
+                    "fps": out_fps,
+                    "video_bitrate_kbps": out_bitrate,
+                },
+            ),
             name=f"render-{job_id}",
             daemon=True,
         )
@@ -93,6 +147,7 @@ class RenderService:
         document: EditingDocument,
         status: dict[str, Any],
         cover: dict[str, Any] | None,
+        output_spec: dict[str, int],
     ) -> None:
         last_progress = -1.0
         status["status"] = "running"
@@ -112,7 +167,12 @@ class RenderService:
         try:
             output = self.jobs.output_path(project_id, job_id)
             cover_path = self._prepare_cover(
-                project_id, job_id, document, cover
+                project_id,
+                job_id,
+                document,
+                cover,
+                width=output_spec["width"],
+                height=output_spec["height"],
             )
             if cover_path is not None:
                 status["cover"] = cover_path.name
@@ -122,12 +182,21 @@ class RenderService:
                 project_id=project_id,
                 storage=self.storage,
                 config=self.config,
+                width=output_spec["width"],
+                height=output_spec["height"],
+                fps=output_spec["fps"],
             )
-            renderer.render(output, progress, cover_path=cover_path)
+            renderer.render(
+                output,
+                progress,
+                cover_path=cover_path,
+                video_bitrate_kbps=output_spec["video_bitrate_kbps"],
+            )
             status["status"] = "completed"
             status["progress"] = 1.0
             status["message"] = "导出完成"
             status["output"] = output.name
+            status["size_bytes"] = output.stat().st_size if output.is_file() else None
             status["error"] = None
         except Exception as exc:  # noqa: BLE001 - surfaced to the editor
             status["status"] = "failed"
@@ -145,6 +214,9 @@ class RenderService:
         job_id: str,
         document: EditingDocument,
         cover: dict[str, Any] | None,
+        *,
+        width: int | None = None,
+        height: int | None = None,
     ) -> Path | None:
         if cover is None:
             return None
@@ -155,7 +227,9 @@ class RenderService:
                 project_id, str(cover.get("cover_id", ""))
             )
             image = fit_cover(
-                source, sequence.format.width, sequence.format.height
+                source,
+                width or sequence.format.width,
+                height or sequence.format.height,
             )
         else:
             renderer = TimelineRenderer(
@@ -163,6 +237,8 @@ class RenderService:
                 project_id=project_id,
                 storage=self.storage,
                 config=self.config,
+                width=width,
+                height=height,
             )
             try:
                 image = renderer.render_cover_frame(
@@ -178,12 +254,17 @@ class RenderService:
         project_id: str,
         document: EditingDocument,
         time_ms: int,
+        *,
+        width: int | None = None,
+        height: int | None = None,
     ) -> bytes:
         renderer = TimelineRenderer(
             document,
             project_id=project_id,
             storage=self.storage,
             config=self.config,
+            width=width,
+            height=height,
         )
         try:
             image = renderer.render_cover_frame(float(time_ms))

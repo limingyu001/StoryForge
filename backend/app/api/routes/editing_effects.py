@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_editing_service, get_project_service
 from app.api.routes.editing_common import mutation_read
 from app.db.session import get_db
+from app.editing.effect_catalog import get_effect_spec
 from app.editing.service import EditingService
+from app.effect_library.registry import get_effect_library
 from app.editing.transition_catalog import catalog_payload as transition_catalog_payload
 from app.schemas.editing import (
     AddEffectRequest,
@@ -36,6 +38,28 @@ def effect_catalog(
 ) -> EffectCatalogRead:
     project_service.get_project(db, project_id)
     return EffectCatalogRead(**editing_service.effect_catalog())
+
+
+@router.get("/effects/luts/{filter_type}")
+def filter_lut(
+    project_id: str,
+    filter_type: str,
+    project_service: ProjectService = Depends(get_project_service),
+    db: Session = Depends(get_db),
+) -> Response:
+    project_service.get_project(db, project_id)
+    spec = get_effect_spec(filter_type)
+    if spec is None or spec.get("kind") != "filter":
+        raise HTTPException(status_code=404, detail="LUT 滤镜不存在")
+    size = (spec.get("renderer") or {}).get("lut_size")
+    data = get_effect_library().filter_lut_bytes(filter_type)
+    if size is None or data is None:
+        raise HTTPException(status_code=404, detail="该滤镜没有 LUT 文件")
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"X-Lut-Size": str(size)},
+    )
 
 
 @router.get("/transitions/catalog", response_model=TransitionCatalogRead)

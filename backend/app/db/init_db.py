@@ -50,6 +50,33 @@ def _create_vector_indexes() -> None:
                 raise RuntimeError(f"创建索引 {name} 失败：{error}") from error
 
 
+def _ensure_project_columns() -> None:
+    """Add columns introduced after the initial create_all() rollout."""
+    with engine.begin() as connection:
+        if engine.dialect.name == "postgresql":
+            connection.execute(
+                text(
+                    "ALTER TABLE projects ADD COLUMN IF NOT EXISTS "
+                    "orientation VARCHAR(16) NOT NULL DEFAULT 'landscape'"
+                )
+            )
+            return
+        if engine.dialect.name == "sqlite":
+            columns = {
+                row[1]
+                for row in connection.execute(
+                    text("PRAGMA table_info(projects)")
+                ).fetchall()
+            }
+            if "orientation" not in columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE projects ADD COLUMN orientation "
+                        "VARCHAR(16) NOT NULL DEFAULT 'landscape'"
+                    )
+                )
+
+
 def init_db() -> None:
     """Create missing tables, pgvector extension and vector indexes.
 
@@ -63,6 +90,7 @@ def init_db() -> None:
     import app.models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    _ensure_project_columns()
 
     if engine.dialect.name == "postgresql":
         _create_vector_indexes()

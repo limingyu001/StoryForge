@@ -7,13 +7,13 @@
 
 在线素材库未来会提供大量滤镜和转场。为了避免每个素材都要求改代码，StoryForge 把滤镜和转场定义成**声明式 JSON manifest**：
 
-- 滤镜：颜色矩阵 + 通道曲线 + 安全表达式，由统一的预览/导出渲染器执行；
+- 滤镜：颜色矩阵 + 通道曲线 + 高斯模糊/锐化 + `.cube` 3D LUT + 安全表达式，由统一的预览/导出渲染器执行；
 - 转场：从固定渲染器原语（叠化/滑动/擦除/缩放）中选择，配置参数和时长范围；
 - manifest 只能是数据，不能是脚本、DLL 或任意代码；
 - 内置项、用户库、后续在线库共用同一套 schema 和校验；
 - 前后端目录接口直接合并，编辑器动态生成效果列表、参数控件和转场列表。
 
-这让在线素材库可以直接下载 JSON 到本地目录，而不需要执行第三方代码。
+这让在线素材库可以直接下载 JSON（以及 LUT 文件）到本地目录，而不需要执行第三方代码。
 
 ---
 
@@ -27,6 +27,9 @@
 storage/asset_library/
 ├── filters/
 │   ├── warm_film.json
+│   └── ...
+├── luts/
+│   ├── warm.cube
 │   └── ...
 └── transitions/
     ├── soft_wipe.json
@@ -54,7 +57,7 @@ backend/app/effect_library/manifests/transitions/
 
 - 滤镜 ID / 转场 ID：`^[a-z][a-z0-9_]{1,39}$`；
 - 内置 ID 不能被用户 manifest 覆盖；重复 ID 会被跳过并记录错误；
-- 滤镜 ID 不能与核心效果 `opacity` / `audio_gain` / `color_correct` 冲突；
+- 滤镜 ID 不能与核心效果 `opacity` / `audio_gain` 冲突（`color_correct` 已改为内置滤镜）；
 - 想改内置滤镜的外观，请使用新 ID（例如 `warm_film_v2`）。
 - **已发布的 ID 应视为稳定契约**：工程只保存 `type` 和参数，不保存 manifest 内容。修改同一个 ID 的矩阵/曲线会改变旧工程和旧导出；视觉语义变化请发布新 ID。删除已被工程引用的 manifest 会让工程校验失败，因此在线库应保留历史版本文件。
 - `version` 用于素材库展示/更新判断；当前不参与渲染选择。
@@ -176,7 +179,17 @@ GET /api/projects/{project_id}/editing/transitions/catalog
   - 未提供的通道保持原值。
 - `mix`：0..1 固定混合强度，默认 1。
 - `mix_param`：指定一个 0..1 数字参数作为运行时强度；与 `mix` 二选一，`mix_param` 优先。
-- 执行顺序：先 matrix，再 curves；多个滤镜按片段 `effects` 数组顺序叠加。
+- `lut`：可选，`.cube` 文件相对 manifest 的路径，例如 `"../luts/warm.cube"`。LUT 文件必须位于素材库根目录内。
+- `spatial`：可选，空间滤镜列表，在颜色/LUT 之后执行：
+  ```json
+  "spatial": [
+    {"kind": "gaussian_blur", "param": "radius"},
+    {"kind": "sharpen", "param": "amount"}
+  ]
+  ```
+  - `gaussian_blur`：使用 `param` 引用的数字参数，或 `radius` 固定值（0–128）；
+  - `sharpen`：使用 `param` 引用的数字参数，或 `amount` 固定值（0–4）；采用 3×3 反锐化卷积核。
+- 执行顺序：matrix → curves → LUT → spatial；多个滤镜按片段 `effects` 数组顺序叠加。为保证预览/导出一致，**所有滤镜的颜色阶段先执行，空间阶段后执行**。
 - 表达式矩阵/曲线在 manifest 加载时用默认参数做语法与求值校验；效果参数写入时再校验范围，运行期仍会做兜底。
 
 ### 3.4 表达式语法
@@ -231,19 +244,34 @@ mix(a, b, t)  step(edge, x)  smoothstep(edge0, edge1, x)
 }
 ```
 
-### 3.6 渲染路径
+### 3.6 3D LUT 文件
 
-- 导出：`ClipFrameDecoder` 解出 RGBA → 滤镜链（NumPy 矩阵 + 256 LUT）→ 元素变换 → 透明度 → 转场 → 混合 → 文字 → 编码。
-- 预览：滤镜链编译为 SVG `<feColorMatrix>` + `<feComponentTransfer>`，通过 `filter: url(#sf-filter-<itemId>)` 应用到视频层，再执行现有 transform / opacity / blend。
+- 只支持 `.cube` 3D LUT（`LUT_3D_SIZE` 2–129），不支持 1D LUT；`DOMAIN_MIN/DOMAIN_MAX` 必须是 0..1；
+- 文件相对 manifest 解析，且必须位于素材库根目录或内置 `manifests/` 内；
+- 后端加载时解析并校验，导出时用三线性插值应用；
+- 前端通过以下接口获取 RGBA8 二进制纹理（长度 = `size³ × 4`）：
+  ```http
+  GET /api/projects/{project_id}/editing/effects/luts/{filter_type}
+  ```
+  响应头 `X-Lut-Size` 给出尺寸；浏览器用 WebGL2 `sampler3D` 直接采样；
+- `mix_param` 会按强度把 LUT 结果与原图混合；
+- 在线素材库发布 LUT 滤镜时，需要同时同步 manifest 和 `.cube` 文件，保持相对路径不变。
+
+### 3.7 渲染路径
+
+- 导出：`ClipFrameDecoder` 解出 RGBA → 颜色阶段（NumPy 矩阵 / 256 曲线 LUT / 3D LUT）→ 空间阶段（Pillow 高斯模糊 / 3×3 锐化）→ 元素变换 → 透明度 → 转场 → 混合 → 文字 → 编码。
+- 预览（无 LUT）：编译为 SVG `<feColorMatrix>` + `<feComponentTransfer>` + `<feGaussianBlur>` / `<feConvolveMatrix>`，通过 `filter: url(#sf-filter-<itemId>)` 应用到视频层。
+- 预览（含 LUT）：用 WebGL2 画布完成 matrix / curves / LUT 颜色阶段，再把 SVG 空间滤镜应用到画布；原有 transform / opacity / blend 继续作用在外层。
 - 封面截帧走与导出相同的 `compose_frame`，因此带滤镜。
 
-### 3.7 滤镜限制（v1）
+### 3.8 滤镜限制
 
 - 只支持视频片段，不支持音频/文字/轨道级/序列级滤镜；
-- 只支持逐像素颜色变换，没有模糊、锐化、暗角、噪点、蒙版、空间位移、时间变化；
-- 没有 3D LUT / `.cube` 文件；需要 LUT 时请把 LUT 近似成 matrix + curves；
+- 空间效果只有高斯模糊和 3×3 锐化，没有暗角、噪点、蒙版、位移等；
+- 表达式不能访问相邻像素、坐标或时间；
 - 参数只支持 `number`，不支持枚举/字符串/布尔；
-- 表达式不能访问相邻像素、坐标或时间。
+- LUT 只有 3D `.cube`，不支持 1D LUT；LUT 尺寸上限 129；
+- 预览的模糊使用 SVG 高斯模糊，导出使用 Pillow 高斯模糊，视觉接近但不保证逐像素一致；锐化同样是 3×3 卷积，前后端核一致。
 
 ---
 
@@ -343,7 +371,7 @@ manifest 只能选择这些原语并配置参数，**不能注入新的渲染代
 后续在线素材库不需要改动 StoryForge 的渲染代码，只要按下面流程同步 JSON：
 
 1. 素材库服务按 `filter manifest` / `transition manifest` 校验并生成 JSON；
-2. StoryForge 的服务端同步进程（或未来的素材库下载器）把 JSON 下载/解压到服务端 `ASSET_LIBRARY_DIR/filters/` 或 `transitions/`；
+2. StoryForge 的服务端同步进程（或未来的素材库下载器）把 JSON 下载/解压到服务端 `ASSET_LIBRARY_DIR/filters/` 或 `transitions/`；LUT 滤镜还要把 `.cube` 文件同步到 `ASSET_LIBRARY_DIR/luts/` 并保持 manifest 中的相对路径；
 3. StoryForge 下一次读取目录时自动加载；
 4. 编辑器顶部/面板的「刷新素材库」立即重新拉取；
 5. 添加效果/转场时，实例只保存 `type` 和参数，工程文档保持可移植；
@@ -388,7 +416,7 @@ manifest 只能选择这些原语并配置参数，**不能注入新的渲染代
 ## 8. 与旧效果的关系
 
 - `opacity`、`audio_gain` 仍是核心效果，行为不变；
-- `color_correct` 仍是数据占位，不进入渲染；新滤镜请使用 manifest；
-- 内置滤镜 `warm_film`、`mono`、`cool_tone`、`vivid` 已通过 manifest 加载并进入预览/导出；
+- `color_correct` 已从核心效果迁移为内置滤镜 manifest，旧工程的 `color_correct` 效果会直接按新滤镜渲染；
+- 内置滤镜包括 `warm_film`、`mono`、`cool_tone`、`vivid`、`soft_blur`、`sharpen`、`warm_lut`、`color_correct`，全部通过 manifest 加载并进入预览/导出；
 - 旧工程没有滤镜效果时完全不受影响；
 - schema 仍为 `1.3`：滤镜使用现有 `EffectInstance` / `EffectParam`，没有新增持久化字段。

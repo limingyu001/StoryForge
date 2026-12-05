@@ -16,10 +16,13 @@ export interface MediaFile {
   created_at: string
 }
 
+export type ProjectOrientation = 'landscape' | 'portrait' | 'square'
+
 export interface Project {
   id: string
   name: string
   status: ProjectStatus
+  orientation: ProjectOrientation
   created_at: string
   updated_at: string
   media_files: MediaFile[]
@@ -27,6 +30,22 @@ export interface Project {
 
 export interface ProjectCreatePayload {
   name: string
+  orientation: ProjectOrientation
+}
+
+export const ORIENTATION_LABELS: Record<ProjectOrientation, string> = {
+  landscape: '横屏 16:9',
+  portrait: '竖屏 9:16',
+  square: '方形 1:1',
+}
+
+export const ORIENTATION_ASPECT: Record<
+  ProjectOrientation,
+  '16:9' | '9:16' | '1:1'
+> = {
+  landscape: '16:9',
+  portrait: '9:16',
+  square: '1:1',
 }
 
 export type StatusTone = 'neutral' | 'ready' | 'active' | 'done' | 'error'

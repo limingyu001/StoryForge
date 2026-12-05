@@ -1,0 +1,24 @@
+{
+  "schema": "storyforge.filter/1",
+  "id": "warm_lut",
+  "label": "暖调 LUT",
+  "description": "使用 3D LUT 的暖调胶片效果，演示素材库 LUT 文件。",
+  "author": "StoryForge",
+  "version": "1.0.0",
+  "category": "lut",
+  "targets": ["video"],
+  "params": {
+    "strength": {
+      "label": "强度",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 1
+    }
+  },
+  "renderer": {
+    "kind": "color_pipeline",
+    "lut": "../luts/warm.cube",
+    "mix_param": "strength"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schema": "storyforge.filter/1",
+  "id": "soft_blur",
+  "label": "柔焦模糊",
+  "description": "高斯模糊，用于梦境、回忆或背景虚化。",
+  "author": "StoryForge",
+  "version": "1.0.0",
+  "category": "blur",
+  "targets": ["video"],
+  "params": {
+    "radius": {
+      "label": "模糊半径",
+      "type": "number",
+      "min": 0,
+      "max": 40,
+      "default": 8
+    }
+  },
+  "renderer": {
+    "kind": "color_pipeline",
+    "spatial": [
+      {"kind": "gaussian_blur", "param": "radius"}
+    ]
+  }
+}

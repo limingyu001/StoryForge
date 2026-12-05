@@ -1,0 +1,65 @@
+{
+  "schema": "storyforge.filter/1",
+  "id": "color_correct",
+  "label": "基础调色",
+  "description": "曝光、对比度、饱和度与色温的组合调色滤镜。",
+  "author": "StoryForge",
+  "version": "1.0.0",
+  "category": "color",
+  "targets": ["video"],
+  "params": {
+    "exposure": {
+      "label": "曝光",
+      "type": "number",
+      "min": -2,
+      "max": 2,
+      "default": 0
+    },
+    "contrast": {
+      "label": "对比度",
+      "type": "number",
+      "min": 0,
+      "max": 2,
+      "default": 1
+    },
+    "saturation": {
+      "label": "饱和度",
+      "type": "number",
+      "min": 0,
+      "max": 2,
+      "default": 1
+    },
+    "temperature": {
+      "label": "色温",
+      "type": "number",
+      "min": -100,
+      "max": 100,
+      "default": 0
+    }
+  },
+  "renderer": {
+    "kind": "color_pipeline",
+    "matrix": [
+      "pow(2,p_exposure)*p_contrast*(1+p_temperature/500)*(0.2126*(1-p_saturation)+p_saturation)",
+      "pow(2,p_exposure)*p_contrast*(1+p_temperature/500)*(0.7152*(1-p_saturation))",
+      "pow(2,p_exposure)*p_contrast*(1+p_temperature/500)*(0.0722*(1-p_saturation))",
+      0,
+      "pow(2,p_exposure)*(1+p_temperature/500)*0.5*(1-p_contrast)",
+      "pow(2,p_exposure)*p_contrast*(0.2126*(1-p_saturation))",
+      "pow(2,p_exposure)*p_contrast*(0.7152*(1-p_saturation)+p_saturation)",
+      "pow(2,p_exposure)*p_contrast*(0.0722*(1-p_saturation))",
+      0,
+      "pow(2,p_exposure)*0.5*(1-p_contrast)",
+      "pow(2,p_exposure)*p_contrast*(1-p_temperature/500)*(0.2126*(1-p_saturation))",
+      "pow(2,p_exposure)*p_contrast*(1-p_temperature/500)*(0.7152*(1-p_saturation))",
+      "pow(2,p_exposure)*p_contrast*(1-p_temperature/500)*(0.0722*(1-p_saturation)+p_saturation)",
+      0,
+      "pow(2,p_exposure)*(1-p_temperature/500)*0.5*(1-p_contrast)",
+      0,
+      0,
+      0,
+      1,
+      0
+    ]
+  }
+}

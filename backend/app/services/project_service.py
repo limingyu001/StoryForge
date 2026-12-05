@@ -1,9 +1,12 @@
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ProjectNotFoundError
+from app.models.analysis import AnalysisChunk, AnalysisDocument, AnalysisRun
+from app.models.director_job import DirectorEventRecord, DirectorJob
+from app.models.media_file import MediaFile
 from app.models.project import Project, ProjectStatus, generate_project_id
 from app.schemas.project import ProjectCreate
 from app.storage.local import LocalStorageService
@@ -33,6 +36,7 @@ class ProjectService:
             id=project_id,
             name=payload.name,
             status=ProjectStatus.CREATED.value,
+            orientation=payload.orientation,
         )
         try:
             db.add(project)
@@ -45,3 +49,54 @@ class ProjectService:
             raise
 
         return project
+
+    def delete_project(self, db: Session, project_id: str) -> None:
+        """Delete a project and everything stored for it.
+
+        Database rows are removed explicitly so the behaviour does not depend
+        on database-level ``ON DELETE CASCADE`` (SQLite tests often leave
+        foreign-key enforcement off). Files are removed after the commit; if a
+        still-running process holds one open, the database deletion still wins
+        and the orphan directory is logged for manual cleanup.
+        """
+        project = self.get_project(db, project_id)
+        run_ids = list(
+            db.scalars(
+                select(AnalysisRun.id).where(AnalysisRun.project_id == project_id)
+            )
+        )
+        job_ids = list(
+            db.scalars(
+                select(DirectorJob.id).where(DirectorJob.project_id == project_id)
+            )
+        )
+
+        db.execute(
+            delete(AnalysisChunk).where(AnalysisChunk.project_id == project_id)
+        )
+        if run_ids:
+            db.execute(
+                delete(AnalysisDocument).where(
+                    AnalysisDocument.run_id.in_(run_ids)
+                )
+            )
+            db.execute(delete(AnalysisRun).where(AnalysisRun.id.in_(run_ids)))
+        if job_ids:
+            db.execute(
+                delete(DirectorEventRecord).where(
+                    DirectorEventRecord.job_id.in_(job_ids)
+                )
+            )
+            db.execute(delete(DirectorJob).where(DirectorJob.id.in_(job_ids)))
+        db.execute(delete(MediaFile).where(MediaFile.project_id == project_id))
+        db.execute(delete(Project).where(Project.id == project.id))
+        db.commit()
+
+        try:
+            self.storage.remove_project_directory(project_id)
+        except OSError:
+            logger.exception(
+                "Project %s was deleted from the database but its storage "
+                "directory could not be removed",
+                project_id,
+            )

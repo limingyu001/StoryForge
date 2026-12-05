@@ -11,7 +11,8 @@ import {
   uploadedCoverUrl,
 } from '@/api/rendering'
 import { useEditingStore } from '@/stores/editing'
-import type { CoverSelection, RenderJob } from '@/types/editing'
+import type { CoverSelection, RenderCreatePayload, RenderJob } from '@/types/editing'
+import { formatBytes } from '@/utils/format'
 import { formatDuration } from '@/utils/time'
 
 const visible = defineModel<boolean>({ default: false })
@@ -20,6 +21,11 @@ const store = useEditingStore()
 type CoverMode = 'none' | 'frame' | 'image'
 
 const starting = ref(false)
+const outputWidth = ref(1920)
+const outputHeight = ref(1080)
+const outputFps = ref(30)
+const videoBitrateMbps = ref(8)
+const bitrateManual = ref(false)
 const coverMode = ref<CoverMode>('none')
 const coverSeconds = ref(0)
 const coverBusy = ref(false)
@@ -28,6 +34,7 @@ const coverUploadId = ref('')
 const coverUploadUrl = ref('')
 const coverFileInput = ref<HTMLInputElement | null>(null)
 let pollTimer: number | undefined
+let coverRefreshTimer: number | undefined
 let blobPreviewUrl = ''
 
 const sequence = computed(() => store.sequence)
@@ -35,14 +42,148 @@ const job = computed(() => store.currentRender)
 const running = computed(
   () => job.value?.status === 'queued' || job.value?.status === 'running',
 )
+const resolutionPresets = computed(() => {
+  const format = sequence.value?.format
+  const square = format ? format.width === format.height : false
+  const portrait = format ? format.height > format.width : false
+  const sizes: [number, number][] = square
+    ? [
+        [1080, 1080],
+        [720, 720],
+        [480, 480],
+      ]
+    : portrait
+      ? [
+          [1080, 1920],
+          [720, 1280],
+          [480, 854],
+          [360, 640],
+        ]
+      : [
+          [1920, 1080],
+          [1280, 720],
+          [854, 480],
+          [640, 360],
+        ]
+  return sizes.map(([width, height]) => ({
+    width,
+    height,
+    label: `${width}×${height}`,
+  }))
+})
+
+const videoBitrateKbps = computed(() =>
+  Math.max(100, Math.round(videoBitrateMbps.value * 1000)),
+)
+
+const estimatedBytes = computed(() => {
+  const seconds = Math.max(0, sequence.value?.duration_ms ?? 0) / 1000
+  return Math.round(
+    ((videoBitrateKbps.value + 192) * 1000 * seconds * 1.03) / 8,
+  )
+})
+
+const outputSummary = computed(
+  () =>
+    `${outputWidth.value}×${outputHeight.value} · ${outputFps.value} fps · ` +
+    `${videoBitrateMbps.value.toFixed(1)} Mbps`,
+)
+
+const outputValid = computed(
+  () =>
+    outputWidth.value >= 16 &&
+    outputHeight.value >= 16 &&
+    outputWidth.value <= 8192 &&
+    outputHeight.value <= 8192 &&
+    outputWidth.value % 2 === 0 &&
+    outputHeight.value % 2 === 0 &&
+    outputFps.value >= 1 &&
+    outputFps.value <= 120 &&
+    videoBitrateMbps.value >= 0.1 &&
+    videoBitrateMbps.value <= 100,
+)
+
 const canStart = computed(
   () =>
     Boolean(sequence.value) &&
     !starting.value &&
     !running.value &&
     !store.saving &&
+    outputValid.value &&
     (sequence.value?.duration_ms ?? 0) > 0,
 )
+
+function defaultBitrateMbps(width: number, height: number, fps: number): number {
+  const kbps = Math.round((width * height * fps * 0.1) / 1000 / 500) * 500
+  return Math.min(40, Math.max(2, kbps / 1000))
+}
+
+function normalizeDimension(value: number | undefined, fallback: number): number {
+  const raw = Number.isFinite(value) ? Number(value) : fallback
+  return Math.min(8192, Math.max(16, Math.round(raw / 2) * 2))
+}
+
+function syncOutputDefaults(): void {
+  const format = sequence.value?.format
+  outputWidth.value = format?.width ?? 1920
+  outputHeight.value = format?.height ?? 1080
+  outputFps.value = format?.fps ?? 30
+  videoBitrateMbps.value = defaultBitrateMbps(
+    outputWidth.value,
+    outputHeight.value,
+    outputFps.value,
+  )
+  bitrateManual.value = false
+}
+
+function selectResolution(width: number, height: number): void {
+  outputWidth.value = width
+  outputHeight.value = height
+  if (!bitrateManual.value) {
+    videoBitrateMbps.value = defaultBitrateMbps(
+      width,
+      height,
+      outputFps.value,
+    )
+  }
+}
+
+function selectFps(fps: number): void {
+  outputFps.value = fps
+  if (!bitrateManual.value) {
+    videoBitrateMbps.value = defaultBitrateMbps(
+      outputWidth.value,
+      outputHeight.value,
+      fps,
+    )
+  }
+}
+
+function selectBitrate(mbps: number): void {
+  videoBitrateMbps.value = mbps
+  bitrateManual.value = true
+}
+
+function onDimensionChange(): void {
+  outputWidth.value = normalizeDimension(outputWidth.value, 1920)
+  outputHeight.value = normalizeDimension(outputHeight.value, 1080)
+}
+
+function onFpsChange(): void {
+  const fps = Number.isFinite(outputFps.value) ? outputFps.value : 30
+  outputFps.value = Math.min(120, Math.max(1, Math.round(fps)))
+}
+
+function onBitrateChange(): void {
+  const mbps = Number.isFinite(videoBitrateMbps.value)
+    ? videoBitrateMbps.value
+    : 8
+  videoBitrateMbps.value = Math.min(
+    100,
+    Math.max(0.1, Math.round(mbps * 10) / 10),
+  )
+  bitrateManual.value = true
+}
 
 function stopPolling(): void {
   if (pollTimer !== undefined) {
@@ -86,6 +227,8 @@ async function refreshFramePreview(): Promise<void> {
     const blob = await previewCoverFrame(
       store.projectId,
       Math.max(0, Math.round(coverSeconds.value * 1000)),
+      outputWidth.value,
+      outputHeight.value,
     )
     if (coverMode.value !== 'frame') return
     clearBlobPreview()
@@ -156,9 +299,20 @@ async function start(): Promise<void> {
     ElMessage.warning('先导入一张封面图片')
     return
   }
+  if (!outputValid.value) {
+    ElMessage.warning('宽高需要是 16-8192 之间的偶数，帧率和码率也要在有效范围内')
+    return
+  }
   starting.value = true
   const cover = coverPayload()
-  const created = await store.startRenderJob(cover ? { cover } : undefined)
+  const payload: RenderCreatePayload = {
+    width: normalizeDimension(outputWidth.value, 1920),
+    height: normalizeDimension(outputHeight.value, 1080),
+    fps: Math.min(120, Math.max(1, Math.round(outputFps.value))),
+    video_bitrate_kbps: videoBitrateKbps.value,
+  }
+  if (cover) payload.cover = cover
+  const created = await store.startRenderJob(payload)
   starting.value = false
   if (!created) {
     if (store.error) ElMessage.error(store.error)
@@ -184,11 +338,28 @@ function coverUrl(entry: RenderJob): string {
   return entry.cover ? renderCoverUrl(store.projectId, entry.job_id) : ''
 }
 
+watch(
+  () => sequence.value?.format,
+  () => {
+    if (visible.value) syncOutputDefaults()
+  },
+)
+
+watch([outputWidth, outputHeight], () => {
+  if (!visible.value || coverMode.value !== 'frame') return
+  if (coverRefreshTimer !== undefined) window.clearTimeout(coverRefreshTimer)
+  coverRefreshTimer = window.setTimeout(() => {
+    coverRefreshTimer = undefined
+    void refreshFramePreview()
+  }, 350)
+})
+
 watch(visible, (value) => {
   if (!value) {
     stopPolling()
     return
   }
+  syncOutputDefaults()
   coverSeconds.value = Number((store.playheadMs / 1000).toFixed(3))
   void store.refreshRenders().then(() => {
     const active = store.renderJobs.find(
@@ -203,6 +374,7 @@ watch(visible, (value) => {
 
 onBeforeUnmount(() => {
   stopPolling()
+  if (coverRefreshTimer !== undefined) window.clearTimeout(coverRefreshTimer)
   clearBlobPreview()
 })
 </script>
@@ -212,14 +384,127 @@ onBeforeUnmount(() => {
     <div class="render-summary">
       <div>
         <span>输出规格</span>
-        <strong>
-          MP4 · {{ sequence?.format.width ?? 1920 }}×{{ sequence?.format.height ?? 1080 }}
-          · {{ sequence?.format.fps ?? 30 }} fps
-        </strong>
+        <strong>MP4 · {{ outputSummary }}</strong>
+      </div>
+      <div>
+        <span>预估大小</span>
+        <strong>约 {{ formatBytes(estimatedBytes) }}</strong>
       </div>
       <div>
         <span>时间线时长</span>
         <strong>{{ formatDuration(sequence?.duration_ms ?? 0) }}</strong>
+      </div>
+    </div>
+
+    <div class="output-panel">
+      <div class="output-head">
+        <strong>导出画质</strong>
+        <span>分辨率、帧率和码率都可以自由调整，预估大小会实时更新。</span>
+      </div>
+
+      <div class="output-row">
+        <span class="output-label">分辨率</span>
+        <div class="output-controls">
+          <button
+            v-for="preset in resolutionPresets"
+            :key="preset.label"
+            type="button"
+            class="output-chip"
+            :class="{
+              'output-chip--active':
+                outputWidth === preset.width && outputHeight === preset.height,
+            }"
+            @click="selectResolution(preset.width, preset.height)"
+          >
+            {{ preset.label }}
+          </button>
+          <div class="custom-size">
+            <el-input-number
+              v-model="outputWidth"
+              size="small"
+              :min="16"
+              :max="8192"
+              :step="2"
+              :precision="0"
+              :controls="false"
+              @change="onDimensionChange"
+            />
+            <span>×</span>
+            <el-input-number
+              v-model="outputHeight"
+              size="small"
+              :min="16"
+              :max="8192"
+              :step="2"
+              :precision="0"
+              :controls="false"
+              @change="onDimensionChange"
+            />
+            <span class="output-unit">px</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="output-row">
+        <span class="output-label">帧率</span>
+        <div class="output-controls">
+          <button
+            v-for="fps in [24, 25, 30, 50, 60]"
+            :key="fps"
+            type="button"
+            class="output-chip"
+            :class="{ 'output-chip--active': outputFps === fps }"
+            @click="selectFps(fps)"
+          >
+            {{ fps }} fps
+          </button>
+          <el-input-number
+            v-model="outputFps"
+            size="small"
+            :min="1"
+            :max="120"
+            :step="1"
+            :precision="0"
+            :controls="false"
+            @change="onFpsChange"
+          />
+          <span class="output-unit">fps</span>
+        </div>
+      </div>
+
+      <div class="output-row">
+        <span class="output-label">视频码率</span>
+        <div class="output-controls">
+          <button
+            v-for="mbps in [4, 8, 12, 16, 24]"
+            :key="mbps"
+            type="button"
+            class="output-chip"
+            :class="{ 'output-chip--active': videoBitrateMbps === mbps }"
+            @click="selectBitrate(mbps)"
+          >
+            {{ mbps }} Mbps
+          </button>
+          <el-input-number
+            v-model="videoBitrateMbps"
+            size="small"
+            :min="0.1"
+            :max="100"
+            :step="0.5"
+            :precision="1"
+            :controls="false"
+            @change="onBitrateChange"
+          />
+          <span class="output-unit">Mbps</span>
+        </div>
+      </div>
+
+      <div class="output-foot">
+        <span>
+          音频固定 AAC 192 kbps；预估大小 =
+          视频码率 + 音频码率，含约 3% 封装开销。
+        </span>
+        <strong>约 {{ formatBytes(estimatedBytes) }}</strong>
       </div>
     </div>
 
@@ -323,6 +608,15 @@ onBeforeUnmount(() => {
     <div v-if="job" class="render-current">
       <div class="render-current-head">
         <strong>{{ job.job_id }}</strong>
+        <span class="render-spec">
+          {{ job.width }}×{{ job.height }} · {{ job.fps }} fps
+          <template v-if="job.video_bitrate_kbps">
+            · {{ (job.video_bitrate_kbps / 1000).toFixed(1) }} Mbps
+          </template>
+          <template v-if="job.size_bytes">
+            · {{ formatBytes(job.size_bytes) }}
+          </template>
+        </span>
         <el-tag
           size="small"
           :type="
@@ -394,7 +688,119 @@ onBeforeUnmount(() => {
 .render-summary {
   display: grid;
   gap: 8px;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.output-panel {
+  margin-top: 12px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.output-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.output-head strong {
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.output-head span {
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.output-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px dashed var(--line);
+}
+
+.output-label {
+  flex: 0 0 54px;
+  padding-top: 4px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.output-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.output-chip {
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  cursor: pointer;
+  background: #fbfcfa;
+}
+
+.output-chip--active {
+  border-color: var(--ember);
+  color: var(--ember);
+  background: var(--ember-soft);
+}
+
+.custom-size {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.custom-size :deep(.el-input-number),
+.output-controls :deep(.el-input-number) {
+  width: 62px;
+}
+
+.custom-size :deep(.el-input__inner),
+.output-controls :deep(.el-input__inner) {
+  height: 24px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-align: center;
+}
+
+.custom-size span {
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.output-unit {
+  color: var(--faint);
+  font-size: 8px;
+}
+
+.output-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--line);
+  color: var(--faint);
+  font-size: 8px;
+}
+
+.output-foot strong {
+  color: var(--ember);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
 }
 
 .render-summary > div {
@@ -581,6 +987,12 @@ onBeforeUnmount(() => {
   color: var(--text-soft);
   font-family: var(--font-mono);
   font-size: 10px;
+}
+
+.render-spec {
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 8px;
 }
 
 .render-message {

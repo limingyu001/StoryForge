@@ -2,7 +2,7 @@
 
 > 适用版本：工程 schema `1.3`
 > 状态：素材库滤镜 manifest 已实现，见 [asset-library-manifests.md](asset-library-manifests.md)。
-> 本文说明当前渲染方式和表达式能力；`color_correct` 仍只是数据占位。
+> 本文说明当前渲染方式和表达式能力。`color_correct` 已迁移为内置滤镜，和旧工程兼容。
 
 ## 1. 结论
 
@@ -12,7 +12,7 @@
 - manifest 可以声明颜色矩阵、通道曲线和参数表达式；
 - StoryForge 加载后，预览和导出使用同一套矩阵/LUT 语义；
 - 编辑器目前只自动生成参数控件，不提供表达式代码编辑器；
-- `color_correct` 仍然是旧的数据占位，不参与渲染；新滤镜请用 manifest。
+- `color_correct` 已迁移为内置滤镜 manifest，旧工程中的同名效果会直接进入渲染。
 
 完整 manifest 字段、表达式语法和示例见 [asset-library-manifests.md](asset-library-manifests.md)。
 
@@ -51,7 +51,7 @@
 
 效果目录由三部分组成：
 
-1. 核心效果：`opacity`、`audio_gain`、`color_correct`
+1. 核心效果：`opacity`、`audio_gain`
 2. 内置滤镜 manifest：`backend/app/effect_library/manifests/filters/`
 3. 用户/在线素材库 manifest：`ASSET_LIBRARY_DIR/filters/`
 
@@ -69,30 +69,35 @@
 | --- | --- | --- | --- |
 | `opacity` | 0–1 | 视频片段生效 | 视频片段生效 |
 | `audio_gain` | -60–12 dB | 音频片段生效 | 音频片段生效 |
-| `color_correct` | 曝光/对比/饱和度/色温 | **不生效** | **不生效** |
+| `color_correct` | 曝光/对比/饱和度/色温 | 生效（滤镜） | 生效（滤镜） |
 | `warm_film` / `mono` / `cool_tone` / `vivid` | 强度 | 生效 | 生效 |
-| 素材库滤镜 | manifest 定义 | 生效 | 生效 |
+| `soft_blur` / `sharpen` | 半径 / 强度 | 生效 | 生效 |
+| `warm_lut` / 素材库 LUT | 强度 | 生效（WebGL） | 生效（NumPy） |
+| 其他素材库滤镜 | manifest 定义 | 生效 | 生效 |
 
 文字上的 `opacity` 效果目录允许添加，但预览/导出都没有读取文字效果；文字透明度请用 `transform.opacity`。
 
 ### 2.4 预览链路
 
 1. `PreviewStage.vue` 从 `editing.effectCatalog` 取滤镜 renderer；
-2. `filterPipeline.ts` 把每个片段的滤镜编译成矩阵 + 256 级通道 LUT；
-3. `PreviewStage` 动态生成 SVG：
+2. `filterPipeline.ts` 把每个片段的滤镜编译成颜色操作 + 空间操作；
+3. 无 LUT 时，`PreviewStage` 生成 SVG：
    - `<feColorMatrix type="matrix">`
    - `<feComponentTransfer><feFuncR/G/B type="table">`
-4. 通过 `filter: url(#sf-filter-<itemId>)` 应用到视频层；
-5. 再执行原有的 transform、opacity、`mix-blend-mode` 和转场。
+   - `<feGaussianBlur>` / `<feConvolveMatrix>`
+   并通过 `filter: url(#sf-filter-<itemId>)` 应用到视频层；
+4. 有 3D LUT 时，`LutVideoCanvas.vue` 用 WebGL2 执行 matrix → curves → LUT 颜色阶段，SVG 只负责其后的模糊/锐化；
+5. 最后再执行原有的 transform、opacity、`mix-blend-mode` 和转场。
 
-多个滤镜按 `effects` 数组顺序串联。
+所有滤镜的颜色阶段先执行，空间阶段后执行；多个滤镜按 `effects` 数组顺序串联。
 
 ### 2.5 导出链路
 
 ```text
 ffmpeg 解码素材
   → ClipFrameDecoder 输出 RGBA
-  → 滤镜链（NumPy matrix + 256 LUT）
+  → 颜色阶段（NumPy matrix / 256 LUT / 3D LUT）
+  → 空间阶段（Pillow 高斯模糊 / 3×3 锐化）
   → 元素变换 / 透明度
   → 转场
   → 轨道混合
@@ -156,12 +161,12 @@ manifest 中可以使用表达式：
 ## 3. 当前限制
 
 - 滤镜只支持视频片段，不支持音频、文字、轨道级、序列级；
-- 只支持逐像素颜色变换，没有模糊、锐化、暗角、颗粒、蒙版、空间位移；
-- 没有 3D LUT / `.cube` 文件支持；需要 LUT 时请用矩阵 + 通道曲线近似；
+- 空间效果只支持高斯模糊和 3×3 锐化，没有暗角、颗粒、蒙版、位移；
+- 3D LUT 只支持 `.cube` 3D 文件，尺寸 2–129；不支持 1D LUT；
 - 表达式不能访问相邻像素、坐标、时间或随机数；
 - 滤镜参数目前只支持数字；
-- 编辑器只提供数值参数，不提供表达式代码编辑器；
-- `color_correct` 仍未接入渲染；
+- 编辑器不提供表达式代码编辑器，公式写在 manifest 中；
+- 预览模糊使用 SVG、导出使用 Pillow，视觉接近但不保证逐像素一致；
 - `audio_gain` 的正增益会被夹到 1.0（0 dB），负增益正常生效。
 
 ---
@@ -178,15 +183,19 @@ manifest 中可以使用表达式：
 
 **Q：为什么 `color_correct` 调了没反应？**
 
-它目前只保存参数，渲染器没有读取。请改用 `warm_film`、`cool_tone` 等滤镜 manifest。
+它现在已经是滤镜 manifest。如果仍然没反应，请确认选中的是视频片段、效果是启用状态，并检查滤镜面板中的参数。旧工程中的 `color_correct` 效果会直接按新滤镜渲染。
 
 **Q：预览和导出会不一致吗？**
 
-滤镜使用同一套矩阵和 256 级 LUT：预览通过 SVG 采样，导出通过 NumPy 采样。两者都遵循 manifest 中的参数表达式；数学边界（除零、pow、NaN）在前端和 Python 中保持一致。
+颜色阶段使用同一套矩阵/曲线/LUT：无 LUT 时预览通过 SVG，有 LUT 时预览通过 WebGL2，导出通过 NumPy。模糊是 SVG GaussianBlur 对 Pillow GaussianBlur，锐化使用相同的 3×3 核，视觉接近但不保证逐像素一致。
 
-**Q：我能做模糊/暗角/噪点吗？**
+**Q：我能做模糊/锐化/3D LUT 吗？**
 
-当前不能。这些需要空间卷积或多帧逻辑，不属于矩阵 + 通道曲线范围，需要新增渲染器原语。
+可以。`soft_blur`、`sharpen` 和 `warm_lut` 已内置；素材库 manifest 可以配置 `spatial` 与 `lut` 字段，`.cube` 文件放在素材库目录内。
+
+**Q：为什么我在前端找不到滤镜？**
+
+右侧检查器现在有独立的「滤镜」标签页，选中视频片段后可直接添加/调整滤镜。
 
 ---
 
@@ -199,6 +208,9 @@ manifest 中可以使用表达式：
 | `backend/app/effect_library/schemas.py` | manifest Pydantic 校验 |
 | `backend/app/effect_library/expressions.py` | Python 安全表达式求值 |
 | `backend/app/rendering/filters.py` | 导出滤镜应用 |
-| `frontend/src/utils/filterExpression.ts` | 预览表达式求值与矩阵/LUT |
-| `frontend/src/utils/filterPipeline.ts` | 片段滤镜链编译 |
-| `frontend/src/components/editor/PreviewStage.vue` | SVG 滤镜预览 |
+| `backend/app/effect_library/lut.py` | `.cube` 解析、二进制纹理与三线性插值 |
+| `frontend/src/utils/filterExpression.ts` | 预览表达式求值与矩阵/曲线/LUT 参数 |
+| `frontend/src/utils/filterPipeline.ts` | 片段滤镜链编译、SVG/WebGL 分工 |
+| `frontend/src/components/editor/LutVideoCanvas.vue` | WebGL2 3D LUT 预览 |
+| `frontend/src/components/editor/FilterInspector.vue` | 独立滤镜标签页 |
+| `frontend/src/components/editor/PreviewStage.vue` | SVG/WebGL 滤镜预览 |

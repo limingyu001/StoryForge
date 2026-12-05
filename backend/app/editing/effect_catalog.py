@@ -25,23 +25,7 @@ CORE_EFFECT_CATALOG: dict[str, dict[str, Any]] = {
             "gain_db": {"type": "number", "min": -60.0, "max": 12.0, "default": 0.0}
         },
     },
-    "color_correct": {
-        "label": "调色",
-        "description": "基础调色参数；当前仅保存，尚未进入渲染。",
-        "targets": ["video"],
-        "params": {
-            "exposure": {"type": "number", "min": -2.0, "max": 2.0, "default": 0.0},
-            "contrast": {"type": "number", "min": 0.0, "max": 2.0, "default": 1.0},
-            "saturation": {"type": "number", "min": 0.0, "max": 2.0, "default": 1.0},
-            "temperature": {
-                "type": "number",
-                "min": -100.0,
-                "max": 100.0,
-                "default": 0.0,
-            },
-        },
-    },
-}
+    }
 
 TARGET_ALIASES = {
     "video": {"video", "clip"},

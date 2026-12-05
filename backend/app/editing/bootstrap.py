@@ -28,14 +28,28 @@ from app.models.media_file import MediaFile
 from app.models.project import Project
 
 
-def build_settings(config: Any) -> EditingSettings:
+def resolution_for_orientation(
+    orientation: str, width: int, height: int
+) -> tuple[int, int]:
+    """Return the sequence canvas for the project's chosen orientation."""
+    short, long = sorted((max(1, width), max(1, height)))
+    if orientation == "portrait":
+        return short, long
+    if orientation == "square":
+        return short, short
+    return long, short
+
+
+def build_settings(
+    config: Any, *, orientation: str = "landscape"
+) -> EditingSettings:
     """Map backend configuration onto the document's creative defaults."""
+    width = getattr(config, "editing_default_width", 1920)
+    height = getattr(config, "editing_default_height", 1080)
+    width, height = resolution_for_orientation(orientation, width, height)
     return EditingSettings(
         default_fps=getattr(config, "editing_default_fps", 30),
-        default_resolution=EditingResolution(
-            width=getattr(config, "editing_default_width", 1920),
-            height=getattr(config, "editing_default_height", 1080),
-        ),
+        default_resolution=EditingResolution(width=width, height=height),
         audio_sample_rate=getattr(config, "editing_default_sample_rate", 48000),
         color_space=getattr(config, "editing_default_color_space", "sdr_rec709"),
         language=getattr(config, "editing_default_language", "zh-CN"),
@@ -199,7 +213,9 @@ def build_document(
 ) -> EditingDocument:
     """Create the first editing document from database state."""
     now = utc_now_iso()
-    settings = build_settings(config)
+    settings = build_settings(
+        config, orientation=getattr(project, "orientation", "landscape")
+    )
     default_style = build_default_text_style()
     settings.default_text_style_id = default_style.id
     ffprobe_bin = getattr(config, "ffprobe_bin", None)

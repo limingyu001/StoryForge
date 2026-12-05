@@ -251,10 +251,10 @@ class SpeedPoint(EditingModel):
     """One control point on a clip-local speed curve.
 
     ``at`` is normalized clip progress (0 = clip start, 1 = clip end), so the
-    curve survives trimming and splitting. ``speed`` is a relative multiplier:
-    the renderer normalizes the curve by its average, which means the curve
-    changes pacing inside the clip without changing the clip's timeline
-    duration (that stays controlled by ``ClipItem.speed``).
+    curve survives trimming and splitting. ``speed`` is an absolute multiplier
+    on top of ``ClipItem.speed``: a clip whose curve averages 2× plays twice as
+    fast overall, so the curve changes both pacing and the clip's timeline
+    duration.
     """
 
     at: float = Field(ge=0.0, le=1.0)
@@ -277,6 +277,49 @@ class SpeedCurve(EditingModel):
             previous = point.at
         self.points = ordered
         return self
+
+
+_SPEED_INTEGRATION_STEPS = 16
+
+
+def _ease_speed(progress: float, easing: str) -> float:
+    t = min(1.0, max(0.0, progress))
+    if easing == "ease_in":
+        return t * t * t
+    if easing == "ease_out":
+        return 1.0 - (1.0 - t) ** 3
+    if easing == "ease_in_out":
+        if t < 0.5:
+            return 4.0 * t * t * t
+        return 1.0 - ((-2.0 * t + 2.0) ** 3) / 2.0
+    return t
+
+
+def speed_curve_area(curve: SpeedCurve | None) -> float:
+    """Average speed of a curve, integrated over normalized clip progress."""
+    if curve is None or len(curve.points) < 2:
+        return 1.0
+    points = sorted(curve.points, key=lambda point: point.at)
+    total = 0.0
+    for index in range(len(points) - 1):
+        left = points[index]
+        right = points[index + 1]
+        length = right.at - left.at
+        if length <= 0:
+            continue
+        steps = _SPEED_INTEGRATION_STEPS
+        step = length / steps
+        segment = 0.0
+        for sample in range(steps + 1):
+            u = step * sample
+            eased = _ease_speed(u / length, left.easing)
+            value = left.speed + (right.speed - left.speed) * eased
+            weight = (
+                1 if sample in (0, steps) else (4 if sample % 2 else 2)
+            )
+            segment += weight * value
+        total += segment * step / 3.0
+    return total if total > 1e-9 else 1.0
 
 
 class TextStyleFont(EditingModel):
@@ -609,8 +652,11 @@ def item_timeline_duration_ms(item: EditingItem) -> int:
     if item.kind == "text":
         return int(item.duration_ms)
     source_duration = item.source.out_ms - item.source.in_ms
-    # Matches floor(duration / speed + 0.5) from the design document.
-    return int((source_duration / item.speed) + 0.5)
+    speed = item.speed if item.speed > 0 else 1.0
+    area = speed_curve_area(item.speed_curve) if item.speed_curve else 1.0
+    # Constant speed matches floor(duration / speed + 0.5); a curve also
+    # changes the total duration through its integrated average speed.
+    return int((source_duration / (speed * area)) + 0.5)
 
 
 def item_timeline_end_ms(item: EditingItem) -> int:

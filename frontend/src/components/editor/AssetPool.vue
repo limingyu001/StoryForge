@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage, type UploadFile } from 'element-plus'
-import { Refresh, Upload } from '@element-plus/icons-vue'
+import { Delete, Refresh, Upload } from '@element-plus/icons-vue'
 
 import { getMediaContentUrl } from '@/api/projects'
 import EditorContextMenu, {
@@ -28,6 +28,7 @@ const emit = defineEmits<{
   (event: 'update:linkAudio', value: boolean): void
   (event: 'upload', file: File): void
   (event: 'refresh'): void
+  (event: 'delete', asset: EditingAsset): void
 }>()
 
 const assets = computed<EditingAsset[]>(() => props.project?.assets ?? [])
@@ -86,6 +87,13 @@ function openAssetMenu(event: MouseEvent, asset: EditingAsset): void {
       label: '刷新素材与分析状态',
       disabled: props.busy,
     },
+    { id: 'divider-delete', divider: true },
+    {
+      id: 'delete',
+      label: '删除素材',
+      danger: true,
+      disabled: props.busy,
+    },
   ]
   menuX.value = event.clientX
   menuY.value = event.clientY
@@ -110,6 +118,8 @@ function handleMenuSelect(id: string): void {
     })
   } else if (id === 'refresh') {
     emit('refresh')
+  } else if (id === 'delete') {
+    emit('delete', asset)
   }
 }
 const warnings = computed(() =>
@@ -301,6 +311,16 @@ function handleChange(uploadFile: UploadFile): void {
             })"
           >
             加入时间线
+          </el-button>
+          <el-button
+            size="small"
+            text
+            type="danger"
+            title="删除素材"
+            :disabled="busy"
+            @click.stop="emit('delete', asset)"
+          >
+            <el-icon><Delete /></el-icon>
           </el-button>
         </div>
       </article>

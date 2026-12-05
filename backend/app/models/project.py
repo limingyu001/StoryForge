@@ -25,6 +25,12 @@ class ProjectStatus(str, Enum):
     FAILED = "failed"
 
 
+class ProjectOrientation(str, Enum):
+    LANDSCAPE = "landscape"
+    PORTRAIT = "portrait"
+    SQUARE = "square"
+
+
 def generate_project_id() -> str:
     return f"project_{uuid.uuid4().hex[:12]}"
 
@@ -39,6 +45,12 @@ class Project(Base):
         nullable=False,
         default=ProjectStatus.CREATED.value,
         index=True,
+    )
+    orientation: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=ProjectOrientation.LANDSCAPE.value,
+        server_default=ProjectOrientation.LANDSCAPE.value,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

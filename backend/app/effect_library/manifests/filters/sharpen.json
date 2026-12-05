@@ -1,0 +1,25 @@
+{
+  "schema": "storyforge.filter/1",
+  "id": "sharpen",
+  "label": "锐化",
+  "description": "3x3 反锐化掩模，提升边缘清晰度。",
+  "author": "StoryForge",
+  "version": "1.0.0",
+  "category": "sharpen",
+  "targets": ["video"],
+  "params": {
+    "amount": {
+      "label": "锐化强度",
+      "type": "number",
+      "min": 0,
+      "max": 2,
+      "default": 0.6
+    }
+  },
+  "renderer": {
+    "kind": "color_pipeline",
+    "spatial": [
+      {"kind": "sharpen", "param": "amount"}
+    ]
+  }
+}

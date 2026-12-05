@@ -424,10 +424,26 @@ CoverSelection = Annotated[
 
 class RenderCreateRequest(BaseModel):
     cover: CoverSelection | None = None
+    width: int | None = Field(default=None, ge=16, le=8192)
+    height: int | None = Field(default=None, ge=16, le=8192)
+    fps: int | None = Field(default=None, ge=1, le=120)
+    video_bitrate_kbps: int | None = Field(default=None, ge=100, le=100_000)
+
+    @model_validator(mode="after")
+    def validate_output(self) -> RenderCreateRequest:
+        if (self.width is None) != (self.height is None):
+            raise ValueError("导出分辨率需要同时提供宽和高")
+        if self.width is not None and self.width % 2:
+            raise ValueError("导出宽度必须是偶数")
+        if self.height is not None and self.height % 2:
+            raise ValueError("导出高度必须是偶数")
+        return self
 
 
 class CoverPreviewRequest(BaseModel):
     time_ms: int = Field(ge=0)
+    width: int | None = Field(default=None, ge=16, le=8192)
+    height: int | None = Field(default=None, ge=16, le=8192)
 
 
 class CoverUploadRead(BaseModel):
@@ -447,6 +463,10 @@ class RenderJobRead(BaseModel):
     width: int
     height: int
     fps: int
+    video_bitrate_kbps: int = 0
+    audio_bitrate_kbps: int = 192
+    estimated_size_bytes: int | None = None
+    size_bytes: int | None = None
     duration_ms: int
     created_at: str
     updated_at: str

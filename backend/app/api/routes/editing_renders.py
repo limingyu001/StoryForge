@@ -59,6 +59,12 @@ def start_render(
             loaded.document,
             revision=loaded.document.meta.revision,
             cover=cover,
+            width=payload.width if payload is not None else None,
+            height=payload.height if payload is not None else None,
+            fps=payload.fps if payload is not None else None,
+            video_bitrate_kbps=(
+                payload.video_bitrate_kbps if payload is not None else None
+            ),
         )
     except ValueError as exc:
         raise HTTPException(
@@ -130,7 +136,11 @@ def preview_cover_frame(
     loaded = editing_service.ensure_document(db, project)
     try:
         image = render_service.preview_cover(
-            project_id, loaded.document, payload.time_ms
+            project_id,
+            loaded.document,
+            payload.time_ms,
+            width=payload.width,
+            height=payload.height,
         )
     except Exception as exc:  # noqa: BLE001 - surface a usable message
         raise HTTPException(

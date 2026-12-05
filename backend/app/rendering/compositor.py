@@ -22,7 +22,6 @@ from app.editing.schema import (
     sequence_duration_ms,
 )
 from app.editing.speed import (
-    curve_area,
     curve_progress_array,
     edge_speed,
     source_position_ms,
@@ -72,9 +71,9 @@ def _audio_timeline_samples(
 ) -> np.ndarray:
     """Map decoded asset audio onto the clip's timeline span.
 
-    Constant speed is the historical linear remap. A speed curve redistributes
-    the same source range across the same timeline duration, and transition
-    handles keep using the curve's edge rate.
+    Constant speed is the historical linear remap. A speed curve maps the
+    source range across a timeline duration derived from the curve's average
+    speed, and transition handles keep using the curve's edge rate.
     """
     if samples.size == 0 or output_samples <= 0:
         return np.zeros((0, 2), dtype=np.float32)
@@ -91,15 +90,14 @@ def _audio_timeline_samples(
         ) * curve_progress_array(item.speed_curve, progress)
         left = local_ms < 0
         right = local_ms > duration
-        area = curve_area(item.speed_curve)
         if np.any(left):
             source_ms[left] = item.source.in_ms + local_ms[left] * speed * (
-                edge_speed(item.speed_curve, start=True) / area
+                edge_speed(item.speed_curve, start=True)
             )
         if np.any(right):
             source_ms[right] = item.source.out_ms + (
                 local_ms[right] - duration
-            ) * speed * (edge_speed(item.speed_curve, start=False) / area)
+            ) * speed * edge_speed(item.speed_curve, start=False)
     positions = (source_ms - decode_start_ms) / 1000.0 * sample_rate
     positions = np.clip(positions, 0.0, max(0, samples.shape[0] - 1))
     base = np.arange(samples.shape[0])
@@ -165,15 +163,18 @@ class TimelineRenderer:
         project_id: str,
         storage,
         config: Any,
+        width: int | None = None,
+        height: int | None = None,
+        fps: int | None = None,
     ) -> None:
         self.document = document
         self.project_id = project_id
         self.storage = storage
         self.config = config
         self.sequence: EditingSequence = document.sequences[0]
-        self.width = self.sequence.format.width
-        self.height = self.sequence.format.height
-        self.fps = max(1, self.sequence.format.fps)
+        self.width = int(width or self.sequence.format.width)
+        self.height = int(height or self.sequence.format.height)
+        self.fps = max(1, int(fps or self.sequence.format.fps))
         self.sample_rate = self.sequence.format.sample_rate
         self.duration_ms = sequence_duration_ms(self.sequence)
         self.assets: dict[str, EditingAsset] = {
@@ -701,6 +702,7 @@ class TimelineRenderer:
         progress: ProgressCallback,
         *,
         cover_path: Path | None = None,
+        video_bitrate_kbps: int | None = None,
     ) -> None:
         duration_ms = max(0, self.duration_ms)
         if duration_ms <= 0:
@@ -720,6 +722,7 @@ class TimelineRenderer:
             cover_path=cover_path,
             log_path=log_path,
             config=self.config,
+            video_bitrate_kbps=video_bitrate_kbps,
         )
         try:
             for frame_index in range(total_frames):

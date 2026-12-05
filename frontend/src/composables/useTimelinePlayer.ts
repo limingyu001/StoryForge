@@ -12,7 +12,6 @@ import {
 } from '@/types/editing'
 import { evaluateTransform } from '@/utils/keyframes'
 import {
-  curveArea,
   curveProgress,
   playbackRateFactor,
   speedAt,
@@ -263,15 +262,14 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     const duration = Math.max(1, item.duration_ms)
     let desiredMs: number
     if (item.speed_curve) {
-      const area = curveArea(item.speed_curve)
       if (localMs < 0) {
         desiredMs =
           item.source.in_ms +
-          localMs * speed * (speedAt(item.speed_curve, 0) / area)
+          localMs * speed * speedAt(item.speed_curve, 0)
       } else if (localMs > duration) {
         desiredMs =
           item.source.out_ms +
-          (localMs - duration) * speed * (speedAt(item.speed_curve, 1) / area)
+          (localMs - duration) * speed * speedAt(item.speed_curve, 1)
       } else {
         const progress = curveProgress(item.speed_curve, localMs / duration)
         desiredMs =

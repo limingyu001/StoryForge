@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, type UploadFile } from 'element-plus'
+import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus'
 import {
   ArrowLeft,
   Delete,
@@ -20,11 +20,13 @@ import {
 
 import { extractErrorMessage } from '@/api/client'
 import { listDirectorJobs } from '@/api/director'
-import { uploadVideo } from '@/api/projects'
+import { deleteMedia, uploadVideo } from '@/api/projects'
+import type { EditingAsset } from '@/types/editing'
 import AssetPool from '@/components/editor/AssetPool.vue'
 import ClipInspector from '@/components/editor/ClipInspector.vue'
 import DirectorPlanPanel from '@/components/editor/DirectorPlanPanel.vue'
 import EffectInspector from '@/components/editor/EffectInspector.vue'
+import FilterInspector from '@/components/editor/FilterInspector.vue'
 import PreviewStage from '@/components/editor/PreviewStage.vue'
 import RenderDialog from '@/components/editor/RenderDialog.vue'
 import ShortcutsDialog from '@/components/editor/ShortcutsDialog.vue'
@@ -40,7 +42,14 @@ import { formatTimecode, msToPx, pxToMs } from '@/utils/time'
 import { validateVideoFile, MEDIA_ACCEPT } from '@/utils/upload'
 
 type LeftTab = 'assets' | 'storyboard' | 'director' | 'transcript'
-type RightTab = 'clip' | 'effect' | 'subtitle' | 'transition' | 'track' | 'versions'
+type RightTab =
+  | 'clip'
+  | 'filter'
+  | 'effect'
+  | 'subtitle'
+  | 'transition'
+  | 'track'
+  | 'versions'
 
 const route = useRoute()
 const router = useRouter()
@@ -425,6 +434,38 @@ async function handleRefresh(): Promise<void> {
   if (!ok) ElMessage.error(store.error || '刷新失败')
 }
 
+async function handleDeleteAsset(asset: EditingAsset): Promise<void> {
+  if (!projectId.value || !asset.media_id) return
+  try {
+    await ElMessageBox.confirm(
+      `确定从项目中删除「${asset.name}」吗？源文件和分析结果会一并删除。时间线仍在使用时无法删除。`,
+      '删除素材',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteMedia(
+      projectId.value,
+      asset.media_id,
+      project.value?.revision ?? null,
+    )
+    const reloaded = await store.reload()
+    if (!reloaded) {
+      ElMessage.warning('素材已删除，但编辑器刷新失败，请重新打开项目')
+    } else {
+      ElMessage.success('素材已删除')
+    }
+  } catch (raw) {
+    ElMessage.error(extractErrorMessage(raw))
+  }
+}
+
 async function handleUploadFile(file: File): Promise<void> {
   if (!projectId.value || uploading.value) return
   const error = validateVideoFile(file)
@@ -675,6 +716,7 @@ function handleKeydown(event: KeyboardEvent): void {
             @update:link-audio="store.linkAudio = $event"
             @upload="handleUploadFile"
             @refresh="handleRefresh"
+            @delete="handleDeleteAsset"
           />
           <StoryboardPanel v-else-if="leftTab === 'storyboard'" />
           <DirectorPlanPanel
@@ -883,6 +925,13 @@ function handleKeydown(event: KeyboardEvent): void {
             </button>
             <button
               type="button"
+              :class="{ active: rightTab === 'filter' }"
+              @click="rightTab = 'filter'"
+            >
+              滤镜
+            </button>
+            <button
+              type="button"
               :class="{ active: rightTab === 'effect' }"
               @click="rightTab = 'effect'"
             >
@@ -931,6 +980,7 @@ function handleKeydown(event: KeyboardEvent): void {
             @delete="handleDelete"
             @unlink="handleUnlink"
           />
+          <FilterInspector v-else-if="rightTab === 'filter'" />
           <EffectInspector v-else-if="rightTab === 'effect'" />
           <TextInspector v-else-if="rightTab === 'subtitle'" />
           <TransitionInspector v-else-if="rightTab === 'transition'" />

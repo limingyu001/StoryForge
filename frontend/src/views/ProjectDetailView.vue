@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Clock,
   CopyDocument,
+  Delete,
   Film,
   MagicStick,
   Scissor,
@@ -30,7 +31,7 @@ import {
   getDirectorProgress,
   listDirectorJobs,
 } from '@/api/director'
-import { getMediaContentUrl, getProject } from '@/api/projects'
+import { deleteMedia, getMediaContentUrl, getProject } from '@/api/projects'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useProjectStore } from '@/stores/projects'
 import type {
@@ -49,7 +50,13 @@ import type {
   DirectorShot,
   DirectorStructure,
 } from '@/types/director'
-import { STATUS_META, type ProjectStatus } from '@/types/project'
+import {
+  ORIENTATION_ASPECT,
+  ORIENTATION_LABELS,
+  STATUS_META,
+  type MediaFile,
+  type ProjectStatus,
+} from '@/types/project'
 import { formatDuration } from '@/utils/time'
 import {
   formatBytes,
@@ -860,6 +867,37 @@ function selectMedia(mediaId: string) {
   previewMode.value = 'source'
 }
 
+async function handleDeleteMedia(media: MediaFile): Promise<void> {
+  if (!project.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确定删除「${media.file_name}」吗？源文件和分析结果会一并删除。时间线仍在使用时无法删除。`,
+      '删除素材',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteMedia(project.value.id, media.id)
+    const loaded = await store.loadProject(project.value.id)
+    if (!loaded) {
+      ElMessage.warning('素材已删除，但项目刷新失败，请手动刷新')
+      return
+    }
+    if (selectedMediaId.value === media.id) {
+      selectedMediaId.value = loaded.media_files[0]?.id ?? null
+    }
+    ElMessage.success('素材已删除')
+  } catch (raw) {
+    ElMessage.error(extractErrorMessage(raw))
+  }
+}
+
 function handleVideoError() {
   playbackError.value = '这个视频浏览器可能放不了，试试 MP4（H.264）格式吧。'
 }
@@ -1019,7 +1057,7 @@ async function launchDirector() {
         raw_text: text,
         target_duration_ms: targetDurationMs.value,
         platform: 'generic',
-        aspect_ratio: '16:9',
+        aspect_ratio: ORIENTATION_ASPECT[project.value.orientation],
         language: 'zh',
         music: 'auto',
       },
@@ -1061,6 +1099,32 @@ function roleLabel(role: DirectorRole): string {
 function goEditor() {
   if (!project.value || !project.value.media_files.length) return
   void router.push({ name: 'project-editor', params: { projectId: project.value.id } })
+}
+
+async function handleDeleteProject(): Promise<void> {
+  const current = project.value
+  if (!current) return
+  try {
+    await ElMessageBox.confirm(
+      `删除「${current.name}」？项目里的素材、分析结果和剪辑工程都会一起删除，无法恢复。`,
+      '删除项目',
+      {
+        type: 'warning',
+        confirmButtonText: '删除项目',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  try {
+    await store.deleteProject(current.id)
+    ElMessage.success('项目已删除')
+    await router.push({ name: 'home' })
+  } catch (error) {
+    ElMessage.error(extractErrorMessage(error))
+  }
 }
 
 function retryLoad() {
@@ -1116,6 +1180,8 @@ function retryLoad() {
               创建于 {{ formatDateTime(project.created_at) }}
             </span>
             <span class="meta-divider" aria-hidden="true"></span>
+            <span>{{ ORIENTATION_LABELS[project.orientation] }}</span>
+            <span class="meta-divider" aria-hidden="true"></span>
             <span>{{ mediaCount }} 个素材</span>
             <span class="meta-divider" aria-hidden="true"></span>
             <span>{{ formatBytes(totalSize) }}</span>
@@ -1149,6 +1215,10 @@ function retryLoad() {
           <el-button class="ghost-button" @click="copyProjectId">
             <el-icon><CopyDocument /></el-icon>
             项目编号
+          </el-button>
+          <el-button class="delete-project-button" type="danger" plain @click="handleDeleteProject">
+            <el-icon><Delete /></el-icon>
+            删除项目
           </el-button>
         </div>
       </header>
@@ -1605,23 +1675,35 @@ function retryLoad() {
               </div>
 
               <div v-if="project.media_files.length" class="media-list">
-                <button
+                <div
                   v-for="media in project.media_files"
                   :key="media.id"
-                  type="button"
-                  class="media-item"
-                  :class="{ 'media-item--active': media.id === selectedMediaId }"
-                  :aria-pressed="media.id === selectedMediaId"
-                  @click="selectMedia(media.id)"
+                  class="media-item-row"
                 >
-                  <span class="media-badge">{{ formatFileExtension(media.file_name) }}</span>
-                  <span class="media-copy">
-                    <strong :title="media.file_name">{{ media.file_name }}</strong>
-                    <span>{{ formatBytes(media.file_size) }}，{{ formatShortDate(media.created_at) }}</span>
-                  </span>
-                  <span v-if="media.id === selectedMediaId" class="media-live">正在看</span>
-                  <el-icon v-else class="media-film"><Film /></el-icon>
-                </button>
+                  <button
+                    type="button"
+                    class="media-item"
+                    :class="{ 'media-item--active': media.id === selectedMediaId }"
+                    :aria-pressed="media.id === selectedMediaId"
+                    @click="selectMedia(media.id)"
+                  >
+                    <span class="media-badge">{{ formatFileExtension(media.file_name) }}</span>
+                    <span class="media-copy">
+                      <strong :title="media.file_name">{{ media.file_name }}</strong>
+                      <span>{{ formatBytes(media.file_size) }}，{{ formatShortDate(media.created_at) }}</span>
+                    </span>
+                    <span v-if="media.id === selectedMediaId" class="media-live">正在看</span>
+                    <el-icon v-else class="media-film"><Film /></el-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="media-delete"
+                    title="删除素材"
+                    @click.stop="handleDeleteMedia(media)"
+                  >
+                    <el-icon><Delete /></el-icon>
+                  </button>
+                </div>
               </div>
               <p v-else class="media-empty">还没有上传素材</p>
             </div>
@@ -2868,9 +2950,17 @@ function retryLoad() {
   overflow-y: auto;
 }
 
+.media-item-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .media-item {
   display: flex;
   width: 100%;
+  min-width: 0;
+  flex: 1;
   align-items: center;
   gap: 8px;
   padding: 7px;
@@ -2883,6 +2973,26 @@ function retryLoad() {
   transition:
     border-color 160ms ease,
     background 160ms ease;
+}
+
+.media-delete {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  padding: 0;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--faint);
+  background: transparent;
+  cursor: pointer;
+}
+
+.media-delete:hover {
+  border-color: #e8c9c3;
+  color: #a04c42;
+  background: #fdf4f2;
 }
 
 .media-item:hover {

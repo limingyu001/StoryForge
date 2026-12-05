@@ -39,7 +39,6 @@ const store = useEditingStore()
 const startSeconds = ref(0)
 const inSeconds = ref(0)
 const outSeconds = ref(0)
-const speedValue = ref(1)
 const durationSeconds = ref(0)
 
 const assetDurationSeconds = computed<number | undefined>(() => {
@@ -84,11 +83,9 @@ function syncFromItem(): void {
   if (isClipItem(item)) {
     inSeconds.value = toSeconds(item.source.in_ms)
     outSeconds.value = toSeconds(item.source.out_ms)
-    speedValue.value = Number(item.speed.toFixed(2))
   } else {
     inSeconds.value = 0
     outSeconds.value = 0
-    speedValue.value = 1
   }
 }
 
@@ -106,14 +103,6 @@ const outTimecode = computed(() =>
 const durationHint = computed(() =>
   formatDuration(Math.round(durationSeconds.value * 1000)),
 )
-const speedDurationHint = computed(() => {
-  const item = props.item
-  if (!item || !isClipItem(item)) return ''
-  const speed = Math.max(speedValue.value, 0.01)
-  return `成片 ${formatDuration(
-    Math.round((item.source.out_ms - item.source.in_ms) / speed),
-  )}`
-})
 
 async function applyPatch(patch: ClipPatch): Promise<void> {
   const item = props.item
@@ -175,16 +164,6 @@ async function commitOut(value: number | undefined): Promise<void> {
   }
   outSeconds.value = toSeconds(ms)
   await applyPatch({ source_out_ms: ms })
-}
-
-async function commitSpeed(value: number | undefined): Promise<void> {
-  if (value === undefined || Number.isNaN(value)) {
-    syncFromItem()
-    return
-  }
-  const speed = Number(Math.min(4, Math.max(0.25, value)).toFixed(2))
-  speedValue.value = speed
-  await applyPatch({ speed })
 }
 
 async function commitDuration(value: number | undefined): Promise<void> {
@@ -326,27 +305,6 @@ const kindLabel = computed(() => {
                 <span class="edit-unit">秒</span>
               </div>
               <span class="edit-timecode">{{ outTimecode }}</span>
-            </dd>
-          </div>
-          <div class="inspector-row inspector-row--edit">
-            <dt>速度</dt>
-            <dd class="edit-field">
-              <div class="edit-line">
-                <el-input-number
-                  v-model="speedValue"
-                  class="edit-number"
-                size="small"
-                  :min="0.25"
-                  :max="4"
-                  :step="0.05"
-                  :precision="2"
-                  :controls="false"
-                  :disabled="disabled"
-                  @change="commitSpeed"
-                />
-                <span class="edit-unit">×</span>
-              </div>
-              <span class="edit-timecode">{{ speedDurationHint }}</span>
             </dd>
           </div>
           <div

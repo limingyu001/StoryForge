@@ -39,6 +39,7 @@ from app.editing.schema import (
     Transition,
     item_timeline_duration_ms,
     item_timeline_end_ms,
+    speed_curve_area,
 )
 from app.editing.time import utc_now_iso
 from app.editing.transition_catalog import (
@@ -108,6 +109,14 @@ class TimelineMixin:
             sequence.revision,
         )
         item_duration = int((source_out - source_in) + 0.5)
+        if request.speed_curve is not None:
+            item_duration = int(
+                (
+                    (source_out - source_in)
+                    / max(0.1, speed_curve_area(request.speed_curve))
+                )
+                + 0.5
+            )
         if request.timeline_start_ms is not None:
             timeline_start = request.timeline_start_ms
         elif request.track_id is not None:

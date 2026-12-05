@@ -196,6 +196,10 @@ def test_render_short_timeline(
         document,
         revision=document.meta.revision,
         cover={"mode": "image", "cover_id": cover_id},
+        width=640,
+        height=360,
+        fps=24,
+        video_bitrate_kbps=1800,
     )
     job_id = job["job_id"]
 
@@ -216,7 +220,7 @@ def test_render_short_timeline(
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic",
+            "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate:stream_disposition=attached_pic",
             "-of",
             "json",
             str(output),
@@ -243,12 +247,16 @@ def test_render_short_timeline(
         for stream in video_streams
         if stream.get("disposition", {}).get("attached_pic")
     )
-    assert main_video["width"] == 1920
-    assert main_video["height"] == 1080
+    assert main_video["width"] == 640
+    assert main_video["height"] == 360
+    assert main_video["avg_frame_rate"] == "24/1"
     assert cover_stream["codec_name"] == "mjpeg"
     assert audio_streams
     assert float(payload["format"]["duration"]) >= 1.8
     assert status["cover"] == "cover.jpg"
+    assert status["video_bitrate_kbps"] == 1800
+    assert status["estimated_size_bytes"] > 0
+    assert status["size_bytes"] == output.stat().st_size
     assert service.cover_output_path(project_id, job_id).is_file()
 
     frame_path = output.with_suffix(".frame.png")

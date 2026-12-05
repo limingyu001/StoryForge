@@ -19,6 +19,7 @@ const target = computed(() => {
 
 const available = computed<EffectCatalogEntry[]>(() =>
   editing.effectCatalog.filter((entry) => {
+    if (entry.kind === 'filter') return false
     if (!target.value) return false
     if (entry.targets.includes(target.value)) return true
     return (
@@ -27,6 +28,15 @@ const available = computed<EffectCatalogEntry[]>(() =>
     )
   }),
 )
+
+const coreEffects = computed(() => {
+  const current = item.value
+  if (!current) return []
+  return current.effects.filter((effect) => {
+    const entry = entryFor(effect.type)
+    return entry ? entry.kind !== 'filter' : true
+  })
+})
 
 const catalogByType = computed(
   () =>
@@ -119,12 +129,12 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
         {{ item.kind === 'text' ? item.text.content : editing.selectedAsset?.name || item.id }}
       </div>
 
-      <div v-if="!item.effects.length" class="effect-empty">
-        这个片段还没有效果。
+      <div v-if="!coreEffects.length" class="effect-empty">
+        这个片段还没有核心效果。滤镜请用「滤镜」面板。
       </div>
 
       <div class="effect-list">
-        <article v-for="effect in item.effects" :key="effect.id" class="effect-card">
+        <article v-for="effect in coreEffects" :key="effect.id" class="effect-card">
           <div class="effect-head">
             <strong>{{ entryFor(effect.type)?.label ?? effect.type }}</strong>
             <el-tag
@@ -180,7 +190,7 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
         </el-button>
       </div>
       <p class="effect-note">
-        滤镜按列表顺序叠加；内置亮度/音量与素材库滤镜会进入预览和导出。`调色` 仍是数据占位。
+        这里只放不透明度/音量等核心效果；调色、模糊、锐化与 LUT 请用「滤镜」面板。
       </p>
       <p v-if="editing.effectCatalogErrors.length" class="library-error">
         素材库滤镜 manifest 有 {{ editing.effectCatalogErrors.length }} 个错误：

@@ -24,6 +24,7 @@ import {
   speedAtPoint,
   withPointUpdated,
 } from '@/utils/speedCurve'
+import { formatDuration } from '@/utils/time'
 
 const props = defineProps<{
   item: EditingClipItem
@@ -38,18 +39,23 @@ const PADDING_X = 14
 const PADDING_Y = 16
 
 const draft = ref<SpeedCurve | null>(null)
+const speedDraft = ref(1)
+const savingSpeed = ref(false)
 const selectedIndex = ref(0)
 const draggingIndex = ref<number | null>(null)
 const committing = ref(false)
 
 const itemSignature = computed(
   () =>
-    `${props.item.id}:${JSON.stringify(props.item.speed_curve ?? null)}:${props.item.duration_ms}`,
+    `${props.item.id}:${JSON.stringify(props.item.speed_curve ?? null)}:` +
+    `${props.item.duration_ms}:${props.item.speed}:` +
+    `${props.item.source.in_ms}:${props.item.source.out_ms}`,
 )
 
 watch(
   itemSignature,
   () => {
+    speedDraft.value = Number(props.item.speed.toFixed(2))
     draft.value = props.item.speed_curve
       ? { points: props.item.speed_curve.points.map((point) => ({ ...point })) }
       : null
@@ -68,20 +74,30 @@ const points = computed(() => draft.value?.points ?? [])
 const selectedPoint = computed<SpeedPoint | null>(
   () => points.value[selectedIndex.value] ?? null,
 )
+const sourceDurationMs = computed(() =>
+  Math.max(0, props.item.source.out_ms - props.item.source.in_ms),
+)
+const uniformDurationMs = computed(() => {
+  const speed = Math.max(0.01, speedDraft.value)
+  return Math.max(0, Math.round(sourceDurationMs.value / speed))
+})
 const averageSpeed = computed(() =>
   draft.value ? curveArea(draft.value) : 1,
 )
+const curveDurationMs = computed(() => {
+  const speed = Math.max(0.01, speedDraft.value) * averageSpeed.value
+  return Math.max(0, Math.round(sourceDurationMs.value / speed))
+})
+const averagePlaybackSpeed = computed(
+  () => Math.max(0.01, speedDraft.value) * averageSpeed.value,
+)
 const realtimeHint = computed(() => {
-  if (!props.item.speed_curve) return ''
-  const avg = curveArea(props.item.speed_curve)
-  const fastest = Math.max(
-    ...props.item.speed_curve.points.map((point) => point.speed),
-  )
-  const slowest = Math.min(
-    ...props.item.speed_curve.points.map((point) => point.speed),
-  )
-  return `实际播放 ${(props.item.speed * slowest / avg).toFixed(2)}× – ${(
-    props.item.speed * fastest / avg
+  if (!draft.value) return ''
+  const fastest = Math.max(...draft.value.points.map((point) => point.speed))
+  const slowest = Math.min(...draft.value.points.map((point) => point.speed))
+  const base = Math.max(0.01, speedDraft.value)
+  return `播放范围 ${(base * slowest).toFixed(2)}× – ${(
+    base * fastest
   ).toFixed(2)}×`
 })
 
@@ -203,14 +219,33 @@ async function applyCurve(curve: SpeedCurve | null): Promise<void> {
   }
 }
 
-async function toggleCurve(value: boolean): Promise<void> {
-  if (value) {
+async function setMode(mode: 'uniform' | 'curve'): Promise<void> {
+  if (props.disabled || committing.value || savingSpeed.value) return
+  if (mode === 'curve') {
+    if (draft.value) return
     draft.value = defaultSpeedCurve()
     selectedIndex.value = 0
     await commit()
-  } else {
-    draft.value = null
-    await applyCurve(null)
+    return
+  }
+  if (!draft.value) return
+  draft.value = null
+  await applyCurve(null)
+}
+
+async function commitSpeed(value: number | undefined): Promise<void> {
+  if (props.disabled || value === undefined || Number.isNaN(value)) {
+    speedDraft.value = Number(props.item.speed.toFixed(2))
+    return
+  }
+  const speed = Number(Math.min(4, Math.max(0.25, value)).toFixed(2))
+  speedDraft.value = speed
+  savingSpeed.value = true
+  const ok = await store.updateClip(props.item.id, { speed })
+  savingSpeed.value = false
+  if (!ok) {
+    speedDraft.value = Number(props.item.speed.toFixed(2))
+    if (store.error) ElMessage.error(store.error)
   }
 }
 
@@ -286,17 +321,75 @@ const easingOptions = Object.entries(SPEED_EASING_LABELS).map(
   <section class="speed-curve">
     <header class="speed-head">
       <div>
-        <h3>曲线变速</h3>
-        <p>让片段内部忽快忽慢；总时长仍由上面的速度倍率决定。</p>
+        <h3>变速</h3>
+        <p>正常倍速或曲线变速都会改变片段总时长。</p>
       </div>
-      <el-switch
-        :model-value="enabled"
-        :disabled="disabled || committing"
-        @change="toggleCurve"
-      />
     </header>
 
-    <template v-if="enabled && draft">
+    <div class="speed-modes" role="tablist" aria-label="变速方式">
+      <button
+        type="button"
+        class="speed-mode"
+        :class="{ 'speed-mode--active': !enabled }"
+        :disabled="disabled || committing || savingSpeed"
+        @click="setMode('uniform')"
+      >
+        匀速
+      </button>
+      <button
+        type="button"
+        class="speed-mode"
+        :class="{ 'speed-mode--active': enabled }"
+        :disabled="disabled || committing || savingSpeed"
+        @click="setMode('curve')"
+      >
+        曲线
+      </button>
+    </div>
+
+    <template v-if="!enabled">
+      <div class="uniform-speed">
+        <el-input-number
+          v-model="speedDraft"
+          size="small"
+          :min="0.25"
+          :max="4"
+          :step="0.05"
+          :precision="2"
+          :controls="false"
+          :disabled="disabled || committing || savingSpeed"
+          @change="commitSpeed"
+        />
+        <span class="speed-unit">×</span>
+        <span class="speed-duration">
+          成片 {{ formatDuration(uniformDurationMs) }}
+        </span>
+      </div>
+      <p class="chart-hint">
+        原素材 {{ formatDuration(sourceDurationMs) }}；倍速越大，片段越短。
+      </p>
+    </template>
+
+    <template v-else-if="draft">
+      <div class="base-speed">
+        <span>整体倍速</span>
+        <el-input-number
+          v-model="speedDraft"
+          size="small"
+          :min="0.25"
+          :max="4"
+          :step="0.05"
+          :precision="2"
+          :controls="false"
+          :disabled="disabled || committing || savingSpeed"
+          @change="commitSpeed"
+        />
+        <span class="speed-unit">×</span>
+        <span class="speed-duration">
+          成片 {{ formatDuration(curveDurationMs) }}
+        </span>
+      </div>
+
       <div class="preset-row">
         <button
           v-for="preset in SPEED_PRESETS"
@@ -367,7 +460,9 @@ const easingOptions = Object.entries(SPEED_EASING_LABELS).map(
           @click.stop="selectedIndex = index"
         />
       </svg>
-      <p class="chart-hint">双击图表加控制点，拖动圆点调整；总节奏由平均值归一化。</p>
+      <p class="chart-hint">
+        双击图表加控制点，拖动圆点调整；曲线平均倍速决定总时长。
+      </p>
 
       <div v-if="selectedPoint" class="point-editor">
         <div class="point-row">
@@ -401,7 +496,7 @@ const easingOptions = Object.entries(SPEED_EASING_LABELS).map(
             <em>%</em>
           </label>
           <label>
-            <span>相对速度</span>
+            <span>速度</span>
             <el-input-number
               :model-value="selectedPoint.speed"
               :min="SPEED_MIN"
@@ -434,7 +529,8 @@ const easingOptions = Object.entries(SPEED_EASING_LABELS).map(
       </div>
 
       <p class="speed-average">
-        曲线平均值 {{ averageSpeed.toFixed(2) }}；{{ realtimeHint }}
+        曲线平均 {{ averageSpeed.toFixed(2) }}× · 整体
+        {{ averagePlaybackSpeed.toFixed(2) }}×；{{ realtimeHint }}
       </p>
     </template>
   </section>
@@ -465,6 +561,72 @@ const easingOptions = Object.entries(SPEED_EASING_LABELS).map(
   color: var(--faint);
   font-size: 9px;
   line-height: 1.5;
+}
+
+.speed-modes {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.speed-mode {
+  flex: 1;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 9px;
+  cursor: pointer;
+  background: #fbfcfa;
+}
+
+.speed-mode--active {
+  border-color: var(--ember);
+  color: var(--ember);
+  background: var(--ember-soft);
+}
+
+.speed-mode:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.uniform-speed,
+.base-speed {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.base-speed > span:first-child {
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.uniform-speed :deep(.el-input-number),
+.base-speed :deep(.el-input-number) {
+  width: 74px;
+}
+
+.uniform-speed :deep(.el-input__inner),
+.base-speed :deep(.el-input__inner) {
+  height: 24px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-align: right;
+}
+
+.speed-unit {
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.speed-duration {
+  margin-left: auto;
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 9px;
 }
 
 .preset-row {

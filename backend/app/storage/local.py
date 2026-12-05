@@ -105,6 +105,27 @@ class LocalStorageService:
         except StorageError:
             return
 
+    def remove_media_artifacts(
+        self,
+        project_id: str,
+        *,
+        media_id: str,
+        relative_path: str,
+        run_ids: list[str],
+    ) -> None:
+        """Remove the source file, analysis dir and analysis logs for a media."""
+        self.remove_relative_file(project_id, relative_path)
+        project_dir = self._project_dir(project_id)
+        if re.fullmatch(r"media_[a-f0-9]{12}", media_id):
+            analysis_dir = project_dir / "analysis" / media_id
+            if analysis_dir.is_dir():
+                shutil.rmtree(analysis_dir, ignore_errors=True)
+        logs_dir = project_dir / "logs"
+        for run_id in run_ids:
+            if not re.fullmatch(r"run_[a-f0-9]{12}", run_id):
+                continue
+            (logs_dir / f"analysis-{run_id}.log").unlink(missing_ok=True)
+
     def get_media_path(self, project_id: str, relative_path: str) -> Path:
         project_dir = self._project_dir(project_id)
         candidate = Path(relative_path)

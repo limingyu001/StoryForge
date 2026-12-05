@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowRight } from '@element-plus/icons-vue'
+import { ArrowRight, Delete } from '@element-plus/icons-vue'
 
 import StatusBadge from '@/components/StatusBadge.vue'
 import type { Project } from '@/types/project'
+import { ORIENTATION_LABELS } from '@/types/project'
 import {
   formatBytes,
   formatFileExtension,
@@ -15,6 +16,10 @@ import {
 
 const props = defineProps<{
   project: Project
+}>()
+
+const emit = defineEmits<{
+  (event: 'delete', project: Project): void
 }>()
 
 const primaryVideo = computed(() => getPrimaryVideo(props.project))
@@ -41,7 +46,19 @@ const coverVariant = computed(() => {
     <div class="cover" :class="`cover--${coverVariant}`">
       <div class="cover-top">
         <StatusBadge :status="project.status" />
-        <span class="format-chip">{{ extension }}</span>
+        <span class="cover-chips">
+          <span class="format-chip">{{ ORIENTATION_LABELS[project.orientation] }}</span>
+          <span class="format-chip">{{ extension }}</span>
+          <button
+            type="button"
+            class="card-delete"
+            title="删除项目"
+            aria-label="删除项目"
+            @click.stop.prevent="emit('delete', project)"
+          >
+            <el-icon><Delete /></el-icon>
+          </button>
+        </span>
       </div>
 
       <span class="play-circle" aria-hidden="true">
@@ -139,6 +156,12 @@ const coverVariant = computed(() => {
   gap: 10px;
 }
 
+.cover-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .format-chip {
   padding: 2px 7px;
   border-radius: 6px;
@@ -146,6 +169,34 @@ const coverVariant = computed(() => {
   font-size: 10px;
   font-weight: 600;
   background: rgba(255, 255, 255, 0.65);
+}
+
+.card-delete {
+  display: grid;
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  place-items: center;
+  color: var(--cover-ink);
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.65);
+  opacity: 0.56;
+  transition:
+    opacity 160ms ease,
+    background 160ms ease,
+    color 160ms ease;
+}
+
+.project-card:hover .card-delete,
+.card-delete:focus-visible {
+  opacity: 1;
+}
+
+.card-delete:hover {
+  color: #b55f54;
+  background: rgba(255, 255, 255, 0.92);
 }
 
 .play-circle {

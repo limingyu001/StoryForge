@@ -34,10 +34,15 @@ export async function uploadCoverImage(
 export async function previewCoverFrame(
   projectId: string,
   timeMs: number,
+  width?: number,
+  height?: number,
 ): Promise<Blob> {
   const { data } = await apiClient.post<Blob>(
     `${base(projectId)}/cover-preview`,
-    { time_ms: Math.max(0, Math.round(timeMs)) },
+    {
+      time_ms: Math.max(0, Math.round(timeMs)),
+      ...(width && height ? { width, height } : {}),
+    },
     { responseType: 'blob', timeout: 120_000 },
   )
   return data

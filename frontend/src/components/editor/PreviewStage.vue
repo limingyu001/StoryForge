@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+  type CSSProperties,
+} from 'vue'
 import { VideoPause, VideoPlay } from '@element-plus/icons-vue'
 
 import EditorContextMenu, {
   type ContextMenuItem,
 } from '@/components/editor/EditorContextMenu.vue'
+import LutVideoCanvas from '@/components/editor/LutVideoCanvas.vue'
 import { useTimelinePlayer } from '@/composables/useTimelinePlayer'
 import { useEditingStore } from '@/stores/editing'
 import {
@@ -18,8 +27,8 @@ import {
   type TextVisualStyle,
 } from '@/types/editing'
 import {
-  filterPrimitivesForItem,
-  type FilterPrimitive,
+  buildFilterPlan,
+  type ItemFilterPlan,
 } from '@/utils/filterPipeline'
 import { evaluateTransform } from '@/utils/keyframes'
 import { formatTimecode } from '@/utils/time'
@@ -43,35 +52,39 @@ const emit = defineEmits<{
 const playbackError = ref('')
 const editing = useEditingStore()
 
-interface PreviewFilterDefinition {
-  id: string
-  itemId: string
-  primitives: FilterPrimitive[]
-}
-
-const filterDefinitions = computed<PreviewFilterDefinition[]>(() => {
+const filterPlans = computed<Record<string, ItemFilterPlan>>(() => {
   const sequence = props.sequence
-  if (!sequence) return []
-  const definitions: PreviewFilterDefinition[] = []
+  if (!sequence) return {}
+  const plans: Record<string, ItemFilterPlan> = {}
   for (const track of sequence.tracks) {
     if (track.type !== 'video') continue
     for (const item of track.items) {
       if (!isClipItem(item) || !item.enabled) continue
-      const primitives = filterPrimitivesForItem(item, editing.effectCatalog)
-      if (!primitives.length) continue
-      definitions.push({
-        id: `sf-filter-${item.id}`,
-        itemId: item.id,
-        primitives,
-      })
+      const plan = buildFilterPlan(
+        item,
+        editing.effectCatalog,
+        frameScale.value,
+      )
+      if (plan) plans[item.id] = plan
     }
   }
-  return definitions
+  return plans
 })
+
+const filterDefinitions = computed(() =>
+  Object.values(filterPlans.value).filter(
+    (plan) => plan.svgPrimitives.length > 0,
+  ),
+)
 
 const filterIds = computed(
   () => new Set(filterDefinitions.value.map((entry) => entry.itemId)),
 )
+
+function planForItem(itemId: string | null): ItemFilterPlan | null {
+  if (!itemId) return null
+  return filterPlans.value[itemId] ?? null
+}
 
 function slotFilterStyle(slot: { itemId: string | null }): CSSProperties {
   if (!slot.itemId || !filterIds.value.has(slot.itemId)) return {}
@@ -103,6 +116,14 @@ const {
     playbackError.value = message
   },
 })
+
+const videoElements = reactive<Record<number, HTMLVideoElement | null>>({})
+
+function bindVideoElement(index: number, element: unknown): void {
+  const video = element instanceof HTMLVideoElement ? element : null
+  videoElements[index] = video
+  setVideoEl(index, video)
+}
 
 const activeItem = computed(() => activeVideoItem())
 const activeAsset = computed<EditingAsset | null>(() => {
@@ -238,6 +259,11 @@ const progressPercent = computed(() => {
 
 // --- Frame sizing ---------------------------------------------------------
 
+const stageRef = ref<HTMLDivElement | null>(null)
+const stageWidth = ref(0)
+const stageHeight = ref(0)
+let stageObserver: ResizeObserver | null = null
+
 const frameRef = ref<HTMLDivElement | null>(null)
 const frameWidth = ref(0)
 let frameObserver: ResizeObserver | null = null
@@ -245,7 +271,21 @@ let frameObserver: ResizeObserver | null = null
 const frameStyle = computed<CSSProperties>(() => {
   const width = props.sequence?.format.width ?? 1920
   const height = props.sequence?.format.height ?? 1080
-  return { aspectRatio: `${width} / ${height}` }
+  const aspectRatio = `${width} / ${height}`
+  if (stageWidth.value > 0 && stageHeight.value > 0) {
+    // Fit the whole frame inside the stage on both axes. Setting width: 100%
+    // alone makes portrait/square projects overflow the preview vertically.
+    const scale = Math.min(
+      stageWidth.value / width,
+      stageHeight.value / height,
+    )
+    return {
+      width: `${Math.max(1, Math.floor(width * scale))}px`,
+      height: `${Math.max(1, Math.floor(height * scale))}px`,
+      aspectRatio,
+    }
+  }
+  return { width: '100%', aspectRatio }
 })
 
 const frameScale = computed(() => {
@@ -255,6 +295,31 @@ const frameScale = computed(() => {
 })
 
 onMounted(() => {
+  const stage = stageRef.value
+  if (stage) {
+    const rect = stage.getBoundingClientRect()
+    const style = getComputedStyle(stage)
+    stageWidth.value = Math.max(
+      0,
+      rect.width -
+        Number.parseFloat(style.paddingLeft || '0') -
+        Number.parseFloat(style.paddingRight || '0'),
+    )
+    stageHeight.value = Math.max(
+      0,
+      rect.height -
+        Number.parseFloat(style.paddingTop || '0') -
+        Number.parseFloat(style.paddingBottom || '0'),
+    )
+    stageObserver = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      stageWidth.value = entry.contentRect.width
+      stageHeight.value = entry.contentRect.height
+    })
+    stageObserver.observe(stage)
+  }
+
   const element = frameRef.value
   if (!element) return
   frameWidth.value = element.clientWidth
@@ -266,6 +331,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stageObserver?.disconnect()
+  stageObserver = null
   frameObserver?.disconnect()
   frameObserver = null
 })
@@ -360,7 +427,7 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
       </span>
     </header>
 
-    <div class="video-stage">
+    <div ref="stageRef" class="video-stage">
       <div
         ref="frameRef"
         class="preview-frame"
@@ -372,8 +439,8 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
           <defs>
             <filter
               v-for="definition in filterDefinitions"
-              :id="definition.id"
-              :key="definition.id"
+              :id="definition.filterId"
+              :key="definition.filterId"
               color-interpolation-filters="sRGB"
               x="0"
               y="0"
@@ -381,17 +448,15 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
               height="100%"
             >
               <template
-                v-for="primitive in definition.primitives"
+                v-for="primitive in definition.svgPrimitives"
                 :key="primitive.id"
               >
                 <feColorMatrix
-                  v-if="primitive.matrix"
+                  v-if="primitive.kind === 'matrix'"
                   type="matrix"
-                  :values="primitive.matrix.join(' ')"
+                  :values="primitive.matrix"
                 />
-                <feComponentTransfer
-                  v-if="primitive.curveR || primitive.curveG || primitive.curveB"
-                >
+                <feComponentTransfer v-else-if="primitive.kind === 'curves'">
                   <feFuncR
                     type="table"
                     :tableValues="primitive.curveR ?? '0 1'"
@@ -405,6 +470,16 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
                     :tableValues="primitive.curveB ?? '0 1'"
                   />
                 </feComponentTransfer>
+                <feGaussianBlur
+                  v-else-if="primitive.kind === 'blur'"
+                  :stdDeviation="primitive.radius"
+                />
+                <feConvolveMatrix
+                  v-else-if="primitive.kind === 'convolve'"
+                  order="3"
+                  :kernelMatrix="primitive.kernel"
+                  preserveAlpha="true"
+                />
               </template>
             </filter>
           </defs>
@@ -422,7 +497,7 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
             :style="[slot.transformStyle, slotFilterStyle(slot)]"
           >
             <video
-              :ref="(el) => setVideoEl(index, el)"
+              :ref="(el) => bindVideoElement(index, el)"
               class="video-element"
               muted
               playsinline
@@ -431,6 +506,13 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
               @canplay="handleVideoCanPlay(index)"
               @error="handleVideoError(index)"
             ></video>
+            <LutVideoCanvas
+              v-if="planForItem(slot.itemId)?.hasLut"
+              :video="videoElements[index] ?? null"
+              :ops="planForItem(slot.itemId)?.colorOps ?? []"
+              :project-id="projectId"
+              :active="slot.visible"
+            />
           </div>
         </div>
 
@@ -576,6 +658,8 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
 
 .video-stage {
   display: flex;
+  height: clamp(260px, 52vh, 620px);
+  align-items: center;
   justify-content: center;
   padding: 10px;
   background: #121815;
@@ -583,7 +667,9 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
 
 .preview-frame {
   position: relative;
-  width: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  flex: 0 0 auto;
   overflow: hidden;
   background: #0c110f;
   cursor: pointer;

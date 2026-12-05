@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-from app.editing.bootstrap import build_document, sync_assets
+from app.editing.bootstrap import (
+    build_document,
+    build_settings,
+    resolution_for_orientation,
+    sync_assets,
+)
 from app.editing.validation import validate_document
 from app.models.analysis import AnalysisRun
 from app.models.media_file import MediaFile
@@ -11,6 +16,42 @@ def _load_project(db, project_id: str) -> Project:
     project = db.get(Project, project_id)
     assert project is not None
     return project
+
+
+def test_orientation_sets_sequence_canvas(editing_config) -> None:
+    assert resolution_for_orientation("landscape", 1920, 1080) == (1920, 1080)
+    assert resolution_for_orientation("portrait", 1920, 1080) == (1080, 1920)
+    assert resolution_for_orientation("square", 1920, 1080) == (1080, 1080)
+
+    landscape = build_settings(editing_config, orientation="landscape")
+    portrait = build_settings(editing_config, orientation="portrait")
+    square = build_settings(editing_config, orientation="square")
+    assert (
+        landscape.default_resolution.width,
+        landscape.default_resolution.height,
+    ) == (1920, 1080)
+    assert (
+        portrait.default_resolution.width,
+        portrait.default_resolution.height,
+    ) == (1080, 1920)
+    assert (
+        square.default_resolution.width,
+        square.default_resolution.height,
+    ) == (1080, 1080)
+
+
+def test_bootstrap_uses_project_orientation(
+    sqlite_factory, storage, project_media, editing_config
+) -> None:
+    project_id, _ = project_media
+    with sqlite_factory() as db:
+        project = _load_project(db, project_id)
+        project.orientation = "portrait"
+        document = build_document(project, [], {}, editing_config)
+
+    sequence = document.sequences[0]
+    assert (sequence.format.width, sequence.format.height) == (1080, 1920)
+    validate_document(document, storage=storage, expected_project_id=project_id)
 
 
 def test_bootstrap_creates_asset_sequence_and_tracks(
