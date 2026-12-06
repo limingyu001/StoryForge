@@ -36,6 +36,10 @@ pnpm-debug.log*
 # Project media and generated artifacts belong on the server, not in Git.
 storage/projects/*
 !storage/projects/.gitkeep
+# Cached online asset-library index (derived runtime data).
+storage/asset_library_cache/
+# Platform-specific resvg binary; download it separately.
+backend/bin/
 
 # Local databases used by smoke tests
 *.db

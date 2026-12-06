@@ -335,6 +335,8 @@ class AnalysisService:
     ) -> AnalysisRun:
         if media.file_type == "audio":
             raise AnalysisConflictError("音频素材不支持内容分析")
+        if media.file_type != "video":
+            raise AnalysisConflictError("图片/字体等素材不支持内容分析")
         with self._start_lock:
             in_progress = db.scalar(
                 select(AnalysisRun)

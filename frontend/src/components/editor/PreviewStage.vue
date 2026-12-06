@@ -16,16 +16,22 @@ import EditorContextMenu, {
 import LutVideoCanvas from '@/components/editor/LutVideoCanvas.vue'
 import { useTimelinePlayer } from '@/composables/useTimelinePlayer'
 import { useEditingStore } from '@/stores/editing'
+import { renderArtText } from '@/api/editing'
+import { getMediaContentUrl } from '@/api/projects'
 import {
   isClipItem,
+  isOverlayItem,
   isTextItem,
   type EditingAsset,
   type EditingClipItem,
+  type EditingFont,
+  type EditingOverlayItem,
   type EditingSequence,
   type EditingTextItem,
   type EditingTextStyle,
   type TextVisualStyle,
 } from '@/types/editing'
+import { cssFontFamily } from '@/utils/fonts'
 import {
   buildFilterPlan,
   type ItemFilterPlan,
@@ -39,6 +45,7 @@ const props = defineProps<{
   fps: number
   sequence: EditingSequence | null
   assetsById: Record<string, EditingAsset>
+  fonts: EditingFont[]
   textStyles: EditingTextStyle[]
   defaultStyleId: string | null
 }>()
@@ -51,6 +58,89 @@ const emit = defineEmits<{
 
 const playbackError = ref('')
 const editing = useEditingStore()
+
+const fontsById = computed<Record<string, EditingFont>>(() =>
+  Object.fromEntries(props.fonts.map((font) => [font.id, font])),
+)
+
+const artTextUrls = ref<Record<string, string>>({})
+const artTextPending = new Set<string>()
+const artTextFailed = new Set<string>()
+
+function artTextKey(item: EditingOverlayItem): string {
+  const content = item.overlay.art_text
+  if (!content) return ''
+  const slots = Object.fromEntries(
+    Object.entries(content.slots).sort(([a], [b]) => a.localeCompare(b)),
+  )
+  return `${props.projectId}:${content.template_asset_id}:${JSON.stringify(slots)}`
+}
+
+async function ensureArtTextImage(item: EditingOverlayItem): Promise<void> {
+  const content = item.overlay.art_text
+  if (!content) return
+  const key = artTextKey(item)
+  if (
+    !key ||
+    artTextUrls.value[key] ||
+    artTextPending.has(key) ||
+    artTextFailed.has(key)
+  ) {
+    return
+  }
+  artTextPending.add(key)
+  try {
+    const blob = await renderArtText(props.projectId, {
+      template_asset_id: content.template_asset_id,
+      slots: content.slots,
+      width: props.sequence?.format.width ?? 1920,
+    })
+    artTextUrls.value = {
+      ...artTextUrls.value,
+      [key]: URL.createObjectURL(blob),
+    }
+  } catch {
+    // Avoid re-requesting a failing render every animation frame.
+    artTextFailed.add(key)
+  } finally {
+    artTextPending.delete(key)
+  }
+}
+
+const activeOverlayEntries = computed<
+  Array<{ item: EditingOverlayItem; trackIndex: number }>
+>(() => {
+  const sequence = props.sequence
+  if (!sequence) return []
+  const entries: Array<{ item: EditingOverlayItem; trackIndex: number }> = []
+  for (const track of sequence.tracks) {
+    if (track.type !== 'overlay' || track.state.hidden) continue
+    for (const entry of track.items) {
+      if (
+        !isOverlayItem(entry) ||
+        !entry.enabled ||
+        props.playheadMs < entry.timeline_start_ms ||
+        props.playheadMs >= entry.timeline_end_ms
+      ) {
+        continue
+      }
+      entries.push({ item: entry, trackIndex: track.index })
+    }
+  }
+  return entries
+})
+
+watch(
+  activeOverlayEntries,
+  (entries) => {
+    for (const entry of entries) {
+      if (entry.item.overlay.art_text) {
+        void ensureArtTextImage(entry.item)
+      }
+    }
+  },
+  { immediate: true },
+)
 
 const filterPlans = computed<Record<string, ItemFilterPlan>>(() => {
   const sequence = props.sequence
@@ -184,6 +274,9 @@ function textLayerStyle(item: EditingTextItem): CSSProperties {
       : style.position.anchor === 'right'
         ? 'translate(-100%, -50%)'
         : 'translate(-50%, -50%)'
+  const projectFont = style.font.asset_id
+    ? fontsById.value[style.font.asset_id]
+    : null
   const shadow = style.shadow
   const shadowValue =
     shadow.opacity > 0
@@ -199,7 +292,7 @@ function textLayerStyle(item: EditingTextItem): CSSProperties {
     fontSize: `${Math.max(10, Math.round(style.font.size_px * scaleFactor))}px`,
     fontWeight: String(style.font.weight),
     fontStyle: style.font.italic ? 'italic' : 'normal',
-    fontFamily: style.font.family,
+    fontFamily: cssFontFamily(projectFont, style.font.family, props.projectId),
     WebkitTextStroke: `${style.stroke.width_px * scaleFactor}px ${hexToRgba(style.stroke.color, style.stroke.opacity)}`,
     textShadow: shadowValue,
     background: hexToRgba(style.background.color, style.background.opacity),
@@ -238,6 +331,78 @@ const textLayers = computed<TextLayer[]>(() => {
     }
   }
   return layers
+})
+
+interface OverlayLayer {
+  key: string
+  src: string
+  style: CSSProperties
+  zIndex: number
+}
+
+const overlayLayers = computed<OverlayLayer[]>(() => {
+  const layers: OverlayLayer[] = []
+  const scaleFactor = frameScale.value
+  for (const entry of activeOverlayEntries.value) {
+    const item = entry.item
+    const transform = evaluateTransform(
+      item.transform,
+      props.playheadMs - item.timeline_start_ms,
+    )
+    const blendMode = item.blend_mode as CSSProperties['mixBlendMode']
+    if (item.overlay.art_text) {
+      const key = artTextKey(item)
+      const src = artTextUrls.value[key]
+      if (!src) continue
+      layers.push({
+        key: `${item.id}:${key}`,
+        src,
+        zIndex: 500 + entry.trackIndex * 10,
+        style: {
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          width: '100%',
+          height: 'auto',
+          transform: `translate(-50%, -50%) translate(${transform.x * scaleFactor}px, ${transform.y * scaleFactor}px) scale(${transform.scale}) rotate(${transform.rotation}deg)`,
+          transformOrigin: 'center center',
+          opacity: String(transform.opacity),
+          mixBlendMode: blendMode,
+          pointerEvents: 'none',
+        },
+      })
+      continue
+    }
+    const assetId = item.overlay.asset_id
+    const asset = assetId ? props.assetsById[assetId] : null
+    if (!asset || asset.type === 'video' || !asset.media_id) continue
+    layers.push({
+      key: `${item.id}:${asset.media_id}`,
+      src: getMediaContentUrl(props.projectId, asset.media_id),
+      zIndex: 500 + entry.trackIndex * 10,
+      style: {
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        objectFit:
+          item.overlay.fit === 'original' ? 'none' : item.overlay.fit,
+        objectPosition: 'center',
+        transform: `translate(${transform.x * scaleFactor}px, ${transform.y * scaleFactor}px) scale(${transform.scale}) rotate(${transform.rotation}deg)`,
+        transformOrigin: 'center center',
+        opacity: String(transform.opacity),
+        mixBlendMode: blendMode,
+        pointerEvents: 'none',
+      },
+    })
+  }
+  return layers
+})
+
+onBeforeUnmount(() => {
+  for (const url of Object.values(artTextUrls.value)) {
+    URL.revokeObjectURL(url)
+  }
 })
 
 function slotLayerStyle(slot: {
@@ -516,6 +681,16 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
           </div>
         </div>
 
+        <img
+          v-for="layer in overlayLayers"
+          :key="layer.key"
+          :src="layer.src"
+          class="overlay-layer"
+          :style="{ zIndex: layer.zIndex, ...layer.style }"
+          alt=""
+          draggable="false"
+        />
+
         <div v-if="loadingFrame && !timelineEmpty" class="frame-hint">正在加载画面…</div>
 
         <div v-else-if="mediaUnavailable && activeItem" class="frame-hint">
@@ -792,6 +967,12 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
 .frame-play:hover {
   background: var(--butter);
   transform: translate(-50%, -50%) scale(1.05);
+}
+
+.overlay-layer {
+  max-width: none;
+  user-select: none;
+  pointer-events: none;
 }
 
 .text-overlay {

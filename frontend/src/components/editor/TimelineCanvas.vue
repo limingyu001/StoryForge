@@ -7,6 +7,7 @@ import EditorContextMenu, {
 } from '@/components/editor/EditorContextMenu.vue'
 import {
   isClipItem,
+  isOverlayItem,
   isTextItem,
   type EditingAsset,
   type EditingItem,
@@ -184,20 +185,28 @@ const menuAction = ref<((id: string) => void) | null>(null)
 
 let playheadDragging = false
 let wheelTarget: HTMLDivElement | null = null
+let headsWheelTarget: HTMLDivElement | null = null
 
 const fps = computed(() => props.sequence.format.fps)
 
 const displayTracks = computed<EditingTrack[]>(() => {
-  const video = props.sequence.tracks
-    .filter((track) => track.type === 'video')
-    .sort((a, b) => b.index - a.index)
-  const audio = props.sequence.tracks
-    .filter((track) => track.type === 'audio')
-    .sort((a, b) => a.index - b.index)
+  // Display in reverse composition order: the topmost layer (drawn last by
+  // the renderer) is the first row. Within one type a higher index is drawn
+  // later, so it appears above lower-index tracks.
+  const byIndex = (a: EditingTrack, b: EditingTrack) => b.index - a.index
   const subtitle = props.sequence.tracks
     .filter((track) => track.type === 'subtitle')
-    .sort((a, b) => a.index - b.index)
-  return [...video, ...audio, ...subtitle]
+    .sort(byIndex)
+  const overlay = props.sequence.tracks
+    .filter((track) => track.type === 'overlay')
+    .sort(byIndex)
+  const video = props.sequence.tracks
+    .filter((track) => track.type === 'video')
+    .sort(byIndex)
+  const audio = props.sequence.tracks
+    .filter((track) => track.type === 'audio')
+    .sort(byIndex)
+  return [...subtitle, ...overlay, ...video, ...audio]
 })
 const timelineSeconds = computed(() =>
   Math.max(props.sequence.duration_ms / 1000, MIN_TIMELINE_SECONDS),
@@ -238,7 +247,9 @@ function ghostStart(item: EditingItem): number {
 
 function ghostDuration(item: EditingItem): number {
   const ghost = ghosts[item.id]
-  if (isTextItem(item)) return ghost?.duration ?? item.duration_ms
+  if (isTextItem(item) || isOverlayItem(item)) {
+    return ghost?.duration ?? item.duration_ms
+  }
   const inMs = ghost?.inMs ?? item.source.in_ms
   const outMs = ghost?.outMs ?? item.source.out_ms
   return clipDurationForRange(item, inMs, outMs)
@@ -253,6 +264,16 @@ function itemStyle(item: EditingItem): Record<string, string> {
 
 function itemLabel(item: EditingItem): string {
   if (isTextItem(item)) return item.text.content
+  if (isOverlayItem(item)) {
+    if (item.overlay.art_text) {
+      const content = item.overlay.art_text
+      const template =
+        props.assetsById[content.template_asset_id]?.name ?? '艺术字'
+      const first = Object.values(content.slots)[0]
+      return first ? `${template} · ${first}` : template
+    }
+    return props.assetsById[item.overlay.asset_id ?? '']?.name ?? '叠加'
+  }
   return props.assetsById[item.source.asset_id]?.name ?? '片段'
 }
 
@@ -303,6 +324,7 @@ function compatibleTrackType(
   currentTrack: EditingTrack,
 ): TrackType {
   if (isTextItem(item)) return 'subtitle'
+  if (isOverlayItem(item)) return 'overlay'
   const asset = props.assetsById[item.source.asset_id]
   if (asset?.type === 'audio') return 'audio'
   return currentTrack.type === 'audio' ? 'audio' : 'video'
@@ -361,6 +383,7 @@ function itemClass(item: EditingItem): Record<string, boolean> {
       (track) => track.type === 'audio' && track.items.some((entry) => entry.id === item.id),
     ),
     'clip--text': item.kind === 'text',
+    'clip--overlay': item.kind === 'overlay',
     'clip--image': isClipItem(item) && Boolean(clipThumbnail(item)),
   }
 }
@@ -544,7 +567,7 @@ function canDeleteTrack(track: EditingTrack): boolean {
     !props.disabled &&
     !track.state.locked &&
     !track.items.length &&
-    trackPeers(track).length > 1
+    (track.type === 'overlay' || trackPeers(track).length > 1)
   )
 }
 
@@ -570,6 +593,7 @@ function openTrackMenu(event: MouseEvent, track: EditingTrack): void {
       { id: 'add-video', label: '添加视频轨', disabled: props.disabled },
       { id: 'add-audio', label: '添加音频轨', disabled: props.disabled },
       { id: 'add-subtitle', label: '添加字幕轨', disabled: props.disabled },
+      { id: 'add-overlay', label: '添加叠加轨', disabled: props.disabled },
       {
         id: 'delete-track',
         label: deleteTrackLabel(track),
@@ -586,6 +610,8 @@ function openTrackMenu(event: MouseEvent, track: EditingTrack): void {
         emit('add-track', 'audio')
       } else if (id === 'add-subtitle') {
         emit('add-track', 'subtitle')
+      } else if (id === 'add-overlay') {
+        emit('add-track', 'overlay')
       } else if (id === 'delete-track') {
         emit('delete-track', track.id)
       }
@@ -602,6 +628,7 @@ function openLaneMenu(event: MouseEvent, track?: EditingTrack): void {
     { id: 'add-video', label: '添加视频轨', disabled: props.disabled },
     { id: 'add-audio', label: '添加音频轨', disabled: props.disabled },
     { id: 'add-subtitle', label: '添加字幕轨', disabled: props.disabled },
+    { id: 'add-overlay', label: '添加叠加轨', disabled: props.disabled },
   ]
   if (track) {
     items.push(
@@ -626,6 +653,7 @@ function openLaneMenu(event: MouseEvent, track?: EditingTrack): void {
     else if (id === 'add-video') emit('add-track', 'video')
     else if (id === 'add-audio') emit('add-track', 'audio')
     else if (id === 'add-subtitle') emit('add-track', 'subtitle')
+    else if (id === 'add-overlay') emit('add-track', 'overlay')
     else if (id === 'delete-track' && track) emit('delete-track', track.id)
     else if (id === 'undo') emit('undo')
     else if (id === 'fit') emit('fit-timeline')
@@ -703,15 +731,23 @@ function startPlayheadDrag(event: PointerEvent): void {
 
 function onWheel(event: WheelEvent): void {
   const element = scrollEl.value
-  if (!element || event.deltaY === 0) return
+  const rawDelta = event.deltaY !== 0 ? event.deltaY : event.deltaX
+  if (!element || rawDelta === 0) return
 
-  const delta =
-    event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
+  const delta = event.deltaMode === 1 ? rawDelta * 16 : rawDelta
 
   if (!event.ctrlKey && !event.metaKey) {
-    // Plain wheel moves the timeline horizontally, like a NLE.
     event.preventDefault()
-    element.scrollLeft += delta
+    if (event.deltaY === 0) {
+      // Horizontal trackpad gesture: keep it horizontal.
+      element.scrollLeft += delta
+    } else if (event.shiftKey) {
+      // Shift + wheel moves the timeline horizontally.
+      element.scrollLeft += delta
+    } else {
+      // Plain wheel scrolls the track stack vertically.
+      element.scrollTop += delta
+    }
     return
   }
 
@@ -899,7 +935,7 @@ function teardownDragListeners(): void {
 }
 
 function itemTimelineDuration(item: EditingItem): number {
-  if (isTextItem(item)) return item.duration_ms
+  if (isTextItem(item) || isOverlayItem(item)) return item.duration_ms
   return clipTimelineDurationMs(item)
 }
 
@@ -1307,9 +1343,17 @@ function onDrop(event: DragEvent, track?: EditingTrack): void {
   let trackId = track?.id
   if (track) {
     const asset = props.assetsById[assetId]
-    const expected = asset?.type === 'audio' ? 'audio' : 'video'
+    const expected =
+      asset?.type === 'audio'
+        ? 'audio'
+        : asset?.type === 'art_text' || asset?.type === 'image'
+          ? 'overlay'
+          : 'video'
     if (track.type !== expected) return
-    const duration = asset?.duration_ms ?? 5000
+    const duration =
+      asset?.type === 'art_text' || asset?.type === 'image'
+        ? 3000
+        : (asset?.duration_ms ?? 5000)
     const hasRoom = track.items.every((item) => {
       const end = ghostStart(item) + ghostDuration(item)
       return startMs >= end || startMs + duration <= item.timeline_start_ms
@@ -1345,6 +1389,8 @@ onMounted(() => {
   void nextTick(applyScroll)
   wheelTarget = scrollEl.value
   wheelTarget?.addEventListener('wheel', onWheel, { passive: false })
+  headsWheelTarget = headsEl.value
+  headsWheelTarget?.addEventListener('wheel', onWheel, { passive: false })
 })
 
 onBeforeUnmount(() => {
@@ -1352,6 +1398,8 @@ onBeforeUnmount(() => {
   endPlayheadDrag()
   wheelTarget?.removeEventListener('wheel', onWheel)
   wheelTarget = null
+  headsWheelTarget?.removeEventListener('wheel', onWheel)
+  headsWheelTarget = null
   if (ghostTimer !== undefined) window.clearTimeout(ghostTimer)
 })
 </script>
@@ -1359,6 +1407,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="timeline-shell" :class="{ 'timeline-shell--disabled': disabled }">
     <div ref="headsEl" class="track-heads">
+      <div class="track-heads-sticky">
+        <div class="ruler-spacer"></div>
+        <div class="marker-spacer">标记</div>
+      </div>
       <div class="track-heads-inner" :style="{ transform: `translateY(-${headScrollTop}px)` }">
       <div class="ruler-spacer"></div>
       <div class="marker-spacer">标记</div>
@@ -1371,7 +1423,7 @@ onBeforeUnmount(() => {
       >
         <span class="track-name">{{ track.name }}</span>
         <span class="track-type">
-          {{ track.type === 'video' ? '画面' : track.type === 'audio' ? '声音' : '字幕' }}
+          {{ track.type === 'video' ? '画面' : track.type === 'audio' ? '声音' : track.type === 'overlay' ? '叠加' : '字幕' }}
         </span>
         <div class="track-buttons">
           <button
@@ -1602,10 +1654,20 @@ onBeforeUnmount(() => {
 }
 
 .track-heads {
+  position: relative;
   width: 94px;
   flex: 0 0 94px;
   overflow: hidden;
   border-right: 1px solid var(--line);
+  background: #fbfcfa;
+}
+
+.track-heads-sticky {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 3;
   background: #fbfcfa;
 }
 
@@ -1798,6 +1860,10 @@ onBeforeUnmount(() => {
   background: #fbf8f1;
 }
 
+.lane--overlay {
+  background: #f7f3fb;
+}
+
 .lane--locked {
   background-image: repeating-linear-gradient(
     135deg,
@@ -1917,6 +1983,11 @@ onBeforeUnmount(() => {
 .clip--text {
   border-color: #ecdcbd;
   background: #fffaf0;
+}
+
+.clip--overlay {
+  border-color: #d9ccee;
+  background: #faf6ff;
 }
 
 .clip--selected {

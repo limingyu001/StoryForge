@@ -16,6 +16,8 @@ const textItem = computed(() => (item.value && isTextItem(item.value) ? item.val
 const content = ref('')
 const showStyleEditor = ref(false)
 const styleDraft = reactive({
+  font_family: 'Noto Sans SC',
+  font_asset_id: null as string | null,
   font_size: 54,
   weight: 600,
   fill_color: '#FFFFFF',
@@ -37,6 +39,69 @@ const style = computed(() => {
   )
 })
 
+const projectFonts = computed(() => editing.project?.fonts ?? [])
+
+const fontFamilies = [
+  'Noto Sans SC',
+  'Microsoft YaHei',
+  'PingFang SC',
+  'Source Han Sans SC',
+  'SimSun',
+  'KaiTi',
+  'Arial',
+  'Georgia',
+  'Impact',
+]
+
+const fontSelection = computed(() => {
+  const assetId = styleDraft.font_asset_id
+  if (assetId) return `project:${assetId}`
+  return `system:${styleDraft.font_family}`
+})
+
+function finite(value: unknown, fallback: number): number {
+  const number = Number(value)
+  return Number.isFinite(number) ? number : fallback
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+function safeColor(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
+    ? value
+    : fallback
+}
+
+function changeSubtitleColor(
+  field: 'fill' | 'stroke',
+  value: string | null,
+): void {
+  const color = typeof value === 'string' ? value.trim() : ''
+  if (field === 'fill') {
+    styleDraft.fill_color = color || '#FFFFFF'
+  } else if (!color) {
+    styleDraft.stroke_color = '#000000'
+    styleDraft.stroke_width = 0
+  } else {
+    styleDraft.stroke_color = color
+  }
+}
+
+function changeFont(value: string): void {
+  if (value.startsWith('project:')) {
+    const id = value.slice('project:'.length)
+    const font = projectFonts.value.find((entry) => entry.id === id)
+    if (!font) return
+    styleDraft.font_asset_id = font.id
+    styleDraft.font_family = font.family
+  } else {
+    styleDraft.font_asset_id = null
+    styleDraft.font_family = value.replace(/^system:/, '')
+  }
+}
+
 const itemWarnings = computed(() =>
   (editing.project?.warnings ?? []).filter(
     (warning) =>
@@ -50,6 +115,8 @@ watch(
   () => {
     content.value = textItem.value?.text.content ?? ''
     if (style.value) {
+      styleDraft.font_family = style.value.font.family
+      styleDraft.font_asset_id = style.value.font.asset_id ?? null
       styleDraft.font_size = style.value.font.size_px
       styleDraft.weight = style.value.font.weight
       styleDraft.fill_color = style.value.fill.color
@@ -81,21 +148,30 @@ async function changeStyle(): Promise<void> {
   const ok = await subtitles.updateStyle(style.value.id, {
     font: {
       ...style.value.font,
-      size_px: Math.round(styleDraft.font_size),
-      weight: Math.round(styleDraft.weight),
+      family: styleDraft.font_family || 'Noto Sans SC',
+      asset_id: styleDraft.font_asset_id || null,
+      size_px: Math.round(clamp(finite(styleDraft.font_size, 54), 8, 400)),
+      weight: Math.round(clamp(finite(styleDraft.weight, 600), 100, 900)),
     },
-    fill: { ...style.value.fill, color: styleDraft.fill_color },
+    fill: {
+      ...style.value.fill,
+      color: safeColor(styleDraft.fill_color, '#FFFFFF'),
+    },
     stroke: {
       ...style.value.stroke,
-      width_px: Math.round(styleDraft.stroke_width),
-      color: styleDraft.stroke_color,
+      width_px: Math.round(
+        clamp(finite(styleDraft.stroke_width, 4), 0, 40),
+      ),
+      color: safeColor(styleDraft.stroke_color, '#000000'),
     },
     position: {
       ...style.value.position,
-      x_pct: styleDraft.x_pct,
-      y_pct: styleDraft.y_pct,
+      x_pct: clamp(finite(styleDraft.x_pct, 50), 0, 100),
+      y_pct: clamp(finite(styleDraft.y_pct, 82), 0, 100),
     },
-    max_chars_per_line: Math.round(styleDraft.max_chars),
+    max_chars_per_line: Math.round(
+      clamp(finite(styleDraft.max_chars, 18), 1, 1000),
+    ),
   })
   if (ok) ElMessage.success('字幕样式已更新')
   else if (subtitles.error) ElMessage.error(subtitles.error)
@@ -165,6 +241,32 @@ async function removeItem(): Promise<void> {
       </div>
 
       <div v-if="showStyleEditor && style" class="style-editor">
+        <div class="style-row">
+          <span>字体</span>
+          <el-select
+            :model-value="fontSelection"
+            size="small"
+            filterable
+            @change="changeFont($event as string)"
+          >
+            <el-option-group label="系统字体">
+              <el-option
+                v-for="family in fontFamilies"
+                :key="`system:${family}`"
+                :label="family"
+                :value="`system:${family}`"
+              />
+            </el-option-group>
+            <el-option-group v-if="projectFonts.length" label="项目字体">
+              <el-option
+                v-for="font in projectFonts"
+                :key="`project:${font.id}`"
+                :label="`${font.name}（${font.family}）`"
+                :value="`project:${font.id}`"
+              />
+            </el-option-group>
+          </el-select>
+        </div>
         <div class="style-grid">
           <label>字号<input v-model.number="styleDraft.font_size" type="number" min="8" /></label>
           <label>字重<input v-model.number="styleDraft.weight" type="number" min="100" step="100" /></label>
@@ -174,9 +276,17 @@ async function removeItem(): Promise<void> {
           <label>Y %<input v-model.number="styleDraft.y_pct" type="number" min="0" max="100" /></label>
         </div>
         <div class="color-row">
-          <el-color-picker v-model="styleDraft.fill_color" size="small" />
+          <el-color-picker
+            v-model="styleDraft.fill_color"
+            size="small"
+            @change="changeSubtitleColor('fill', $event as string | null)"
+          />
           <span>填充色</span>
-          <el-color-picker v-model="styleDraft.stroke_color" size="small" />
+          <el-color-picker
+            v-model="styleDraft.stroke_color"
+            size="small"
+            @change="changeSubtitleColor('stroke', $event as string | null)"
+          />
           <span>描边色</span>
         </div>
         <el-button size="small" type="primary" :loading="subtitles.busy" @click="changeStyle">
@@ -271,6 +381,19 @@ async function removeItem(): Promise<void> {
   border: 1px solid var(--line);
   border-radius: 9px;
   background: #fbfcfa;
+}
+
+.style-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--faint);
+  font-size: 8px;
+}
+
+.style-row :deep(.el-select) {
+  flex: 1;
 }
 
 .style-grid {

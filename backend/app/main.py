@@ -7,6 +7,9 @@ from fastapi.responses import JSONResponse
 
 from app.api.deps import (
     get_analysis_service,
+    get_asset_catalog,
+    get_asset_importer,
+    get_asset_library_client,
     get_director_conversation_service,
     get_director_service,
     get_editing_agent,
@@ -18,6 +21,7 @@ from app.api.routes import (
     editing,
     editing_agent,
     editing_effects,
+    editing_library,
     editing_renders,
     editing_storyboard,
     editing_subtitles,
@@ -27,10 +31,12 @@ from app.api.routes import (
     health,
     projects,
 )
+from app.asset_library.routes import router as asset_library_router
 from app.core.config import get_settings
 from app.core.exceptions import (
     AnalysisConflictError,
     AnalysisNotFoundError,
+    AssetLibraryError,
     EditingError,
     MediaNotFoundError,
     ProjectNotFoundError,
@@ -68,6 +74,9 @@ async def lifespan(app: FastAPI):
     get_director_service.cache_clear()
     get_director_conversation_service.cache_clear()
     get_editing_agent.cache_clear()
+    get_asset_importer.cache_clear()
+    get_asset_catalog.cache_clear()
+    get_asset_library_client.cache_clear()
     get_analysis_service().shutdown()
 
 
@@ -179,8 +188,22 @@ async def editing_error_handler(request: Request, exc: EditingError) -> JSONResp
     return JSONResponse(status_code=exc.http_status, content={"detail": exc.to_detail()})
 
 
+@app.exception_handler(AssetLibraryError)
+async def asset_library_error_handler(
+    request: Request, exc: AssetLibraryError
+) -> JSONResponse:
+    if exc.http_status >= 500:
+        logger.warning("Asset library error: %s", exc)
+    return JSONResponse(
+        status_code=exc.http_status,
+        content={"detail": exc.to_detail()},
+    )
+
+
 app.include_router(health.router, prefix=settings.api_prefix)
 app.include_router(projects.router, prefix=settings.api_prefix)
+app.include_router(asset_library_router, prefix=settings.api_prefix)
+app.include_router(editing_library.router, prefix=settings.api_prefix)
 app.include_router(director.router, prefix=settings.api_prefix)
 app.include_router(director_conversation.router, prefix=settings.api_prefix)
 app.include_router(editing_agent.router, prefix=settings.api_prefix)

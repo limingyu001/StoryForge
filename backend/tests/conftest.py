@@ -155,6 +155,7 @@ def storage(tmp_path: Path) -> LocalStorageService:
         max_upload_size_bytes=64 * 1024 * 1024,
         allowed_extensions={".mp4", ".mov"},
         audio_extensions={".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"},
+        image_extensions={".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"},
     )
 
 

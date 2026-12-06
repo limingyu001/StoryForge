@@ -77,7 +77,7 @@ def migrate_v1_2_to_v1_3(document: EditingDocument) -> EditingDocument:
         return document
 
     migrated = document.model_copy(deep=True)
-    migrated.schema_version = CURRENT_SCHEMA_VERSION
+    migrated.schema_version = "1.3"
     now = utc_now_iso()
     migrated.meta.revision += 1
     migrated.meta.updated_at = now
@@ -91,6 +91,50 @@ def migrate_v1_2_to_v1_3(document: EditingDocument) -> EditingDocument:
     return migrated
 
 
+def migrate_v1_3_to_v1_4(document: EditingDocument) -> EditingDocument:
+    """Stamp the 1.4 schema.
+
+    Library provenance and project fonts default on read, so existing assets
+    and text styles keep their current behaviour.
+    """
+    if document.schema_version != "1.3":
+        return document
+
+    migrated = document.model_copy(deep=True)
+    migrated.schema_version = "1.4"
+    now = utc_now_iso()
+    migrated.meta.revision += 1
+    migrated.meta.updated_at = now
+    migrated.meta.last_write = LastWrite(
+        revision=migrated.meta.revision,
+        transaction_id=new_id("txn"),
+        idempotency_key=None,
+        actor="system",
+        result={"operation": "migrate_schema", "from": "1.3", "to": "1.4"},
+    )
+    return migrated
+
+
+def migrate_v1_4_to_v1_5(document: EditingDocument) -> EditingDocument:
+    """Stamp the 1.5 schema: overlay tracks and art-text items."""
+    if document.schema_version != "1.4":
+        return document
+
+    migrated = document.model_copy(deep=True)
+    migrated.schema_version = CURRENT_SCHEMA_VERSION
+    now = utc_now_iso()
+    migrated.meta.revision += 1
+    migrated.meta.updated_at = now
+    migrated.meta.last_write = LastWrite(
+        revision=migrated.meta.revision,
+        transaction_id=new_id("txn"),
+        idempotency_key=None,
+        actor="system",
+        result={"operation": "migrate_schema", "from": "1.4", "to": "1.5"},
+    )
+    return migrated
+
+
 def migrate_document(document: EditingDocument) -> EditingDocument:
     """Run the version chain; returns the document unchanged when current."""
     migrated = document
@@ -100,4 +144,8 @@ def migrate_document(document: EditingDocument) -> EditingDocument:
         migrated = migrate_v1_1_to_v1_2(migrated)
     if migrated.schema_version == "1.2":
         migrated = migrate_v1_2_to_v1_3(migrated)
+    if migrated.schema_version == "1.3":
+        migrated = migrate_v1_3_to_v1_4(migrated)
+    if migrated.schema_version == "1.4":
+        migrated = migrate_v1_4_to_v1_5(migrated)
     return migrated

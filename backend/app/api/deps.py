@@ -2,6 +2,9 @@ from functools import lru_cache
 
 from app.agents.director.llm import build_director_llm
 from app.agents.editor.stub import StubEditingAgent
+from app.asset_library.catalog import AssetCatalog
+from app.asset_library.client import AssetLibraryClient
+from app.asset_library.importer import AssetImporter
 from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.editing.service import EditingService
@@ -29,6 +32,7 @@ def get_storage_service() -> LocalStorageService:
         max_upload_size_bytes=settings.max_upload_size_bytes,
         allowed_extensions=settings.allowed_video_extension_set,
         audio_extensions=settings.allowed_audio_extension_set,
+        image_extensions=settings.allowed_image_extension_set,
     )
 
 
@@ -46,6 +50,30 @@ def get_project_service() -> ProjectService:
 @lru_cache
 def get_media_service() -> MediaService:
     return MediaService(storage=get_storage_service())
+
+
+@lru_cache
+def get_asset_library_client() -> AssetLibraryClient:
+    return AssetLibraryClient(get_settings())
+
+
+@lru_cache
+def get_asset_catalog() -> AssetCatalog:
+    return AssetCatalog(
+        client=get_asset_library_client(),
+        settings=get_settings(),
+    )
+
+
+@lru_cache
+def get_asset_importer() -> AssetImporter:
+    return AssetImporter(
+        catalog=get_asset_catalog(),
+        client=get_asset_library_client(),
+        storage=get_storage_service(),
+        editing_service=get_editing_service(),
+        settings=get_settings(),
+    )
 
 
 @lru_cache

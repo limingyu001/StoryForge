@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import subprocess
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
+
+from PIL import Image
 
 from app.editing.ids import new_id
 from app.editing.schema import (
@@ -104,6 +107,38 @@ def _probe_duration_ms(path: Path | None, ffprobe_bin: str | None) -> int | None
     return int(seconds * 1000)
 
 
+def _probe_image_size(
+    path: Path | None,
+) -> tuple[int | None, int | None]:
+    if path is None or not path.is_file():
+        return None, None
+    try:
+        with Image.open(path) as image:
+            return int(image.width), int(image.height)
+    except Exception:
+        pass
+    try:
+        root = ET.parse(path).getroot()
+        width = root.get("width")
+        height = root.get("height")
+        view_box = root.get("viewBox")
+        if view_box:
+            parts = view_box.replace(",", " ").split()
+            if len(parts) == 4:
+                return (
+                    max(1, int(round(float(parts[2])))),
+                    max(1, int(round(float(parts[3])))),
+                )
+        if width and height:
+            return (
+                max(1, int(round(float(str(width).replace("px", ""))))),
+                max(1, int(round(float(str(height).replace("px", ""))))),
+            )
+    except Exception:
+        pass
+    return None, None
+
+
 def _asset_from_media(
     media: MediaFile,
     run: AnalysisRun | None,
@@ -113,9 +148,21 @@ def _asset_from_media(
     ffprobe_bin: str | None = None,
 ) -> EditingAsset:
     duration_ms = run.duration_ms if run is not None else None
-    media_type = "audio" if media.file_type == "audio" else "video"
-    if duration_ms is None:
+    if media.file_type == "audio":
+        media_type = "audio"
+    elif media.file_type == "image":
+        media_type = "image"
+    elif media.file_type == "art_text":
+        media_type = "art_text"
+    else:
+        media_type = "video"
+    if duration_ms is None and media_type not in {"image", "art_text"}:
         duration_ms = _probe_duration_ms(media_path, ffprobe_bin)
+    image_width, image_height = (
+        _probe_image_size(media_path)
+        if media_type in {"image", "art_text"}
+        else (None, None)
+    )
     return EditingAsset(
         id=new_id("ast"),
         type=media_type,
@@ -128,10 +175,16 @@ def _asset_from_media(
             size_bytes=media.file_size,
             probe=AssetProbe(
                 duration_ms=duration_ms,
+                width=image_width,
+                height=image_height,
                 has_audio=(
                     True
                     if media_type == "audio"
-                    else (run.has_audio if run is not None else None)
+                    else (
+                        False
+                        if media_type in {"image", "art_text"}
+                        else (run.has_audio if run is not None else None)
+                    )
                 ),
             ),
         ),
@@ -270,7 +323,13 @@ def _refresh_asset(
     status = _analysis_status(run)
     run_id = run.id if run is not None else None
     has_audio = run.has_audio if run is not None else None
-    if asset.type == "audio":
+    if asset.type in {"image", "art_text"}:
+        status = "missing"
+        run_id = None
+        analysis_duration_ms = None
+        has_audio = False
+        probe_duration_ms = None
+    elif asset.type == "audio":
         status = "missing"
         run_id = None
         analysis_duration_ms = None

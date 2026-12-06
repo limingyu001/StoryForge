@@ -3,6 +3,10 @@ import { computed, ref, watch } from 'vue'
 
 import { extractErrorMessage, API_BASE_URL } from '@/api/client'
 import {
+  importLibraryAsset as importLibraryAssetRequest,
+} from '@/api/assetLibrary'
+import type { ImportLibraryAssetResult } from '@/types/assetLibrary'
+import {
   getRender,
   listRenders,
   startRender as startRenderRequest,
@@ -445,6 +449,7 @@ export const useEditingStore = defineStore('editing', () => {
       project.value = {
         ...project.value,
         assets: data.assets,
+        fonts: data.fonts,
         sequences: data.sequences,
         storyboards: data.storyboards,
         text_styles: data.text_styles,
@@ -458,6 +463,46 @@ export const useEditingStore = defineStore('editing', () => {
     } catch (raw) {
       error.value = extractErrorMessage(raw)
       return false
+    }
+  }
+
+  /**
+   * Import an online-library asset into this project.
+   *
+   * Audio/video/image imports land in the project asset pool; fonts refresh
+   * the project font list; filters/transitions refresh the effect catalogs.
+   */
+  async function importLibraryAsset(
+    libraryAssetId: string,
+  ): Promise<ImportLibraryAssetResult | null> {
+    if (!projectId.value || saving.value) return null
+    saving.value = true
+    saveState.value = 'saving'
+    error.value = ''
+    try {
+      const result = await importLibraryAssetRequest(
+        projectId.value,
+        libraryAssetId,
+      )
+      if (result.kind === 'effect') {
+        await refreshLibraries()
+      } else {
+        const synced = await syncAssets()
+        if (!synced) {
+          throw new Error(error.value || '素材同步失败，请刷新后再试')
+        }
+        if (result.kind === 'asset' && result.asset) {
+          selectedAssetId.value = result.asset.id
+        }
+      }
+      saveState.value = 'saved'
+      return result
+    } catch (raw) {
+      error.value = extractErrorMessage(raw)
+      saveState.value = 'error'
+      return null
+    } finally {
+      saving.value = false
     }
   }
 
@@ -692,6 +737,50 @@ export const useEditingStore = defineStore('editing', () => {
           if (response.created_item.kind === 'clip') {
             selectedAssetId.value = response.created_item.source.asset_id
           }
+        }
+      },
+    )
+  }
+
+  function addOverlay(options: {
+    assetId?: string | null
+    artText?: {
+      template_asset_id: string
+      slots?: Record<string, string>
+    } | null
+    timelineStartMs?: number
+    durationMs?: number
+    trackId?: string | null
+    fit?: 'contain' | 'cover' | 'original'
+    select?: boolean
+  }): Promise<boolean> {
+    const current = sequence.value
+    if (!current) return Promise.resolve(false)
+    const signature = `overlay-add:${options.assetId ?? ''}:${options.artText?.template_asset_id ?? ''}:${JSON.stringify(options.artText?.slots ?? {})}:${options.timelineStartMs ?? 'end'}:${options.trackId ?? 'auto'}`
+    return perform(
+      signature,
+      (key) =>
+        addItem(projectId.value, current.id, {
+          kind: 'overlay',
+          asset_id: options.assetId ?? null,
+          art_text: options.artText
+            ? {
+                template_asset_id: options.artText.template_asset_id,
+                slots: options.artText.slots ?? {},
+              }
+            : null,
+          track_id: options.trackId ?? null,
+          timeline_start_ms: options.timelineStartMs ?? null,
+          duration_ms: options.durationMs ?? 3000,
+          fit: options.fit ?? 'contain',
+          expected_revision: current.revision,
+          idempotency_key: key,
+        }),
+      (response) => {
+        if (response.created_item && options.select !== false) {
+          selectedItemId.value = response.created_item.id
+          selectedItemIds.value = [response.created_item.id]
+          playheadMs.value = response.created_item.timeline_start_ms
         }
       },
     )
@@ -1366,6 +1455,7 @@ export const useEditingStore = defineStore('editing', () => {
     loadEditor,
     reload,
     syncAssets,
+    importLibraryAsset,
     undo,
     selectItem,
     selectItemOnly,
@@ -1379,6 +1469,7 @@ export const useEditingStore = defineStore('editing', () => {
     setZoom,
     fitToSequence,
     addClip,
+    addOverlay,
     createText,
     updateClip,
     updateTransform,

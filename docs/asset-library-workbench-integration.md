@@ -1,9 +1,26 @@
 # 工作台接入在线素材库：实现方案
 
-> 状态：设计稿，待按阶段实施
-> 目标版本：工程 schema `1.4`
+> 状态：设计稿，按阶段实施中
+> 目标版本：P0/P1 工程 schema `1.4`；P3 引入 overlay 轨道时升到 `1.5`
 > 范围：**只改工作台**（后端、前端、渲染、数据模型）。本文不实现 Agent 侧工具，但会预留 Agent 后续接入所需的边界。
 > 相关文档：[asset-library-manifests.md](asset-library-manifests.md)、[agent-api.md](agent-api.md)、[api.md](api.md)、[architecture.md](architecture.md)
+
+## 实施进度
+
+- **P0 已完成（2026-12-06）**：Catalog、在线素材库面板、BGM/SFX 导入、项目素材登记、幂等与测试。
+- **P1 已完成（2026-12-06）**：字体导入、项目字体资源、字体内容路由、前端 `@font-face` 预览、导出端项目字体解析与 CJK 回退；schema `1.4` 已落地。
+- **P2 已完成（2026-12-06）**：滤镜/转场 manifest 与 bundle 安装、Zip 安全校验、`.installs.json` 安装记录、`/api/asset-library/installs`、前端“安装到素材库”与已安装状态。
+- **P3 已完成（2026-12-06）**：schema `1.5`、overlay 轨道、`OverlayItem`、艺术字模板导入、文字槽位推断、`font-family` 自动搜索/导入、WOFF/WOFF2 → TTF/OTF 转换、resvg 预览/导出、前端“叠加”检查器与时间线叠加轨。
+- **P3 补充完成（2026-12-06）**：在线 `overlays` 导入。图片/SVG → `image` 素材（叠加轨），视频 → `video` 素材（放第二条视频轨）。视频叠加不需要新的渲染逻辑，现有双视频轨 + transform + blend_mode 已支持。
+- **P3 渲染决策**：工作台内置 resvg CLI（`RESVG_BIN`），不依赖素材库渲染接口。字体按项目字体目录加载，`font-family` 会重写为字体文件内部 family，避免“库里的名字”和“字体内部 family”不一致。
+- **P4 已开始（2026-12-06）**：
+  - `motion_graphics` 文件导入：mp4/mov/webm → 视频素材（放视频轨）；gif → 图片素材（叠加轨，预览可动，导出取首帧）；结构化动态图形暂不支持，返回明确提示。
+  - 许可证/署名展示：素材库卡片和项目素材来源徽标。
+  - 本地图片上传：PNG/JPG/JPEG/WebP/GIF/SVG → `image` 素材 → 叠加轨；上传入口、MIME、缩略图和图片预览已接入；图片不进入内容分析。
+  - alpha 视频已验证：ProRes 4444 等带 alpha 的源经 `ClipFrameDecoder` RGBA 解码和合成后能保留透明；WebM/VP9 alpha 取决于 FFmpeg/libvpx 构建，不保证。
+  - 剩余：素材更新/重新导入、结构化动态图形、更多 alpha 编码测试。
+- **当前限制**：艺术字槽位按“相同文本分组 + 字号排序”推断，不依赖素材库元数据；SVG 没有自动换行，用户输入过长可能溢出；resvg 需要部署时单独提供二进制；视频叠加不保证保留 alpha 通道。
+- **注意**：在线素材库当前 `fonts` 索引为 0；字体分类会在素材库上架字体后自动出现，代码链路已就绪。
 
 ---
 
@@ -221,7 +238,7 @@ class TextStyleFont(EditingModel):
 - `asset_id` 为空时，保持旧行为：浏览器系统字体 + 后端旧映射。
 - `family` 仍保留，作为显示名和最终回退。
 
-### 4.4 新增 overlay 轨道与 OverlayItem（P3）
+### 4.4 新增 overlay 轨道与 OverlayItem（P3，届时 schema 1.5）
 
 ```python
 TrackType = Literal["video", "audio", "subtitle", "overlay"]
@@ -293,7 +310,8 @@ class EditingFontRead(BaseModel):
 
 ### 4.6 Schema 迁移
 
-- `CURRENT_SCHEMA_VERSION` 从 `1.3` 改为 `1.4`。
+- P0/P1：`CURRENT_SCHEMA_VERSION` 从 `1.3` 改为 `1.4`。
+- P3：引入 overlay 轨道时再升 `1.5`，并补 `1.4 → 1.5` 迁移。
 - 新增 `migrate_v1_3_to_v1_4()`：
   - 只设置 `schema_version = "1.4"`。
   - 补齐 `fonts = []`（Pydantic 默认值即可）。
@@ -404,7 +422,17 @@ ASSET_LIBRARY_VERIFY_TLS=true
 ASSET_LIBRARY_HOST_HEADER=
 ASSET_LIBRARY_CACHE_TTL_SECONDS=300
 ASSET_LIBRARY_MAX_BYTES=209715200
+
+# 可选：导出端 CJK 回退字体（相对路径从 backend/ 解析）
+EDITING_DEFAULT_FONT_PATH=
+
+# 艺术字导出/预览渲染器。可执行文件放在 backend/bin/resvg.exe 时写成
+# ./bin/resvg.exe；也可以直接使用 PATH 中的 resvg。
+RESVG_BIN=resvg
+RESVG_TIMEOUT_SECONDS=20
 ```
+
+开发/部署时可以运行 `python backend/scripts/fetch_resvg.py`，它会按平台把 resvg 下载到 `backend/bin/`（该目录被 Git 忽略）。
 
 注意：
 
@@ -746,6 +774,25 @@ GET /api/projects/{project_id}/fonts/{font_id}/content
 #### `POST /api/asset-library/refresh`
 
 强制刷新 Catalog，返回 `cached_at` / `asset_count`。
+
+#### `GET /api/asset-library/installs`
+
+返回本地已安装的在线效果记录：
+
+```json
+{
+  "filters": {
+    "warm_film_v2": {
+      "library_asset_id": "filters_xxx",
+      "version": "1.0.0",
+      "sha256": "…",
+      "installed_at": "2026-12-06T...",
+      "files": ["filters/warm_film_v2.json", "luts/warm.cube"]
+    }
+  },
+  "transitions": {}
+}
+```
 
 #### `POST /api/projects/{project_id}/asset-library/import`
 
@@ -1201,9 +1248,10 @@ def font_path_for_style(self, style) -> Path | None:
   ```
 - `resolve_font()` 的最终回退顺序：
   1. 项目字体文件；
-  2. 旧 family 映射；
-  3. 打包默认中文字体；
-  4. `DejaVuSans` / `ImageFont.load_default()`。
+  2. 旧 family 映射（Windows 字体名，同时搜索常见 Linux/macOS 字体目录）；
+  3. `EDITING_DEFAULT_FONT_PATH` 配置的字体；
+  4. 常见 CJK 字体路径（Noto CJK / 文泉驿 / 苹方）；
+  5. `DejaVuSans` / `ImageFont.load_default()`。
 - 前端打包同一字体的 woff2，注册为 `sf-default`，作为 CSS 最终回退。
 - 确保预览和导出使用同一字体族。
 
@@ -1253,11 +1301,15 @@ def overlay_frame(self, time_ms: float) -> Image.Image | None:
 - 优点：不引入 SVG 渲染依赖，不受字体影响。
 - 缺点：文案替换需要素材库支持。
 
-**路线 B：工作台内渲染 SVG**
+**路线 B：工作台内渲染 SVG（当前实现）**
 
-- 引入 `resvg`（优先）或 headless Chromium。
-- 需要加载字体文件、处理 SVG 滤镜。
-- 成本高，P3 不优先。
+- 使用 resvg CLI（`RESVG_BIN`），预览和导出共用同一个渲染器。
+- 字体从在线 `fonts` 搜索并导入项目；WOFF/WOFF2 在导入时转换为 TTF/OTF，因为 resvg/fontdb 只接受原始 sfnt 字体。
+- 渲染前会把 SVG 的 `font-family` 重写为字体文件内部 family，避免“素材库显示名”和“字体内部 family”不一致。
+- 槽位按“相同文本分组 + 字号排序”推断主标题/副标题/其他文本；不依赖素材库元数据。
+- 预览通过 `POST /api/projects/{id}/art-text/render` 返回 PNG，前端用 `<img>` 叠加；导出由 `TimelineRenderer` 调用同一渲染器。
+- SVG 会先移除 `script`、`foreignObject`、事件属性和外部 `href`。
+- 限制：SVG 没有自动换行，槽位文字过长可能溢出；`tspan` 内部样式会被简化；同一 family 的多个字重目前只导入匹配到的第一个。
 
 **模板契约（建议素材库在 `extra` 中提供）：**
 

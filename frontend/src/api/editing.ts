@@ -803,3 +803,21 @@ export function parseEditingError(error: unknown): ParsedEditingError {
     changed: [],
   }
 }
+
+export interface ArtTextRenderPayload {
+  template_asset_id: string
+  slots: Record<string, string>
+  width?: number
+}
+
+export async function renderArtText(
+  projectId: string,
+  payload: ArtTextRenderPayload,
+): Promise<Blob> {
+  const { data } = await apiClient.post<Blob>(
+    `/projects/${encodeURIComponent(projectId)}/art-text/render`,
+    payload,
+    { responseType: 'blob' },
+  )
+  return data
+}

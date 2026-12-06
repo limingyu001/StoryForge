@@ -2,12 +2,20 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.editing.ids import (
     ASSET_ID_PATTERN,
     CHECKPOINT_ID_PATTERN,
     EFFECT_ID_PATTERN,
+    FONT_ID_PATTERN,
     ITEM_ID_PATTERN,
     LINKED_GROUP_ID_PATTERN,
     MARKER_ID_PATTERN,
@@ -24,7 +32,7 @@ from app.editing.ids import (
     new_id,
 )
 
-CURRENT_SCHEMA_VERSION = "1.3"
+CURRENT_SCHEMA_VERSION = "1.5"
 
 AssetId = Annotated[str, StringConstraints(pattern=ASSET_ID_PATTERN)]
 SequenceId = Annotated[str, StringConstraints(pattern=SEQUENCE_ID_PATTERN)]
@@ -42,15 +50,16 @@ LinkedGroupId = Annotated[str, StringConstraints(pattern=LINKED_GROUP_ID_PATTERN
 MarkerId = Annotated[str, StringConstraints(pattern=MARKER_ID_PATTERN)]
 VersionId = Annotated[str, StringConstraints(pattern=VERSION_ID_PATTERN)]
 CheckpointId = Annotated[str, StringConstraints(pattern=CHECKPOINT_ID_PATTERN)]
+FontId = Annotated[str, StringConstraints(pattern=FONT_ID_PATTERN)]
 
 ProjectId = Annotated[str, StringConstraints(pattern=r"^project_[a-f0-9]{12}$")]
 MediaId = Annotated[str, StringConstraints(pattern=r"^media_[a-f0-9]{12}$")]
 RunId = Annotated[str, StringConstraints(pattern=r"^run_[a-f0-9]{12}$")]
 
 AnalysisStatus = Literal["missing", "queued", "running", "ready", "failed"]
-TrackType = Literal["video", "audio", "subtitle"]
-AssetType = Literal["video", "audio"]
-SourceKind = Literal["uploaded", "generated", "linked"]
+TrackType = Literal["video", "audio", "subtitle", "overlay"]
+AssetType = Literal["video", "audio", "image", "art_text"]
+SourceKind = Literal["uploaded", "generated", "linked", "library"]
 TextRole = Literal["subtitle", "title", "lower_third", "caption", "note"]
 StoryboardStatus = Literal["draft", "approved", "rejected", "archived"]
 ShotStatus = Literal["draft", "approved", "rejected"]
@@ -147,6 +156,23 @@ class AssetProbe(EditingModel):
     color_space: str | None = None
 
 
+class LibrarySource(EditingModel):
+    """Provenance for an asset imported from the online asset library.
+
+    ``asset_id`` is the upstream library ID (e.g. ``bgm_xxx``). It is kept only
+    so imports can be de-duplicated and traced; rendering always uses the
+    project-local copy.
+    """
+
+    asset_id: str = Field(min_length=1, max_length=80)
+    type: str = Field(min_length=1, max_length=40)
+    version: str | None = None
+    sha256: str | None = None
+    license: str | None = None
+    attribution: str | None = None
+    original_url: str | None = None
+
+
 class AssetSource(EditingModel):
     kind: SourceKind = "uploaded"
     media_id: MediaId | None = None
@@ -154,6 +180,7 @@ class AssetSource(EditingModel):
     sha256: str | None = None
     size_bytes: int | None = Field(default=None, ge=0)
     probe: AssetProbe | None = None
+    library: LibrarySource | None = None
 
 
 class AssetAnalysis(EditingModel):
@@ -181,6 +208,23 @@ class EditingAsset(EditingModel):
 class AssetLibrary(EditingModel):
     revision: int = Field(default=1, ge=1)
     items: list[EditingAsset] = Field(default_factory=list)
+
+
+class EditingFont(EditingModel):
+    """A project-local font file imported from the online font library."""
+
+    id: FontId
+    name: str = Field(min_length=1, max_length=120)
+    family: str = Field(min_length=1, max_length=120)
+    relative_path: str
+    format: str = Field(min_length=1, max_length=16)
+    size_bytes: int = Field(ge=0)
+    sha256: str
+    license: str | None = None
+    attribution: str | None = None
+    library: LibrarySource | None = None
+    created_at: str
+    updated_at: str
 
 
 class TrackState(EditingModel):
@@ -324,20 +368,39 @@ def speed_curve_area(curve: SpeedCurve | None) -> float:
 
 class TextStyleFont(EditingModel):
     family: str = "Noto Sans SC"
+    asset_id: FontId | None = None
     size_px: int = Field(default=54, ge=1)
     weight: int = Field(default=600, ge=100, le=900)
     italic: bool = False
+
+
+def _color_or_default(value: Any, fallback: str) -> Any:
+    """A cleared color picker sends ``null``; keep the document renderable."""
+
+    if value is None or value == "":
+        return fallback
+    return value
 
 
 class TextStyleFill(EditingModel):
     color: HexColor = "#FFFFFF"
     opacity: float = Field(default=1.0, ge=0, le=1)
 
+    @field_validator("color", mode="before")
+    @classmethod
+    def default_color(cls, value: Any) -> Any:
+        return _color_or_default(value, "#FFFFFF")
+
 
 class TextStyleStroke(EditingModel):
     color: HexColor = "#000000"
     width_px: int = Field(default=4, ge=0)
     opacity: float = Field(default=0.9, ge=0, le=1)
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def default_color(cls, value: Any) -> Any:
+        return _color_or_default(value, "#000000")
 
 
 class TextStyleShadow(EditingModel):
@@ -347,11 +410,21 @@ class TextStyleShadow(EditingModel):
     offset_x_px: float = Field(default=0.0, ge=-64, le=64)
     offset_y_px: float = Field(default=2.0, ge=-64, le=64)
 
+    @field_validator("color", mode="before")
+    @classmethod
+    def default_color(cls, value: Any) -> Any:
+        return _color_or_default(value, "#000000")
+
 
 class TextStyleBackground(EditingModel):
     color: HexColor = "#000000"
     opacity: float = Field(default=0.0, ge=0, le=1)
     padding_px: int = Field(default=0, ge=0)
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def default_color(cls, value: Any) -> Any:
+        return _color_or_default(value, "#000000")
 
 
 class TextStylePosition(EditingModel):
@@ -445,7 +518,41 @@ class TextItem(EditingModel):
     updated_at: str
 
 
-EditingItem = Annotated[Union[ClipItem, TextItem], Field(discriminator="kind")]
+class ArtTextContent(EditingModel):
+    template_asset_id: AssetId
+    slots: dict[str, str] = Field(default_factory=dict)
+
+
+class OverlayItem(EditingModel):
+    id: ItemId
+    kind: Literal["overlay"] = "overlay"
+    name: str | None = None
+    timeline_start_ms: int = Field(ge=0)
+    duration_ms: int = Field(gt=0)
+    speed: float = Field(default=1.0, gt=0)
+    enabled: bool = True
+    asset_id: AssetId | None = None
+    art_text: ArtTextContent | None = None
+    transform: ItemTransform = Field(default_factory=ItemTransform)
+    blend_mode: BlendMode = "normal"
+    fit: Literal["contain", "cover", "original"] = "contain"
+    linked_group_id: LinkedGroupId | None = None
+    shot_id: ShotId | None = None
+    effects: list[EffectInstance] = Field(default_factory=list)
+    provenance: Provenance = Field(default_factory=Provenance)
+    created_at: str
+    updated_at: str
+
+    @model_validator(mode="after")
+    def check_source(self) -> "OverlayItem":
+        if (self.asset_id is None) == (self.art_text is None):
+            raise ValueError("叠加片段必须且只能提供 asset_id 或 art_text")
+        return self
+
+
+EditingItem = Annotated[
+    Union[ClipItem, TextItem, OverlayItem], Field(discriminator="kind")
+]
 
 
 class EditingTrack(EditingModel):
@@ -620,6 +727,7 @@ class EditingDocument(EditingModel):
     settings: EditingSettings = Field(default_factory=EditingSettings)
     assets: AssetLibrary = Field(default_factory=AssetLibrary)
     collections: list[dict[str, Any]] = Field(default_factory=list)
+    fonts: list[EditingFont] = Field(default_factory=list)
     text_styles: list[TextStyle] = Field(default_factory=list)
     transcripts: list[Transcript] = Field(default_factory=list)
     storyboards: list[Storyboard] = Field(default_factory=list)
@@ -649,7 +757,7 @@ def build_default_text_style(style_id: str | None = None) -> TextStyle:
 
 
 def item_timeline_duration_ms(item: EditingItem) -> int:
-    if item.kind == "text":
+    if item.kind in {"text", "overlay"}:
         return int(item.duration_ms)
     source_duration = item.source.out_ms - item.source.in_ms
     speed = item.speed if item.speed > 0 else 1.0

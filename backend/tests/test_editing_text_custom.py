@@ -7,7 +7,7 @@ from app.editing.schema import (
     TransformKeyframe,
 )
 from app.models.project import Project
-from app.schemas.editing import AddItemRequest
+from app.schemas.editing import AddItemRequest, UpdateItemRequest
 
 from test_editing_service import _call
 
@@ -82,6 +82,82 @@ def test_custom_text_with_independent_style_and_transform(
     assert item.text.style.font.family == "Georgia"
     assert item.transform.rotation == -8
     assert len(item.transform.keyframes["opacity"]) == 2
+
+
+def test_cleared_colors_fall_back_to_defaults() -> None:
+    style = TextVisualStyle(
+        font={"family": "Arial", "size_px": 54, "weight": 400, "italic": False},
+        fill={"color": None},
+        stroke={"color": "", "width_px": 0},
+        shadow={"color": None},
+        background={"color": None},
+    )
+
+    assert style.fill.color == "#FFFFFF"
+    assert style.stroke.color == "#000000"
+    assert style.shadow.color == "#000000"
+    assert style.background.color == "#000000"
+
+
+def test_text_style_and_style_id_can_be_cleared(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    sequence_id = _bootstrap(editing_service, sqlite_factory, project_id)
+    added = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                kind="text",
+                content="清除样式",
+                role="title",
+                duration_ms=3000,
+                text_style=_custom_style(),
+                expected_revision=1,
+            ),
+        ),
+    )
+    assert added.created_item is not None
+    item_id = added.created_item.id
+
+    cleared_style = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.update_item(
+            db,
+            project,
+            sequence_id,
+            item_id,
+            UpdateItemRequest(
+                text_style=None,
+                expected_revision=added.sequence.revision,
+            ),
+        ),
+    )
+    assert cleared_style.updated_items[0].text.style is None
+
+    cleared_id = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.update_item(
+            db,
+            project,
+            sequence_id,
+            item_id,
+            UpdateItemRequest(
+                style_id=None,
+                expected_revision=cleared_style.sequence.revision,
+            ),
+        ),
+    )
+    assert cleared_id.updated_items[0].text.style_id is None
 
 
 def test_two_texts_can_share_the_same_time_on_different_tracks(

@@ -69,9 +69,9 @@ const coverVariant = computed(() => {
 
       <div class="cover-bottom">
         <span class="file-name" :title="primaryVideo?.file_name">
-          {{ primaryVideo?.file_name ?? '还没有视频' }}
+          {{ primaryVideo?.file_name ?? '还没有素材' }}
         </span>
-        <span class="media-count">{{ mediaCount }} 个视频</span>
+        <span class="media-count">{{ mediaCount }} 个素材</span>
       </div>
     </div>
 
@@ -79,7 +79,7 @@ const coverVariant = computed(() => {
       <h3 class="card-title" :title="project.name">{{ project.name }}</h3>
 
       <p class="card-meta">
-        {{ mediaCount }} 个视频，{{ formatBytes(totalSize) }}
+        {{ mediaCount }} 个素材，{{ formatBytes(totalSize) }}
       </p>
 
       <div class="card-footer">

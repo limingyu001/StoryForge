@@ -250,7 +250,7 @@ class EditingCore:
 
         migrated = False
         source_version = document.schema_version
-        if source_version in {"1.0", "1.1", "1.2"}:
+        if source_version in {"1.0", "1.1", "1.2", "1.3", "1.4"}:
             try:
                 if recovered_from is None:
                     self._backup_before_migration(
@@ -702,8 +702,18 @@ class EditingCore:
             raise EditingNotFoundError("linked_group", group_id)
         return group
 
-    TRACK_TYPE_ORDER = {"video": 0, "audio": 1, "subtitle": 2}
-    TRACK_TYPE_PREFIX = {"video": "V", "audio": "A", "subtitle": "S"}
+    TRACK_TYPE_ORDER = {
+        "video": 0,
+        "overlay": 1,
+        "audio": 2,
+        "subtitle": 3,
+    }
+    TRACK_TYPE_PREFIX = {
+        "video": "V",
+        "overlay": "O",
+        "audio": "A",
+        "subtitle": "S",
+    }
 
     @staticmethod
     def _track_has_room(
@@ -776,6 +786,7 @@ class EditingCore:
     ) -> EditingTrack:
         type_label = {
             "video": "视频",
+            "overlay": "叠加",
             "audio": "音频",
             "subtitle": "字幕",
         }.get(track_type, track_type)

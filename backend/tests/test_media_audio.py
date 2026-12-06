@@ -66,6 +66,49 @@ def test_audio_upload_asset_and_timeline_placement(api_client, project_media) ->
     )
 
 
+def test_image_upload_asset_and_overlay(api_client, project_media) -> None:
+    from PIL import Image
+
+    project_id, _ = project_media
+    base = f"/api/projects/{project_id}"
+    buffer = io.BytesIO()
+    Image.new("RGBA", (4, 3), (255, 0, 0, 255)).save(
+        buffer, format="PNG"
+    )
+
+    uploaded = api_client.post(
+        f"{base}/upload",
+        files={"file": ("sticker.png", buffer.getvalue(), "image/png")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    media = uploaded.json()
+    assert media["file_type"] == "image"
+
+    document = api_client.get(f"{base}/editing").json()
+    asset = next(
+        entry for entry in document["assets"] if entry["media_id"] == media["id"]
+    )
+    assert asset["type"] == "image"
+    assert asset["width"] == 4
+    assert asset["height"] == 3
+    assert asset["duration_ms"] is None
+
+    sequence = document["sequences"][0]
+    created = api_client.post(
+        f"{base}/editing/sequences/{sequence['id']}/items",
+        json={
+            "kind": "overlay",
+            "asset_id": asset["id"],
+            "duration_ms": 2000,
+            "expected_revision": sequence["revision"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    item = created.json()["created_item"]
+    assert item["kind"] == "overlay"
+    assert item["overlay"]["asset_id"] == asset["id"]
+
+
 def test_video_upload_still_supported(api_client, project_media) -> None:
     project_id, _ = project_media
     uploaded = api_client.post(

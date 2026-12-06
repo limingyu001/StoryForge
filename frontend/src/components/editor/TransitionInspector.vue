@@ -93,6 +93,7 @@ function itemName(itemId: string): string {
     .find((entry) => entry.id === itemId)
   if (!item) return itemId
   if (item.kind === 'text') return item.text.content
+  if (item.kind === 'overlay') return '叠加'
   return editing.assetsById[item.source.asset_id]?.name ?? itemId
 }
 

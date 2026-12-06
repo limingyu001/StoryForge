@@ -9,6 +9,15 @@ from app.editing.animation import evaluate_transform
 from app.editing.schema import TextItem, TextStyle, TextVisualStyle
 
 WINDOWS_FONTS = Path("C:/Windows/Fonts")
+SYSTEM_FONT_DIRS = (
+    WINDOWS_FONTS,
+    Path("/usr/share/fonts/truetype/noto"),
+    Path("/usr/share/fonts/opentype/noto"),
+    Path("/usr/share/fonts/truetype/wqy"),
+    Path("/usr/share/fonts/truetype/dejavu"),
+    Path("/System/Library/Fonts"),
+    Path("/Library/Fonts"),
+)
 FONT_FAMILIES: dict[str, tuple[str, str, str]] = {
     "Noto Sans SC": ("msyh.ttc", "msyhbd.ttc", "msyh.ttc"),
     "Microsoft YaHei": ("msyh.ttc", "msyhbd.ttc", "msyh.ttc"),
@@ -21,6 +30,18 @@ FONT_FAMILIES: dict[str, tuple[str, str, str]] = {
     "Impact": ("impact.ttf", "impact.ttf", "impact.ttf"),
 }
 FALLBACK_FONTS = ("msyh.ttc", "arial.ttf", "DejaVuSans.ttf")
+# CJK-capable fonts checked after the legacy family map. This keeps export
+# usable on Linux deployments that do not have Windows fonts installed.
+FALLBACK_FONT_PATHS = (
+    WINDOWS_FONTS / "msyh.ttc",
+    WINDOWS_FONTS / "simhei.ttf",
+    WINDOWS_FONTS / "arial.ttf",
+    Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+    Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
+    Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+    Path("/System/Library/Fonts/PingFang.ttc"),
+)
 
 
 @dataclass
@@ -38,9 +59,42 @@ def _rgba(color: str, opacity: float) -> tuple[int, int, int, int]:
     return red, green, blue, max(0, min(255, int(round(opacity * 255))))
 
 
+def _load_font(
+    path: Path | None, size_px: int
+) -> ImageFont.FreeTypeFont | None:
+    if path is None:
+        return None
+    try:
+        if path.is_file():
+            return ImageFont.truetype(str(path), size=max(8, int(size_px)))
+    except OSError:
+        return None
+    return None
+
+
 def resolve_font(
-    family: str, size_px: int, weight: int, italic: bool
+    family: str,
+    size_px: int,
+    weight: int,
+    italic: bool,
+    *,
+    font_path: Path | None = None,
+    default_font_path: Path | None = None,
 ) -> ImageFont.FreeTypeFont:
+    """Resolve a usable font, preferring an explicit project font file.
+
+    Order:
+    1. explicit ``font_path`` (project font imported from the library);
+    2. legacy family map (Windows names, also searched in common system dirs);
+    3. configured default CJK font;
+    4. common CJK fallbacks;
+    5. Pillow's bundled default.
+    """
+
+    explicit = _load_font(font_path, size_px)
+    if explicit is not None:
+        return explicit
+
     candidates = FONT_FAMILIES.get(family, ())
     names: list[str] = []
     if italic:
@@ -53,14 +107,21 @@ def resolve_font(
     for name in names:
         if not name:
             continue
-        path = WINDOWS_FONTS / name
-        if not path.is_file():
-            path = Path(name)
-        if path.is_file():
-            try:
-                return ImageFont.truetype(str(path), size=max(8, int(size_px)))
-            except OSError:
-                continue
+        for directory in SYSTEM_FONT_DIRS:
+            loaded = _load_font(directory / name, size_px)
+            if loaded is not None:
+                return loaded
+        loaded = _load_font(Path(name), size_px)
+        if loaded is not None:
+            return loaded
+
+    configured = _load_font(default_font_path, size_px)
+    if configured is not None:
+        return configured
+    for path in FALLBACK_FONT_PATHS:
+        loaded = _load_font(path, size_px)
+        if loaded is not None:
+            return loaded
     return ImageFont.load_default()
 
 
@@ -93,12 +154,17 @@ def render_text_block(
     style: TextVisualStyle | TextStyle,
     frame_width: int,
     frame_height: int,
+    *,
+    font_path: Path | None = None,
+    default_font_path: Path | None = None,
 ) -> TextBlock:
     font = resolve_font(
         style.font.family,
         style.font.size_px,
         style.font.weight,
         style.font.italic,
+        font_path=font_path,
+        default_font_path=default_font_path,
     )
     measure = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
     max_width = max(32, int(frame_width * style.safe_area.width_pct / 100))
@@ -193,8 +259,18 @@ def render_text_layer(
     frame_height: int,
     local_ms: float,
     block: TextBlock | None = None,
+    *,
+    font_path: Path | None = None,
+    default_font_path: Path | None = None,
 ) -> Image.Image:
-    block = block or render_text_block(item, style, frame_width, frame_height)
+    block = block or render_text_block(
+        item,
+        style,
+        frame_width,
+        frame_height,
+        font_path=font_path,
+        default_font_path=default_font_path,
+    )
     values = evaluate_transform(item.transform, local_ms)
     image = block.image
     if values["scale"] != 1.0:

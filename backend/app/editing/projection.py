@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from app.core.config import get_settings
 from app.core.exceptions import StorageError
 from app.editing.schema import (
     ClipItem,
     EditingAsset,
     EditingDocument,
+    EditingFont,
     EditingItem,
     EditingSequence,
     TextItem,
@@ -13,11 +15,14 @@ from app.editing.schema import (
 )
 from app.editing.validation import collect_warnings
 from app.schemas.editing import (
+    EditingArtTextRead,
     EditingAssetRead,
     EditingClipSourceRead,
     EditingDirectorBindingRead,
     EditingEffectRead,
+    EditingFontRead,
     EditingItemRead,
+    EditingOverlayRead,
     EditingMutationRead,
     EditingProjectRead,
     EditingResolutionRead,
@@ -27,6 +32,7 @@ from app.schemas.editing import (
     EditingTextRead,
     EditingTrackRead,
     EditingTrackStateRead,
+    LibrarySourceRead,
 )
 from app.storage.local import LocalStorageService
 
@@ -52,6 +58,38 @@ def _availability(
     return "online" if path.is_file() else "offline"
 
 
+def _library_read(source) -> LibrarySourceRead | None:
+    if source is None:
+        return None
+    return LibrarySourceRead(
+        asset_id=source.asset_id,
+        type=source.type,
+        version=source.version,
+        sha256=source.sha256,
+        license=source.license,
+        attribution=source.attribution,
+    )
+
+
+def _font_content_url(project_id: str, font_id: str) -> str:
+    prefix = get_settings().api_prefix.rstrip("/")
+    return f"{prefix}/projects/{project_id}/fonts/{font_id}/content"
+
+
+def build_font_read(font: EditingFont, project_id: str) -> EditingFontRead:
+    return EditingFontRead(
+        id=font.id,
+        name=font.name,
+        family=font.family,
+        format=font.format,
+        size_bytes=font.size_bytes,
+        license=font.license,
+        attribution=font.attribution,
+        library=_library_read(font.library),
+        content_url=_font_content_url(project_id, font.id),
+    )
+
+
 def build_asset_read(
     asset: EditingAsset, document: EditingDocument, storage: LocalStorageService
 ) -> EditingAssetRead:
@@ -71,6 +109,8 @@ def build_asset_read(
         analysis_status=asset.analysis.status,
         tags=list(asset.tags),
         rating=asset.rating,
+        library=_library_read(asset.source.library),
+        art_text=dict(asset.text) if asset.type == "art_text" and asset.text else None,
     )
 
 
@@ -115,6 +155,22 @@ def build_item_read(item: EditingItem) -> EditingItemRead:
                 asset_id=item.source.asset_id,
                 in_ms=item.source.in_ms,
                 out_ms=item.source.out_ms,
+            ),
+        )
+    if item.kind == "overlay":
+        return EditingItemRead(
+            **common,
+            overlay=EditingOverlayRead(
+                asset_id=item.asset_id,
+                art_text=(
+                    EditingArtTextRead(
+                        template_asset_id=item.art_text.template_asset_id,
+                        slots=dict(item.art_text.slots),
+                    )
+                    if item.art_text is not None
+                    else None
+                ),
+                fit=item.fit,
             ),
         )
     return EditingItemRead(
@@ -257,6 +313,9 @@ def build_projection(
         ),
         assets=[
             build_asset_read(asset, document, storage) for asset in document.assets.items
+        ],
+        fonts=[
+            build_font_read(font, document.project_id) for font in document.fonts
         ],
         sequences=[build_sequence_read(sequence) for sequence in document.sequences],
         storyboards=[

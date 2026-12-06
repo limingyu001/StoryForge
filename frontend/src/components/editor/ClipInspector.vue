@@ -14,6 +14,7 @@ import {
   type EditingItem,
   type UpdateItemPayload,
 } from '@/types/editing'
+import { BLEND_OPTIONS } from '@/utils/blendModes'
 import { formatDuration, formatTimecode } from '@/utils/time'
 
 const props = defineProps<{
@@ -22,7 +23,7 @@ const props = defineProps<{
   fps: number
   playheadMs: number
   disabled: boolean
-  trackType: 'video' | 'audio' | 'subtitle' | null
+  trackType: 'video' | 'audio' | 'subtitle' | 'overlay' | null
   linked: boolean
 }>()
 
@@ -193,21 +194,6 @@ const splitHint = computed(() => {
     ? '在当前播放头位置分割'
     : '把播放头放到片段内部才能分割'
 })
-
-const BLEND_OPTIONS: Array<{ value: BlendMode; label: string }> = [
-  { value: 'normal', label: '正常' },
-  { value: 'multiply', label: '正片叠底' },
-  { value: 'screen', label: '滤色' },
-  { value: 'overlay', label: '叠加' },
-  { value: 'darken', label: '变暗' },
-  { value: 'lighten', label: '变亮' },
-  { value: 'color-dodge', label: '颜色减淡' },
-  { value: 'color-burn', label: '颜色加深' },
-  { value: 'hard-light', label: '强光' },
-  { value: 'soft-light', label: '柔光' },
-  { value: 'difference', label: '差值' },
-  { value: 'exclusion', label: '排除' },
-]
 
 async function commitBlendMode(value: BlendMode): Promise<void> {
   if (props.disabled) return

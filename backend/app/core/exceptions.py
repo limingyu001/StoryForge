@@ -26,6 +26,68 @@ class StorageError(StoryForgeError):
     """Raised for invalid or unavailable storage paths."""
 
 
+class AssetLibraryError(StoryForgeError):
+    """Base class for online asset library failures with a stable API code."""
+
+    code = "ASSET_LIBRARY_ERROR"
+    http_status = 502
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+    def to_detail(self) -> dict:
+        return {"code": self.code, "message": self.message}
+
+
+class AssetLibraryNotConfiguredError(AssetLibraryError):
+    code = "ASSET_LIBRARY_NOT_CONFIGURED"
+    http_status = 503
+
+    def __init__(self) -> None:
+        super().__init__("在线素材库尚未配置，请检查服务端 ASSET_LIBRARY_* 配置")
+
+
+class AssetLibraryAuthError(AssetLibraryError):
+    code = "ASSET_LIBRARY_AUTH_FAILED"
+    http_status = 502
+
+    def __init__(self) -> None:
+        super().__init__("在线素材库认证失败，请检查服务端 Agent Key")
+
+
+class AssetLibraryUnavailableError(AssetLibraryError):
+    code = "ASSET_LIBRARY_UNAVAILABLE"
+    http_status = 502
+
+    def __init__(self, message: str = "在线素材库暂时不可用") -> None:
+        super().__init__(message)
+
+
+class AssetLibraryNotFoundError(AssetLibraryError):
+    code = "ASSET_LIBRARY_ASSET_NOT_FOUND"
+    http_status = 404
+
+    def __init__(self, asset_id: str) -> None:
+        super().__init__(f"在线素材 {asset_id} 不存在")
+        self.asset_id = asset_id
+
+
+class AssetLibraryUnsupportedError(AssetLibraryError):
+    code = "ASSET_LIBRARY_UNSUPPORTED"
+    http_status = 422
+
+
+class AssetLibraryInvalidContentError(AssetLibraryError):
+    code = "ASSET_LIBRARY_INVALID_CONTENT"
+    http_status = 415
+
+
+class AssetLibraryTooLargeError(AssetLibraryError):
+    code = "ASSET_LIBRARY_TOO_LARGE"
+    http_status = 413
+
+
 class DirectorJobNotFoundError(StoryForgeError):
     def __init__(self, job_id: str) -> None:
         super().__init__(f"导演作业 {job_id} 不存在")
@@ -196,6 +258,7 @@ _NOT_FOUND_CODES = {
     "marker": "EDITING_MARKER_NOT_FOUND",
     "version": "EDITING_VERSION_NOT_FOUND",
     "checkpoint": "EDITING_CHECKPOINT_NOT_FOUND",
+    "font": "EDITING_FONT_NOT_FOUND",
 }
 _NOT_FOUND_LABELS = {
     "asset": "素材",
@@ -212,6 +275,7 @@ _NOT_FOUND_LABELS = {
     "marker": "标记",
     "version": "版本",
     "checkpoint": "检查点",
+    "font": "字体",
 }
 
 

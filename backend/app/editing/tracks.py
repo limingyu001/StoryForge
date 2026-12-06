@@ -72,7 +72,8 @@ class TrackMixin:
                     message="只能删除空轨道",
                 )
             peers = [entry for entry in sequence.tracks if entry.type == track.type]
-            if len(peers) <= 1:
+            # Overlay tracks are optional; the rest keep at least one lane.
+            if len(peers) <= 1 and track.type != "overlay":
                 raise EditingValidationError(
                     [f"至少保留一条 {track.type} 轨道"],
                     message="不能删除最后一条同类轨道",
@@ -166,6 +167,8 @@ class TrackMixin:
     ) -> str:
         if item.kind == "text":
             return "subtitle"
+        if item.kind == "overlay":
+            return "overlay"
         # A linked audio clip uses a video asset but lives on an audio track;
         # its current track decides which side of the link it represents.
         if current_track is not None and current_track.type == "audio":

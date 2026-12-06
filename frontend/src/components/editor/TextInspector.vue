@@ -85,6 +85,34 @@ const fontFamilies = [
   'Impact',
 ]
 
+const projectFonts = computed(() => editing.project?.fonts ?? [])
+
+const fontSelection = computed(() => {
+  const assetId = draft.font.asset_id
+  if (assetId) return `project:${assetId}`
+  return `system:${draft.font.family}`
+})
+
+const missingProjectFont = computed(() => {
+  const assetId = draft.font.asset_id
+  if (!assetId) return false
+  return !projectFonts.value.some((font) => font.id === assetId)
+})
+
+function changeFont(value: string): void {
+  if (value.startsWith('project:')) {
+    const id = value.slice('project:'.length)
+    const font = projectFonts.value.find((entry) => entry.id === id)
+    if (!font) return
+    draft.font.asset_id = font.id
+    draft.font.family = font.family
+  } else {
+    draft.font.asset_id = null
+    draft.font.family = value.replace(/^system:/, '')
+  }
+  scheduleStyleSave()
+}
+
 const sharedStyleId = computed(() => {
   const target = textItem.value
   if (!target) return null
@@ -138,6 +166,115 @@ function copyStyle(style: TextVisualStyle): TextVisualStyle {
   }
 }
 
+function finite(value: unknown, fallback: number): number {
+  const number = Number(value)
+  return Number.isFinite(number) ? number : fallback
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+function safeColor(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
+    ? value
+    : fallback
+}
+
+function normalizedStyle(): TextVisualStyle {
+  const style = copyStyle(draft)
+  // Element Plus inputs can temporarily hold null / fractional / empty
+  // values while the user is typing. Normalize everything to the backend's
+  // strict schema before saving.
+  style.font.family = String(style.font.family || 'Noto Sans SC')
+  style.font.asset_id = style.font.asset_id || null
+  style.font.size_px = Math.round(
+    clamp(finite(style.font.size_px, 54), 8, 400),
+  )
+  style.font.weight = Math.round(
+    clamp(finite(style.font.weight, 600), 100, 900),
+  )
+  style.fill.color = safeColor(style.fill.color, '#FFFFFF')
+  style.fill.opacity = clamp(finite(style.fill.opacity, 1), 0, 1)
+  style.stroke.color = safeColor(style.stroke.color, '#000000')
+  style.stroke.width_px = Math.round(
+    clamp(finite(style.stroke.width_px, 4), 0, 40),
+  )
+  style.stroke.opacity = clamp(finite(style.stroke.opacity, 0.9), 0, 1)
+  style.shadow.color = safeColor(style.shadow.color, '#000000')
+  style.shadow.opacity = clamp(finite(style.shadow.opacity, 0), 0, 1)
+  style.shadow.blur_px = clamp(finite(style.shadow.blur_px, 6), 0, 64)
+  style.shadow.offset_x_px = clamp(
+    finite(style.shadow.offset_x_px, 0),
+    -64,
+    64,
+  )
+  style.shadow.offset_y_px = clamp(
+    finite(style.shadow.offset_y_px, 2),
+    -64,
+    64,
+  )
+  style.background.color = safeColor(style.background.color, '#000000')
+  style.background.opacity = clamp(
+    finite(style.background.opacity, 0),
+    0,
+    1,
+  )
+  style.background.padding_px = Math.round(
+    clamp(finite(style.background.padding_px, 0), 0, 80),
+  )
+  style.position.x_pct = clamp(finite(style.position.x_pct, 50), 0, 100)
+  style.position.y_pct = clamp(finite(style.position.y_pct, 82), 0, 100)
+  style.line_height = clamp(finite(style.line_height, 1.25), 0.8, 3)
+  style.max_chars_per_line = Math.round(
+    clamp(finite(style.max_chars_per_line, 18), 1, 1000),
+  )
+  style.safe_area.width_pct = clamp(
+    finite(style.safe_area.width_pct, 90),
+    10,
+    100,
+  )
+  style.safe_area.height_pct = clamp(
+    finite(style.safe_area.height_pct, 90),
+    1,
+    100,
+  )
+  if (!['left', 'center', 'right'].includes(style.alignment)) {
+    style.alignment = 'center'
+  }
+  style.animation = style.animation ?? null
+  return style
+}
+
+type ColorField = 'fill' | 'stroke' | 'shadow' | 'background'
+
+function changeColor(field: ColorField, value: string | null): void {
+  const color = typeof value === 'string' ? value.trim() : ''
+  if (field === 'fill') {
+    draft.fill.color = color || '#FFFFFF'
+  } else if (field === 'stroke') {
+    if (!color) {
+      draft.stroke.color = '#000000'
+      draft.stroke.width_px = 0
+    } else {
+      draft.stroke.color = color
+    }
+  } else if (field === 'shadow') {
+    if (!color) {
+      draft.shadow.color = '#000000'
+      draft.shadow.opacity = 0
+    } else {
+      draft.shadow.color = color
+    }
+  } else if (!color) {
+    draft.background.color = '#000000'
+    draft.background.opacity = 0
+  } else {
+    draft.background.color = color
+  }
+  scheduleStyleSave()
+}
+
 function resetDraft(): void {
   const target = textItem.value
   if (!target) return
@@ -178,9 +315,10 @@ function scheduleStyleSave(): void {
   if (!independent.value && !editingShared.value) return
   window.clearTimeout(styleTimer)
   styleTimer = window.setTimeout(() => {
+    const style = normalizedStyle()
     if (independent.value) {
       void editing
-        .updateClip(target.id, { text_style: copyStyle(draft) })
+        .updateClip(target.id, { text_style: style })
         .then((ok) => {
           if (!ok && editing.error) ElMessage.error(editing.error)
         })
@@ -190,16 +328,16 @@ function scheduleStyleSave(): void {
     if (!sharedId) return
     void subtitles
       .updateStyle(sharedId, {
-        font: { ...draft.font },
-        fill: { ...draft.fill },
-        stroke: { ...draft.stroke },
-        shadow: { ...draft.shadow },
-        background: { ...draft.background },
-        position: { ...draft.position },
-        alignment: draft.alignment,
-        line_height: draft.line_height,
-        max_chars_per_line: draft.max_chars_per_line,
-        safe_area: { ...draft.safe_area },
+        font: { ...style.font },
+        fill: { ...style.fill },
+        stroke: { ...style.stroke },
+        shadow: { ...style.shadow },
+        background: { ...style.background },
+        position: { ...style.position },
+        alignment: style.alignment,
+        line_height: style.line_height,
+        max_chars_per_line: style.max_chars_per_line,
+        safe_area: { ...style.safe_area },
       })
       .then((ok) => {
         if (!ok && subtitles.error) ElMessage.error(subtitles.error)
@@ -456,14 +594,27 @@ async function removeItem(): Promise<void> {
           <label>
             字体
             <el-select
-              v-model="draft.font.family"
+              :model-value="fontSelection"
               size="small"
               filterable
-              allow-create
-              default-first-option
-              @change="scheduleStyleSave"
+              @change="changeFont($event as string)"
             >
-              <el-option v-for="family in fontFamilies" :key="family" :label="family" :value="family" />
+              <el-option-group label="系统字体">
+                <el-option
+                  v-for="family in fontFamilies"
+                  :key="`system:${family}`"
+                  :label="family"
+                  :value="`system:${family}`"
+                />
+              </el-option-group>
+              <el-option-group v-if="projectFonts.length" label="项目字体">
+                <el-option
+                  v-for="font in projectFonts"
+                  :key="`project:${font.id}`"
+                  :label="`${font.name}（${font.family}）`"
+                  :value="`project:${font.id}`"
+                />
+              </el-option-group>
             </el-select>
           </label>
           <label>
@@ -513,11 +664,22 @@ async function removeItem(): Promise<void> {
           </label>
         </div>
 
+        <p v-if="missingProjectFont" class="font-warning">
+          当前引用的项目字体已不存在，预览/导出会回退到系统字体。
+        </p>
+        <p v-else-if="projectFonts.length" class="font-hint">
+          项目字体来自在线素材库；单字重字体的粗细/斜体可能由系统合成。更多字体请到左侧「在线素材库 → 字体」导入。
+        </p>
+
         <div class="style-subhead">填充与描边</div>
         <div class="color-grid">
           <label>
             文字色
-            <el-color-picker v-model="draft.fill.color" size="small" @change="scheduleStyleSave" />
+            <el-color-picker
+              v-model="draft.fill.color"
+              size="small"
+              @change="changeColor('fill', $event as string | null)"
+            />
           </label>
           <label>
             不透明度
@@ -533,7 +695,11 @@ async function removeItem(): Promise<void> {
           </label>
           <label>
             描边色
-            <el-color-picker v-model="draft.stroke.color" size="small" @change="scheduleStyleSave" />
+            <el-color-picker
+              v-model="draft.stroke.color"
+              size="small"
+              @change="changeColor('stroke', $event as string | null)"
+            />
           </label>
           <label>
             描边宽
@@ -552,7 +718,11 @@ async function removeItem(): Promise<void> {
         <div class="color-grid">
           <label>
             阴影色
-            <el-color-picker v-model="draft.shadow.color" size="small" @change="scheduleStyleSave" />
+            <el-color-picker
+              v-model="draft.shadow.color"
+              size="small"
+              @change="changeColor('shadow', $event as string | null)"
+            />
           </label>
           <label>
             不透明度
@@ -605,7 +775,11 @@ async function removeItem(): Promise<void> {
         <div class="color-grid">
           <label>
             背景色
-            <el-color-picker v-model="draft.background.color" size="small" @change="scheduleStyleSave" />
+            <el-color-picker
+              v-model="draft.background.color"
+              size="small"
+              @change="changeColor('background', $event as string | null)"
+            />
           </label>
           <label>
             背景不透明度
@@ -880,6 +1054,23 @@ async function removeItem(): Promise<void> {
 .style-grid :deep(.el-select),
 .style-grid :deep(.el-input-number) {
   width: 100%;
+}
+
+.font-warning {
+  margin-top: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  color: #a8584d;
+  font-size: 8px;
+  line-height: 1.5;
+  background: #fdf4f2;
+}
+
+.font-hint {
+  margin-top: 5px;
+  color: var(--faint);
+  font-size: 8px;
+  line-height: 1.5;
 }
 
 .style-subhead {

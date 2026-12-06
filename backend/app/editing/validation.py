@@ -23,6 +23,7 @@ from app.editing.schema import (
     EditingSequence,
     EditingTrack,
     ItemTransform,
+    OverlayItem,
     TextItem,
     item_timeline_duration_ms,
     item_timeline_end_ms,
@@ -152,19 +153,34 @@ def _collect_errors(
     asset_map: dict[str, EditingAsset] = {}
     for asset in document.assets.items:
         register(asset.id, "素材")
-        if asset.type not in {"video", "audio"}:
+        if asset.type not in {"video", "audio", "image", "art_text"}:
             errors.append(f"不支持的素材类型：{asset.id}")
         if not asset.source.media_id:
-            errors.append(f"视频素材缺少 media_id：{asset.id}")
+            errors.append(f"素材缺少 media_id：{asset.id}")
         if not _is_safe_relative_path(asset.source.relative_path):
             errors.append(f"素材路径必须是项目内相对路径：{asset.id}")
+        if asset.source.kind == "library":
+            if asset.source.library is None:
+                errors.append(f"素材库素材缺少来源信息：{asset.id}")
+            elif not asset.source.library.asset_id:
+                errors.append(f"素材库素材缺少 library asset_id：{asset.id}")
         asset_map[asset.id] = asset
+
+    # --- Fonts ----------------------------------------------------------
+    font_map = {}
+    for font in document.fonts:
+        register(font.id, "字体")
+        font_map[font.id] = font
+        if not _is_safe_relative_path(font.relative_path):
+            errors.append(f"字体路径必须是项目内相对路径：{font.id}")
 
     # --- Text styles ----------------------------------------------------
     style_map = {}
     for style in document.text_styles:
         register(style.id, "文本样式")
         style_map[style.id] = style
+        if style.font.asset_id is not None and style.font.asset_id not in font_map:
+            errors.append(f"文本样式引用的字体不存在：{style.id}")
     if document.settings.default_text_style_id:
         if document.settings.default_text_style_id not in style_map:
             errors.append("settings.default_text_style_id 指向不存在的样式")
@@ -234,7 +250,12 @@ def _collect_errors(
                 errors.append(f"序列绑定的故事板 revision 不存在：{sequence.id}")
 
         track_ids: set[str] = set()
-        index_by_type: dict[str, set[int]] = {"video": set(), "audio": set(), "subtitle": set()}
+        index_by_type: dict[str, set[int]] = {
+            "video": set(),
+            "audio": set(),
+            "subtitle": set(),
+            "overlay": set(),
+        }
         item_map: dict[str, tuple[EditingTrack, object]] = {}
         track_map: dict[str, EditingTrack] = {}
 
@@ -268,7 +289,7 @@ def _collect_errors(
                     errors.append(f"同轨片段重叠：{track.id}")
                 previous_start = item.timeline_start_ms
                 previous_end = item_timeline_end_ms(item)
-                if isinstance(item, (ClipItem, TextItem)):
+                if isinstance(item, (ClipItem, TextItem, OverlayItem)):
                     errors.extend(
                         _validate_transform(
                             item.transform,
@@ -283,8 +304,8 @@ def _collect_errors(
                     errors.extend(validate_effect_instance(effect, target=target))
 
                 if item.kind == "clip":
-                    if track.type == "subtitle":
-                        errors.append(f"视频片段不能放在字幕轨：{item.id}")
+                    if track.type in {"subtitle", "overlay"}:
+                        errors.append(f"视频片段不能放在{track.type}轨：{item.id}")
                     if item.source.in_ms < 0:
                         errors.append(f"片段素材入点不能为负：{item.id}")
                     if item.source.out_ms <= item.source.in_ms:
@@ -309,6 +330,37 @@ def _collect_errors(
                         and item.text.style_id not in style_map
                     ):
                         errors.append(f"字幕片段引用的样式不存在：{item.id}")
+                elif item.kind == "overlay":
+                    if track.type != "overlay":
+                        errors.append(f"叠加片段只能放在叠加轨：{item.id}")
+                    if item.duration_ms <= 0:
+                        errors.append(f"叠加片段时长必须大于 0：{item.id}")
+                    if item.effects:
+                        errors.append(f"P3 暂不支持叠加片段效果：{item.id}")
+                    if item.art_text is not None:
+                        template = asset_map.get(
+                            item.art_text.template_asset_id
+                        )
+                        if template is None:
+                            errors.append(
+                                f"艺术字模板不存在：{item.id}"
+                            )
+                        elif template.type != "art_text":
+                            errors.append(
+                                f"艺术字模板类型不正确：{item.id}"
+                            )
+                    elif item.asset_id is not None:
+                        asset = asset_map.get(item.asset_id)
+                        if asset is None:
+                            errors.append(
+                                f"叠加素材不存在：{item.id}"
+                            )
+                        elif asset.type not in {"image", "video"}:
+                            errors.append(
+                                f"叠加素材类型不正确：{item.id}"
+                            )
+                    else:
+                        errors.append(f"叠加片段缺少素材：{item.id}")
 
         # --- Linked groups ----------------------------------------------
         membership: dict[str, str] = {}
@@ -427,9 +479,27 @@ def _collect_warnings(
     asset_map = {asset.id: asset for asset in document.assets.items}
     style_map = {style.id: style for style in document.text_styles}
     default_style = style_map.get(document.settings.default_text_style_id or "")
+    font_map = {font.id: font for font in document.fonts}
 
     if not document.text_styles:
         warnings.append("工程里还没有文本样式，字幕会使用默认显示")
+
+    for style in document.text_styles:
+        font_id = style.font.asset_id
+        if not font_id:
+            continue
+        font = font_map.get(font_id)
+        if font is None:
+            warnings.append(f"文本样式「{style.name}」引用的字体不存在，将回退到系统字体")
+            continue
+        try:
+            font_path = storage.resolve_project_relative_path(
+                document.project_id, font.relative_path
+            ) if storage is not None else None
+        except StorageError:
+            font_path = None
+        if font_path is None or not font_path.is_file():
+            warnings.append(f"字体「{font.name}」文件离线，预览/导出可能不一致")
 
     online_assets: set[str] = set()
     for asset in document.assets.items:
@@ -447,7 +517,10 @@ def _collect_warnings(
         else:
             warnings.append(f"素材「{asset.name}」离线，暂时无法预览")
 
-        if _asset_duration_ms(asset) is None:
+        if (
+            asset.type in {"video", "audio"}
+            and _asset_duration_ms(asset) is None
+        ):
             warnings.append(f"素材「{asset.name}」时长未知，默认按 5 秒加入")
 
     for storyboard in document.storyboards:
@@ -514,7 +587,7 @@ def _collect_warnings(
                         warnings.append(
                             f"片段「{asset.name}」的素材出点超出已知时长，可能使用了旧数据"
                         )
-                else:
+                elif item.kind == "text":
                     style = (
                         item.text.style
                         or style_map.get(item.text.style_id or "")

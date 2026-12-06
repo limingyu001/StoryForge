@@ -52,11 +52,29 @@ class LocalStorageService:
         "assets",
         "assets/frames",
         "assets/audio",
+        "assets/library",
+        "assets/library/bgm",
+        "assets/library/sfx",
+        "assets/library/image",
+        "assets/library/video",
+        "assets/library/art_text",
+        "assets/fonts",
         "editing",
         "renders",
         "covers",
         "logs",
     )
+
+    # Online-library imports are restricted to these server-side destinations.
+    # Callers pass a logical kind; they never construct a filesystem path.
+    LIBRARY_SUBDIRS = {
+        "bgm": "assets/library/bgm",
+        "sfx": "assets/library/sfx",
+        "image": "assets/library/image",
+        "video": "assets/library/video",
+        "art_text": "assets/library/art_text",
+        "font": "assets/fonts",
+    }
     ANALYSIS_RUN_SUBDIRECTORIES = (
         "frames",
         "frames_model",
@@ -72,15 +90,19 @@ class LocalStorageService:
         max_upload_size_bytes: int,
         allowed_extensions: set[str],
         audio_extensions: set[str] | None = None,
+        image_extensions: set[str] | None = None,
     ) -> None:
         self.root = root.resolve()
         self.max_upload_size_bytes = max_upload_size_bytes
         self.audio_extensions = {
             extension.lower() for extension in (audio_extensions or set())
         }
+        self.image_extensions = {
+            extension.lower() for extension in (image_extensions or set())
+        }
         self.allowed_extensions = {
             extension.lower() for extension in allowed_extensions
-        } | self.audio_extensions
+        } | self.audio_extensions | self.image_extensions
 
     def ensure_root(self) -> Path:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -150,21 +172,26 @@ class LocalStorageService:
             raise UnsupportedMediaTypeError(f"不支持的文件类型，仅允许：{allowed}")
 
         file_name = self._sanitize_filename(base_name)
-        header = await upload.read(32)
+        header = await upload.read(512)
         if not header:
             raise UnsupportedMediaTypeError("文件为空，无法作为素材")
-        media_type = "audio" if suffix in self.audio_extensions else "video"
-        valid = (
-            self._looks_like_audio(header, suffix)
-            if media_type == "audio"
-            else self._looks_like_video(header, suffix)
-        )
+        if suffix in self.audio_extensions:
+            media_type = "audio"
+        elif suffix in self.image_extensions:
+            media_type = "image"
+        else:
+            media_type = "video"
+        if media_type == "audio":
+            valid = self._looks_like_audio(header, suffix)
+            mismatch = "文件内容与音频格式不匹配"
+        elif media_type == "image":
+            valid = self._looks_like_image(header, suffix)
+            mismatch = "文件内容与图片格式不匹配"
+        else:
+            valid = self._looks_like_video(header, suffix)
+            mismatch = "文件内容与视频格式不匹配"
         if not valid:
-            raise UnsupportedMediaTypeError(
-                "文件内容与音频格式不匹配"
-                if media_type == "audio"
-                else "文件内容与视频格式不匹配"
-            )
+            raise UnsupportedMediaTypeError(mismatch)
         await upload.seek(0)
 
         project_dir = self.create_project_structure(project_id)
@@ -183,7 +210,7 @@ class LocalStorageService:
                     output.write(chunk)
 
             if size == 0:
-                raise UnsupportedMediaTypeError("文件为空，无法作为视频素材")
+                raise UnsupportedMediaTypeError("文件为空，无法作为素材")
 
             part_path.replace(destination)
         except Exception:
@@ -230,6 +257,49 @@ class LocalStorageService:
             relative_path=f"assets/audio/{destination.name}",
             size=len(data),
             media_type="audio",
+        )
+
+    def save_library_file(
+        self,
+        project_id: str,
+        data: bytes,
+        *,
+        file_name: str,
+        kind: str,
+        media_type: str = "application/octet-stream",
+    ) -> StoredFile:
+        """Persist an online-library import inside the project directory.
+
+        ``kind`` is a logical bucket from :attr:`LIBRARY_SUBDIRS`; the caller
+        never supplies a raw path. The write is atomic and the returned
+        project-relative path is safe to store in ``project.json``.
+        """
+
+        if not data:
+            raise UnsupportedMediaTypeError("素材内容为空")
+        subdir = self.LIBRARY_SUBDIRS.get(kind)
+        if subdir is None:
+            raise StorageError(f"不支持的素材库存储类型：{kind}")
+
+        raw_name = Path(file_name.replace("\\", "/")).name
+        sanitized = self._sanitize_filename(raw_name)
+        project_dir = self.create_project_structure(project_id)
+        target_dir = project_dir / subdir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        destination = self._unique_destination(target_dir, sanitized)
+        part_path = target_dir / f".{uuid.uuid4().hex}.part"
+        try:
+            part_path.write_bytes(data)
+            part_path.replace(destination)
+        except Exception:
+            part_path.unlink(missing_ok=True)
+            raise
+
+        return StoredFile(
+            file_name=sanitized,
+            relative_path=f"{subdir}/{destination.name}",
+            size=len(data),
+            media_type=media_type,
         )
 
     # --- Analysis run storage ------------------------------------------------
@@ -417,6 +487,29 @@ class LocalStorageService:
         suffix = Path(file_name).suffix
         stem = Path(file_name).stem
         return directory / f"{stem}_{uuid.uuid4().hex[:6]}{suffix}"
+
+    @staticmethod
+    def _looks_like_image(header: bytes, suffix: str) -> bool:
+        if suffix == ".png":
+            return header.startswith(b"\x89PNG\r\n\x1a\n")
+        if suffix in {".jpg", ".jpeg"}:
+            return header.startswith(b"\xff\xd8\xff")
+        if suffix == ".gif":
+            return header.startswith(b"GIF87a") or header.startswith(
+                b"GIF89a"
+            )
+        if suffix == ".webp":
+            return (
+                len(header) >= 12
+                and header[:4] == b"RIFF"
+                and header[8:12] == b"WEBP"
+            )
+        if suffix == ".svg":
+            sample = header.lower()
+            return b"<svg" in sample or (
+                sample.startswith(b"<?xml") and b"<svg" in sample
+            )
+        return False
 
     @staticmethod
     def _looks_like_video(header: bytes, suffix: str) -> bool:

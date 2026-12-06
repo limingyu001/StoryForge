@@ -31,6 +31,7 @@ import PreviewStage from '@/components/editor/PreviewStage.vue'
 import RenderDialog from '@/components/editor/RenderDialog.vue'
 import ShortcutsDialog from '@/components/editor/ShortcutsDialog.vue'
 import StoryboardPanel from '@/components/editor/StoryboardPanel.vue'
+import OverlayInspector from '@/components/editor/OverlayInspector.vue'
 import TextInspector from '@/components/editor/TextInspector.vue'
 import TimelineCanvas from '@/components/editor/TimelineCanvas.vue'
 import TrackInspector from '@/components/editor/TrackInspector.vue'
@@ -47,6 +48,7 @@ type RightTab =
   | 'filter'
   | 'effect'
   | 'subtitle'
+  | 'overlay'
   | 'transition'
   | 'track'
   | 'versions'
@@ -89,7 +91,14 @@ const selectedTrackLocked = computed(
 
 const canSplit = computed(() => {
   const item = selectedItem.value
-  if (!item || disabled.value || selectedTrackLocked.value) return false
+  if (
+    !item ||
+    item.kind === 'overlay' ||
+    disabled.value ||
+    selectedTrackLocked.value
+  ) {
+    return false
+  }
   return (
     store.playheadMs > item.timeline_start_ms &&
     store.playheadMs < item.timeline_end_ms
@@ -144,7 +153,11 @@ watch(
   () => selectedItem.value?.kind,
   (kind) => {
     if (kind === 'text') rightTab.value = 'subtitle'
-    else if (kind === 'clip' && rightTab.value === 'subtitle') {
+    else if (kind === 'overlay') rightTab.value = 'overlay'
+    else if (
+      kind === 'clip' &&
+      (rightTab.value === 'subtitle' || rightTab.value === 'overlay')
+    ) {
       rightTab.value = 'clip'
     }
   },
@@ -182,8 +195,49 @@ function notifyFailure(): void {
   }
 }
 
+function defaultArtTextSlots(asset: EditingAsset): Record<string, string> {
+  const slots: Record<string, string> = {}
+  for (const slot of asset.art_text?.slots ?? []) {
+    slots[slot.id] = slot.original
+  }
+  return slots
+}
+
+async function addOverlayAsset(
+  asset: EditingAsset,
+  timelineStartMs?: number,
+  trackId?: string | null,
+): Promise<void> {
+  const ok =
+    asset.type === 'art_text'
+      ? await store.addOverlay({
+          artText: {
+            template_asset_id: asset.id,
+            slots: defaultArtTextSlots(asset),
+          },
+          timelineStartMs,
+          trackId: trackId ?? null,
+        })
+      : await store.addOverlay({
+          assetId: asset.id,
+          timelineStartMs,
+          trackId: trackId ?? null,
+        })
+  if (!ok) {
+    notifyFailure()
+    return
+  }
+  rightTab.value = 'overlay'
+  ElMessage.success('已加入叠加轨，可在右侧编辑')
+}
+
 async function addAsset(payload: { assetId: string; linkAudio: boolean }): Promise<void> {
-  const durationKnown = store.assetsById[payload.assetId]?.duration_ms !== null
+  const asset = store.assetsById[payload.assetId]
+  if (asset && (asset.type === 'art_text' || asset.type === 'image')) {
+    await addOverlayAsset(asset)
+    return
+  }
+  const durationKnown = asset?.duration_ms !== null
   const ok = await store.addClip(payload.assetId, undefined, {
     linkAudio: payload.linkAudio,
   })
@@ -201,6 +255,15 @@ function handleDropAdd(payload: {
   timelineStartMs: number
   trackId?: string
 }): void {
+  const asset = store.assetsById[payload.assetId]
+  if (asset && (asset.type === 'art_text' || asset.type === 'image')) {
+    void addOverlayAsset(
+      asset,
+      payload.timelineStartMs,
+      payload.trackId ?? null,
+    )
+    return
+  }
   void store
     .addClip(payload.assetId, payload.timelineStartMs, {
       linkAudio: store.linkAudio,
@@ -221,7 +284,9 @@ async function handleCreateText(): Promise<void> {
   }
 }
 
-async function handleAddTrack(type: 'video' | 'audio' | 'subtitle'): Promise<void> {
+async function handleAddTrack(
+  type: 'video' | 'audio' | 'subtitle' | 'overlay',
+): Promise<void> {
   const ok = await store.addTrack(type)
   if (ok) ElMessage.success('轨道已添加')
   else notifyFailure()
@@ -307,6 +372,10 @@ async function handleSplit(): Promise<void> {
   const item = selectedItem.value
   if (!item) {
     ElMessage.info('先选中一个片段再分割')
+    return
+  }
+  if (item.kind === 'overlay') {
+    ElMessage.info('叠加片段暂不支持分割')
     return
   }
   if (selectedTrackLocked.value) {
@@ -735,6 +804,7 @@ function handleKeydown(event: KeyboardEvent): void {
             :fps="fps"
             :sequence="sequence"
             :assets-by-id="store.assetsById"
+            :fonts="project.fonts ?? []"
             :text-styles="project.text_styles"
             :default-style-id="project.settings.default_text_style_id ?? null"
             @update-playhead="store.setPlayheadQuiet"
@@ -946,6 +1016,13 @@ function handleKeydown(event: KeyboardEvent): void {
             </button>
             <button
               type="button"
+              :class="{ active: rightTab === 'overlay' }"
+              @click="rightTab = 'overlay'"
+            >
+              叠加
+            </button>
+            <button
+              type="button"
               :class="{ active: rightTab === 'transition' }"
               @click="rightTab = 'transition'"
             >
@@ -983,6 +1060,7 @@ function handleKeydown(event: KeyboardEvent): void {
           <FilterInspector v-else-if="rightTab === 'filter'" />
           <EffectInspector v-else-if="rightTab === 'effect'" />
           <TextInspector v-else-if="rightTab === 'subtitle'" />
+          <OverlayInspector v-else-if="rightTab === 'overlay'" />
           <TransitionInspector v-else-if="rightTab === 'transition'" />
           <TrackInspector v-else-if="rightTab === 'track'" />
           <VersionPanel v-else />

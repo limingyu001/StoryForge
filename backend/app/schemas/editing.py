@@ -24,7 +24,7 @@ from app.editing.schema import (
 )
 
 AnalysisStatus = Literal["missing", "queued", "running", "ready", "failed"]
-TrackType = Literal["video", "audio", "subtitle"]
+TrackType = Literal["video", "audio", "subtitle", "overlay"]
 Availability = Literal["online", "offline"]
 RecoveredFrom = Literal["backup", "snapshot"]
 RippleMode = Literal["lift", "ripple"]
@@ -35,7 +35,7 @@ RippleScope = Literal["linked", "track", "all_tracks"]
 
 
 class AddItemRequest(BaseModel):
-    kind: Literal["clip", "text"] = "clip"
+    kind: Literal["clip", "text", "overlay"] = "clip"
     asset_id: str | None = Field(default=None, max_length=40)
     track_id: str | None = Field(default=None, max_length=40)
     timeline_start_ms: int | None = Field(default=None, ge=0)
@@ -47,6 +47,8 @@ class AddItemRequest(BaseModel):
     role: TextRole = "subtitle"
     style_id: str | None = Field(default=None, max_length=40)
     text_style: TextVisualStyle | None = None
+    art_text: dict[str, Any] | None = None
+    fit: Literal["contain", "cover", "original"] = "contain"
     transform: ItemTransform | None = None
     speed_curve: SpeedCurve | None = None
     blend_mode: BlendMode | None = None
@@ -63,6 +65,8 @@ class AddItemRequest(BaseModel):
         if self.kind == "text":
             if not self.content or not self.content.strip():
                 raise ValueError("text 片段必须提供 content")
+        if self.kind == "overlay" and not self.asset_id and not self.art_text:
+            raise ValueError("overlay 片段必须提供 asset_id 或 art_text")
         return self
 
 
@@ -89,6 +93,18 @@ class BatchDeleteRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=200)
 
 
+_UPDATE_NULLABLE_FIELDS = {
+    "speed_curve",
+    "text_style",
+    "art_text",
+    "style_id",
+    "speaker",
+    "shot_id",
+    "rationale",
+    "deviation_reason",
+}
+
+
 class UpdateItemRequest(BaseModel):
     timeline_start_ms: int | None = Field(default=None, ge=0)
     source_in_ms: int | None = Field(default=None, ge=0)
@@ -103,6 +119,8 @@ class UpdateItemRequest(BaseModel):
     role: TextRole | None = None
     style_id: str | None = None
     text_style: TextVisualStyle | None = None
+    art_text: dict[str, Any] | None = None
+    fit: Literal["contain", "cover", "original"] | None = None
     transform: ItemTransform | None = None
     duration_ms: int | None = Field(default=None, gt=0)
     speaker: str | None = None
@@ -126,6 +144,8 @@ class UpdateItemRequest(BaseModel):
             "role",
             "style_id",
             "text_style",
+            "art_text",
+            "fit",
             "transform",
             "duration_ms",
             "speaker",
@@ -133,9 +153,14 @@ class UpdateItemRequest(BaseModel):
             "rationale",
             "deviation_reason",
         )
-        # ``speed_curve: null`` is meaningful (turn the curve off), so its
-        # presence counts even when the value is None.
-        if "speed_curve" not in self.model_fields_set and all(
+        # These fields are meaningfully nullable: ``text_style: null`` clears
+        # an independent style, ``style_id: null`` falls back to the default
+        # style, ``speed_curve: null`` turns the curve off. Their presence in
+        # the request counts even when the value is None.
+        nullable_present = any(
+            name in self.model_fields_set for name in _UPDATE_NULLABLE_FIELDS
+        )
+        if not nullable_present and all(
             getattr(self, name) is None for name in fields
         ):
             raise ValueError("至少需要提供一个要修改的字段")
@@ -361,6 +386,12 @@ class GenerateSubtitlesRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=200)
 
 
+class ArtTextRenderRequest(BaseModel):
+    template_asset_id: str = Field(min_length=1, max_length=40)
+    slots: dict[str, str] = Field(default_factory=dict)
+    width: int = Field(default=1920, ge=320, le=3840)
+
+
 class UpdateTextStyleRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     font: TextStyleFont | None = None
@@ -491,9 +522,30 @@ class EditingSettingsRead(BaseModel):
     default_text_style_id: str | None = None
 
 
+class LibrarySourceRead(BaseModel):
+    asset_id: str
+    type: str
+    version: str | None = None
+    sha256: str | None = None
+    license: str | None = None
+    attribution: str | None = None
+
+
+class EditingFontRead(BaseModel):
+    id: str
+    name: str
+    family: str
+    format: str
+    size_bytes: int
+    license: str | None = None
+    attribution: str | None = None
+    library: LibrarySourceRead | None = None
+    content_url: str
+
+
 class EditingAssetRead(BaseModel):
     id: str
-    type: Literal["video", "audio"]
+    type: Literal["video", "audio", "image", "art_text"]
     name: str
     media_id: str | None = None
     size_bytes: int | None = None
@@ -506,6 +558,8 @@ class EditingAssetRead(BaseModel):
     analysis_status: AnalysisStatus
     tags: list[str] = Field(default_factory=list)
     rating: int | None = None
+    library: LibrarySourceRead | None = None
+    art_text: dict[str, Any] | None = None
 
 
 class EditingClipSourceRead(BaseModel):
@@ -531,9 +585,20 @@ class EditingEffectRead(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class EditingArtTextRead(BaseModel):
+    template_asset_id: str
+    slots: dict[str, str] = Field(default_factory=dict)
+
+
+class EditingOverlayRead(BaseModel):
+    asset_id: str | None = None
+    art_text: EditingArtTextRead | None = None
+    fit: Literal["contain", "cover", "original"] = "contain"
+
+
 class EditingItemRead(BaseModel):
     id: str
-    kind: Literal["clip", "text"]
+    kind: Literal["clip", "text", "overlay"]
     name: str | None = None
     timeline_start_ms: int
     timeline_end_ms: int
@@ -542,6 +607,7 @@ class EditingItemRead(BaseModel):
     enabled: bool
     source: EditingClipSourceRead | None = None
     text: EditingTextRead | None = None
+    overlay: EditingOverlayRead | None = None
     shot_id: str | None = None
     linked_group_id: str | None = None
     effects: list[EditingEffectRead] = Field(default_factory=list)
@@ -605,6 +671,7 @@ class EditingProjectRead(BaseModel):
     recovered_from: RecoveredFrom | None = None
     settings: EditingSettingsRead
     assets: list[EditingAssetRead] = Field(default_factory=list)
+    fonts: list[EditingFontRead] = Field(default_factory=list)
     sequences: list[EditingSequenceRead] = Field(default_factory=list)
     storyboards: list[dict[str, Any]] = Field(default_factory=list)
     text_styles: list[dict[str, Any]] = Field(default_factory=list)

@@ -26,16 +26,20 @@ from app.editing.effect_catalog import (
 from app.editing.ids import new_id
 from app.editing.speed import slice_speed_curve, source_position_ms
 from app.editing.schema import (
+    ArtTextContent,
     ClipItem,
     ClipSource,
     EditingItem,
+    EditingTrack,
     EffectInstance,
     ItemTransform,
     LinkedGroup,
     Marker,
+    OverlayItem,
     Provenance,
     TextItem,
     TextItemText,
+    TrackState,
     Transition,
     item_timeline_duration_ms,
     item_timeline_end_ms,
@@ -91,7 +95,125 @@ class TimelineMixin:
 
             if request.kind == "text":
                 return self._add_text_locked(loaded, sequence, request)
+            if request.kind == "overlay":
+                return self._add_overlay_locked(loaded, sequence, request)
             return self._add_clip_locked(loaded, sequence, request)
+
+    def _add_overlay_locked(self, loaded, sequence, request: AddItemRequest):
+        document = loaded.document
+        if request.art_text is not None:
+            try:
+                art_text = ArtTextContent.model_validate(request.art_text)
+            except Exception as exc:
+                raise EditingValidationError(
+                    [f"艺术字内容格式错误：{exc}"]
+                ) from exc
+            template = document.assets.items
+            template_asset = next(
+                (
+                    asset
+                    for asset in template
+                    if asset.id == art_text.template_asset_id
+                ),
+                None,
+            )
+            if template_asset is None:
+                raise EditingNotFoundError(
+                    "asset", art_text.template_asset_id
+                )
+            if template_asset.type != "art_text":
+                raise EditingValidationError(
+                    ["art_text.template_asset_id 必须指向艺术字模板"]
+                )
+            asset_id = None
+        else:
+            template_asset = None
+            art_text = None
+            asset = self._find_asset(document, request.asset_id or "")
+            if asset.type not in {"image", "video"}:
+                raise EditingValidationError(
+                    ["叠加片段只支持图片或视频素材"]
+                )
+            asset_id = asset.id
+
+        if request.track_id is not None:
+            track = self._find_track(sequence, request.track_id)
+            if track.type != "overlay":
+                raise EditingValidationError(["叠加片段只能放在叠加轨"])
+        else:
+            track = next(
+                (
+                    candidate
+                    for candidate in sequence.tracks
+                    if candidate.type == "overlay"
+                ),
+                None,
+            )
+            if track is None:
+                existing = [
+                    candidate
+                    for candidate in sequence.tracks
+                    if candidate.type == "overlay"
+                ]
+                index = max(
+                    (candidate.index for candidate in existing),
+                    default=-1,
+                ) + 1
+                track = EditingTrack(
+                    id=new_id("trk"),
+                    type="overlay",
+                    name=f"O{index + 1}",
+                    index=index,
+                    state=TrackState(),
+                    items=[],
+                )
+                sequence.tracks.append(track)
+                self._sort_tracks(sequence)
+
+        if request.timeline_start_ms is not None:
+            timeline_start = request.timeline_start_ms
+        else:
+            timeline_start = max(
+                (item_timeline_end_ms(item) for item in track.items),
+                default=0,
+            )
+        duration = request.duration_ms or 3000
+        if duration <= 0:
+            raise EditingTimeRangeError("叠加片段时长必须大于 0")
+
+        now = utc_now_iso()
+        item = OverlayItem(
+            id=new_id("itm"),
+            timeline_start_ms=timeline_start,
+            duration_ms=duration,
+            asset_id=asset_id,
+            art_text=art_text,
+            transform=(
+                request.transform.model_copy(deep=True)
+                if request.transform is not None
+                else ItemTransform()
+            ),
+            blend_mode=request.blend_mode or "normal",
+            fit=request.fit,
+            provenance=Provenance(created_by="user"),
+            created_at=now,
+            updated_at=now,
+        )
+        self._assert_no_overlap(
+            track, item, current_revision=sequence.revision
+        )
+        track.items.append(item)
+        self._sort_track(track)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="add_overlay",
+            summary=f"添加叠加 {item.id}",
+            idempotency_key=request.idempotency_key,
+            created_items=[item],
+            change_extra={"item_id": item.id},
+        )
 
     def _add_clip_locked(self, loaded, sequence, request: AddItemRequest):
         asset = self._find_asset(loaded.document, request.asset_id or "")
@@ -360,6 +482,10 @@ class TimelineMixin:
                 return self._update_text_locked(
                     loaded, sequence, track, item, request
                 )
+            if item.kind == "overlay":
+                return self._update_overlay_locked(
+                    loaded, sequence, track, item, request
+                )
             return self._update_clip_locked(loaded, sequence, track, item, request)
 
     def _update_text_locked(self, loaded, sequence, track, item: TextItem, request):
@@ -385,8 +511,9 @@ class TimelineMixin:
             if not content:
                 raise EditingValidationError(["字幕内容不能为空"])
             candidate.text.content = content
-        if request.style_id is not None:
-            self._find_style(loaded.document, request.style_id)
+        if "style_id" in request.model_fields_set:
+            if request.style_id is not None:
+                self._find_style(loaded.document, request.style_id)
             candidate.text.style_id = request.style_id
         if "text_style" in request.model_fields_set:
             candidate.text.style = (
@@ -396,7 +523,7 @@ class TimelineMixin:
             )
         if request.role is not None:
             candidate.text.role = request.role
-        if request.speaker is not None:
+        if "speaker" in request.model_fields_set:
             candidate.text.speaker = request.speaker
         if request.enabled is not None:
             candidate.enabled = request.enabled
@@ -429,6 +556,107 @@ class TimelineMixin:
             bump_sequence=True,
             operation="update_text",
             summary=f"修改字幕 {item.id}",
+            idempotency_key=request.idempotency_key,
+            updated_items=[item],
+            change_extra={"item_id": item.id},
+        )
+
+    def _update_overlay_locked(
+        self, loaded, sequence, track, item: OverlayItem, request
+    ):
+        if request.source_in_ms is not None or request.source_out_ms is not None:
+            raise EditingValidationError(["叠加片段没有素材入出点"])
+        if request.speed is not None or "speed_curve" in request.model_fields_set:
+            raise EditingValidationError(["叠加片段不支持变速"])
+        if request.content is not None:
+            raise EditingValidationError(["叠加片段不支持字幕内容"])
+        if request.role is not None:
+            raise EditingValidationError(["叠加片段不支持字幕角色"])
+        if "style_id" in request.model_fields_set or "text_style" in request.model_fields_set:
+            raise EditingValidationError(["叠加片段不支持字幕样式"])
+        if request.shot_id is not None:
+            raise EditingValidationError(["叠加片段不支持 shot_id"])
+        if request.speaker is not None:
+            raise EditingValidationError(["叠加片段不支持 speaker"])
+
+        candidate = item.model_copy(deep=True)
+        if request.timeline_start_ms is not None:
+            candidate.timeline_start_ms = request.timeline_start_ms
+        if request.duration_ms is not None:
+            candidate.duration_ms = request.duration_ms
+        if request.fit is not None:
+            candidate.fit = request.fit
+        if request.enabled is not None:
+            candidate.enabled = request.enabled
+        if request.blend_mode is not None:
+            candidate.blend_mode = request.blend_mode
+        if request.transform is not None:
+            candidate.transform = request.transform.model_copy(deep=True)
+        if "art_text" in request.model_fields_set:
+            if request.art_text is None:
+                if candidate.asset_id is None:
+                    raise EditingValidationError(
+                        ["叠加片段必须保留 art_text 或 asset_id"]
+                    )
+                candidate.art_text = None
+            else:
+                try:
+                    art_text = ArtTextContent.model_validate(
+                        request.art_text
+                    )
+                except Exception as exc:
+                    raise EditingValidationError(
+                        [f"艺术字内容格式错误：{exc}"]
+                    ) from exc
+                template = next(
+                    (
+                        asset
+                        for asset in loaded.document.assets.items
+                        if asset.id == art_text.template_asset_id
+                    ),
+                    None,
+                )
+                if template is None:
+                    raise EditingNotFoundError(
+                        "asset", art_text.template_asset_id
+                    )
+                if template.type != "art_text":
+                    raise EditingValidationError(
+                        ["art_text.template_asset_id 必须指向艺术字模板"]
+                    )
+                candidate.art_text = art_text
+                candidate.asset_id = None
+
+        candidate.transform = normalize_transform(
+            candidate.transform, candidate.duration_ms
+        )
+        if candidate.duration_ms <= 0:
+            raise EditingTimeRangeError("叠加片段时长必须大于 0")
+        self._assert_no_overlap(
+            track,
+            candidate,
+            ignore_item_id=item.id,
+            current_revision=sequence.revision,
+        )
+
+        now = utc_now_iso()
+        item.timeline_start_ms = candidate.timeline_start_ms
+        item.duration_ms = candidate.duration_ms
+        item.asset_id = candidate.asset_id
+        item.art_text = candidate.art_text
+        item.transform = candidate.transform
+        item.blend_mode = candidate.blend_mode
+        item.fit = candidate.fit
+        item.enabled = candidate.enabled
+        item.updated_at = now
+        item.provenance.updated_by = "user"
+        self._sort_track(track)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="update_overlay",
+            summary=f"修改叠加 {item.id}",
             idempotency_key=request.idempotency_key,
             updated_items=[item],
             change_extra={"item_id": item.id},

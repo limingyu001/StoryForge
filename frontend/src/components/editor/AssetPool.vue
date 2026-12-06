@@ -4,6 +4,7 @@ import { ElMessage, type UploadFile } from 'element-plus'
 import { Delete, Refresh, Upload } from '@element-plus/icons-vue'
 
 import { getMediaContentUrl } from '@/api/projects'
+import AssetLibraryPanel from '@/components/editor/AssetLibraryPanel.vue'
 import EditorContextMenu, {
   type ContextMenuItem,
 } from '@/components/editor/EditorContextMenu.vue'
@@ -33,6 +34,14 @@ const emit = defineEmits<{
 
 const assets = computed<EditingAsset[]>(() => props.project?.assets ?? [])
 const thumbnails = ref<Record<string, string>>({})
+const mode = ref<'project' | 'library'>('project')
+
+watch(
+  () => props.project?.project_id,
+  () => {
+    mode.value = 'project'
+  },
+)
 
 const menuVisible = ref(false)
 const menuX = ref(0)
@@ -51,7 +60,13 @@ function thumbnailFor(asset: EditingAsset): string {
 }
 
 function ensureThumbnail(asset: EditingAsset): void {
-  if (asset.type === 'audio') return
+  if (
+    asset.type === 'audio' ||
+    asset.type === 'image' ||
+    asset.type === 'art_text'
+  ) {
+    return
+  }
   const url = mediaUrl(asset)
   if (!url || thumbnails.value[url]) return
   const cached = cachedThumbnail(url)
@@ -77,10 +92,12 @@ function openAssetMenu(event: MouseEvent, asset: EditingAsset): void {
   menuItems.value = [
     {
       id: 'add',
-      label: '加入时间线末尾',
+      label:
+        asset.type === 'art_text' || asset.type === 'image'
+          ? '加入叠加轨末尾'
+          : '加入时间线末尾',
       hint: '追加',
-      disabled:
-        asset.availability === 'offline' || props.busy,
+      disabled: asset.availability === 'offline' || props.busy,
     },
     {
       id: 'refresh',
@@ -146,6 +163,8 @@ const STATUS_TONES: Record<AnalysisStatus, string> = {
 
 function statusLabel(status: AnalysisStatus, asset?: EditingAsset): string {
   if (asset?.type === 'audio') return '音频'
+  if (asset?.type === 'image') return '图片'
+  if (asset?.type === 'art_text') return '艺术字'
   return STATUS_LABELS[status]
 }
 
@@ -158,6 +177,8 @@ function sizeLabel(asset: EditingAsset): string {
 }
 
 function durationLabel(asset: EditingAsset): string {
+  if (asset.type === 'image') return '图片素材'
+  if (asset.type === 'art_text') return '艺术字模板'
   return asset.duration_ms === null
     ? '时长未知'
     : formatDuration(asset.duration_ms)
@@ -193,10 +214,11 @@ function handleChange(uploadFile: UploadFile): void {
   <aside class="asset-pool">
     <header class="pool-head">
       <div>
-        <h2>素材池</h2>
-        <p>{{ assets.length }} 个素材</p>
+        <h2>{{ mode === 'project' ? '素材池' : '在线素材库' }}</h2>
+        <p v-if="mode === 'project'">{{ assets.length }} 个素材</p>
+        <p v-else>浏览、试听并导入在线素材</p>
       </div>
-      <div class="pool-actions">
+      <div v-if="mode === 'project'" class="pool-actions">
         <el-upload
           :auto-upload="false"
           :show-file-list="false"
@@ -206,7 +228,7 @@ function handleChange(uploadFile: UploadFile): void {
         >
           <el-button size="small" type="primary" :loading="uploading">
             <el-icon><Upload /></el-icon>
-            上传视频
+            上传素材
           </el-button>
         </el-upload>
         <el-button size="small" :disabled="busy" @click="emit('refresh')">
@@ -216,6 +238,26 @@ function handleChange(uploadFile: UploadFile): void {
       </div>
     </header>
 
+    <div class="pool-mode">
+      <button
+        type="button"
+        :class="{ active: mode === 'project' }"
+        @click="mode = 'project'"
+      >
+        项目素材
+      </button>
+      <button
+        type="button"
+        :class="{ active: mode === 'library' }"
+        @click="mode = 'library'"
+      >
+        在线素材库
+      </button>
+    </div>
+
+    <AssetLibraryPanel v-if="mode === 'library'" />
+
+    <template v-else>
     <div v-if="uploading" class="pool-progress">
       <span>正在上传 {{ uploadProgress }}%</span>
       <el-progress
@@ -241,8 +283,8 @@ function handleChange(uploadFile: UploadFile): void {
 
     <div v-if="!assets.length" class="pool-empty">
       <span class="empty-mark">影</span>
-      <h3>还没有视频</h3>
-      <p>还没有视频，先上传一段素材。</p>
+      <h3>还没有素材</h3>
+      <p>还没有素材，先上传视频、音频或图片。</p>
     </div>
 
     <div v-else class="asset-list">
@@ -262,7 +304,14 @@ function handleChange(uploadFile: UploadFile): void {
         <div class="asset-top">
           <div class="asset-thumb">
             <img
-              v-if="thumbnailFor(asset)"
+              v-if="asset.type === 'image' || asset.type === 'art_text'"
+              :src="mediaUrl(asset)"
+              alt=""
+              loading="lazy"
+              draggable="false"
+            />
+            <img
+              v-else-if="thumbnailFor(asset)"
               :src="thumbnailFor(asset)"
               alt=""
               loading="lazy"
@@ -279,6 +328,17 @@ function handleChange(uploadFile: UploadFile): void {
           <div class="asset-copy">
             <strong :title="asset.name">{{ asset.name }}</strong>
             <span>{{ durationLabel(asset) }} · {{ sizeLabel(asset) }}</span>
+            <span
+              v-if="asset.library"
+              class="asset-source"
+              :title="
+                [asset.library.license, asset.library.attribution]
+                  .filter(Boolean)
+                  .join(' · ') || '来自在线素材库'
+              "
+            >
+              素材库 · {{ asset.library.type }}
+            </span>
           </div>
           <span class="asset-status" :class="`asset-status--${statusTone(asset.analysis_status)}`">
             {{ statusLabel(asset.analysis_status, asset) }}
@@ -288,6 +348,9 @@ function handleChange(uploadFile: UploadFile): void {
         <div class="asset-foot">
           <span v-if="asset.availability === 'offline'" class="asset-note asset-note--offline">
             素材离线，暂时不能加入时间线。
+          </span>
+          <span v-else-if="asset.type === 'image' || asset.type === 'art_text'" class="asset-note">
+            {{ asset.type === 'art_text' ? '艺术字模板，可编辑文字并放到叠加轨。' : '图片素材，可放到叠加轨。' }}
           </span>
           <span v-else-if="asset.has_audio === false" class="asset-note">
             素材没有音轨，不会创建音频片段。
@@ -310,7 +373,11 @@ function handleChange(uploadFile: UploadFile): void {
                   : linkAudio,
             })"
           >
-            加入时间线
+            {{
+              asset.type === 'image' || asset.type === 'art_text'
+                ? '加入叠加轨'
+                : '加入时间线'
+            }}
           </el-button>
           <el-button
             size="small"
@@ -338,6 +405,7 @@ function handleChange(uploadFile: UploadFile): void {
       @select="handleMenuSelect"
       @close="closeMenu"
     />
+    </template>
   </aside>
 </template>
 
@@ -383,6 +451,32 @@ function handleChange(uploadFile: UploadFile): void {
 
 .pool-actions :deep(.el-upload) {
   display: inline-flex;
+}
+
+.pool-mode {
+  display: flex;
+  gap: 4px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--line);
+  background: #fbfcfa;
+}
+
+.pool-mode button {
+  flex: 1;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 10px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pool-mode button.active {
+  border-color: var(--line);
+  color: var(--text-soft);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(29, 37, 34, 0.05);
 }
 
 .pool-progress {
@@ -575,6 +669,16 @@ function handleChange(uploadFile: UploadFile): void {
   color: var(--faint);
   font-family: var(--font-mono);
   font-size: 10px;
+}
+
+.asset-copy .asset-source {
+  width: fit-content;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: #3f7a5c;
+  font-family: inherit;
+  font-size: 8px;
+  background: #e4f2e9;
 }
 
 .asset-status {

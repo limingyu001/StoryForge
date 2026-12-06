@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import wave
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable
 
@@ -15,6 +16,7 @@ from app.editing.schema import (
     EditingDocument,
     EditingSequence,
     EditingTrack,
+    OverlayItem,
     TextItem,
     TextVisualStyle,
     item_timeline_duration_ms,
@@ -27,9 +29,14 @@ from app.editing.speed import (
     source_position_ms,
 )
 from app.editing.transition_catalog import renderer_kind
+from app.rendering.art_text import (
+    apply_art_text_fonts,
+    apply_art_text_slots,
+)
 from app.rendering.blending import composite_layer
 from app.rendering.filters import apply_filter_chain, compile_filter_chain
 from app.rendering.media import ClipFrameDecoder, VideoEncoder, decode_audio
+from app.rendering.svg_raster import ResvgRasterizer
 from app.rendering.text_render import TextBlock, render_text_block, render_text_layer
 
 ProgressCallback = Callable[[float, str], None]
@@ -183,10 +190,28 @@ class TimelineRenderer:
         self.styles: dict[str, TextVisualStyle] = {
             style.id: style for style in document.text_styles
         }
+        self.fonts = {font.id: font for font in document.fonts}
+        self.default_font_path = getattr(
+            config, "resolved_editing_default_font_path", None
+        )
+        if self.default_font_path is None:
+            raw = getattr(config, "editing_default_font_path", "")
+            self.default_font_path = Path(raw) if raw else None
         self.decoders: dict[str, ClipFrameDecoder] = {}
         self.decoder_last_used: dict[str, int] = {}
         self.text_blocks: dict[str, TextBlock] = {}
         self.filter_cache: dict[str, list] = {}
+        self.overlay_cache: dict[str, Image.Image] = {}
+        self._font_paths: list[Path] | None = None
+        self.rasterizer = ResvgRasterizer(
+            binary=(
+                getattr(config, "resolved_resvg_bin", None)
+                or getattr(config, "resvg_bin", "resvg")
+            ),
+            timeout=float(
+                getattr(config, "resvg_timeout_seconds", 20.0)
+            ),
+        )
 
     # --- Lookups ---------------------------------------------------------
 
@@ -287,13 +312,17 @@ class TimelineRenderer:
         chain = compile_filter_chain(item, self.filter_cache)
         return apply_filter_chain(frame, chain)
 
-    def apply_video_transform(
-        self, frame: Image.Image, item: ClipItem, local_ms: float
+    def _apply_transform(
+        self,
+        frame: Image.Image,
+        transform,
+        local_ms: float,
+        *,
+        opacity_multiplier: float = 1.0,
     ) -> Image.Image:
-        values = evaluate_transform(item.transform, local_ms)
+        values = evaluate_transform(transform, local_ms)
         opacity = _clamp(
-            values["opacity"]
-            * _effect_number(item, "opacity", "opacity", 1.0),
+            values["opacity"] * opacity_multiplier,
             0.0,
             1.0,
         )
@@ -327,6 +356,18 @@ class TimelineRenderer:
             ),
         )
         return canvas
+
+    def apply_video_transform(
+        self, frame: Image.Image, item: ClipItem, local_ms: float
+    ) -> Image.Image:
+        return self._apply_transform(
+            frame,
+            item.transform,
+            local_ms,
+            opacity_multiplier=_effect_number(
+                item, "opacity", "opacity", 1.0
+            ),
+        )
 
     def transition_image(
         self,
@@ -477,6 +518,211 @@ class TimelineRenderer:
             item.blend_mode,
         )
 
+    # --- Overlays --------------------------------------------------------
+
+    def _asset_file_path(self, asset: EditingAsset | None) -> Path | None:
+        if asset is None or not asset.source.relative_path:
+            return None
+        try:
+            path = self.storage.resolve_project_relative_path(
+                self.project_id, asset.source.relative_path
+            )
+        except Exception:
+            return None
+        return path if path.is_file() else None
+
+    def project_font_paths(self) -> list[Path]:
+        if self._font_paths is not None:
+            return self._font_paths
+        paths: list[Path] = []
+        for font in self.fonts.values():
+            try:
+                path = self.storage.resolve_project_relative_path(
+                    self.project_id, font.relative_path
+                )
+            except Exception:
+                continue
+            if path.is_file() and path not in paths:
+                paths.append(path)
+        if (
+            self.default_font_path is not None
+            and self.default_font_path.is_file()
+            and self.default_font_path not in paths
+        ):
+            paths.append(self.default_font_path)
+        self._font_paths = paths
+        return paths
+
+    def _fit_overlay_image(
+        self, image: Image.Image, fit: str
+    ) -> Image.Image:
+        frame = Image.new(
+            "RGBA", (self.width, self.height), (0, 0, 0, 0)
+        )
+        if fit == "original":
+            frame.alpha_composite(
+                image,
+                (
+                    int(round((self.width - image.width) / 2)),
+                    int(round((self.height - image.height) / 2)),
+                ),
+            )
+            return frame
+        scale = (
+            max(self.width / image.width, self.height / image.height)
+            if fit == "cover"
+            else min(self.width / image.width, self.height / image.height)
+        )
+        width = max(1, int(round(image.width * scale)))
+        height = max(1, int(round(image.height * scale)))
+        resized = image.resize((width, height), Image.Resampling.LANCZOS)
+        if fit == "cover":
+            left = max(0, (width - self.width) // 2)
+            top = max(0, (height - self.height) // 2)
+            resized = resized.crop(
+                (left, top, left + self.width, top + self.height)
+            )
+            frame.alpha_composite(resized, (0, 0))
+        else:
+            frame.alpha_composite(
+                resized,
+                (
+                    int(round((self.width - width) / 2)),
+                    int(round((self.height - height) / 2)),
+                ),
+            )
+        return frame
+
+    def _overlay_image(self, item: OverlayItem) -> Image.Image | None:
+        cached = self.overlay_cache.get(item.id)
+        if cached is not None:
+            return cached
+
+        image: Image.Image | None = None
+        if item.art_text is not None:
+            template = self.assets.get(item.art_text.template_asset_id)
+            path = self._asset_file_path(template)
+            if path is None:
+                return None
+            meta = template.text if template is not None else None
+            slots = (
+                meta.get("slots")
+                if isinstance(meta, dict)
+                and isinstance(meta.get("slots"), list)
+                else []
+            )
+            replacements: dict[str, str] = {}
+            for slot in slots:
+                if not isinstance(slot, dict):
+                    continue
+                original = slot.get("original")
+                slot_id = slot.get("id")
+                if not isinstance(original, str) or not isinstance(slot_id, str):
+                    continue
+                replacements[original] = item.art_text.slots.get(
+                    slot_id, original
+                )
+            svg = apply_art_text_slots(path.read_bytes(), replacements)
+            fonts_meta = (
+                meta.get("fonts")
+                if isinstance(meta, dict)
+                and isinstance(meta.get("fonts"), list)
+                else []
+            )
+            family_map = {
+                str(font.get("family")): str(
+                    font.get("project_font_family")
+                )
+                for font in fonts_meta
+                if isinstance(font, dict)
+                and font.get("family")
+                and font.get("project_font_family")
+            }
+            svg = apply_art_text_fonts(svg, family_map)
+            missing_font = any(
+                isinstance(font, dict) and font.get("missing")
+                for font in fonts_meta
+            )
+            png = self.rasterizer.render(
+                svg,
+                fonts=self.project_font_paths(),
+                width=self.width,
+                skip_system_fonts=not missing_font,
+            )
+            art = Image.open(BytesIO(png)).convert("RGBA")
+            frame = Image.new(
+                "RGBA", (self.width, self.height), (0, 0, 0, 0)
+            )
+            frame.alpha_composite(
+                art,
+                (
+                    int(round((self.width - art.width) / 2)),
+                    int(round((self.height - art.height) / 2)),
+                ),
+            )
+            image = frame
+        elif item.asset_id is not None:
+            asset = self.assets.get(item.asset_id)
+            path = self._asset_file_path(asset)
+            if path is None:
+                return None
+            if path.suffix.lower() == ".svg":
+                png = self.rasterizer.render(
+                    path.read_bytes(),
+                    fonts=self.project_font_paths(),
+                    width=self.width,
+                )
+                overlay = Image.open(BytesIO(png)).convert("RGBA")
+            else:
+                with Image.open(path) as loaded:
+                    overlay = loaded.convert("RGBA")
+            image = self._fit_overlay_image(overlay, item.fit)
+        if image is None:
+            return None
+        self.overlay_cache[item.id] = image
+        return image
+
+    def overlay_frame(
+        self,
+        time_ms: float,
+        base: Image.Image | None = None,
+    ) -> Image.Image | None:
+        tracks = sorted(
+            (
+                track
+                for track in self.sequence.tracks
+                if track.type == "overlay" and not track.state.hidden
+            ),
+            key=lambda track: track.index,
+        )
+        canvas = (
+            base
+            if base is not None
+            else Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+        )
+        rendered = False
+        for track in tracks:
+            for item in track.items:
+                if not isinstance(item, OverlayItem) or not item.enabled:
+                    continue
+                if not (
+                    item.timeline_start_ms
+                    <= time_ms
+                    < item.timeline_start_ms + item.duration_ms
+                ):
+                    continue
+                image = self._overlay_image(item)
+                if image is None:
+                    continue
+                layer = self._apply_transform(
+                    image,
+                    item.transform,
+                    time_ms - item.timeline_start_ms,
+                )
+                canvas = composite_layer(canvas, layer, item.blend_mode)
+                rendered = True
+        return canvas if rendered else None
+
     # --- Text ------------------------------------------------------------
 
     def text_style(self, item: TextItem) -> TextVisualStyle | None:
@@ -486,6 +732,21 @@ class TimelineRenderer:
             or self.styles.get(self.document.settings.default_text_style_id or "")
             or next(iter(self.styles.values()), None)
         )
+
+    def font_path_for_style(self, style: TextVisualStyle) -> Path | None:
+        font_id = getattr(style.font, "asset_id", None)
+        if not font_id:
+            return None
+        font = self.fonts.get(font_id)
+        if font is None:
+            return None
+        try:
+            path = self.storage.resolve_project_relative_path(
+                self.project_id, font.relative_path
+            )
+        except Exception:
+            return None
+        return path if path.is_file() else None
 
     def text_frame(self, time_ms: float) -> Image.Image | None:
         canvas = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
@@ -511,9 +772,17 @@ class TimelineRenderer:
                 style = self.text_style(item)
                 if style is None:
                     continue
+                font_path = self.font_path_for_style(style)
                 block = self.text_blocks.get(item.id)
                 if block is None:
-                    block = render_text_block(item, style, self.width, self.height)
+                    block = render_text_block(
+                        item,
+                        style,
+                        self.width,
+                        self.height,
+                        font_path=font_path,
+                        default_font_path=self.default_font_path,
+                    )
                     self.text_blocks[item.id] = block
                 layer = render_text_layer(
                     item,
@@ -522,6 +791,8 @@ class TimelineRenderer:
                     self.height,
                     time_ms - item.timeline_start_ms,
                     block,
+                    font_path=font_path,
+                    default_font_path=self.default_font_path,
                 )
                 canvas = Image.alpha_composite(canvas, layer)
                 rendered = True
@@ -674,6 +945,9 @@ class TimelineRenderer:
             )
             if layer is not None:
                 canvas = composite_layer(canvas, layer, blend_mode)
+        overlay_layer = self.overlay_frame(time_ms, canvas)
+        if overlay_layer is not None:
+            canvas = overlay_layer
         text_layer = self.text_frame(time_ms)
         if text_layer is not None:
             canvas = Image.alpha_composite(canvas, text_layer)

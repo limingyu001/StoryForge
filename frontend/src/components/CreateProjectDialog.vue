@@ -101,13 +101,13 @@ async function submit() {
       selectedFiles.value,
     )
     if (result.uploadError) {
-      ElMessage.warning(`项目建好了，但部分视频没有传上去：${result.uploadError}`)
+      ElMessage.warning(`项目建好了，但部分素材没有传上去：${result.uploadError}`)
     } else if (selectedFiles.value.length) {
       ElMessage.success(
-        `项目建好了，${selectedFiles.value.length} 个视频也放进去了`,
+        `项目建好了，${selectedFiles.value.length} 个素材也放进去了`,
       )
     } else {
-      ElMessage.success('项目建好了，视频可以稍后再传')
+      ElMessage.success('项目建好了，素材可以稍后再传')
     }
     visible.value = false
     emit('created', result.project)
@@ -193,14 +193,14 @@ async function submit() {
         <div class="section-label">
           <span class="step-index">3</span>
           <div>
-            <h3>视频素材 <span class="optional">可以一次选多个</span></h3>
-            <p>拖进来或一次选择多个视频，它们会一起放进这个项目。</p>
+            <h3>素材 <span class="optional">可以一次选多个</span></h3>
+            <p>拖进来或一次选择多个素材，它们会一起放进这个项目。</p>
           </div>
         </div>
 
         <div v-if="selectedFiles.length" class="selected-files">
           <div class="selected-files-head">
-            <span>已选 {{ selectedFiles.length }} 个视频</span>
+            <span>已选 {{ selectedFiles.length }} 个素材</span>
             <span>{{ formatBytes(totalSelectedSize) }}</span>
           </div>
           <div
@@ -240,9 +240,9 @@ async function submit() {
             <el-icon :size="22"><UploadFilled /></el-icon>
           </div>
           <p class="drop-title">
-            {{ selectedFiles.length ? '继续添加视频，或者拖到这里' : '把视频拖到这里，或者一次选多个文件' }}
+            {{ selectedFiles.length ? '继续添加素材，或者拖到这里' : '把素材拖到这里，或者一次选多个文件' }}
           </p>
-          <p class="drop-hint">MP4、MOV、AVI、MKV、WEBM、M4V，单个最大 2 GB</p>
+          <p class="drop-hint">视频、音频、PNG/JPG/WebP/GIF/SVG 图片，单个最大 2 GB</p>
         </el-upload>
 
         <div v-if="store.uploading" class="upload-progress">
@@ -267,7 +267,7 @@ async function submit() {
 
     <template #footer>
       <div class="dialog-footer">
-        <p class="footer-note">视频可以稍后再补，视频方向必须现在选。</p>
+        <p class="footer-note">素材可以稍后再补，视频方向必须现在选。</p>
         <div class="footer-actions">
           <el-button text :disabled="isBusy" @click="visible = false">取消</el-button>
           <el-button type="primary" :loading="store.creating" :disabled="isBusy" @click="submit">

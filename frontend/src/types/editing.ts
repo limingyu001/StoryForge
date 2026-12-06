@@ -2,15 +2,49 @@ export type AssetAvailability = 'online' | 'offline'
 export type AnalysisStatus = 'missing' | 'queued' | 'running' | 'ready' | 'failed'
 export type SaveState = 'idle' | 'saving' | 'saved' | 'conflict' | 'error'
 export type RecoveredFrom = 'backup' | 'snapshot' | null
-export type ItemKind = 'clip' | 'text'
+export type ItemKind = 'clip' | 'text' | 'overlay'
 export type TextRole = 'subtitle' | 'title' | 'lower_third' | 'caption' | 'note'
-export type TrackType = 'video' | 'audio' | 'subtitle'
+export type TrackType = 'video' | 'audio' | 'subtitle' | 'overlay'
 export type RippleMode = 'lift' | 'ripple'
 export type RippleScope = 'linked' | 'track' | 'all_tracks'
 
+export interface LibrarySource {
+  asset_id: string
+  type: string
+  version?: string | null
+  sha256?: string | null
+  license?: string | null
+  attribution?: string | null
+}
+
+export interface ArtTextSlotDefinition {
+  id: string
+  label: string
+  original: string
+  font_family: string
+  font_size: number
+  occurrences: number
+}
+
+export interface ArtTextFontBinding {
+  family: string
+  project_font_id?: string | null
+  library_asset_id?: string | null
+  missing?: boolean
+}
+
+export interface ArtTextTemplateMeta {
+  template: boolean
+  canvas: { width: number; height: number }
+  slots: ArtTextSlotDefinition[]
+  families: string[]
+  fonts: ArtTextFontBinding[]
+  warnings?: string[]
+}
+
 export interface EditingAsset {
   id: string
-  type: 'video' | 'audio'
+  type: 'video' | 'audio' | 'image' | 'art_text'
   name: string
   media_id: string | null
   size_bytes: number | null
@@ -23,6 +57,20 @@ export interface EditingAsset {
   analysis_status: AnalysisStatus
   tags: string[]
   rating: number | null
+  library?: LibrarySource | null
+  art_text?: ArtTextTemplateMeta | null
+}
+
+export interface EditingFont {
+  id: string
+  name: string
+  family: string
+  format: string
+  size_bytes: number
+  license?: string | null
+  attribution?: string | null
+  library?: LibrarySource | null
+  content_url: string
 }
 
 export interface EditingClipSource {
@@ -103,7 +151,13 @@ export interface EditingClipItem extends EditingItemBase {
 }
 
 export interface TextVisualStyle {
-  font: { family: string; size_px: number; weight: number; italic: boolean }
+  font: {
+    family: string
+    asset_id?: string | null
+    size_px: number
+    weight: number
+    italic: boolean
+  }
   fill: { color: string; opacity: number }
   stroke: { color: string; width_px: number; opacity: number }
   shadow: {
@@ -137,7 +191,27 @@ export interface EditingTextItem extends EditingItemBase {
   text: EditingTextContent
 }
 
-export type EditingItem = EditingClipItem | EditingTextItem
+export interface EditingArtTextContent {
+  template_asset_id: string
+  slots: Record<string, string>
+}
+
+export interface EditingOverlayContent {
+  asset_id: string | null
+  art_text: EditingArtTextContent | null
+  fit: 'contain' | 'cover' | 'original'
+}
+
+export interface EditingOverlayItem extends EditingItemBase {
+  kind: 'overlay'
+  blend_mode: BlendMode
+  overlay: EditingOverlayContent
+}
+
+export type EditingItem =
+  | EditingClipItem
+  | EditingTextItem
+  | EditingOverlayItem
 
 export function isClipItem(item: EditingItem | null | undefined): item is EditingClipItem {
   return Boolean(item && item.kind === 'clip')
@@ -145,6 +219,12 @@ export function isClipItem(item: EditingItem | null | undefined): item is Editin
 
 export function isTextItem(item: EditingItem | null | undefined): item is EditingTextItem {
   return Boolean(item && item.kind === 'text')
+}
+
+export function isOverlayItem(
+  item: EditingItem | null | undefined,
+): item is EditingOverlayItem {
+  return Boolean(item && item.kind === 'overlay')
 }
 
 export interface EditingTrackState {
@@ -329,6 +409,7 @@ export interface EditingProject {
   recovered_from: RecoveredFrom
   settings: EditingSettings
   assets: EditingAsset[]
+  fonts: EditingFont[]
   sequences: EditingSequence[]
   storyboards: EditingStoryboard[]
   text_styles: EditingTextStyle[]
@@ -619,7 +700,7 @@ export interface TTSSynthesisResult {
 }
 
 export interface AddItemPayload {
-  kind?: 'clip' | 'text'
+  kind?: 'clip' | 'text' | 'overlay'
   asset_id?: string | null
   track_id?: string | null
   timeline_start_ms?: number | null
@@ -631,6 +712,8 @@ export interface AddItemPayload {
   role?: TextRole
   style_id?: string | null
   text_style?: TextVisualStyle | null
+  art_text?: EditingArtTextContent | null
+  fit?: 'contain' | 'cover' | 'original'
   transform?: ItemTransform | null
   speed_curve?: SpeedCurve | null
   blend_mode?: BlendMode | null
@@ -674,6 +757,8 @@ export interface UpdateItemPayload {
   role?: TextRole | null
   style_id?: string | null
   text_style?: TextVisualStyle | null
+  art_text?: EditingArtTextContent | null
+  fit?: 'contain' | 'cover' | 'original'
   transform?: ItemTransform | null
   duration_ms?: number | null
   speaker?: string | null

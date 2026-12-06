@@ -317,6 +317,9 @@ const videoUrl = computed(() => {
   if (!project.value || !selectedMedia.value) return ''
   return getMediaContentUrl(project.value.id, selectedMedia.value.id)
 })
+const isImageMedia = computed(
+  () => selectedMedia.value?.file_type === 'image',
+)
 const projectCode = computed(() => {
   if (!project.value) return '—'
   return project.value.id.replace(/^project_/, '').slice(-6).toUpperCase()
@@ -852,10 +855,10 @@ async function flushUploadQueue() {
         .map((item) => item.fileName)
         .join('、')
       ElMessage.warning(
-        `${result.uploaded.length} 个视频放进来了，${result.errors.length} 个失败：${names}`,
+        `${result.uploaded.length} 个素材放进来了，${result.errors.length} 个失败：${names}`,
       )
     } else if (result.uploaded.length) {
-      ElMessage.success(`${result.uploaded.length} 个视频已经放进这个项目了`)
+      ElMessage.success(`${result.uploaded.length} 个素材已经放进这个项目了`)
     }
   } catch (uploadError) {
     ElMessage.error(extractErrorMessage(uploadError))
@@ -1288,8 +1291,15 @@ function retryLoad() {
             </div>
 
             <div v-if="previewMode === 'source'" class="video-stage">
+              <img
+                v-if="selectedMedia && videoUrl && isImageMedia"
+                :key="videoUrl"
+                :src="videoUrl"
+                class="video-player"
+                alt=""
+              />
               <video
-                v-if="selectedMedia && videoUrl"
+                v-else-if="selectedMedia && videoUrl"
                 :key="videoUrl"
                 ref="videoRef"
                 class="video-player"
@@ -1304,8 +1314,8 @@ function retryLoad() {
                 <span class="empty-icon">
                   <el-icon :size="24"><UploadFilled /></el-icon>
                 </span>
-                <h3>还没有视频</h3>
-                <p>放一些视频进来，让这个项目开始。</p>
+                <h3>还没有素材</h3>
+                <p>上传视频、音频或图片，让这个项目开始。</p>
                 <el-upload
                   multiple
                   :auto-upload="false"
@@ -1397,6 +1407,7 @@ function retryLoad() {
                     <span class="media-copy">
                       <strong :title="row.media.file_name">{{ row.media.file_name }}</strong>
                       <span v-if="row.media.file_type === 'audio'">音频素材，无需内容分析</span>
+                      <span v-else-if="row.media.file_type === 'image'">图片素材，无需内容分析</span>
                       <span v-else-if="row.run">
                         {{ row.run.progress }}%<template v-if="isRunActive(row.run)">
                           ，{{ row.run.message || runMeta(row.run).label }}</template>
@@ -1415,6 +1426,12 @@ function retryLoad() {
 
                   <span v-if="row.media.file_type === 'audio'" class="run-status">
                     音频
+                  </span>
+                  <span
+                    v-else-if="row.media.file_type === 'image'"
+                    class="run-status"
+                  >
+                    图片
                   </span>
                   <template v-else>
                   <el-button

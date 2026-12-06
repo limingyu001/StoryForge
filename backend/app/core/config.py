@@ -31,9 +31,26 @@ class Settings(BaseSettings):
 
     storage_root: Path = PROJECT_ROOT / "storage" / "projects"
     asset_library_dir: Path = PROJECT_ROOT / "storage" / "asset_library"
+    # --- Online asset library (server-side only) ---
+    # ``asset_library_base_url`` is the full API root, e.g.
+    # ``https://host/storyforge/api/v1``. The agent key is never exposed to the
+    # browser or written into project documents.
+    asset_library_base_url: str = ""
+    asset_library_agent_key: str = ""
+    asset_library_verify_tls: bool = True
+    asset_library_host_header: str = ""
+    asset_library_timeout_seconds: float = Field(default=20.0, ge=1)
+    asset_library_cache_ttl_seconds: int = Field(default=300, ge=0)
+    asset_library_max_bytes: int = Field(
+        default=200 * 1024 * 1024, ge=1
+    )
+    asset_library_cache_dir: Path = (
+        PROJECT_ROOT / "storage" / "asset_library_cache"
+    )
     max_upload_size_mb: int = Field(default=2048, ge=1, le=20480)
     allowed_video_extensions: str = ".mp4,.mov,.avi,.mkv,.webm,.m4v"
     allowed_audio_extensions: str = ".mp3,.wav,.m4a,.aac,.flac,.ogg"
+    allowed_image_extensions: str = ".png,.jpg,.jpeg,.webp,.gif,.svg"
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
@@ -50,6 +67,9 @@ class Settings(BaseSettings):
     # --- Rendering / media tooling ---
     ffmpeg_bin: str = "ffmpeg"
     ffprobe_bin: str = "ffprobe"
+    # resvg CLI used to rasterize SVG art-text templates for export.
+    resvg_bin: str = "resvg"
+    resvg_timeout_seconds: float = Field(default=20.0, ge=1)
 
     # --- Editing workspace (P0: local project.json, single sequence) ---
     editing_lock_timeout_seconds: int = Field(default=5, ge=1, le=60)
@@ -60,6 +80,9 @@ class Settings(BaseSettings):
     editing_default_sample_rate: int = Field(default=48000, ge=1)
     editing_default_color_space: str = "sdr_rec709"
     editing_default_language: str = "zh-CN"
+    # Optional fallback font used by the export renderer when a text style
+    # does not reference a project font and the legacy family map misses.
+    editing_default_font_path: str = ""
 
     # --- Director agent ---
     # ``stub`` keeps the offline deterministic director used by the test suite;
@@ -126,6 +149,20 @@ class Settings(BaseSettings):
         if not value.is_absolute():
             return (BACKEND_DIR / value).resolve()
         return value.resolve()
+
+    @field_validator(
+        "asset_library_dir", "asset_library_cache_dir", mode="after"
+    )
+    @classmethod
+    def resolve_asset_library_path(cls, value: Path) -> Path:
+        if not value.is_absolute():
+            return (BACKEND_DIR / value).resolve()
+        return value.resolve()
+
+    @field_validator("asset_library_base_url", mode="after")
+    @classmethod
+    def normalize_asset_library_base_url(cls, value: str) -> str:
+        return value.strip().rstrip("/")
 
     @field_validator(
         "analysis_engine_root",
@@ -211,6 +248,33 @@ class Settings(BaseSettings):
         return self.max_upload_size_mb * 1024 * 1024
 
     @property
+    def resolved_editing_default_font_path(self) -> Path | None:
+        raw = self.editing_default_font_path.strip()
+        if not raw:
+            return None
+        path = Path(raw)
+        if not path.is_absolute():
+            path = BACKEND_DIR / path
+        return path.resolve()
+
+    @property
+    def resolved_resvg_bin(self) -> str:
+        raw = self.resvg_bin.strip() or "resvg"
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            local = BACKEND_DIR / candidate
+            if local.is_file():
+                return str(local)
+        return raw
+
+    @property
+    def asset_library_configured(self) -> bool:
+        return bool(
+            self.asset_library_base_url.strip()
+            and self.asset_library_agent_key.strip()
+        )
+
+    @property
     def editing_max_document_bytes(self) -> int:
         return self.editing_max_document_mb * 1024 * 1024
 
@@ -228,6 +292,16 @@ class Settings(BaseSettings):
     def allowed_audio_extension_set(self) -> set[str]:
         extensions: set[str] = set()
         for raw in self.allowed_audio_extensions.split(","):
+            extension = raw.strip().lower()
+            if not extension:
+                continue
+            extensions.add(extension if extension.startswith(".") else f".{extension}")
+        return extensions
+
+    @property
+    def allowed_image_extension_set(self) -> set[str]:
+        extensions: set[str] = set()
+        for raw in self.allowed_image_extensions.split(","):
             extension = raw.strip().lower()
             if not extension:
                 continue
