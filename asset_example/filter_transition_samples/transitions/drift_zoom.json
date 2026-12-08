@@ -1,0 +1,47 @@
+{
+  "schema": "storyforge.transition/1",
+  "type": "drift_zoom",
+  "label": "漂移缩放",
+  "description": "新画面从略大的缩放比例缓入，适合强调情绪和场景转换。",
+  "author": "StoryForge Samples",
+  "version": "1.0.0",
+  "category": "zoom",
+  "tags": [
+    "zoom",
+    "drift",
+    "smooth"
+  ],
+  "track_types": [
+    "video"
+  ],
+  "renderer": {
+    "kind": "zoom_dissolve"
+  },
+  "default_duration_ms": 900,
+  "min_duration_ms": 300,
+  "max_duration_ms": 4000,
+  "default_alignment": "center",
+  "alignments": [
+    "center",
+    "start",
+    "end"
+  ],
+  "params": {
+    "zoom_from": {
+      "label": "起始缩放",
+      "type": "number",
+      "min": 1.0,
+      "max": 1.35,
+      "default": 1.08
+    },
+    "curve": {
+      "label": "曲线",
+      "type": "enum",
+      "options": [
+        "linear",
+        "ease_in_out"
+      ],
+      "default": "ease_in_out"
+    }
+  }
+}

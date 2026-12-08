@@ -1,0 +1,47 @@
+{
+  "schema": "storyforge.transition/1",
+  "type": "slide_push_up",
+  "label": "向上推入",
+  "description": "新画面从下方推入并同时淡化，适合章节切换和短视频转场。",
+  "author": "StoryForge Samples",
+  "version": "1.0.0",
+  "category": "slide",
+  "tags": [
+    "slide",
+    "push",
+    "vertical"
+  ],
+  "track_types": [
+    "video"
+  ],
+  "renderer": {
+    "kind": "slide"
+  },
+  "default_duration_ms": 600,
+  "min_duration_ms": 150,
+  "max_duration_ms": 2500,
+  "default_alignment": "center",
+  "alignments": [
+    "center",
+    "start",
+    "end"
+  ],
+  "params": {
+    "direction": {
+      "label": "方向",
+      "type": "enum",
+      "options": [
+        "left",
+        "right",
+        "up",
+        "down"
+      ],
+      "default": "up"
+    },
+    "fade": {
+      "label": "同时淡化",
+      "type": "boolean",
+      "default": true
+    }
+  }
+}

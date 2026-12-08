@@ -1,0 +1,58 @@
+{
+  "schema": "storyforge.filter/1",
+  "id": "dream_halo",
+  "label": "梦境柔光",
+  "description": "轻微提亮配合高斯模糊，制造梦境、回忆和柔光滤镜感。",
+  "author": "StoryForge Samples",
+  "version": "1.0.0",
+  "category": "blur",
+  "tags": [
+    "dream",
+    "soft",
+    "glow",
+    "blur"
+  ],
+  "targets": [
+    "video"
+  ],
+  "params": {
+    "radius": {
+      "label": "柔光半径",
+      "type": "number",
+      "min": 0,
+      "max": 24,
+      "default": 6
+    }
+  },
+  "renderer": {
+    "kind": "color_pipeline",
+    "matrix": [
+      1.03,
+      0,
+      0,
+      0,
+      0.02,
+      0,
+      1.03,
+      0,
+      0,
+      0.02,
+      0,
+      0,
+      1.03,
+      0,
+      0.02,
+      0,
+      0,
+      0,
+      1,
+      0
+    ],
+    "spatial": [
+      {
+        "kind": "gaussian_blur",
+        "param": "radius"
+      }
+    ]
+  }
+}

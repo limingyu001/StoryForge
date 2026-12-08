@@ -1,0 +1,12 @@
+﻿asset_type,id,label,description,category,tags,version,bundle,manifest,has_lut
+filters,cinema_teal_orange,青橙电影,暗部偏青、高光偏橙的电影感调色；强度可调，适合人物和城市夜景。,film,cinematic|teal-orange|portrait|city,1.0.0,bundles/filters/cinema_teal_orange.zip,filters/cinema_teal_orange.json,no
+filters,faded_memory,褪色回忆,抬高黑位、降低饱和度的复古胶片感，适合回忆、旧物和抒情段落。,vintage,faded|film|nostalgia|low-contrast,1.0.0,bundles/filters/faded_memory.zip,filters/faded_memory.json,no
+filters,night_neon,夜雨霓虹,压暗红通道、提亮蓝青通道的夜景风格，适合霓虹、雨夜和赛博题材。,night,night|neon|cyan|moody,1.0.0,bundles/filters/night_neon.zip,filters/night_neon.json,no
+filters,dream_halo,梦境柔光,轻微提亮配合高斯模糊，制造梦境、回忆和柔光滤镜感。,blur,dream|soft|glow|blur,1.0.0,bundles/filters/dream_halo.zip,filters/dream_halo.json,no
+filters,detail_crisp,细节增强,轻度对比与 3x3 锐化，适合产品、风景和需要突出纹理的画面。,sharpen,detail|sharpen|landscape|product,1.0.0,bundles/filters/detail_crisp.zip,filters/detail_crisp.json,no
+filters,golden_hour_lut,黄金时刻 LUT,内置 17^3 .cube LUT 的暖金色调，演示 LUT 滤镜的发布方式。,lut,warm|golden-hour|lut|film,1.0.0,bundles/filters/golden_hour_lut.zip,filters/golden_hour_lut.json,yes
+transitions,soft_wipe_left,柔和擦除（左）,带柔边的横向擦除，默认从右向左揭示新画面。,wipe,wipe|soft|horizontal,1.0.0,bundles/transitions/soft_wipe_left.zip,transitions/soft_wipe_left.json,no
+transitions,slide_push_up,向上推入,新画面从下方推入并同时淡化，适合章节切换和短视频转场。,slide,slide|push|vertical,1.0.0,bundles/transitions/slide_push_up.zip,transitions/slide_push_up.json,no
+transitions,drift_zoom,漂移缩放,新画面从略大的缩放比例缓入，适合强调情绪和场景转换。,zoom,zoom|drift|smooth,1.0.0,bundles/transitions/drift_zoom.zip,transitions/drift_zoom.json,no
+transitions,quick_soft_cut,快速柔切,短时长缓入缓出叠化，适合采访、vlog 和快节奏剪辑。,dissolve,dissolve|quick|vlog,1.0.0,bundles/transitions/quick_soft_cut.zip,transitions/quick_soft_cut.json,no
+transitions,music_crossfade,音乐交叉淡化,等功率音频交叉淡化，适合 BGM 连续衔接和段落过渡。,audio,audio|crossfade|music,1.0.0,bundles/transitions/music_crossfade.zip,transitions/music_crossfade.json,no

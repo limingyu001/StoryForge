@@ -1,0 +1,200 @@
+{
+  "name": "StoryForge 滤镜 / 转场示例素材",
+  "version": "1.0.0",
+  "note": "asset_type 必须为 filters 或 transitions；上传 bundle 或 manifest 二选一。",
+  "assets": [
+    {
+      "kind": "filter",
+      "asset_type": "filters",
+      "id": "cinema_teal_orange",
+      "label": "青橙电影",
+      "description": "暗部偏青、高光偏橙的电影感调色；强度可调，适合人物和城市夜景。",
+      "version": "1.0.0",
+      "category": "film",
+      "tags": [
+        "cinematic",
+        "teal-orange",
+        "portrait",
+        "city"
+      ],
+      "manifest": "filters/cinema_teal_orange.json",
+      "bundle": "bundles/filters/cinema_teal_orange.zip",
+      "has_lut": false
+    },
+    {
+      "kind": "filter",
+      "asset_type": "filters",
+      "id": "faded_memory",
+      "label": "褪色回忆",
+      "description": "抬高黑位、降低饱和度的复古胶片感，适合回忆、旧物和抒情段落。",
+      "version": "1.0.0",
+      "category": "vintage",
+      "tags": [
+        "faded",
+        "film",
+        "nostalgia",
+        "low-contrast"
+      ],
+      "manifest": "filters/faded_memory.json",
+      "bundle": "bundles/filters/faded_memory.zip",
+      "has_lut": false
+    },
+    {
+      "kind": "filter",
+      "asset_type": "filters",
+      "id": "night_neon",
+      "label": "夜雨霓虹",
+      "description": "压暗红通道、提亮蓝青通道的夜景风格，适合霓虹、雨夜和赛博题材。",
+      "version": "1.0.0",
+      "category": "night",
+      "tags": [
+        "night",
+        "neon",
+        "cyan",
+        "moody"
+      ],
+      "manifest": "filters/night_neon.json",
+      "bundle": "bundles/filters/night_neon.zip",
+      "has_lut": false
+    },
+    {
+      "kind": "filter",
+      "asset_type": "filters",
+      "id": "dream_halo",
+      "label": "梦境柔光",
+      "description": "轻微提亮配合高斯模糊，制造梦境、回忆和柔光滤镜感。",
+      "version": "1.0.0",
+      "category": "blur",
+      "tags": [
+        "dream",
+        "soft",
+        "glow",
+        "blur"
+      ],
+      "manifest": "filters/dream_halo.json",
+      "bundle": "bundles/filters/dream_halo.zip",
+      "has_lut": false
+    },
+    {
+      "kind": "filter",
+      "asset_type": "filters",
+      "id": "detail_crisp",
+      "label": "细节增强",
+      "description": "轻度对比与 3x3 锐化，适合产品、风景和需要突出纹理的画面。",
+      "version": "1.0.0",
+      "category": "sharpen",
+      "tags": [
+        "detail",
+        "sharpen",
+        "landscape",
+        "product"
+      ],
+      "manifest": "filters/detail_crisp.json",
+      "bundle": "bundles/filters/detail_crisp.zip",
+      "has_lut": false
+    },
+    {
+      "kind": "filter",
+      "asset_type": "filters",
+      "id": "golden_hour_lut",
+      "label": "黄金时刻 LUT",
+      "description": "内置 17^3 .cube LUT 的暖金色调，演示 LUT 滤镜的发布方式。",
+      "version": "1.0.0",
+      "category": "lut",
+      "tags": [
+        "warm",
+        "golden-hour",
+        "lut",
+        "film"
+      ],
+      "manifest": "filters/golden_hour_lut.json",
+      "bundle": "bundles/filters/golden_hour_lut.zip",
+      "has_lut": true
+    },
+    {
+      "kind": "transition",
+      "asset_type": "transitions",
+      "id": "soft_wipe_left",
+      "label": "柔和擦除（左）",
+      "description": "带柔边的横向擦除，默认从右向左揭示新画面。",
+      "version": "1.0.0",
+      "category": "wipe",
+      "tags": [
+        "wipe",
+        "soft",
+        "horizontal"
+      ],
+      "manifest": "transitions/soft_wipe_left.json",
+      "bundle": "bundles/transitions/soft_wipe_left.zip",
+      "has_lut": false
+    },
+    {
+      "kind": "transition",
+      "asset_type": "transitions",
+      "id": "slide_push_up",
+      "label": "向上推入",
+      "description": "新画面从下方推入并同时淡化，适合章节切换和短视频转场。",
+      "version": "1.0.0",
+      "category": "slide",
+      "tags": [
+        "slide",
+        "push",
+        "vertical"
+      ],
+      "manifest": "transitions/slide_push_up.json",
+      "bundle": "bundles/transitions/slide_push_up.zip",
+      "has_lut": false
+    },
+    {
+      "kind": "transition",
+      "asset_type": "transitions",
+      "id": "drift_zoom",
+      "label": "漂移缩放",
+      "description": "新画面从略大的缩放比例缓入，适合强调情绪和场景转换。",
+      "version": "1.0.0",
+      "category": "zoom",
+      "tags": [
+        "zoom",
+        "drift",
+        "smooth"
+      ],
+      "manifest": "transitions/drift_zoom.json",
+      "bundle": "bundles/transitions/drift_zoom.zip",
+      "has_lut": false
+    },
+    {
+      "kind": "transition",
+      "asset_type": "transitions",
+      "id": "quick_soft_cut",
+      "label": "快速柔切",
+      "description": "短时长缓入缓出叠化，适合采访、vlog 和快节奏剪辑。",
+      "version": "1.0.0",
+      "category": "dissolve",
+      "tags": [
+        "dissolve",
+        "quick",
+        "vlog"
+      ],
+      "manifest": "transitions/quick_soft_cut.json",
+      "bundle": "bundles/transitions/quick_soft_cut.zip",
+      "has_lut": false
+    },
+    {
+      "kind": "transition",
+      "asset_type": "transitions",
+      "id": "music_crossfade",
+      "label": "音乐交叉淡化",
+      "description": "等功率音频交叉淡化，适合 BGM 连续衔接和段落过渡。",
+      "version": "1.0.0",
+      "category": "audio",
+      "tags": [
+        "audio",
+        "crossfade",
+        "music"
+      ],
+      "manifest": "transitions/music_crossfade.json",
+      "bundle": "bundles/transitions/music_crossfade.zip",
+      "has_lut": false
+    }
+  ]
+}

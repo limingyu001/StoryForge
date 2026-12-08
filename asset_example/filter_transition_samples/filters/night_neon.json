@@ -1,0 +1,58 @@
+{
+  "schema": "storyforge.filter/1",
+  "id": "night_neon",
+  "label": "夜雨霓虹",
+  "description": "压暗红通道、提亮蓝青通道的夜景风格，适合霓虹、雨夜和赛博题材。",
+  "author": "StoryForge Samples",
+  "version": "1.0.0",
+  "category": "night",
+  "tags": [
+    "night",
+    "neon",
+    "cyan",
+    "moody"
+  ],
+  "targets": [
+    "video"
+  ],
+  "params": {
+    "strength": {
+      "label": "强度",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.75
+    }
+  },
+  "renderer": {
+    "kind": "color_pipeline",
+    "matrix": [
+      0.92,
+      0.02,
+      0.06,
+      0,
+      -0.01,
+      -0.02,
+      1.0,
+      0.06,
+      0,
+      0,
+      0.02,
+      0.05,
+      1.12,
+      0,
+      0.01,
+      0,
+      0,
+      0,
+      1,
+      0
+    ],
+    "curves": {
+      "r": "clamp(pow(r, 1.06), 0, 1)",
+      "g": "clamp(pow(g, 1.02), 0, 1)",
+      "b": "clamp(pow(b, 0.92), 0, 1)"
+    },
+    "mix_param": "strength"
+  }
+}

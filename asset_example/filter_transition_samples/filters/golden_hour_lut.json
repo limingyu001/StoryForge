@@ -1,0 +1,32 @@
+{
+  "schema": "storyforge.filter/1",
+  "id": "golden_hour_lut",
+  "label": "黄金时刻 LUT",
+  "description": "内置 17^3 .cube LUT 的暖金色调，演示 LUT 滤镜的发布方式。",
+  "author": "StoryForge Samples",
+  "version": "1.0.0",
+  "category": "lut",
+  "tags": [
+    "warm",
+    "golden-hour",
+    "lut",
+    "film"
+  ],
+  "targets": [
+    "video"
+  ],
+  "params": {
+    "strength": {
+      "label": "强度",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.85
+    }
+  },
+  "renderer": {
+    "kind": "color_pipeline",
+    "lut": "../luts/golden_hour.cube",
+    "mix_param": "strength"
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "schema": "storyforge.filter/1",
+  "id": "cinema_teal_orange",
+  "label": "青橙电影",
+  "description": "暗部偏青、高光偏橙的电影感调色；强度可调，适合人物和城市夜景。",
+  "author": "StoryForge Samples",
+  "version": "1.0.0",
+  "category": "film",
+  "tags": [
+    "cinematic",
+    "teal-orange",
+    "portrait",
+    "city"
+  ],
+  "targets": [
+    "video"
+  ],
+  "params": {
+    "strength": {
+      "label": "强度",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.8
+    }
+  },
+  "renderer": {
+    "kind": "color_pipeline",
+    "matrix": [
+      1.06,
+      -0.03,
+      0.01,
+      0,
+      0.01,
+      -0.01,
+      1.01,
+      0.02,
+      0,
+      0,
+      -0.02,
+      0.03,
+      0.95,
+      0,
+      0.015,
+      0,
+      0,
+      0,
+      1,
+      0
+    ],
+    "curves": {
+      "r": "clamp(pow(r, 0.96), 0, 1)",
+      "g": "clamp(pow(g, 1.0), 0, 1)",
+      "b": "clamp(pow(b, 1.04), 0, 1)"
+    },
+    "mix_param": "strength"
+  }
+}

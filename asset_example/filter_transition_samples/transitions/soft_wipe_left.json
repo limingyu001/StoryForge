@@ -1,0 +1,49 @@
+{
+  "schema": "storyforge.transition/1",
+  "type": "soft_wipe_left",
+  "label": "柔和擦除（左）",
+  "description": "带柔边的横向擦除，默认从右向左揭示新画面。",
+  "author": "StoryForge Samples",
+  "version": "1.0.0",
+  "category": "wipe",
+  "tags": [
+    "wipe",
+    "soft",
+    "horizontal"
+  ],
+  "track_types": [
+    "video"
+  ],
+  "renderer": {
+    "kind": "wipe"
+  },
+  "default_duration_ms": 700,
+  "min_duration_ms": 200,
+  "max_duration_ms": 3000,
+  "default_alignment": "center",
+  "alignments": [
+    "center",
+    "start",
+    "end"
+  ],
+  "params": {
+    "direction": {
+      "label": "方向",
+      "type": "enum",
+      "options": [
+        "left",
+        "right",
+        "up",
+        "down"
+      ],
+      "default": "left"
+    },
+    "softness_px": {
+      "label": "边缘柔化",
+      "type": "number",
+      "min": 0,
+      "max": 96,
+      "default": 28
+    }
+  }
+}

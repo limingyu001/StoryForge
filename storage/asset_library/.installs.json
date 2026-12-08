@@ -1,0 +1,43 @@
+{
+  "filters": {
+    "faded_memory": {
+      "library_asset_id": "filters_1efcb7d994b6",
+      "version": "1.0.0",
+      "sha256": "938b81fa32eaac2d0bff32112f7793ce34df5002cc10f94759fbea0a67c219d2",
+      "installed_at": "2026-12-08T07:47:08.804Z",
+      "files": [
+        "filters/faded_memory.json"
+      ]
+    },
+    "cinema_teal_orange": {
+      "library_asset_id": "filters_f311497d52d9",
+      "version": "1.0.0",
+      "sha256": "e4482e767617e2eca28cf98db58fec166088cda0a0369fffec4cfc2d70fca1b9",
+      "installed_at": "2026-12-08T07:47:24.779Z",
+      "files": [
+        "filters/cinema_teal_orange.json"
+      ]
+    },
+    "golden_hour_lut": {
+      "library_asset_id": "filters_e5b3db88418f",
+      "version": "1.0.0",
+      "sha256": "f7026084c7a55c97cee254091ed8010aab7cdec579fb4a32ddb878bfa7155c97",
+      "installed_at": "2026-12-08T07:47:25.796Z",
+      "files": [
+        "filters/golden_hour_lut.json",
+        "luts/golden_hour.cube"
+      ]
+    }
+  },
+  "transitions": {
+    "quick_soft_cut": {
+      "library_asset_id": "transitions_ae317f5c4ef3",
+      "version": "1.0.0",
+      "sha256": "c301bf700089642fa4413b0355f31af74926c60f0a48ebcd19dd298891daedc3",
+      "installed_at": "2026-12-08T07:48:19.853Z",
+      "files": [
+        "transitions/quick_soft_cut.json"
+      ]
+    }
+  }
+}
