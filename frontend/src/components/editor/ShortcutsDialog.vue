@@ -23,6 +23,9 @@ const groups: ShortcutGroup[] = [
     title: '剪辑',
     items: [
       { keys: ['S'], description: '在播放头位置分割主选中片段' },
+      { keys: ['Ctrl', 'C'], description: '复制选中片段（保持相对时间与轨道）' },
+      { keys: ['Ctrl', 'V'], description: '把剪贴板片段粘贴到播放头，一次完成' },
+      { keys: ['Ctrl', 'D'], description: '把选中片段复制到其后；多选时按整块时长偏移' },
       { keys: ['Delete', 'Backspace'], description: '删除所有选中片段（多选时一次删除）' },
       { keys: ['L'], description: '解除主选中视频与音频的联动' },
       { keys: ['M'], description: '在播放头位置添加标记' },

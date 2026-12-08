@@ -33,6 +33,7 @@ from app.rendering.art_text import (
     apply_art_text_fonts,
     apply_art_text_slots,
 )
+from app.rendering.audio_envelope import audio_gain_factor_array
 from app.rendering.blending import composite_layer
 from app.rendering.filters import apply_filter_chain, compile_filter_chain
 from app.rendering.media import ClipFrameDecoder, VideoEncoder, decode_audio
@@ -679,6 +680,10 @@ class TimelineRenderer:
             image = self._fit_overlay_image(overlay, item.fit)
         if image is None:
             return None
+        if item.effects:
+            chain = compile_filter_chain(item, self.filter_cache)
+            if chain:
+                image = apply_filter_chain(image, chain)
         self.overlay_cache[item.id] = image
         return image
 
@@ -824,7 +829,9 @@ class TimelineRenderer:
                 right = max(right, int(round(end - item_timeline_end_ms(item))))
         return left, right
 
-    def render_audio(self, output_path: Path, duration_ms: int) -> bool:
+    def render_audio(
+        self, output_path: Path, duration_ms: int, *, start_ms: int = 0
+    ) -> bool:
         tracks = [
             track
             for track in self.sequence.tracks
@@ -835,6 +842,7 @@ class TimelineRenderer:
         total_samples = max(
             1, int(round(duration_ms / 1000 * self.sample_rate))
         )
+        start_samples = int(round(start_ms / 1000 * self.sample_rate))
         mix = np.zeros((total_samples, 2), dtype=np.float32)
         for track in tracks:
             for item in track.items:
@@ -879,13 +887,29 @@ class TimelineRenderer:
                     sample_rate=self.sample_rate,
                     item_duration_ms=item_timeline_duration_ms(item),
                 )
-                offset = int(round(place_ms / 1000 * self.sample_rate))
-                length = min(samples.shape[0], total_samples - offset)
+                absolute_offset = int(round(place_ms / 1000 * self.sample_rate))
+                offset = absolute_offset - start_samples
+                skip = max(0, -offset)
+                start_out = max(0, offset)
+                length = min(
+                    max(0, samples.shape[0] - skip),
+                    total_samples - start_out,
+                )
                 if length <= 0:
                     continue
+                samples = samples[skip : skip + length]
                 gain = _effect_number(item, "audio_gain", "gain_db", 0.0)
                 base_gain = _clamp(10 ** (gain / 20), 0, 1)
                 envelope = np.full(length, base_gain, dtype=np.float32)
+                times = (
+                    np.arange(
+                        absolute_offset + skip,
+                        absolute_offset + skip + length,
+                        dtype=np.float64,
+                    )
+                    / self.sample_rate
+                    * 1000
+                )
                 for transition in self.sequence.transitions:
                     if transition.track_id != track.id:
                         continue
@@ -900,15 +924,6 @@ class TimelineRenderer:
                     if start >= end:
                         continue
                     curve = str(transition.params.get("curve", "equal_power"))
-                    times = (
-                        np.arange(
-                            offset,
-                            offset + length,
-                            dtype=np.float32,
-                        )
-                        / self.sample_rate
-                        * 1000
-                    )
                     progress = np.clip((times - start) / max(1, end - start), 0, 1)
                     if curve == "equal_power":
                         factors = np.sqrt(progress) if item.id == transition.to_item_id else np.sqrt(1 - progress)
@@ -916,7 +931,16 @@ class TimelineRenderer:
                         factors = progress if item.id == transition.to_item_id else 1 - progress
                     in_window = (times >= start) & (times < end)
                     envelope = np.where(in_window, envelope * factors, envelope)
-                mix[offset : offset + length] += samples[:length] * envelope[:, None]
+                # Fade + envelope use clip-local time. Transition handles may
+                # push local_ms outside 0..duration; the helper clamps there.
+                local_ms = times - item.timeline_start_ms
+                envelope = envelope * audio_gain_factor_array(
+                    item, local_ms
+                ).astype(np.float32)
+                envelope = np.clip(envelope, 0.0, 1.0)
+                mix[start_out : start_out + length] += (
+                    samples * envelope[:, None]
+                )
 
         audio = np.clip(mix, -1.0, 1.0)
         pcm = (audio * 32767.0).astype("<i2")
@@ -977,13 +1001,24 @@ class TimelineRenderer:
         *,
         cover_path: Path | None = None,
         video_bitrate_kbps: int | None = None,
+        start_ms: int = 0,
+        end_ms: int | None = None,
     ) -> None:
-        duration_ms = max(0, self.duration_ms)
+        timeline_duration = max(0, self.duration_ms)
+        range_start = max(0, min(int(start_ms), timeline_duration))
+        range_end = (
+            timeline_duration
+            if end_ms is None
+            else max(range_start, min(int(end_ms), timeline_duration))
+        )
+        duration_ms = range_end - range_start
         if duration_ms <= 0:
-            raise RuntimeError("时间线为空，无法导出")
+            raise RuntimeError("导出区间为空，无法导出")
         total_frames = max(1, int(math.ceil(duration_ms / 1000 * self.fps)))
         audio_path = output_path.with_suffix(".wav")
-        has_audio = self.render_audio(audio_path, duration_ms)
+        has_audio = self.render_audio(
+            audio_path, duration_ms, start_ms=range_start
+        )
         if has_audio:
             progress(0.02, "混音完成，开始逐帧合成")
         log_path = output_path.with_suffix(".ffmpeg.log")
@@ -1000,7 +1035,7 @@ class TimelineRenderer:
         )
         try:
             for frame_index in range(total_frames):
-                time_ms = frame_index * 1000 / self.fps
+                time_ms = range_start + frame_index * 1000 / self.fps
                 base = self.flatten(
                     self.compose_frame(time_ms, frame_index)
                 )

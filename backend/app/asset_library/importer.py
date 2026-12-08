@@ -52,6 +52,7 @@ from app.effect_library.schemas import (
 from app.models.media_file import MediaFile
 from app.rendering.art_text import extract_art_text
 from app.models.project import Project
+from app.services.asset_content_service import AssetContentService
 from app.storage.local import LocalStorageService
 
 logger = logging.getLogger(__name__)
@@ -259,12 +260,17 @@ class AssetImporter:
         self.storage = storage
         self.editing_service = editing_service
         self.settings = settings
+        self.asset_content = AssetContentService(
+            storage, editing_service, settings
+        )
 
     def import_asset(
         self,
         db: Session,
         project: Project,
         library_asset_id: str,
+        *,
+        replace: bool = False,
     ) -> dict[str, Any]:
         raw = self.catalog.get_raw(library_asset_id)
         asset_type = str(raw.get("type") or "")
@@ -296,6 +302,13 @@ class AssetImporter:
                 None,
             )
             if existing is not None:
+                if replace and asset_type in {
+                    "overlays",
+                    "motion_graphics",
+                }:
+                    return self._replace_media_asset(
+                        db, project, existing, raw, card
+                    )
                 return {
                     "kind": "asset",
                     "library_asset_id": library_asset_id,
@@ -321,6 +334,10 @@ class AssetImporter:
                 None,
             )
             if existing is not None:
+                if replace:
+                    return self._replace_audio_asset(
+                        db, project, existing, raw, card
+                    )
                 return {
                     "kind": "asset",
                     "library_asset_id": library_asset_id,
@@ -468,6 +485,116 @@ class AssetImporter:
             "asset": build_asset_read(
                 stored_asset, created, self.storage
             ).model_dump(mode="json"),
+        }
+
+    def _replace_audio_asset(
+        self,
+        db: Session,
+        project: Project,
+        existing,
+        raw: dict[str, Any],
+        card,
+    ) -> dict[str, Any]:
+        asset_type = str(card.type)
+        suffix = _audio_suffix(raw, card.format)
+        filename = _with_suffix(raw, suffix)
+        data, _headers = self.client.download_content(
+            card.id, max_bytes=self.settings.asset_library_max_bytes
+        )
+        if not data:
+            raise AssetLibraryInvalidContentError("在线音频内容为空")
+        if suffix in _HEADER_CHECKED and not LocalStorageService._looks_like_audio(
+            data[:32], suffix
+        ):
+            raise AssetLibraryInvalidContentError(
+                "在线音频内容与文件格式不匹配"
+            )
+        digest = _sha256(data)
+        kind = "bgm" if asset_type == "bgm" else "sfx"
+        result = self.asset_content.replace_library_bytes(
+            db,
+            project,
+            existing,
+            data=data,
+            file_name=filename,
+            kind=kind,
+            media_type=_AUDIO_MIME.get(suffix, "application/octet-stream"),
+            new_type="audio",
+            probe=None,
+            sha256=digest,
+            name=card.name,
+            library=_library_source(
+                raw, asset_type=asset_type, digest=digest
+            ),
+            clamp=True,
+        )
+        return self._replace_result(db, project, card, result)
+
+    def _replace_media_asset(
+        self,
+        db: Session,
+        project: Project,
+        existing,
+        raw: dict[str, Any],
+        card,
+    ) -> dict[str, Any]:
+        library_type = (
+            "motion_graphics"
+            if str(card.type) == "motion_graphics"
+            else "overlays"
+        )
+        suffix = _overlay_suffix(raw, card.format)
+        filename = _with_suffix(raw, suffix)
+        data, _headers = self.client.download_content(
+            card.id, max_bytes=self.settings.asset_library_max_bytes
+        )
+        if not data:
+            raise AssetLibraryInvalidContentError("在线叠加素材为空")
+        is_video = suffix in _OVERLAY_VIDEO_SUFFIXES
+        if (
+            is_video
+            and suffix in {".mp4", ".mov", ".m4v"}
+            and not LocalStorageService._looks_like_video(data[:32], suffix)
+        ):
+            raise AssetLibraryInvalidContentError(
+                "在线视频叠加内容与文件格式不匹配"
+            )
+        digest = _sha256(data)
+        result = self.asset_content.replace_library_bytes(
+            db,
+            project,
+            existing,
+            data=data,
+            file_name=filename,
+            kind="video" if is_video else "image",
+            media_type=_OVERLAY_MIME.get(
+                suffix, "application/octet-stream"
+            ),
+            new_type="video" if is_video else "image",
+            probe=None,
+            sha256=digest,
+            name=card.name,
+            library=_library_source(
+                raw, asset_type=library_type, digest=digest
+            ),
+            clamp=True,
+        )
+        return self._replace_result(db, project, card, result)
+
+    def _replace_result(
+        self, db: Session, project: Project, card, result
+    ) -> dict[str, Any]:
+        self.editing_service.mark_project_editing(db, project)
+        return {
+            "kind": "asset",
+            "library_asset_id": card.id,
+            "already_imported": False,
+            "asset": build_asset_read(
+                result.asset, result.document, self.storage
+            ).model_dump(mode="json"),
+            "replaced": True,
+            "warnings": result.warnings,
+            "affected_item_ids": result.affected_item_ids,
         }
 
     # --- Fonts -----------------------------------------------------------

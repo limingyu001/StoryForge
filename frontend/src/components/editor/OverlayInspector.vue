@@ -271,6 +271,13 @@ const metaWarnings = computed(() => templateMeta.value?.warnings ?? [])
       <p class="overlay-note">
         艺术字由服务端 resvg 渲染；槽位文字变化后预览会自动刷新。
       </p>
+      <p class="overlay-note">
+        {{
+          overlayItem.effects.length
+            ? `已应用 ${overlayItem.effects.length} 个效果；到右侧「滤镜 / 效果」标签继续管理。`
+            : '叠加层支持滤镜和效果：切到右侧「滤镜 / 效果」标签即可添加，只影响叠加层本身。'
+        }}
+      </p>
       <div v-if="editing.error" class="overlay-error">{{ editing.error }}</div>
     </div>
   </section>

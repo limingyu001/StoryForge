@@ -1,13 +1,133 @@
 from __future__ import annotations
 
 from app.core.exceptions import EditingNotFoundError, EditingValidationError
-from app.editing.schema import EditingAsset
+from app.editing.animation import normalize_transform
+from app.editing.audio_controls import fit_audio_controls
+from app.editing.schema import (
+    AssetAnalysis,
+    AssetProbe,
+    EditingAsset,
+    LibrarySource,
+    item_timeline_duration_ms,
+)
 from app.editing.time import utc_now_iso
 from app.models.project import Project
 
 
 class AssetMixin:
     """Project-level asset changes that keep the editing document consistent."""
+
+    def replace_asset_content(
+        self,
+        db,
+        project: Project,
+        asset_id: str,
+        *,
+        relative_path: str,
+        size_bytes: int,
+        sha256: str,
+        probe: AssetProbe,
+        name: str | None = None,
+        library: LibrarySource | None = None,
+        clamp: bool = False,
+        expected_revision: int | None = None,
+    ):
+        """Point an existing asset at new content without changing its ID.
+
+        The backing ``MediaFile`` row is updated by the caller before this
+        method runs. Timeline clips keep referencing ``asset_id``; when the new
+        content is shorter, their source out-points are rejected unless
+        ``clamp`` is set.
+        """
+        with self.store.lock(project.id):
+            loaded, _replay = self._begin_document_write(
+                db,
+                project,
+                expected_revision=expected_revision,
+                idempotency_key=None,
+            )
+            document = loaded.document
+            asset = next(
+                (item for item in document.assets.items if item.id == asset_id),
+                None,
+            )
+            if asset is None:
+                raise EditingNotFoundError("asset", asset_id)
+
+            duration = probe.duration_ms
+            affected = []
+            blocked: list[str] = []
+            if duration is not None:
+                for sequence in document.sequences:
+                    for track in sequence.tracks:
+                        for item in track.items:
+                            if (
+                                item.kind == "clip"
+                                and item.source.asset_id == asset.id
+                                and item.source.out_ms > duration
+                            ):
+                                affected.append(item)
+                                if item.source.in_ms >= duration:
+                                    blocked.append(item.id)
+            if blocked:
+                raise EditingValidationError(
+                    [
+                        "新素材比片段入点还短，无法自动裁剪："
+                        + "、".join(blocked)
+                    ]
+                )
+            if affected and not clamp:
+                raise EditingValidationError(
+                    [
+                        "新素材时长较短，以下片段出点超出："
+                        + "、".join(item.id for item in affected)
+                        + "。启用 clamp 可自动把出点裁到新时长"
+                    ]
+                )
+
+            now = utc_now_iso()
+            warnings: list[str] = []
+            asset.source.relative_path = relative_path
+            asset.source.size_bytes = size_bytes
+            asset.source.sha256 = sha256
+            asset.source.probe = probe
+            if name:
+                asset.name = name
+            if library is not None:
+                asset.source.library = library
+            # Analysis evidence no longer describes the backing bytes.
+            asset.analysis = AssetAnalysis(status="missing", duration_ms=duration)
+            asset.updated_at = now
+
+            if affected:
+                for item in affected:
+                    assert duration is not None
+                    item.source.out_ms = duration
+                    item_duration = item_timeline_duration_ms(item)
+                    item.transform = normalize_transform(
+                        item.transform, item_duration
+                    )
+                    fit_audio_controls(item, item_duration)
+                    item.updated_at = now
+                    item.provenance.updated_by = "user"
+                warnings.append(
+                    f"{len(affected)} 个片段的出点已裁剪到新素材时长"
+                )
+
+            document.assets.revision += 1
+            return self._finalize(
+                loaded,
+                operation="replace_asset_content",
+                summary=f"替换素材内容 {asset.name}",
+                idempotency_key=None,
+                warnings_extra=warnings,
+                payload={
+                    "asset_id": asset.id,
+                    "affected_item_ids": [item.id for item in affected],
+                    "clamped": bool(affected),
+                },
+                change_extra={"asset_id": asset.id},
+            )
 
     def add_library_asset(
         self,

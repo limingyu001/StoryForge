@@ -6,8 +6,10 @@ import { Delete, Plus, Refresh } from '@element-plus/icons-vue'
 import { useEditingStore } from '@/stores/editing'
 import {
   isClipItem,
+  isOverlayItem,
   type EditingClipItem,
   type EditingEffect,
+  type EditingOverlayItem,
   type EffectCatalogEntry,
   type EffectParamDefinition,
 } from '@/types/editing'
@@ -16,9 +18,13 @@ const editing = useEditingStore()
 
 const item = computed(() => editing.selectedItem)
 const trackType = computed(() => editing.selectedTrack?.type ?? null)
-const videoClip = computed<EditingClipItem | null>(() =>
-  isClipItem(item.value) && trackType.value === 'video' ? item.value : null,
-)
+const videoClip = computed<EditingClipItem | EditingOverlayItem | null>(() => {
+  const current = item.value
+  if (!current) return null
+  if (isClipItem(current) && trackType.value === 'video') return current
+  if (isOverlayItem(current)) return current
+  return null
+})
 
 const filters = computed(() =>
   editing.effectCatalog.filter(

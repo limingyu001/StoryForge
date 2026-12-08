@@ -10,6 +10,7 @@ import {
   type EditingTransition,
   type TransitionCatalogEntry,
 } from '@/types/editing'
+import { audioTimeGain } from '@/utils/audioEnvelope'
 import { evaluateTransform } from '@/utils/keyframes'
 import {
   curveProgress,
@@ -726,7 +727,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
         audioSlots.set(item.id, slot)
       }
       slot.lastUsedMs = timeMs
-      slot.gain = descriptor.gain * audioVolume(item)
+      slot.gain = descriptor.gain * audioVolume(item) * audioTimeGain(item, timeMs)
       slot.assetId = item.source.asset_id
       setPlaybackRate(slot.element, itemPlaybackRate(item, timeMs))
       const url = mediaUrlFor(item)

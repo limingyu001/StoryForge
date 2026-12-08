@@ -20,8 +20,9 @@ import {
 
 import { extractErrorMessage } from '@/api/client'
 import { listDirectorJobs } from '@/api/director'
+import { getSpeechIntervals } from '@/api/editing'
 import { deleteMedia, uploadVideo } from '@/api/projects'
-import type { EditingAsset } from '@/types/editing'
+import type { EditingAsset, SpeechInterval } from '@/types/editing'
 import AssetPool from '@/components/editor/AssetPool.vue'
 import ClipInspector from '@/components/editor/ClipInspector.vue'
 import DirectorWorkspacePanel from '@/components/editor/DirectorWorkspacePanel.vue'
@@ -84,6 +85,30 @@ const rightTab = ref<RightTab>('clip')
 const shortcutsVisible = ref(false)
 const renderVisible = ref(false)
 const directorPlanAvailable = ref(false)
+const speechIntervals = ref<SpeechInterval[]>([])
+let speechRequestToken = 0
+
+async function refreshSpeechIntervals(): Promise<void> {
+  const id = projectId.value
+  const current = sequence.value
+  if (!id || !current) {
+    speechIntervals.value = []
+    return
+  }
+  const token = ++speechRequestToken
+  try {
+    const result = await getSpeechIntervals(id, current.id)
+    if (token === speechRequestToken) speechIntervals.value = result.intervals
+  } catch {
+    if (token === speechRequestToken) speechIntervals.value = []
+  }
+}
+
+watch(
+  () => [sequence.value?.id, sequence.value?.revision] as const,
+  () => void refreshSpeechIntervals(),
+  { immediate: true },
+)
 
 const selectedTrackLocked = computed(
   () => store.selectedTrack?.state.locked ?? false,
@@ -428,6 +453,35 @@ async function handleUndo(): Promise<void> {
   else if (outcome === 'error') notifyFailure()
 }
 
+function handleCopy(): void {
+  if (!store.selectedItemIds.length) {
+    ElMessage.info('先选中要复制的片段')
+    return
+  }
+  if (!store.copySelection()) {
+    ElMessage.info('这些片段不能复制')
+    return
+  }
+  ElMessage.success(`已复制 ${store.selectedItemIds.length} 个片段`)
+}
+
+async function handlePaste(): Promise<void> {
+  if (!store.clipboard.length) {
+    ElMessage.info('剪贴板还是空的')
+    return
+  }
+  const ok = await store.pasteAtPlayhead()
+  if (ok) ElMessage.success('已粘贴到播放头')
+  else notifyFailure()
+}
+
+async function handleDuplicate(): Promise<void> {
+  if (!store.selectedItemIds.length) return
+  const ok = await store.duplicateSelection()
+  if (ok) ElMessage.success('已复制到片段后面')
+  else notifyFailure()
+}
+
 async function handleDeleteItemById(itemId: string): Promise<void> {
   if (store.selectedItemIds.length > 1 && store.selectedItemIds.includes(itemId)) {
     await handleDelete()
@@ -535,6 +589,69 @@ async function handleDeleteAsset(asset: EditingAsset): Promise<void> {
   }
 }
 
+async function handleReplaceAsset(payload: {
+  assetId: string
+  file: File
+}): Promise<void> {
+  if (store.saving) return
+  let ok = await store.replaceAsset(payload.assetId, payload.file)
+  if (!ok && store.error.includes('clamp')) {
+    try {
+      await ElMessageBox.confirm(
+        '新素材比部分片段使用的素材范围短。是否自动把片段出点裁剪到新素材时长？',
+        '替换素材',
+        {
+          confirmButtonText: '自动裁剪',
+          cancelButtonText: '取消',
+          type: 'warning',
+        },
+      )
+    } catch {
+      return
+    }
+    ok = await store.replaceAsset(payload.assetId, payload.file, true)
+  }
+  if (!ok) {
+    notifyFailure()
+    return
+  }
+  const warnings = store.lastWarnings
+  ElMessage.success(
+    warnings.length
+      ? `素材已替换；${warnings.slice(0, 2).join('；')}`
+      : '素材已替换，时间线引用保持不变',
+  )
+}
+
+async function handleUpdateLibraryAsset(asset: EditingAsset): Promise<void> {
+  const libraryId = asset.library?.asset_id
+  if (!libraryId) return
+  try {
+    await ElMessageBox.confirm(
+      `重新下载「${asset.name}」的最新版本并覆盖项目副本？素材 ID 与时间线引用会保留。`,
+      '更新在线素材',
+      {
+        confirmButtonText: '更新',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  const result = await store.importLibraryAsset(libraryId, { replace: true })
+  if (!result) {
+    notifyFailure()
+    return
+  }
+  const warnings = result.warnings ?? []
+  ElMessage.success(
+    warnings.length
+      ? `素材已更新；${warnings.slice(0, 2).join('；')}`
+      : '素材已更新到最新版本',
+  )
+}
+
 async function handleUploadFile(file: File): Promise<void> {
   if (!projectId.value || uploading.value) return
   const error = validateVideoFile(file)
@@ -603,6 +720,27 @@ function handleKeydown(event: KeyboardEvent): void {
   if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
     event.preventDefault()
     void handleUndo()
+  } else if (
+    (event.ctrlKey || event.metaKey) &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === 'c'
+  ) {
+    event.preventDefault()
+    handleCopy()
+  } else if (
+    (event.ctrlKey || event.metaKey) &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === 'v'
+  ) {
+    event.preventDefault()
+    void handlePaste()
+  } else if (
+    (event.ctrlKey || event.metaKey) &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === 'd'
+  ) {
+    event.preventDefault()
+    void handleDuplicate()
   } else if (event.key === '?') {
     event.preventDefault()
     shortcutsVisible.value = true
@@ -786,6 +924,8 @@ function handleKeydown(event: KeyboardEvent): void {
             @upload="handleUploadFile"
             @refresh="handleRefresh"
             @delete="handleDeleteAsset"
+            @replace="handleReplaceAsset"
+            @update-library="handleUpdateLibraryAsset"
           />
           <StoryboardPanel v-else-if="leftTab === 'storyboard'" />
           <DirectorWorkspacePanel
@@ -955,6 +1095,8 @@ function handleKeydown(event: KeyboardEvent): void {
               :selected-transition-id="store.selectedTransitionId"
               :disabled="disabled"
               :warnings="project.warnings"
+              :speech-intervals="speechIntervals"
+              :has-clipboard="store.clipboard.length > 0"
               @select-item="store.selectItem"
               @select-item-only="store.selectItemOnly"
               @toggle-select="store.toggleItemSelection"
@@ -975,6 +1117,9 @@ function handleKeydown(event: KeyboardEvent): void {
               @fit-timeline="fitTimeline"
               @show-shortcuts="shortcutsVisible = true"
               @undo="handleUndo"
+              @copy-selection="handleCopy"
+              @paste-at-playhead="handlePaste"
+              @duplicate-selection="handleDuplicate"
               @zoom-at="handleZoomAt"
               @playhead-drag-start="handlePlayheadDragStart"
               @add-track="handleAddTrack"

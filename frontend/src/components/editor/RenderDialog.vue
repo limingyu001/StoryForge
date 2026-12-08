@@ -11,7 +11,12 @@ import {
   uploadedCoverUrl,
 } from '@/api/rendering'
 import { useEditingStore } from '@/stores/editing'
-import type { CoverSelection, RenderCreatePayload, RenderJob } from '@/types/editing'
+import type {
+  CoverSelection,
+  RenderCreatePayload,
+  RenderJob,
+  RenderQuality,
+} from '@/types/editing'
 import { formatBytes } from '@/utils/format'
 import { formatDuration } from '@/utils/time'
 
@@ -26,6 +31,16 @@ const outputHeight = ref(1080)
 const outputFps = ref(30)
 const videoBitrateMbps = ref(8)
 const bitrateManual = ref(false)
+const quality = ref<RenderQuality>('standard')
+const rangeOnly = ref(false)
+const rangeStartSeconds = ref(0)
+const rangeEndSeconds = ref(0)
+
+const qualityOptions: Array<{ value: RenderQuality; label: string }> = [
+  { value: 'draft', label: '草稿（更快更小）' },
+  { value: 'standard', label: '标准' },
+  { value: 'high', label: '高质量' },
+]
 const coverMode = ref<CoverMode>('none')
 const coverSeconds = ref(0)
 const coverBusy = ref(false)
@@ -76,17 +91,75 @@ const videoBitrateKbps = computed(() =>
   Math.max(100, Math.round(videoBitrateMbps.value * 1000)),
 )
 
+const timelineDurationMs = computed(() => sequence.value?.duration_ms ?? 0)
+
+function draftDimension(value: number): number {
+  const halved = Math.max(16, Math.floor(value / 2))
+  return halved % 2 === 0 ? halved : Math.max(16, halved - 1)
+}
+
+const effectiveWidth = computed(() =>
+  quality.value === 'draft'
+    ? draftDimension(sequence.value?.format.width ?? outputWidth.value)
+    : outputWidth.value,
+)
+const effectiveHeight = computed(() =>
+  quality.value === 'draft'
+    ? draftDimension(sequence.value?.format.height ?? outputHeight.value)
+    : outputHeight.value,
+)
+const effectiveBitrateKbps = computed(() => {
+  if (quality.value === 'draft') {
+    const standard = defaultBitrateMbps(
+      effectiveWidth.value,
+      effectiveHeight.value,
+      outputFps.value,
+    )
+    return Math.max(100, Math.round(standard * 1000 * 0.35))
+  }
+  if (quality.value === 'high' && !bitrateManual.value) {
+    const standard = defaultBitrateMbps(
+      effectiveWidth.value,
+      effectiveHeight.value,
+      outputFps.value,
+    )
+    return Math.round(standard * 1000 * 1.25)
+  }
+  return videoBitrateKbps.value
+})
+
+const rangeStartMs = computed(() =>
+  Math.max(
+    0,
+    Math.min(timelineDurationMs.value, Math.round(rangeStartSeconds.value * 1000)),
+  ),
+)
+const rangeEndMs = computed(() =>
+  Math.max(
+    0,
+    Math.min(timelineDurationMs.value, Math.round(rangeEndSeconds.value * 1000)),
+  ),
+)
+const rangeValid = computed(
+  () => !rangeOnly.value || rangeEndMs.value > rangeStartMs.value,
+)
+const effectiveDurationMs = computed(() =>
+  rangeOnly.value
+    ? Math.max(0, rangeEndMs.value - rangeStartMs.value)
+    : timelineDurationMs.value,
+)
+
 const estimatedBytes = computed(() => {
-  const seconds = Math.max(0, sequence.value?.duration_ms ?? 0) / 1000
+  const seconds = Math.max(0, effectiveDurationMs.value) / 1000
   return Math.round(
-    ((videoBitrateKbps.value + 192) * 1000 * seconds * 1.03) / 8,
+    ((effectiveBitrateKbps.value + 192) * 1000 * seconds * 1.03) / 8,
   )
 })
 
 const outputSummary = computed(
   () =>
-    `${outputWidth.value}×${outputHeight.value} · ${outputFps.value} fps · ` +
-    `${videoBitrateMbps.value.toFixed(1)} Mbps`,
+    `${effectiveWidth.value}×${effectiveHeight.value} · ${outputFps.value} fps · ` +
+    `${(effectiveBitrateKbps.value / 1000).toFixed(1)} Mbps`,
 )
 
 const outputValid = computed(
@@ -110,8 +183,31 @@ const canStart = computed(
     !running.value &&
     !store.saving &&
     outputValid.value &&
-    (sequence.value?.duration_ms ?? 0) > 0,
+    rangeValid.value &&
+    effectiveDurationMs.value > 0,
 )
+
+function selectQuality(value: RenderQuality): void {
+  quality.value = value
+}
+
+function usePlayheadAsRangeStart(): void {
+  rangeStartSeconds.value = Number(
+    Math.min(
+      store.playheadMs / 1000,
+      Math.max(0, rangeEndSeconds.value - 0.001),
+    ).toFixed(3),
+  )
+}
+
+function usePlayheadAsRangeEnd(): void {
+  rangeEndSeconds.value = Number(
+    Math.max(
+      store.playheadMs / 1000,
+      rangeStartSeconds.value + 0.001,
+    ).toFixed(3),
+  )
+}
 
 function defaultBitrateMbps(width: number, height: number, fps: number): number {
   const kbps = Math.round((width * height * fps * 0.1) / 1000 / 500) * 500
@@ -134,6 +230,10 @@ function syncOutputDefaults(): void {
     outputFps.value,
   )
   bitrateManual.value = false
+  quality.value = 'standard'
+  rangeOnly.value = false
+  rangeStartSeconds.value = 0
+  rangeEndSeconds.value = Number((timelineDurationMs.value / 1000).toFixed(3))
 }
 
 function selectResolution(width: number, height: number): void {
@@ -281,10 +381,14 @@ function selectCoverMode(mode: CoverMode): void {
 
 function coverPayload(): CoverSelection | null {
   if (coverMode.value === 'frame') {
-    return {
-      mode: 'frame',
-      time_ms: Math.max(0, Math.round(coverSeconds.value * 1000)),
+    let timeMs = Math.max(0, Math.round(coverSeconds.value * 1000))
+    if (rangeOnly.value) {
+      timeMs = Math.max(
+        rangeStartMs.value,
+        Math.min(timeMs, Math.max(rangeStartMs.value, rangeEndMs.value - 1)),
+      )
     }
+    return { mode: 'frame', time_ms: timeMs }
   }
   if (coverMode.value === 'image') {
     if (!coverUploadId.value) return null
@@ -303,13 +407,26 @@ async function start(): Promise<void> {
     ElMessage.warning('宽高需要是 16-8192 之间的偶数，帧率和码率也要在有效范围内')
     return
   }
+  if (!rangeValid.value) {
+    ElMessage.warning('导出区间的结束时间必须大于开始时间')
+    return
+  }
   starting.value = true
   const cover = coverPayload()
   const payload: RenderCreatePayload = {
-    width: normalizeDimension(outputWidth.value, 1920),
-    height: normalizeDimension(outputHeight.value, 1080),
     fps: Math.min(120, Math.max(1, Math.round(outputFps.value))),
-    video_bitrate_kbps: videoBitrateKbps.value,
+    quality: quality.value,
+  }
+  if (quality.value !== 'draft') {
+    payload.width = normalizeDimension(outputWidth.value, 1920)
+    payload.height = normalizeDimension(outputHeight.value, 1080)
+  }
+  if (quality.value === 'standard' || bitrateManual.value) {
+    payload.video_bitrate_kbps = videoBitrateKbps.value
+  }
+  if (rangeOnly.value) {
+    payload.start_ms = rangeStartMs.value
+    payload.end_ms = rangeEndMs.value
   }
   if (cover) payload.cover = cover
   const created = await store.startRenderJob(payload)
@@ -391,8 +508,8 @@ onBeforeUnmount(() => {
         <strong>约 {{ formatBytes(estimatedBytes) }}</strong>
       </div>
       <div>
-        <span>时间线时长</span>
-        <strong>{{ formatDuration(sequence?.duration_ms ?? 0) }}</strong>
+        <span>导出时长</span>
+        <strong>{{ formatDuration(effectiveDurationMs) }}</strong>
       </div>
     </div>
 
@@ -401,6 +518,25 @@ onBeforeUnmount(() => {
         <strong>导出画质</strong>
         <span>分辨率、帧率和码率都可以自由调整，预估大小会实时更新。</span>
       </div>
+
+      <div class="output-row">
+        <span class="output-label">画质模式</span>
+        <div class="output-controls">
+          <button
+            v-for="option in qualityOptions"
+            :key="option.value"
+            type="button"
+            class="output-chip"
+            :class="{ 'output-chip--active': quality === option.value }"
+            @click="selectQuality(option.value)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+      </div>
+      <p v-if="quality === 'draft'" class="output-hint">
+        草稿模式自动使用半分辨率和更低码率，适合快速检查；不会改变标准/高质量导出的默认参数。
+      </p>
 
       <div class="output-row">
         <span class="output-label">分辨率</span>
@@ -414,6 +550,7 @@ onBeforeUnmount(() => {
               'output-chip--active':
                 outputWidth === preset.width && outputHeight === preset.height,
             }"
+            :disabled="quality === 'draft'"
             @click="selectResolution(preset.width, preset.height)"
           >
             {{ preset.label }}
@@ -427,6 +564,7 @@ onBeforeUnmount(() => {
               :step="2"
               :precision="0"
               :controls="false"
+              :disabled="quality === 'draft'"
               @change="onDimensionChange"
             />
             <span>×</span>
@@ -438,6 +576,7 @@ onBeforeUnmount(() => {
               :step="2"
               :precision="0"
               :controls="false"
+              :disabled="quality === 'draft'"
               @change="onDimensionChange"
             />
             <span class="output-unit">px</span>
@@ -481,6 +620,7 @@ onBeforeUnmount(() => {
             type="button"
             class="output-chip"
             :class="{ 'output-chip--active': videoBitrateMbps === mbps }"
+            :disabled="quality === 'draft'"
             @click="selectBitrate(mbps)"
           >
             {{ mbps }} Mbps
@@ -493,6 +633,7 @@ onBeforeUnmount(() => {
             :step="0.5"
             :precision="1"
             :controls="false"
+            :disabled="quality === 'draft'"
             @change="onBitrateChange"
           />
           <span class="output-unit">Mbps</span>
@@ -506,6 +647,51 @@ onBeforeUnmount(() => {
         </span>
         <strong>约 {{ formatBytes(estimatedBytes) }}</strong>
       </div>
+    </div>
+
+    <div class="range-panel">
+      <div class="range-head">
+        <div>
+          <strong>导出范围</strong>
+          <span>开启后只渲染选区，输出时长 = 结束 - 开始。</span>
+        </div>
+        <el-switch v-model="rangeOnly" size="small" />
+      </div>
+      <div v-if="rangeOnly" class="range-controls">
+        <label>
+          开始（秒）
+          <el-input-number
+            v-model="rangeStartSeconds"
+            size="small"
+            :min="0"
+            :max="timelineDurationMs / 1000"
+            :step="0.1"
+            :precision="3"
+            :controls="false"
+          />
+        </label>
+        <label>
+          结束（秒）
+          <el-input-number
+            v-model="rangeEndSeconds"
+            size="small"
+            :min="0"
+            :max="timelineDurationMs / 1000"
+            :step="0.1"
+            :precision="3"
+            :controls="false"
+          />
+        </label>
+        <el-button size="small" text @click="usePlayheadAsRangeStart">
+          从播放头开始
+        </el-button>
+        <el-button size="small" text @click="usePlayheadAsRangeEnd">
+          到播放头结束
+        </el-button>
+      </div>
+      <p v-if="rangeOnly && !rangeValid" class="range-error">
+        结束时间必须大于开始时间。
+      </p>
     </div>
 
     <div class="cover-panel">
@@ -753,6 +939,71 @@ onBeforeUnmount(() => {
   border-color: var(--ember);
   color: var(--ember);
   background: var(--ember-soft);
+}
+
+.output-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.output-hint {
+  margin: 2px 0 4px;
+  color: var(--ember);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.range-panel {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfa;
+}
+
+.range-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.range-head strong {
+  display: block;
+  color: var(--text-soft);
+  font-size: 10px;
+}
+
+.range-head span {
+  color: var(--faint);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.range-controls {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.range-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--faint);
+  font-size: 8px;
+}
+
+.range-controls :deep(.el-input-number) {
+  width: 100px;
+}
+
+.range-error {
+  margin-top: 5px;
+  color: #a8584d;
+  font-size: 9px;
 }
 
 .custom-size {

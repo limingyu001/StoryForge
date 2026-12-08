@@ -3,6 +3,7 @@ import axios from 'axios'
 import { apiClient, extractErrorMessage } from '@/api/client'
 import type {
   AddEffectPayload,
+  AssetReplaceResponse,
   AddItemPayload,
   AddMarkerPayload,
   AddShotPayload,
@@ -23,6 +24,7 @@ import type {
   EditingStoryboardMutationResponse,
   EditingSubtitleGenerateResponse,
   EditingTextStyleMutationResponse,
+  EditingTransactionResponse,
   EditingTranscriptMutationResponse,
   EditingValidateResponse,
   EditingVersionCreateResponse,
@@ -36,7 +38,9 @@ import type {
   MoveToTrackPayload,
   RippleMode,
   RippleScope,
+  SpeechIntervalsResponse,
   SplitItemPayload,
+  TransactionPayload,
   UpdateEffectPayload,
   UpdateItemPayload,
   UpdateMarkerPayload,
@@ -111,6 +115,38 @@ export async function addItem(
 }
 
 export const addClip = addItem
+
+export async function replaceAssetContent(
+  projectId: string,
+  assetId: string,
+  file: File,
+  options: { clamp?: boolean; expectedRevision?: number | null } = {},
+): Promise<AssetReplaceResponse> {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  const params: Record<string, string | number> = {}
+  if (options.clamp) params.clamp = 'true'
+  if (options.expectedRevision != null) {
+    params.expected_revision = options.expectedRevision
+  }
+  const { data } = await apiClient.put<AssetReplaceResponse>(
+    `/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/content`,
+    form,
+    { params, timeout: 300_000 },
+  )
+  return data
+}
+
+export async function executeTransaction(
+  projectId: string,
+  payload: TransactionPayload,
+): Promise<EditingTransactionResponse> {
+  const { data } = await apiClient.post<EditingTransactionResponse>(
+    `${base(projectId)}/transactions`,
+    payload,
+  )
+  return data
+}
 
 export async function updateItem(
   projectId: string,
@@ -291,6 +327,16 @@ export async function validateSequence(
 ): Promise<EditingValidateResponse> {
   const { data } = await apiClient.get<EditingValidateResponse>(
     `${seqBase(projectId, sequenceId)}/validate`,
+  )
+  return data
+}
+
+export async function getSpeechIntervals(
+  projectId: string,
+  sequenceId: string,
+): Promise<SpeechIntervalsResponse> {
+  const { data } = await apiClient.get<SpeechIntervalsResponse>(
+    `${seqBase(projectId, sequenceId)}/speech-intervals`,
   )
   return data
 }

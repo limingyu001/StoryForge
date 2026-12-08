@@ -143,11 +143,35 @@ export interface SpeedCurve {
   points: SpeedPoint[]
 }
 
+export interface AudioEnvelopePoint {
+  at_ms: number
+  gain_db: number
+  easing: KeyframeEasing
+}
+
 export interface EditingClipItem extends EditingItemBase {
   kind: 'clip'
   source: EditingClipSource
   blend_mode: BlendMode
   speed_curve: SpeedCurve | null
+  fade_in_ms: number
+  fade_out_ms: number
+  audio_envelope: AudioEnvelopePoint[] | null
+}
+
+export type TextAnimationPreset =
+  | 'none'
+  | 'fade'
+  | 'slide_up'
+  | 'slide_down'
+  | 'pop'
+
+export interface TextAnimation {
+  preset: TextAnimationPreset
+  in_ms: number
+  out_ms: number
+  distance_px: number
+  easing: KeyframeEasing
 }
 
 export interface TextVisualStyle {
@@ -173,7 +197,7 @@ export interface TextVisualStyle {
   line_height: number
   max_chars_per_line: number
   safe_area: { width_pct: number; height_pct: number }
-  animation: Record<string, unknown> | null
+  animation: TextAnimation | null
 }
 
 export interface EditingTextContent {
@@ -225,6 +249,26 @@ export function isOverlayItem(
   item: EditingItem | null | undefined,
 ): item is EditingOverlayItem {
   return Boolean(item && item.kind === 'overlay')
+}
+
+export interface WaveformResponse {
+  media_id: string
+  points: number
+  duration_ms: number | null
+  peaks: number[]
+  cached: boolean
+  warnings: string[]
+}
+
+export interface SpeechInterval {
+  start_ms: number
+  end_ms: number
+}
+
+export interface SpeechIntervalsResponse {
+  source: 'subtitle'
+  intervals: SpeechInterval[]
+  warnings: string[]
 }
 
 export interface EditingTrackState {
@@ -648,12 +692,17 @@ export type CoverSelection =
   | { mode: 'frame'; time_ms: number }
   | { mode: 'image'; cover_id: string }
 
+export type RenderQuality = 'draft' | 'standard' | 'high'
+
 export interface RenderCreatePayload {
   cover?: CoverSelection | null
   width?: number
   height?: number
   fps?: number
   video_bitrate_kbps?: number
+  quality?: RenderQuality
+  start_ms?: number
+  end_ms?: number
 }
 
 export interface RenderJob {
@@ -674,6 +723,10 @@ export interface RenderJob {
   estimated_size_bytes?: number | null
   size_bytes?: number | null
   duration_ms: number
+  timeline_duration_ms?: number | null
+  start_ms?: number
+  end_ms?: number | null
+  quality?: RenderQuality
   created_at: string
   updated_at: string
 }
@@ -716,15 +769,56 @@ export interface AddItemPayload {
   fit?: 'contain' | 'cover' | 'original'
   transform?: ItemTransform | null
   speed_curve?: SpeedCurve | null
+  speed?: number | null
   blend_mode?: BlendMode | null
   duration_ms?: number | null
   language?: string | null
   speaker?: string | null
+  name?: string | null
+  enabled?: boolean
+  effects?: EditingEffect[] | null
+  fade_in_ms?: number
+  fade_out_ms?: number
+  audio_envelope?: AudioEnvelopePoint[] | null
   expected_revision: number
   idempotency_key?: string | null
 }
 
 export type AddClipPayload = AddItemPayload
+
+export interface TransactionOperation {
+  op: 'add_item' | 'update_item' | 'delete_item'
+  item_id?: string | null
+  payload?: Record<string, unknown>
+}
+
+export interface TransactionPayload {
+  operations: TransactionOperation[]
+  dry_run?: boolean
+  sequence_id?: string | null
+  expected_revision: number
+  idempotency_key?: string | null
+}
+
+export interface AssetReplaceResponse {
+  asset: EditingAsset
+  affected_item_ids: string[]
+  warnings: string[]
+  clamped: boolean
+}
+
+export interface EditingTransactionResponse {
+  revision: number
+  sequence: EditingSequence | null
+  created_items: EditingItem[]
+  updated_items: EditingItem[]
+  deleted_item_ids: string[]
+  warnings: string[]
+  dry_run: boolean
+  valid: boolean
+  issues: string[]
+  idempotent_replay: boolean
+}
 
 export interface BatchMoveItemPayload {
   item_id: string
@@ -765,6 +859,9 @@ export interface UpdateItemPayload {
   shot_id?: string | null
   rationale?: string | null
   deviation_reason?: string | null
+  fade_in_ms?: number | null
+  fade_out_ms?: number | null
+  audio_envelope?: AudioEnvelopePoint[] | null
   linked?: boolean
   expected_revision: number
   idempotency_key?: string | null
@@ -958,6 +1055,7 @@ export interface UpdateTextStylePayload {
   line_height?: number
   max_chars_per_line?: number
   safe_area?: EditingTextStyle['safe_area']
+  animation?: TextAnimation | null
   expected_revision?: number | null
   idempotency_key?: string | null
 }

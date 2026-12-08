@@ -14,6 +14,12 @@ from app.core.exceptions import (
     EditingValidationError,
 )
 from app.editing.animation import normalize_transform, slice_transform
+from app.editing.audio_controls import (
+    fit_audio_controls,
+    slice_envelope,
+    split_fades,
+    trim_envelope,
+)
 from app.editing.core import asset_duration_ms
 from app.editing.effect_catalog import (
     catalog_payload,
@@ -33,6 +39,7 @@ from app.editing.schema import (
     EditingTrack,
     EffectInstance,
     ItemTransform,
+    AudioEnvelopePoint,
     LinkedGroup,
     Marker,
     OverlayItem,
@@ -91,13 +98,36 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
+            return self._apply_add_item(loaded, sequence, request)
 
-            if request.kind == "text":
-                return self._add_text_locked(loaded, sequence, request)
-            if request.kind == "overlay":
-                return self._add_overlay_locked(loaded, sequence, request)
-            return self._add_clip_locked(loaded, sequence, request)
+    def _apply_add_item(
+        self, loaded, sequence, request: AddItemRequest
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        if request.kind == "text":
+            return self._add_text_locked(loaded, sequence, request)
+        if request.kind == "overlay":
+            return self._add_overlay_locked(loaded, sequence, request)
+        return self._add_clip_locked(loaded, sequence, request)
+
+    def _clone_effects(self, seeds, *, target: str) -> list[EffectInstance]:
+        """Copy effect seeds with fresh IDs so pasted items stay independent."""
+        cloned: list[EffectInstance] = []
+        for seed in seeds or []:
+            effect = EffectInstance(
+                id=new_id("fx"),
+                type=seed.type,
+                enabled=seed.enabled,
+                params={
+                    name: param.model_copy(deep=True)
+                    for name, param in seed.params.items()
+                },
+            )
+            issues = validate_effect_instance(effect, target=target)
+            if issues:
+                raise EditingValidationError(issues)
+            cloned.append(effect)
+        return cloned
 
     def _add_overlay_locked(self, loaded, sequence, request: AddItemRequest):
         document = loaded.document
@@ -184,8 +214,10 @@ class TimelineMixin:
         now = utc_now_iso()
         item = OverlayItem(
             id=new_id("itm"),
+            name=request.name,
             timeline_start_ms=timeline_start,
             duration_ms=duration,
+            enabled=request.enabled,
             asset_id=asset_id,
             art_text=art_text,
             transform=(
@@ -195,6 +227,7 @@ class TimelineMixin:
             ),
             blend_mode=request.blend_mode or "normal",
             fit=request.fit,
+            effects=self._clone_effects(request.effects, target="video"),
             provenance=Provenance(created_by="user"),
             created_at=now,
             updated_at=now,
@@ -222,6 +255,14 @@ class TimelineMixin:
             raise EditingNotFoundError("shot", request.shot_id)
         if request.shot_id and track_type == "audio":
             raise EditingValidationError(["音频片段不支持 shot_id"])
+        if track_type != "audio" and (
+            request.fade_in_ms
+            or request.fade_out_ms
+            or request.audio_envelope is not None
+        ):
+            raise EditingValidationError(
+                ["淡入淡出/音量包络只能用于音频片段"]
+            )
 
         source_in, source_out = self._resolve_source_range(
             asset,
@@ -230,15 +271,15 @@ class TimelineMixin:
             request.track_id or track_type,
             sequence.revision,
         )
-        item_duration = int((source_out - source_in) + 0.5)
-        if request.speed_curve is not None:
-            item_duration = int(
-                (
-                    (source_out - source_in)
-                    / max(0.1, speed_curve_area(request.speed_curve))
-                )
-                + 0.5
-            )
+        speed = request.speed if request.speed is not None else 1.0
+        area = (
+            speed_curve_area(request.speed_curve)
+            if request.speed_curve is not None
+            else 1.0
+        )
+        item_duration = int(
+            ((source_out - source_in) / max(0.1, speed * area)) + 0.5
+        )
         if request.timeline_start_ms is not None:
             timeline_start = request.timeline_start_ms
         elif request.track_id is not None:
@@ -270,16 +311,16 @@ class TimelineMixin:
         item = ClipItem(
             id=new_id("itm"),
             kind="clip",
-            name=None,
+            name=request.name,
             timeline_start_ms=timeline_start,
-            speed=1.0,
+            speed=speed,
             speed_curve=(
                 request.speed_curve.model_copy(deep=True)
                 if request.speed_curve is not None
                 else None
             ),
             blend_mode=request.blend_mode or "normal",
-            enabled=True,
+            enabled=request.enabled,
             source=ClipSource(
                 asset_id=asset.id, in_ms=source_in, out_ms=source_out
             ),
@@ -290,7 +331,19 @@ class TimelineMixin:
             ),
             linked_group_id=None,
             shot_id=request.shot_id,
-            effects=[],
+            effects=self._clone_effects(
+                request.effects, target=track_type
+            ),
+            fade_in_ms=request.fade_in_ms if track_type == "audio" else 0,
+            fade_out_ms=request.fade_out_ms if track_type == "audio" else 0,
+            audio_envelope=(
+                [
+                    point.model_copy(deep=True)
+                    for point in request.audio_envelope
+                ]
+                if request.audio_envelope is not None and track_type == "audio"
+                else None
+            ),
             provenance=Provenance(created_by="user"),
             created_at=now,
             updated_at=now,
@@ -316,15 +369,15 @@ class TimelineMixin:
                 audio_item = ClipItem(
                     id=new_id("itm"),
                     kind="clip",
-                    name=None,
+                    name=request.name,
                     timeline_start_ms=timeline_start,
-                    speed=1.0,
+                    speed=speed,
                     speed_curve=(
                         request.speed_curve.model_copy(deep=True)
                         if request.speed_curve is not None
                         else None
                     ),
-                    enabled=True,
+                    enabled=request.enabled,
                     source=ClipSource(
                         asset_id=asset.id, in_ms=source_in, out_ms=source_out
                     ),
@@ -407,11 +460,11 @@ class TimelineMixin:
         item = TextItem(
             id=new_id("itm"),
             kind="text",
-            name=None,
+            name=request.name,
             timeline_start_ms=timeline_start,
             duration_ms=duration,
             speed=1.0,
-            enabled=True,
+            enabled=request.enabled,
             text=TextItemText(
                 content=content,
                 role=request.role,
@@ -433,7 +486,7 @@ class TimelineMixin:
             ),
             linked_group_id=None,
             shot_id=None,
-            effects=[],
+            effects=self._clone_effects(request.effects, target="text"),
             provenance=Provenance(created_by="user"),
             created_at=now,
             updated_at=now,
@@ -474,19 +527,25 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            track, item = self._find_item(sequence, item_id)
-            self._ensure_track_unlocked(track)
+            return self._apply_update_item(
+                loaded, sequence, item_id, request
+            )
 
-            if item.kind == "text":
-                return self._update_text_locked(
-                    loaded, sequence, track, item, request
-                )
-            if item.kind == "overlay":
-                return self._update_overlay_locked(
-                    loaded, sequence, track, item, request
-                )
-            return self._update_clip_locked(loaded, sequence, track, item, request)
+    def _apply_update_item(
+        self, loaded, sequence, item_id: str, request: UpdateItemRequest
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        track, item = self._find_item(sequence, item_id)
+        self._ensure_track_unlocked(track)
+        if item.kind == "text":
+            return self._update_text_locked(
+                loaded, sequence, track, item, request
+            )
+        if item.kind == "overlay":
+            return self._update_overlay_locked(
+                loaded, sequence, track, item, request
+            )
+        return self._update_clip_locked(loaded, sequence, track, item, request)
 
     def _update_text_locked(self, loaded, sequence, track, item: TextItem, request):
         # ``linked`` is a client default for clip edits; text items can never
@@ -501,6 +560,12 @@ class TimelineMixin:
             raise EditingValidationError(["字幕片段不支持混合模式"])
         if request.shot_id is not None:
             raise EditingValidationError(["字幕片段不支持 shot_id"])
+        if (
+            request.fade_in_ms is not None
+            or request.fade_out_ms is not None
+            or "audio_envelope" in request.model_fields_set
+        ):
+            raise EditingValidationError(["字幕片段不支持音频淡入淡出/音量包络"])
         candidate = item.model_copy(deep=True)
         if request.timeline_start_ms is not None:
             candidate.timeline_start_ms = request.timeline_start_ms
@@ -576,6 +641,12 @@ class TimelineMixin:
             raise EditingValidationError(["叠加片段不支持字幕样式"])
         if request.shot_id is not None:
             raise EditingValidationError(["叠加片段不支持 shot_id"])
+        if (
+            request.fade_in_ms is not None
+            or request.fade_out_ms is not None
+            or "audio_envelope" in request.model_fields_set
+        ):
+            raise EditingValidationError(["叠加片段不支持音频淡入淡出/音量包络"])
         if request.speaker is not None:
             raise EditingValidationError(["叠加片段不支持 speaker"])
 
@@ -720,6 +791,7 @@ class TimelineMixin:
             raise EditingNotFoundError("shot", request.shot_id)
 
         frame_ms = 1000 / sequence.format.fps
+        old_duration = item_timeline_duration_ms(item)
         candidate = item.model_copy(deep=True)
         candidate.timeline_start_ms = new_start
         candidate.source.in_ms = new_in
@@ -729,11 +801,39 @@ class TimelineMixin:
         candidate.blend_mode = new_blend
         if request.transform is not None:
             candidate.transform = request.transform.model_copy(deep=True)
+        if request.fade_in_ms is not None:
+            candidate.fade_in_ms = request.fade_in_ms
+        if request.fade_out_ms is not None:
+            candidate.fade_out_ms = request.fade_out_ms
+        if "audio_envelope" in request.model_fields_set:
+            candidate.audio_envelope = (
+                [
+                    point.model_copy(deep=True)
+                    for point in request.audio_envelope
+                ]
+                if request.audio_envelope is not None
+                else None
+            )
+        new_duration = item_timeline_duration_ms(candidate)
         candidate.transform = normalize_transform(
-            candidate.transform, item_timeline_duration_ms(candidate)
+            candidate.transform, new_duration
         )
-        if item_timeline_duration_ms(candidate) < frame_ms:
+        if new_duration < frame_ms:
             raise EditingTimeRangeError("片段时长至少需要 1 帧")
+        if new_duration != old_duration:
+            # Implicit trims (source/speed edits) keep existing automation
+            # valid. Explicit fade/envelope values still validate strictly and
+            # return 422 when they do not fit.
+            if request.fade_in_ms is None and request.fade_out_ms is None:
+                candidate.fade_in_ms = min(candidate.fade_in_ms, new_duration)
+                candidate.fade_out_ms = min(
+                    candidate.fade_out_ms,
+                    max(0, new_duration - candidate.fade_in_ms),
+                )
+            if "audio_envelope" not in request.model_fields_set:
+                candidate.audio_envelope = trim_envelope(
+                    candidate.audio_envelope, new_duration
+                )
         self._assert_no_overlap(
             track,
             candidate,
@@ -774,8 +874,10 @@ class TimelineMixin:
                     raise EditingTimeRangeError("联动片段素材范围非法")
                 if known_duration is not None and other_candidate.source.out_ms > known_duration:
                     raise EditingSourceRangeError("联动片段素材出点超出素材时长")
-                if item_timeline_duration_ms(other_candidate) < frame_ms:
+                other_duration = item_timeline_duration_ms(other_candidate)
+                if other_duration < frame_ms:
                     raise EditingTimeRangeError("联动片段时长至少需要 1 帧")
+                fit_audio_controls(other_candidate, other_duration)
                 self._assert_no_overlap(
                     other_track,
                     other_candidate,
@@ -792,6 +894,11 @@ class TimelineMixin:
         item.speed_curve = new_curve
         item.blend_mode = new_blend
         item.transform = candidate.transform
+        # Candidate carries explicit edits plus implicit trims; copying it back
+        # keeps fade/envelope values valid after a duration change.
+        item.fade_in_ms = candidate.fade_in_ms
+        item.fade_out_ms = candidate.fade_out_ms
+        item.audio_envelope = candidate.audio_envelope
         if request.enabled is not None:
             item.enabled = request.enabled
         if request.shot_id is not None:
@@ -809,6 +916,9 @@ class TimelineMixin:
             other_item.source.out_ms = other_candidate.source.out_ms
             other_item.speed = other_candidate.speed
             other_item.speed_curve = other_candidate.speed_curve
+            other_item.fade_in_ms = other_candidate.fade_in_ms
+            other_item.fade_out_ms = other_candidate.fade_out_ms
+            other_item.audio_envelope = other_candidate.audio_envelope
             other_item.updated_at = now
             other_item.provenance.updated_by = "user"
             self._sort_track(other_track)
@@ -1019,6 +1129,21 @@ class TimelineMixin:
         left_curve, right_curve = slice_speed_curve(
             item.speed_curve, local_ms / max(1, duration)
         )
+        left_duration = at_ms - start
+        right_duration = end - at_ms
+        left_fades, right_fades = split_fades(
+            item.fade_in_ms,
+            item.fade_out_ms,
+            left_duration_ms=left_duration,
+            right_duration_ms=right_duration,
+        )
+        left_envelope, right_envelope = slice_envelope(
+            item.audio_envelope,
+            split_ms=local_ms,
+            left_duration_ms=left_duration,
+            right_duration_ms=right_duration,
+            original_duration_ms=duration,
+        )
 
         now = utc_now_iso()
         right = ClipItem(
@@ -1041,12 +1166,18 @@ class TimelineMixin:
             linked_group_id=new_group_id,
             shot_id=item.shot_id if track.type == "video" else None,
             effects=list(item.effects),
+            fade_in_ms=right_fades[0],
+            fade_out_ms=right_fades[1],
+            audio_envelope=right_envelope,
             provenance=Provenance(created_by="user"),
             created_at=now,
             updated_at=now,
         )
         item.source.out_ms = source_split
         item.speed_curve = left_curve
+        item.fade_in_ms = left_fades[0]
+        item.fade_out_ms = left_fades[1]
+        item.audio_envelope = left_envelope
         item.transform = normalize_transform(item.transform, at_ms - start)
         item.updated_at = now
         item.provenance.updated_by = "user"
@@ -1089,89 +1220,101 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            primary_track, primary_item = self._find_item(sequence, item_id)
-            self._ensure_track_unlocked(primary_track)
-
-            group = None
-            if primary_item.linked_group_id:
-                try:
-                    group = self._find_group(sequence, primary_item.linked_group_id)
-                except EditingNotFoundError:
-                    group = None
-            affected: list[tuple[Any, Any]] = []
-            if group is not None:
-                for member_id in group.item_ids:
-                    affected.append(self._find_item(sequence, member_id))
-            else:
-                affected.append((primary_track, primary_item))
-            for track, _ in affected:
-                self._ensure_track_unlocked(track)
-
-            deleted_ids = [item.id for _, item in affected]
-            warnings: list[str] = []
-            remaining_transitions = []
-            for transition in sequence.transitions:
-                if (
-                    transition.from_item_id in deleted_ids
-                    or transition.to_item_id in deleted_ids
-                ):
-                    warnings.append(f"已删除引用片段的转场 {transition.id}")
-                else:
-                    remaining_transitions.append(transition)
-            sequence.transitions = remaining_transitions
-
-            deleted_by_track: dict[str, list[Any]] = {}
-            for track, item in affected:
-                deleted_by_track.setdefault(track.id, []).append(item)
-            primary_duration = item_timeline_duration_ms(primary_item)
-
-            for track, item in affected:
-                track.items = [entry for entry in track.items if entry.id != item.id]
-            if group is not None:
-                sequence.linked_groups = [
-                    entry for entry in sequence.linked_groups if entry.id != group.id
-                ]
-
-            if mode == "ripple":
-                if ripple_scope == "track":
-                    scope_ids = {primary_track.id}
-                elif ripple_scope == "all_tracks":
-                    scope_ids = {track.id for track in sequence.tracks}
-                else:
-                    scope_ids = {track.id for track, _ in affected}
-                for track in sequence.tracks:
-                    if track.id not in scope_ids:
-                        continue
-                    deleted_items = deleted_by_track.get(track.id, [])
-                    shift = (
-                        sum(item_timeline_duration_ms(item) for item in deleted_items)
-                        if deleted_items
-                        else primary_duration
-                    )
-                    cutoff = (
-                        max(item_timeline_end_ms(item) for item in deleted_items)
-                        if deleted_items
-                        else item_timeline_end_ms(primary_item)
-                    )
-                    for entry in track.items:
-                        if entry.timeline_start_ms >= cutoff:
-                            entry.timeline_start_ms = max(
-                                0, entry.timeline_start_ms - shift
-                            )
-                    self._sort_track(track)
-
-            return self._finalize(
+            return self._delete_item_locked(
                 loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="delete_item",
-                summary=f"删除片段 {item_id}（{mode}）",
+                sequence,
+                item_id,
+                mode=mode,
+                ripple_scope=ripple_scope,
                 idempotency_key=idempotency_key,
-                deleted_item_ids=deleted_ids,
-                warnings_extra=warnings,
-                change_extra={"mode": mode, "ripple_scope": ripple_scope},
             )
+
+    def _delete_item_locked(
+        self, loaded, sequence, item_id, *, mode, ripple_scope, idempotency_key
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        primary_track, primary_item = self._find_item(sequence, item_id)
+        self._ensure_track_unlocked(primary_track)
+
+        group = None
+        if primary_item.linked_group_id:
+            try:
+                group = self._find_group(sequence, primary_item.linked_group_id)
+            except EditingNotFoundError:
+                group = None
+        affected: list[tuple[Any, Any]] = []
+        if group is not None:
+            for member_id in group.item_ids:
+                affected.append(self._find_item(sequence, member_id))
+        else:
+            affected.append((primary_track, primary_item))
+        for track, _ in affected:
+            self._ensure_track_unlocked(track)
+
+        deleted_ids = [item.id for _, item in affected]
+        warnings: list[str] = []
+        remaining_transitions = []
+        for transition in sequence.transitions:
+            if (
+                transition.from_item_id in deleted_ids
+                or transition.to_item_id in deleted_ids
+            ):
+                warnings.append(f"已删除引用片段的转场 {transition.id}")
+            else:
+                remaining_transitions.append(transition)
+        sequence.transitions = remaining_transitions
+
+        deleted_by_track: dict[str, list[Any]] = {}
+        for track, item in affected:
+            deleted_by_track.setdefault(track.id, []).append(item)
+        primary_duration = item_timeline_duration_ms(primary_item)
+
+        for track, item in affected:
+            track.items = [entry for entry in track.items if entry.id != item.id]
+        if group is not None:
+            sequence.linked_groups = [
+                entry for entry in sequence.linked_groups if entry.id != group.id
+            ]
+
+        if mode == "ripple":
+            if ripple_scope == "track":
+                scope_ids = {primary_track.id}
+            elif ripple_scope == "all_tracks":
+                scope_ids = {track.id for track in sequence.tracks}
+            else:
+                scope_ids = {track.id for track, _ in affected}
+            for track in sequence.tracks:
+                if track.id not in scope_ids:
+                    continue
+                deleted_items = deleted_by_track.get(track.id, [])
+                shift = (
+                    sum(item_timeline_duration_ms(item) for item in deleted_items)
+                    if deleted_items
+                    else primary_duration
+                )
+                cutoff = (
+                    max(item_timeline_end_ms(item) for item in deleted_items)
+                    if deleted_items
+                    else item_timeline_end_ms(primary_item)
+                )
+                for entry in track.items:
+                    if entry.timeline_start_ms >= cutoff:
+                        entry.timeline_start_ms = max(
+                            0, entry.timeline_start_ms - shift
+                        )
+                self._sort_track(track)
+
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="delete_item",
+            summary=f"删除片段 {item_id}（{mode}）",
+            idempotency_key=idempotency_key,
+            deleted_item_ids=deleted_ids,
+            warnings_extra=warnings,
+            change_extra={"mode": mode, "ripple_scope": ripple_scope},
+        )
 
     def delete_clip(
         self,

@@ -6,7 +6,11 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_editing_service, get_project_service, get_storage_service
 from app.api.routes.editing_common import mutation_read
 from app.db.session import get_db
-from app.editing.projection import build_projection
+from app.editing.projection import (
+    build_item_read,
+    build_projection,
+    build_sequence_read,
+)
 from app.editing.service import EditingService
 from app.schemas.editing import (
     AddItemRequest,
@@ -18,7 +22,10 @@ from app.schemas.editing import (
     LinkGroupRequest,
     MoveToTrackRequest,
     SequenceValidateRead,
+    SpeechIntervalsRead,
     SplitClipRequest,
+    TransactionRead,
+    TransactionRequest,
     UpdateItemRequest,
     UpdateTrackRequest,
 )
@@ -68,6 +75,36 @@ def undo_last_mutation(
         if warning not in result.warnings:
             result.warnings.append(warning)
     return result
+
+
+@router.post("/transactions", response_model=TransactionRead)
+def execute_transaction(
+    project_id: str,
+    payload: TransactionRequest,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> TransactionRead:
+    project = project_service.get_project(db, project_id)
+    result = editing_service.execute_transaction(db, project, payload)
+    if not payload.dry_run:
+        editing_service.mark_project_editing(db, project)
+    return TransactionRead(
+        revision=result.document.meta.revision,
+        sequence=(
+            build_sequence_read(result.sequence)
+            if result.sequence is not None
+            else None
+        ),
+        created_items=[build_item_read(item) for item in result.created_items],
+        updated_items=[build_item_read(item) for item in result.updated_items],
+        deleted_item_ids=result.deleted_item_ids,
+        warnings=result.warnings,
+        dry_run=bool(result.payload.get("dry_run", False)),
+        valid=bool(result.payload.get("valid", True)),
+        issues=list(result.payload.get("issues", [])),
+        idempotent_replay=result.idempotent_replay,
+    )
 
 
 @router.post(
@@ -348,4 +385,24 @@ def validate_sequence(
     project = project_service.get_project(db, project_id)
     return SequenceValidateRead(
         **editing_service.validate_sequence(db, project, sequence_id)
+    )
+
+
+@router.get(
+    "/sequences/{sequence_id}/speech-intervals",
+    response_model=SpeechIntervalsRead,
+)
+def get_speech_intervals(
+    project_id: str,
+    sequence_id: str,
+    source: str = Query(default="subtitle", pattern="^subtitle$"),
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> SpeechIntervalsRead:
+    project = project_service.get_project(db, project_id)
+    return SpeechIntervalsRead(
+        **editing_service.speech_intervals(
+            db, project, sequence_id, source=source
+        )
     )

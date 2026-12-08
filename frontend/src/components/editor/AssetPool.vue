@@ -12,7 +12,11 @@ import type { AnalysisStatus, EditingAsset, EditingProject } from '@/types/editi
 import { formatBytes } from '@/utils/format'
 import { cachedThumbnail, loadThumbnail } from '@/utils/thumbnail'
 import { formatDuration } from '@/utils/time'
-import { validateVideoFile, MEDIA_ACCEPT } from '@/utils/upload'
+import {
+  validateMediaFile,
+  validateVideoFile,
+  MEDIA_ACCEPT,
+} from '@/utils/upload'
 
 const props = defineProps<{
   project: EditingProject | null
@@ -30,6 +34,11 @@ const emit = defineEmits<{
   (event: 'upload', file: File): void
   (event: 'refresh'): void
   (event: 'delete', asset: EditingAsset): void
+  (
+    event: 'replace',
+    payload: { assetId: string; file: File },
+  ): void
+  (event: 'update-library', asset: EditingAsset): void
 }>()
 
 const assets = computed<EditingAsset[]>(() => props.project?.assets ?? [])
@@ -48,6 +57,8 @@ const menuX = ref(0)
 const menuY = ref(0)
 const menuItems = ref<ContextMenuItem[]>([])
 const menuAsset = ref<EditingAsset | null>(null)
+const replaceInput = ref<HTMLInputElement | null>(null)
+const replaceAssetTarget = ref<EditingAsset | null>(null)
 
 function mediaUrl(asset: EditingAsset): string {
   if (!props.project?.project_id || !asset.media_id) return ''
@@ -89,7 +100,7 @@ watch(
 
 function openAssetMenu(event: MouseEvent, asset: EditingAsset): void {
   menuAsset.value = asset
-  menuItems.value = [
+  const items: ContextMenuItem[] = [
     {
       id: 'add',
       label:
@@ -104,6 +115,25 @@ function openAssetMenu(event: MouseEvent, asset: EditingAsset): void {
       label: '刷新素材与分析状态',
       disabled: props.busy,
     },
+  ]
+  if (asset.type !== 'art_text') {
+    items.push({
+      id: 'replace',
+      label:
+        asset.availability === 'offline'
+          ? '重新关联本地文件…'
+          : '替换素材文件…',
+      disabled: props.busy,
+    })
+  }
+  if (asset.library?.asset_id && asset.type !== 'art_text') {
+    items.push({
+      id: 'update-library',
+      label: '更新到最新版本',
+      disabled: props.busy,
+    })
+  }
+  items.push(
     { id: 'divider-delete', divider: true },
     {
       id: 'delete',
@@ -111,7 +141,8 @@ function openAssetMenu(event: MouseEvent, asset: EditingAsset): void {
       danger: true,
       disabled: props.busy,
     },
-  ]
+  )
+  menuItems.value = items
   menuX.value = event.clientX
   menuY.value = event.clientY
   menuVisible.value = true
@@ -135,9 +166,36 @@ function handleMenuSelect(id: string): void {
     })
   } else if (id === 'refresh') {
     emit('refresh')
+  } else if (id === 'replace') {
+    pickReplacement(asset)
+  } else if (id === 'update-library') {
+    emit('update-library', asset)
   } else if (id === 'delete') {
     emit('delete', asset)
   }
+}
+
+function pickReplacement(asset: EditingAsset): void {
+  replaceAssetTarget.value = asset
+  const input = replaceInput.value
+  if (!input) return
+  input.value = ''
+  input.click()
+}
+
+function onReplacementPicked(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const asset = replaceAssetTarget.value
+  replaceAssetTarget.value = null
+  input.value = ''
+  if (!file || !asset) return
+  const error = validateMediaFile(file)
+  if (error) {
+    ElMessage.error(error)
+    return
+  }
+  emit('replace', { assetId: asset.id, file })
 }
 const warnings = computed(() =>
   (props.project?.warnings ?? [])
@@ -269,7 +327,7 @@ function handleChange(uploadFile: UploadFile): void {
     </div>
 
     <div class="pool-toggle">
-      <span>加入时同时创建音频</span>
+      <span>加入视频时创建联动原声（关闭则只保留画面）</span>
       <el-switch
         size="small"
         :model-value="linkAudio"
@@ -405,11 +463,22 @@ function handleChange(uploadFile: UploadFile): void {
       @select="handleMenuSelect"
       @close="closeMenu"
     />
+    <input
+      ref="replaceInput"
+      type="file"
+      class="hidden-input"
+      :accept="MEDIA_ACCEPT"
+      @change="onReplacementPicked"
+    />
     </template>
   </aside>
 </template>
 
 <style scoped>
+.hidden-input {
+  display: none;
+}
+
 .asset-pool {
   display: flex;
   min-height: 0;

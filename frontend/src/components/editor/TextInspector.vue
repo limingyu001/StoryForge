@@ -10,7 +10,10 @@ import TransformInspector from '@/components/editor/TransformInspector.vue'
 import { useEditingStore } from '@/stores/editing'
 import { useSubtitleStore } from '@/stores/subtitles'
 import type {
+  KeyframeEasing,
   TTSSynthesisResult,
+  TextAnimation,
+  TextAnimationPreset,
   TextRole,
   TextVisualStyle,
 } from '@/types/editing'
@@ -24,10 +27,26 @@ const textItem = computed(() =>
   item.value?.kind === 'text' ? item.value : null,
 )
 
+type StyleDraft = Omit<TextVisualStyle, 'animation'> & {
+  animation: TextAnimation
+}
+
+function defaultAnimation(
+  preset: TextAnimationPreset = 'none',
+): TextAnimation {
+  return {
+    preset,
+    in_ms: 300,
+    out_ms: 300,
+    distance_px: 40,
+    easing: 'ease_out',
+  }
+}
+
 const content = ref('')
 const independent = ref(false)
 const editingShared = ref(false)
-const draft = reactive<TextVisualStyle>({
+const draft = reactive<StyleDraft>({
   font: { family: 'Noto Sans SC', size_px: 54, weight: 600, italic: false },
   fill: { color: '#FFFFFF', opacity: 1 },
   stroke: { color: '#000000', width_px: 4, opacity: 0.9 },
@@ -44,8 +63,67 @@ const draft = reactive<TextVisualStyle>({
   line_height: 1.25,
   max_chars_per_line: 18,
   safe_area: { width_pct: 90, height_pct: 90 },
-  animation: null,
+  animation: defaultAnimation(),
 })
+
+const lastAnimation = ref<TextAnimation | null>(null)
+
+const animationPresetOptions: Array<{
+  value: TextAnimationPreset
+  label: string
+}> = [
+  { value: 'none', label: '无' },
+  { value: 'fade', label: '淡入' },
+  { value: 'slide_up', label: '上浮淡入' },
+  { value: 'slide_down', label: '下滑淡入' },
+  { value: 'pop', label: '弹出' },
+]
+
+const animationEasingOptions: Array<{
+  value: KeyframeEasing
+  label: string
+}> = [
+  { value: 'linear', label: '线性' },
+  { value: 'ease_in', label: '缓入' },
+  { value: 'ease_out', label: '缓出' },
+  { value: 'ease_in_out', label: '缓入缓出' },
+]
+
+const animationPreset = computed<TextAnimationPreset>({
+  get: () => draft.animation.preset,
+  set: (value) => {
+    if (value === draft.animation.preset) return
+    if (value === 'none') {
+      if (draft.animation.preset !== 'none') {
+        lastAnimation.value = { ...draft.animation }
+      }
+      draft.animation = { ...draft.animation, preset: 'none' }
+    } else {
+      const base = lastAnimation.value ?? defaultAnimation()
+      draft.animation = { ...base, preset: value }
+      lastAnimation.value = { ...draft.animation }
+    }
+    scheduleAnimationSave()
+  },
+})
+
+function updateAnimationNumber(
+  field: 'in_ms' | 'out_ms' | 'distance_px',
+  value: number | undefined,
+): void {
+  const maximum = field === 'distance_px' ? 400 : 10000
+  const fallback = field === 'distance_px' ? 40 : 300
+  draft.animation[field] = Math.round(
+    clamp(finite(value, fallback), 0, maximum),
+  )
+  scheduleAnimationSave()
+}
+
+function changeAnimationEasing(value: KeyframeEasing): void {
+  if (!animationEasingOptions.some((option) => option.value === value)) return
+  draft.animation.easing = value
+  scheduleAnimationSave()
+}
 
 const ttsVoice = ref('mimo_default')
 const ttsStyle = ref('')
@@ -162,8 +240,18 @@ function copyStyle(style: TextVisualStyle): TextVisualStyle {
     line_height: style.line_height,
     max_chars_per_line: style.max_chars_per_line,
     safe_area: { ...style.safe_area },
-    animation: style.animation,
+    animation: style.animation ? { ...style.animation } : null,
   }
+}
+
+function applyStyleToDraft(style: TextVisualStyle | null): void {
+  if (!style) return
+  const copy = copyStyle(style)
+  Object.assign(draft, {
+    ...copy,
+    animation: copy.animation ? { ...copy.animation } : defaultAnimation(),
+  })
+  lastAnimation.value = copy.animation ? { ...copy.animation } : null
 }
 
 function finite(value: unknown, fallback: number): number {
@@ -242,7 +330,33 @@ function normalizedStyle(): TextVisualStyle {
   if (!['left', 'center', 'right'].includes(style.alignment)) {
     style.alignment = 'center'
   }
-  style.animation = style.animation ?? null
+  if (
+    !style.animation ||
+    style.animation.preset === 'none' ||
+    !animationPresetOptions.some(
+      (option) => option.value === style.animation?.preset,
+    )
+  ) {
+    style.animation = null
+  } else {
+    style.animation = {
+      preset: style.animation.preset,
+      in_ms: Math.round(
+        clamp(finite(style.animation.in_ms, 300), 0, 10000),
+      ),
+      out_ms: Math.round(
+        clamp(finite(style.animation.out_ms, 300), 0, 10000),
+      ),
+      distance_px: Math.round(
+        clamp(finite(style.animation.distance_px, 40), 0, 400),
+      ),
+      easing: animationEasingOptions.some(
+        (option) => option.value === style.animation?.easing,
+      )
+        ? style.animation.easing
+        : 'ease_out',
+    }
+  }
   return style
 }
 
@@ -284,7 +398,7 @@ function resetDraft(): void {
   independent.value = Boolean(target.text.style)
   editingShared.value = false
   const style = target.text.style ?? styleSource.value
-  if (style) Object.assign(draft, copyStyle(style))
+  applyStyleToDraft(style)
 }
 
 watch(
@@ -295,6 +409,7 @@ watch(
 
 let contentTimer: number | undefined
 let styleTimer: number | undefined
+let animationTimer: number | undefined
 
 function scheduleContentSave(): void {
   const target = textItem.value
@@ -345,10 +460,33 @@ function scheduleStyleSave(): void {
   }, 400)
 }
 
+function scheduleAnimationSave(): void {
+  const target = textItem.value
+  if (!target) return
+  window.clearTimeout(animationTimer)
+  animationTimer = window.setTimeout(() => {
+    const style = normalizedStyle()
+    if (independent.value) {
+      void editing
+        .updateClip(target.id, { text_style: style })
+        .then((ok) => {
+          if (!ok && editing.error) ElMessage.error(editing.error)
+        })
+      return
+    }
+    const sharedId = sharedStyleId.value
+    if (!sharedId) return
+    void subtitles
+      .updateStyle(sharedId, { animation: style.animation })
+      .then((ok) => {
+        if (!ok && subtitles.error) ElMessage.error(subtitles.error)
+      })
+  }, 350)
+}
+
 function toggleSharedEditor(): void {
   editingShared.value = !editingShared.value
-  const style = styleSource.value
-  if (editingShared.value && style) Object.assign(draft, copyStyle(style))
+  if (editingShared.value) applyStyleToDraft(styleSource.value)
 }
 
 async function toggleIndependent(value: string | number | boolean): Promise<void> {
@@ -358,7 +496,7 @@ async function toggleIndependent(value: string | number | boolean): Promise<void
   independent.value = enabled
   if (enabled) {
     const style = styleSource.value
-    if (style) Object.assign(draft, copyStyle(style))
+    applyStyleToDraft(style)
     const ok = await editing.updateClip(target.id, {
       text_style: style ? copyStyle(style) : copyStyle(draft),
     })
@@ -840,6 +978,84 @@ async function removeItem(): Promise<void> {
         </div>
       </div>
 
+      <div class="animation-panel">
+        <div class="animation-head">
+          <strong>动画</strong>
+          <span class="row-note">
+            {{ independent ? '仅本条文字' : '共享样式：所有引用字幕一起变化' }}
+          </span>
+        </div>
+        <div class="animation-grid">
+          <label>
+            预设
+            <el-select v-model="animationPreset" size="small">
+              <el-option
+                v-for="option in animationPresetOptions"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value"
+              />
+            </el-select>
+          </label>
+          <template v-if="draft.animation.preset !== 'none'">
+            <label>
+              入场 ms
+              <el-input-number
+                :model-value="draft.animation.in_ms"
+                size="small"
+                :min="0"
+                :max="10000"
+                :step="50"
+                :controls="false"
+                @change="(value: number | undefined) => updateAnimationNumber('in_ms', value)"
+              />
+            </label>
+            <label>
+              出场 ms
+              <el-input-number
+                :model-value="draft.animation.out_ms"
+                size="small"
+                :min="0"
+                :max="10000"
+                :step="50"
+                :controls="false"
+                @change="(value: number | undefined) => updateAnimationNumber('out_ms', value)"
+              />
+            </label>
+            <label>
+              位移 px
+              <el-input-number
+                :model-value="draft.animation.distance_px"
+                size="small"
+                :min="0"
+                :max="400"
+                :step="5"
+                :controls="false"
+                @change="(value: number | undefined) => updateAnimationNumber('distance_px', value)"
+              />
+            </label>
+            <label>
+              缓动
+              <el-select
+                :model-value="draft.animation.easing"
+                size="small"
+                @change="(value: KeyframeEasing) => changeAnimationEasing(value)"
+              >
+                <el-option
+                  v-for="option in animationEasingOptions"
+                  :key="option.value"
+                  :label="option.label"
+                  :value="option.value"
+                />
+              </el-select>
+            </label>
+          </template>
+        </div>
+        <p class="animation-hint">
+          入场/出场从文字片段的首尾计算，并与关键帧位置、缩放、透明度叠加。
+        </p>
+      </div>
+
       <TransformInspector :item="textItem" :disabled="editing.saving" />
 
       <div v-if="warnings.length" class="text-warn">
@@ -1088,6 +1304,54 @@ async function removeItem(): Promise<void> {
 
 .color-grid :deep(.el-input-number) {
   width: 100%;
+}
+
+.animation-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fbfcfa;
+}
+
+.animation-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.animation-head strong {
+  color: var(--text-soft);
+  font-size: 10px;
+}
+
+.animation-grid {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.animation-grid label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--faint);
+  font-size: 8px;
+}
+
+.animation-grid :deep(.el-select),
+.animation-grid :deep(.el-input-number) {
+  width: 100%;
+}
+
+.animation-hint {
+  color: var(--faint);
+  font-size: 8px;
+  line-height: 1.5;
 }
 
 .text-warn,

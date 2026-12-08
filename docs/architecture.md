@@ -84,7 +84,7 @@ FastAPI 路由层（api/routes）
 2. `EditingService` 在 `editing/.project.lock` 的保护下检查 `project.json`：
    - 主文件和 `.bak` 都不存在 → 优先尝试最新快照，没有快照才从 `projects` / `media_files` / active `analysis_runs` 生成初始文档；
    - 主文件损坏 → 尝试 `.bak`，再尝试最新快照；修复后以当前可用值 +1 写回，且不覆盖好的备份；
-   - schema `1.0` / `1.1` / `1.2` → 先按源版本写备份，再沿 `1.0→1.1→1.2→1.3` 链式迁移（补齐默认字段，不改用户数据）；
+   - schema `1.0`～`1.5` → 先按源版本写备份，再沿 `1.0→1.1→1.2→1.3→1.4→1.5→1.6` 链式迁移（补齐默认字段，不改用户数据）；
    - 已有文档 → 按 `source.media_id` 补齐新上传素材、刷新分析缓存和时长，不删除离线素材。
 3. 文档通过 Pydantic + 语义校验后写盘；前端只收到投影后的 DTO（素材、序列、故事板、样式、转录、settings、warnings），拿不到 `relative_path` 或快照路径。
 4. 没有素材/名称/分析缓存变化时不写盘；任何成功写都会追加 `changes.jsonl` 并更新幂等账本。
@@ -102,7 +102,7 @@ FastAPI 路由层（api/routes）
 - **故事板**：`storyboards[]` 保存镜头、候选区间、批准状态；`sequence.storyboard_ref` 绑定已批准 revision。从候选铺片时写 `item.shot_id` 和 `provenance.rationale`；对账只读计算 landed/missing/deviation/orphan，不改时间线。
 - **转录/字幕**：`import_transcript` 读取该素材 active 且 `index_status=ready` 的 `analysis_documents(kind=detail)`，取 VAD 句段生成 `transcripts[]`；`generate_subtitles` 按标点和字符数断句、按字符比例分配时间、映射到时间线并吸附帧网格，生成字幕轨上的 `text` item。`replace` 只删除同一转录生成的字幕。生成字幕使用共享 `style_id`；自定义文字可带独立 `text.style` 快照。
 - **A/V 联动**：视频片段加入时默认创建同素材、同区间、同起点的音频片段（自动选择空闲音轨，必要时补轨），二者写入 `lnk_*` 联动组。`linked=true` 的移动/修剪/分割同时对整组生效；分割后左半保留原组、右半新建组，避免一组出现四个片段。解除联动后可单独移动音频做 J/L cut。
-- **效果/滤镜/转场/标记**：效果参数仍只接受静态参数（`keyframes` 返回 422）；元素变换/透明度关键帧已支持。滤镜与转场使用素材库 manifest：滤镜支持颜色矩阵、通道曲线、安全表达式、高斯模糊、3×3 锐化和 `.cube` 3D LUT，转场从固定渲染器原语中选择；内置项和 `ASSET_LIBRARY_DIR` 下的用户/在线 manifest 共用同一套校验。规范见 [asset-library-manifests.md](asset-library-manifests.md)。转场按 `transition_catalog.py` 的清单校验类型、轨道、时长、对齐和参数，允许不同素材同轨首尾相接；素材余量不足产生 warning 并在渲染时冻结画面。标记锚定时间线绝对时间，不随波纹删除移动。
+- **效果/滤镜/转场/标记**：效果参数仍只接受静态参数（`keyframes` 返回 422）；元素变换/透明度关键帧已支持。滤镜与转场使用素材库 manifest：滤镜支持颜色矩阵、通道曲线、安全表达式、高斯模糊、3×3 锐化和 `.cube` 3D LUT，转场从固定渲染器原语中选择；内置项和 `ASSET_LIBRARY_DIR` 下的用户/在线 manifest 共用同一套校验。规范见 [asset-library-manifests.md](asset-library-manifests.md)。转场按 `transition_catalog.py` 的清单校验类型、轨道、时长、对齐和参数，允许不同素材同轨首尾相接；素材余量不足产生 warning 并在渲染时冻结画面。叠加层 `effects` 复用同一套滤镜清单，在叠加图像栅格化后、transform/blend 之前应用，因此只影响叠加层本身；预览侧对叠加图片使用同一套 SVG/WebGL 滤镜链。标记锚定时间线绝对时间，不随波纹删除移动。
 - **版本/检查点**：项目级完整快照写入 `snapshots/`，创建版本不改变 `meta.revision`；恢复会保留当前项目元信息，并把所有 revision 抬到当前值 +1，避免回退。命名版本、检查点、change feed 和 workspace 都存在旁路文件，不进入 `project.json`。
 - **workspace**：按 `client_id` 分文件保存播放头、缩放、滚动、选中和布局；不参与 revision、快照和 change feed，写入失败静默降级。
 
@@ -121,7 +121,7 @@ storage/projects/project_<id>/
 │   ├── frames/      # 预留：关键帧 / 缩略图
 │   └── audio/       # 预留：音频、配乐、TTS
 ├── editing/         # 工程文档 + .bak + .lock + changes + idempotency
-│   ├── project.json             # schema 1.3 当前状态
+│   ├── project.json             # schema 1.6 当前状态
 │   ├── project.json.bak         # 上一次成功写入
 │   ├── project.json.pre-1.1.*   # 迁移前备份
 │   ├── changes.jsonl            # 追加式变更流
@@ -169,7 +169,7 @@ index_status:  pending → indexing → ready / failed
 
 剪辑工程**不新增数据库表**，以 `storage/projects/{project_id}/editing/project.json` 为唯一可编辑真源。数据库只负责项目、素材文件和分析 run；文档引用 `media_id` 和项目内相对路径，不复制分析结果。
 
-- `schema_version = "1.3"`，`document_type = "storyforge.editing_project"`；`1.0` / `1.1` / `1.2` 文档打开时按链式迁移到 `1.3`（只补版本/默认字段，不改用户数据）。
+- `schema_version = "1.6"`，`document_type = "storyforge.editing_project"`；旧文档打开时按 `1.0→1.1→1.2→1.3→1.4→1.5→1.6` 链式迁移（只补版本/默认字段，不改用户数据）。
 - 顶层包含 `meta`、`settings`、`assets`、`collections`、`text_styles`、`transcripts`、`storyboards`、`sequences`、`extensions`。
 - `sequences[].tracks[]` 初始为 `V1` / `A1` / `S1`，可继续添加同类型轨道；`items[]` 是 `clip` / `text` 判别联合；音频片段可引用视频素材音轨或独立音频素材，文字只放 `subtitle` 轨。
 - 片段保存 `timeline_start_ms`、素材窗口 `source.in_ms/out_ms`（text 用 `duration_ms`）和 `transform`（x/y/scale/rotation/opacity/anchor/keyframes）；`timeline_end_ms`、序列 `duration_ms` 等派生值读取时计算，不落盘。
@@ -222,18 +222,22 @@ index_status:  pending → indexing → ready / failed
 
 ### Timeline 工程（多轨 / 预览 / 导出已接入）
 
-`editing/project.json` 是剪辑结果的唯一可编辑真源，前端 `/projects/:projectId/editor` 完全从工程文档渲染素材池、故事板、转录、多轨时间线和检查器。当前 schema 为 `1.3`，旧 `1.0` 文档自动按 `1.0→1.1→1.2→1.3` 链式迁移。`1.3` 为视频片段增加 `blend_mode` 与 `speed_curve`，并为导出增加可选封面（封面不写入工程文档）。片段时长统一由 `item_timeline_duration_ms` 计算：匀速为 `源区间 / speed`，曲线再除以曲线积分平均速度，因此两种变速都会改变时间线长度；曲线只保存归一化控制点，分割时分别重采样两半并保持各自时长与切点连续。
+`editing/project.json` 是剪辑结果的唯一可编辑真源，前端 `/projects/:projectId/editor` 完全从工程文档渲染素材池、故事板、转录、多轨时间线和检查器。当前 schema 为 `1.6`，旧文档自动按 `1.0→1.1→1.2→1.3→1.4→1.5→1.6` 链式迁移。`1.3` 为视频片段增加 `blend_mode` 与 `speed_curve`，并为导出增加可选封面（封面不写入工程文档）；`1.4`/`1.5` 增加素材库来源、项目字体、叠加轨与艺术字；`1.6` 为音频片段增加 `fade_in_ms`、`fade_out_ms` 与 `audio_envelope`，并为文本样式增加 `animation`（入场/出场预设）；预览与导出共用 `rendering/audio_envelope.py` 与 `rendering/text_render.py` 的同一套求值公式。片段时长统一由 `item_timeline_duration_ms` 计算：匀速为 `源区间 / speed`，曲线再除以曲线积分平均速度，因此两种变速都会改变时间线长度；曲线只保存归一化控制点，分割时分别重采样两半并保持各自时长与切点连续。
 
 - 轨道：`video` / `audio` / `subtitle` 均可多轨；组内 `index` 唯一，视频 `index` 越大越在上层。前端显示视频轨按 index 降序、音频/字幕按升序。放置片段时优先选空闲同类轨，全部占用则自动补轨；也可手动添加/删除空轨、把片段移动到其他兼容轨道。
 - 素材：视频与独立音频均可上传；音频素材经 ffprobe 写入时长，不进入内容分析。音频片段只落 audio 轨，视频素材的联动音频也落 audio 轨。
 - 素材删除：`DELETE /projects/{id}/media/{media_id}` 先检查时间线引用，仍在使用的素材返回 422；未被使用的素材从工程文档 `assets[]` 移除，同时清理转录、故事板候选引用、分析 run/document/chunk、源文件和 `analysis/{media_id}` 目录。分析中的素材返回 409。
+- 素材替换/重连：`PUT /projects/{id}/assets/{asset_id}/content` 保留 asset ID 与 media ID，更新 MediaFile 行、`source.relative_path/sha256/probe` 并重置失效的分析状态。新素材更短时默认 422 并列出受影响片段；`clamp=true` 裁剪出点并写 warning。文件先写新副本，文档写失败时恢复数据库行并删除新文件；成功后删除旧文件。在线素材 `POST /asset-library/import` 的 `replace=true` 复用同一路径，保留 asset ID。
 - 元素变换：`ClipItem` / `TextItem` 都有 `transform{x,y,scale,rotation,opacity,anchor,keyframes}`；x/y 为相对画幅中心的设计像素，关键帧时间相对元素起点。关键帧覆盖位置/缩放/旋转/透明度，支持线性、缓入、缓出、缓入缓出；分割/修剪自动 normalize/slice。
-- 文字：`TextItemText` 可带 `style` 独立样式快照，覆盖共享 `style_id`；支持字体、字号、字重、斜体、填充、描边、阴影、背景、位置、对齐、行高、安全区。工具栏「文字」在播放头新建 3 秒标题；生成字幕继续使用共享样式。
+- 文字：`TextItemText` 可带 `style` 独立样式快照，覆盖共享 `style_id`；支持字体、字号、字重、斜体、填充、描边、阴影、背景、位置、对齐、行高、安全区和入场/出场动画（`fade` / `slide_up` / `slide_down` / `pop`）。动画只影响缩放、位移和透明度，不重新排版；共享样式动画会同步影响所有引用字幕。工具栏「文字」在播放头新建 3 秒标题；生成字幕继续使用共享样式。
 - 转场：标准清单 `transition-catalog.py` / `docs/transition-catalog.md`；支持 `cross_dissolve`、`slide`、`wipe`、`zoom_dissolve`、`audio_crossfade`，允许不同素材同轨首尾相接。`params` 由服务端按清单补默认并严格校验。素材余量不足不再拒绝，而是在预览/导出中冻结画面并产生 warning。
+- 对白区间：`GET /editing/sequences/{sequence_id}/speech-intervals` 从可见字幕轨生成合并后的只读区间（左闭右开、时间线绝对毫秒），供时间线显示和后续闪避组合使用；不读写工程文件。
+- 音频波形：`GET /projects/{id}/media/{media_id}/waveform?points=64..4000` 用 ffmpeg 解码为 4kHz 单声道并归一化峰值，缓存到 `assets/waveforms/{media_id}-{points}.json`；缓存按源文件 mtime/size 失效，素材替换后自动重算。前端时间线在音频片段上绘制波形。
 - 多轨预览：时间线主时钟驱动所有可见视频轨（每轨在当前转场窗口内可同时出两层）、所有音频轨（独立 `<audio>` 混音）和所有字幕轨（可同时多条文字）。视频槽池按 item 复用、动态扩容、有上限；漂移超过阈值才 seek。`opacity` / `audio_gain` 生效；素材库滤镜无 LUT 时通过动态 SVG `feColorMatrix` / `feComponentTransfer` / `feGaussianBlur` / `feConvolveMatrix` 生效，有 3D LUT 时由 WebGL2 画布完成颜色阶段、SVG 完成空间阶段；`color_correct` 已迁移为滤镜。
 - 画面按序列 `format` 绘制：预览框比例来自 `width/height`，视频素材以 `object-fit: contain` 适配；竖屏素材按画幅高度缩放并水平居中。
 - 时间线导航与多选：轨道区普通滚轮横向滚动，Ctrl+滚轮以指针位置为锚缩放；Ctrl+点击切换片段选中，轨道空白处拖动框选（Ctrl 追加）；选中集合存于 `selectedItemIds`。
-- 批量编辑：`batch-move` / `batch-delete` 一次写入，联动组自动展开，只递增一次 revision、只产生一个撤销点。
+- 批量编辑：`batch-move` / `batch-delete` 一次写入，联动组自动展开，只递增一次 revision、只产生一个撤销点。`POST /editing/transactions` 支持 add_item / update_item / delete_item 的原子事务：在文档副本上顺序应用、统一校验、一次写盘；支持 `dry_run`（只返回 issues/warnings，不写盘）、`expected_revision` 和 `idempotency_key`，任一操作失败整次回滚。
+- 复制/粘贴：前端剪贴板保存选中片段的深拷贝与相对时间、源轨道，`Ctrl+C` 复制、`Ctrl+V` 粘贴到播放头、`Ctrl+D` 复制到片段之后；粘贴通过事务一次写入，新片段获得新 ID 和新的效果 ID，第一版不重建 A/V 联动组。
 - 撤销：每个用户编辑写入前把上一版 `project.json` 复制到 `editing/undo/`（最多 50 份）；`POST /editing/undo` 恢复并合并 revision，资产库保留当前值。
 - 前端按目标对象 revision 做 CAS；冲突横幅展开 `changed[]`；workspace 静默保存，不参与保存状态。
 - UI 动画：当前版本删除全局 reduced-motion 覆盖，并强制 Element Plus 滚动条淡入淡出，忽略系统“减少动态效果”偏好。
@@ -242,7 +246,7 @@ index_status:  pending → indexing → ready / failed
 
 ### 渲染任务
 
-`renders/{job_id}/` 保存导出快照（`snapshot.json`）、状态（`status.json`）、可选封面（`cover.jpg`）和成片（`output.mp4`）。`POST /editing/renders` 可在请求体覆盖 `width` / `height` / `fps` / `video_bitrate_kbps`；未提供时沿用序列 `format`，码率按分辨率与帧率估算。服务端把输出规格写入 `status.json`（含音频固定 192 kbps 的预估大小），完成后记录实际 `size_bytes`。渲染在后台线程中逐帧合成：视频轨按 index 叠加并按 `blend_mode` 使用 W3C 可分离混合公式，转场按标准清单分派，文字用 Pillow 排版/描边/阴影/背景，元素变换与关键帧使用同一套求值公式，速度曲线按积分平均速度决定片段时长，并把源素材按累计积分映射到该时长；音频轨解码为 48kHz PCM 后按同一映射重采样，再按 `audio_gain` 与转场增益混音；最终通过 FFmpeg 以目标分辨率、帧率和码率编码 H.264/AAC MP4。封面可以截取时间线某一帧（预览按当前导出规格渲染），也可以导入图片，按画幅裁切后作为 `attached_pic` 流写入 MP4。接口提供任务列表、进度轮询、封面预览和文件下载。当前没有 Celery/Redis，任务状态落盘，服务重启会把中断任务标为 failed。
+`renders/{job_id}/` 保存导出快照（`snapshot.json`）、状态（`status.json`）、可选封面（`cover.jpg`）和成片（`output.mp4`）。`POST /editing/renders` 可在请求体覆盖 `width` / `height` / `fps` / `video_bitrate_kbps`；未提供时沿用序列 `format`，码率按分辨率与帧率估算。服务端把输出规格写入 `status.json`（含音频固定 192 kbps 的预估大小），完成后记录实际 `size_bytes`。渲染在后台线程中逐帧合成：视频轨按 index 叠加并按 `blend_mode` 使用 W3C 可分离混合公式，转场按标准清单分派，文字用 Pillow 排版/描边/阴影/背景，元素变换与关键帧使用同一套求值公式，速度曲线按积分平均速度决定片段时长，并把源素材按累计积分映射到该时长；音频轨解码为 48kHz PCM 后按同一映射重采样，再按 `audio_gain` 与转场增益混音；最终通过 FFmpeg 以目标分辨率、帧率和码率编码 H.264/AAC MP4。封面可以截取时间线某一帧（预览按当前导出规格渲染），也可以导入图片，按画幅裁切后作为 `attached_pic` 流写入 MP4。渲染请求可带 `start_ms/end_ms` 只导出选区，也可带 `quality=draft|standard|high`：草稿默认使用半分辨率和约 35% 码率，标准保持原默认，高质量在自动码率基础上提高 25%；封面帧会被夹到导出区间内。接口提供任务列表、进度轮询、封面预览和文件下载。当前没有 Celery/Redis，任务状态落盘，服务重启会把中断任务标为 failed。
 
 ### 存储抽象
 
@@ -254,10 +258,10 @@ index_status:  pending → indexing → ready / failed
 - 项目级合并 overall
 - Celery/Redis、任务取消、自动重试、分布式 Worker
 - Rerank、混合检索、查询改写、对话式检索 UI
-- 帧缩略图、音频波形
+- 帧缩略图
 - 多序列、效果参数关键帧、曲线编辑器、在线音乐库
 - 图片/文字卡/纯色片段、蒙版/抠像/画中画
-- 多轨混音表、音频波形
+- 多轨混音表
 - slip/slide/roll、曲线级关键帧编辑、转场拖拽调时长
 - 评论/审阅/审批流、版本 diff 可视化
 - 自动故事板候选检索、剪辑 Agent（把导演方案自动铺到时间线）

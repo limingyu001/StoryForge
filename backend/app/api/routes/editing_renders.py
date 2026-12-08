@@ -65,6 +65,9 @@ def start_render(
             video_bitrate_kbps=(
                 payload.video_bitrate_kbps if payload is not None else None
             ),
+            quality=payload.quality if payload is not None else "standard",
+            start_ms=payload.start_ms if payload is not None else None,
+            end_ms=payload.end_ms if payload is not None else None,
         )
     except ValueError as exc:
         raise HTTPException(

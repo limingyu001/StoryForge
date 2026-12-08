@@ -13,6 +13,7 @@ import { VideoPause, VideoPlay } from '@element-plus/icons-vue'
 import EditorContextMenu, {
   type ContextMenuItem,
 } from '@/components/editor/EditorContextMenu.vue'
+import LutImageCanvas from '@/components/editor/LutImageCanvas.vue'
 import LutVideoCanvas from '@/components/editor/LutVideoCanvas.vue'
 import { useTimelinePlayer } from '@/composables/useTimelinePlayer'
 import { useEditingStore } from '@/stores/editing'
@@ -34,9 +35,11 @@ import {
 import { cssFontFamily } from '@/utils/fonts'
 import {
   buildFilterPlan,
+  type FilterColorOperation,
   type ItemFilterPlan,
 } from '@/utils/filterPipeline'
 import { evaluateTransform } from '@/utils/keyframes'
+import { evaluateTextAnimation } from '@/utils/textAnimation'
 import { formatTimecode } from '@/utils/time'
 
 const props = defineProps<{
@@ -147,15 +150,26 @@ const filterPlans = computed<Record<string, ItemFilterPlan>>(() => {
   if (!sequence) return {}
   const plans: Record<string, ItemFilterPlan> = {}
   for (const track of sequence.tracks) {
-    if (track.type !== 'video') continue
     for (const item of track.items) {
-      if (!isClipItem(item) || !item.enabled) continue
-      const plan = buildFilterPlan(
-        item,
-        editing.effectCatalog,
-        frameScale.value,
-      )
-      if (plan) plans[item.id] = plan
+      if (track.type === 'video' && isClipItem(item) && item.enabled) {
+        const plan = buildFilterPlan(
+          item,
+          editing.effectCatalog,
+          frameScale.value,
+        )
+        if (plan) plans[item.id] = plan
+      } else if (
+        track.type === 'overlay' &&
+        isOverlayItem(item) &&
+        item.enabled
+      ) {
+        const plan = buildFilterPlan(
+          item,
+          editing.effectCatalog,
+          frameScale.value,
+        )
+        if (plan) plans[item.id] = plan
+      }
     }
   }
   return plans
@@ -267,6 +281,11 @@ function textLayerStyle(item: EditingTextItem): CSSProperties {
   if (!style) return {}
   const localMs = props.playheadMs - item.timeline_start_ms
   const transform = evaluateTransform(item.transform, localMs)
+  const animation = evaluateTextAnimation(
+    style.animation,
+    localMs,
+    item.duration_ms,
+  )
   const scaleFactor = frameScale.value
   const anchorTransform =
     style.position.anchor === 'left'
@@ -286,8 +305,8 @@ function textLayerStyle(item: EditingTextItem): CSSProperties {
     left: `${style.position.x_pct}%`,
     top: `${style.position.y_pct}%`,
     maxWidth: `${style.safe_area.width_pct}%`,
-    transform: `translate(${transform.x * scaleFactor}px, ${transform.y * scaleFactor}px) ${anchorTransform} rotate(${transform.rotation}deg) scale(${transform.scale})`,
-    opacity: String(transform.opacity),
+    transform: `translate(${transform.x * scaleFactor}px, ${(transform.y + animation.offsetY) * scaleFactor}px) ${anchorTransform} rotate(${transform.rotation}deg) scale(${transform.scale * animation.scale})`,
+    opacity: String(transform.opacity * animation.opacity),
     color: hexToRgba(style.fill.color, style.fill.opacity),
     fontSize: `${Math.max(10, Math.round(style.font.size_px * scaleFactor))}px`,
     fontWeight: String(style.font.weight),
@@ -338,6 +357,7 @@ interface OverlayLayer {
   src: string
   style: CSSProperties
   zIndex: number
+  lutOps?: FilterColorOperation[]
 }
 
 const overlayLayers = computed<OverlayLayer[]>(() => {
@@ -350,6 +370,12 @@ const overlayLayers = computed<OverlayLayer[]>(() => {
       props.playheadMs - item.timeline_start_ms,
     )
     const blendMode = item.blend_mode as CSSProperties['mixBlendMode']
+    const plan = filterPlans.value[item.id]
+    const filterValue =
+      plan && plan.svgPrimitives.length > 0
+        ? `url(#sf-filter-${item.id})`
+        : undefined
+    const lutOps = plan?.hasLut ? plan.colorOps : undefined
     if (item.overlay.art_text) {
       const key = artTextKey(item)
       const src = artTextUrls.value[key]
@@ -358,6 +384,7 @@ const overlayLayers = computed<OverlayLayer[]>(() => {
         key: `${item.id}:${key}`,
         src,
         zIndex: 500 + entry.trackIndex * 10,
+        lutOps,
         style: {
           position: 'absolute',
           left: '50%',
@@ -368,6 +395,7 @@ const overlayLayers = computed<OverlayLayer[]>(() => {
           transformOrigin: 'center center',
           opacity: String(transform.opacity),
           mixBlendMode: blendMode,
+          filter: filterValue,
           pointerEvents: 'none',
         },
       })
@@ -380,6 +408,7 @@ const overlayLayers = computed<OverlayLayer[]>(() => {
       key: `${item.id}:${asset.media_id}`,
       src: getMediaContentUrl(props.projectId, asset.media_id),
       zIndex: 500 + entry.trackIndex * 10,
+      lutOps,
       style: {
         position: 'absolute',
         inset: 0,
@@ -392,6 +421,7 @@ const overlayLayers = computed<OverlayLayer[]>(() => {
         transformOrigin: 'center center',
         opacity: String(transform.opacity),
         mixBlendMode: blendMode,
+        filter: filterValue,
         pointerEvents: 'none',
       },
     })
@@ -681,15 +711,24 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
           </div>
         </div>
 
-        <img
-          v-for="layer in overlayLayers"
-          :key="layer.key"
-          :src="layer.src"
-          class="overlay-layer"
-          :style="{ zIndex: layer.zIndex, ...layer.style }"
-          alt=""
-          draggable="false"
-        />
+        <template v-for="layer in overlayLayers" :key="layer.key">
+          <LutImageCanvas
+            v-if="layer.lutOps && layer.lutOps.length"
+            :src="layer.src"
+            :ops="layer.lutOps"
+            :project-id="projectId"
+            class="overlay-layer"
+            :style="{ zIndex: layer.zIndex, ...layer.style }"
+          />
+          <img
+            v-else
+            :src="layer.src"
+            class="overlay-layer"
+            :style="{ zIndex: layer.zIndex, ...layer.style }"
+            alt=""
+            draggable="false"
+          />
+        </template>
 
         <div v-if="loadingFrame && !timelineEmpty" class="frame-hint">正在加载画面…</div>
 

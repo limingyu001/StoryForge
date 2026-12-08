@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
-import { getMediaContentUrl } from '@/api/projects'
+import { getMediaContentUrl, getWaveform } from '@/api/projects'
 import EditorContextMenu, {
   type ContextMenuItem,
 } from '@/components/editor/EditorContextMenu.vue'
@@ -16,6 +16,7 @@ import {
   type EditingTrack,
   type EditingTrackState,
   type EditingTransition,
+  type SpeechInterval,
   type TrackType,
   type TransitionCatalogEntry,
 } from '@/types/editing'
@@ -40,6 +41,8 @@ const props = defineProps<{
   selectedTransitionId: string | null
   disabled: boolean
   warnings: string[]
+  speechIntervals?: SpeechInterval[]
+  hasClipboard?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -67,6 +70,9 @@ const emit = defineEmits<{
   (event: 'fit-timeline'): void
   (event: 'show-shortcuts'): void
   (event: 'undo'): void
+  (event: 'copy-selection'): void
+  (event: 'paste-at-playhead'): void
+  (event: 'duplicate-selection'): void
   (event: 'zoom-at', payload: { anchorMs: number; viewportX: number; pxPerSecond: number }): void
   (event: 'playhead-drag-start'): void
   (event: 'playhead-drag-end'): void
@@ -188,6 +194,100 @@ let wheelTarget: HTMLDivElement | null = null
 let headsWheelTarget: HTMLDivElement | null = null
 
 const fps = computed(() => props.sequence.format.fps)
+
+const WAVEFORM_POINTS = 1200
+const waveformImages = ref<Record<string, string>>({})
+const waveformPending = new Set<string>()
+
+const audioWaveformSources = computed<Record<string, string>>(() => {
+  const sources: Record<string, string> = {}
+  for (const track of props.sequence.tracks) {
+    if (track.type !== 'audio') continue
+    for (const item of track.items) {
+      if (!isClipItem(item)) continue
+      const asset = props.assetsById[item.source.asset_id]
+      if (!asset?.media_id) continue
+      sources[item.id] = `${asset.media_id}:${asset.size_bytes ?? 0}`
+    }
+  }
+  return sources
+})
+
+const waveformSignature = computed(() =>
+  Array.from(new Set(Object.values(audioWaveformSources.value)))
+    .sort()
+    .join('|'),
+)
+
+function waveformBackground(peaks: number[]): string {
+  if (!peaks.length) return ''
+  const width = 1000
+  const height = 60
+  const center = height / 2
+  const step = width / peaks.length
+  const bars = peaks
+    .map((peak, index) => {
+      const barHeight = Math.max(1, Math.round(peak * (height - 8)))
+      const x = (index * step).toFixed(2)
+      const barWidth = Math.max(0.6, step * 0.8).toFixed(2)
+      const y = (center - barHeight / 2).toFixed(2)
+      return `<rect x="${x}" y="${y}" width="${barWidth}" height="${barHeight}" rx="0.4"/>`
+    })
+    .join('')
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">` +
+    `<g fill="rgba(70, 116, 146, 0.55)">${bars}</g></svg>`
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+}
+
+async function ensureWaveforms(): Promise<void> {
+  const keys = Array.from(
+    new Set(Object.values(audioWaveformSources.value)),
+  )
+  for (const key of keys) {
+    if (waveformImages.value[key] || waveformPending.has(key)) continue
+    const mediaId = key.split(':')[0]
+    if (!mediaId) continue
+    waveformPending.add(key)
+    try {
+      const result = await getWaveform(
+        props.projectId,
+        mediaId,
+        WAVEFORM_POINTS,
+      )
+      waveformImages.value = {
+        ...waveformImages.value,
+        [key]: waveformBackground(result.peaks),
+      }
+    } catch {
+      // Waveforms are decorative; keep the clip usable when extraction fails.
+    } finally {
+      waveformPending.delete(key)
+    }
+  }
+}
+
+watch(
+  waveformSignature,
+  () => void ensureWaveforms(),
+  { immediate: true },
+)
+
+function clipWaveform(item: EditingItem): string {
+  const key = audioWaveformSources.value[item.id]
+  return key ? waveformImages.value[key] ?? '' : ''
+}
+
+const speechBands = computed(() =>
+  (props.speechIntervals ?? []).map((interval, index) => ({
+    key: `${interval.start_ms}-${interval.end_ms}-${index}`,
+    left: msToPx(interval.start_ms, props.pxPerSecond),
+    width: Math.max(
+      2,
+      msToPx(interval.end_ms - interval.start_ms, props.pxPerSecond),
+    ),
+  })),
+)
 
 const displayTracks = computed<EditingTrack[]>(() => {
   // Display in reverse composition order: the topmost layer (drawn last by
@@ -497,6 +597,26 @@ function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack)
   const items: ContextMenuItem[] = [
     { id: 'seek-start', label: '把播放头放到片段起点' },
     {
+      id: 'copy',
+      label: multi
+        ? `复制选中的 ${props.selectedItemIds.length} 个片段`
+        : '复制片段',
+      hint: 'Ctrl+C',
+      disabled: props.disabled,
+    },
+    {
+      id: 'duplicate',
+      label: '复制到片段后面',
+      hint: 'Ctrl+D',
+      disabled: props.disabled || locked,
+    },
+    {
+      id: 'paste',
+      label: '粘贴到播放头',
+      hint: 'Ctrl+V',
+      disabled: props.disabled || !props.hasClipboard,
+    },
+    {
       id: 'split',
       label: '在播放头处分割',
       hint: 'S',
@@ -543,6 +663,12 @@ function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack)
     if (id === 'seek-start') {
       emit('select-item-only', item.id)
       emit('set-playhead', item.timeline_start_ms)
+    } else if (id === 'copy') {
+      emit('copy-selection')
+    } else if (id === 'duplicate') {
+      emit('duplicate-selection')
+    } else if (id === 'paste') {
+      emit('paste-at-playhead')
     } else if (id === 'split') {
       emit('split-item-at', { itemId: item.id, atMs: props.playheadMs })
     } else if (id === 'delete') {
@@ -624,6 +750,12 @@ function openLaneMenu(event: MouseEvent, track?: EditingTrack): void {
   const items: ContextMenuItem[] = [
     { id: 'seek', label: '把播放头移到这里', hint: '点击' },
     { id: 'marker', label: '在这里添加标记', hint: 'M', disabled: props.disabled },
+    {
+      id: 'paste',
+      label: '粘贴到播放头',
+      hint: 'Ctrl+V',
+      disabled: props.disabled || !props.hasClipboard,
+    },
     { id: 'divider-actions', divider: true },
     { id: 'add-video', label: '添加视频轨', disabled: props.disabled },
     { id: 'add-audio', label: '添加音频轨', disabled: props.disabled },
@@ -650,6 +782,7 @@ function openLaneMenu(event: MouseEvent, track?: EditingTrack): void {
   openMenu(event, items, (id) => {
     if (id === 'seek') emit('set-playhead', atMs)
     else if (id === 'marker') emit('add-marker-at', atMs)
+    else if (id === 'paste') emit('paste-at-playhead')
     else if (id === 'add-video') emit('add-track', 'video')
     else if (id === 'add-audio') emit('add-track', 'audio')
     else if (id === 'add-subtitle') emit('add-track', 'subtitle')
@@ -1410,10 +1543,12 @@ onBeforeUnmount(() => {
       <div class="track-heads-sticky">
         <div class="ruler-spacer"></div>
         <div class="marker-spacer">标记</div>
+        <div v-if="speechBands.length" class="speech-spacer">对白</div>
       </div>
       <div class="track-heads-inner" :style="{ transform: `translateY(-${headScrollTop}px)` }">
       <div class="ruler-spacer"></div>
       <div class="marker-spacer">标记</div>
+      <div v-if="speechBands.length" class="speech-spacer">对白</div>
       <div
         v-for="track in displayTracks"
         :key="`head-${track.id}`"
@@ -1498,6 +1633,15 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
+        <div v-if="speechBands.length" class="speech-lane">
+          <span
+            v-for="band in speechBands"
+            :key="band.key"
+            class="speech-band"
+            :style="{ left: `${band.left}px`, width: `${band.width}px` }"
+          ></span>
+        </div>
+
         <div
           v-for="track in displayTracks"
           :key="track.id"
@@ -1553,6 +1697,12 @@ onBeforeUnmount(() => {
               v-if="clipThumbnail(item)"
               class="clip-thumb"
               :style="{ backgroundImage: `url('${clipThumbnail(item)}')` }"
+              aria-hidden="true"
+            ></div>
+            <div
+              v-if="clipWaveform(item)"
+              class="clip-wave"
+              :style="{ backgroundImage: clipWaveform(item) }"
               aria-hidden="true"
             ></div>
             <span
@@ -1690,6 +1840,36 @@ onBeforeUnmount(() => {
   color: var(--faint);
   font-size: 9px;
   background: #ffffff;
+}
+
+.speech-spacer {
+  display: flex;
+  height: 20px;
+  align-items: center;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--faint);
+  font-size: 9px;
+  background: #ffffff;
+}
+
+.speech-lane {
+  position: sticky;
+  top: 58px;
+  z-index: 6;
+  height: 20px;
+  border-bottom: 1px solid var(--line);
+  background: #fbfcfa;
+}
+
+.speech-band {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border: 1px solid rgba(76, 140, 116, 0.48);
+  border-radius: 3px;
+  background: rgba(76, 140, 116, 0.24);
+  pointer-events: none;
 }
 
 .track-head {
@@ -1948,6 +2128,23 @@ onBeforeUnmount(() => {
   background-position: left center;
   background-size: auto 100%;
   pointer-events: none;
+}
+
+.clip-wave {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.clip-title,
+.clip-time {
+  position: relative;
+  z-index: 1;
 }
 
 .clip--image {

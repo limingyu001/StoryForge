@@ -147,6 +147,16 @@ def build_item_read(item: EditingItem) -> EditingItemRead:
             if item.kind == "clip" and item.speed_curve is not None
             else None
         ),
+        fade_in_ms=getattr(item, "fade_in_ms", 0),
+        fade_out_ms=getattr(item, "fade_out_ms", 0),
+        audio_envelope=(
+            [
+                point.model_dump(mode="json")
+                for point in item.audio_envelope
+            ]
+            if item.kind == "clip" and item.audio_envelope is not None
+            else None
+        ),
     )
     if item.kind == "clip":
         return EditingItemRead(

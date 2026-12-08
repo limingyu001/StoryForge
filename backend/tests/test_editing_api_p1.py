@@ -18,7 +18,7 @@ def test_p1_editing_end_to_end(
 ) -> None:
     project_id, _ = project_media
     document = _get(api_client, project_id)
-    assert document["schema_version"] == "1.5"
+    assert document["schema_version"] == "1.6"
     assert len(document["text_styles"]) == 1
     assert document["storyboards"] == []
     assert document["transcripts"] == []

@@ -1,5 +1,6 @@
 import type {
   EditingClipItem,
+  EditingOverlayItem,
   EffectCatalogEntry,
 } from '@/types/editing'
 import {
@@ -56,7 +57,7 @@ function numberList(values: number[]): string {
 }
 
 export function resolvedFiltersForItem(
-  item: EditingClipItem,
+  item: EditingClipItem | EditingOverlayItem,
   catalog: EffectCatalogEntry[],
 ): FilterResolveResult[] {
   const byType = new Map(catalog.map((entry) => [entry.type, entry]))
@@ -90,7 +91,7 @@ export function resolvedFiltersForItem(
 }
 
 export function buildFilterPlan(
-  item: EditingClipItem,
+  item: EditingClipItem | EditingOverlayItem,
   catalog: EffectCatalogEntry[],
   frameScale: number,
 ): ItemFilterPlan | null {

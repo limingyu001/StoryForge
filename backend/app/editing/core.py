@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,25 @@ class LoadedDocument:
     bootstrapped: bool = False
     migrated: bool = False
     before: dict[str, Any] | None = None
+
+
+@dataclass
+class TransactionBuffer:
+    """Collected effects of the operations inside one atomic transaction."""
+
+    created_items: list[EditingItem] = field(default_factory=list)
+    updated_items: list[EditingItem] = field(default_factory=list)
+    deleted_item_ids: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    operation_count: int = 0
+    operations: list[str] = field(default_factory=list)
+
+
+# Per-request transaction scope. ContextVar keeps concurrent FastAPI requests
+# from seeing each other's buffers even if they share an EditingService.
+TRANSACTION_BUFFER: ContextVar[TransactionBuffer | None] = ContextVar(
+    "editing_transaction_buffer", default=None
+)
 
 
 @dataclass
@@ -523,6 +543,31 @@ class EditingCore:
         change_extra: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
     ) -> MutationResult:
+        if TRANSACTION_BUFFER.get() is not None:
+            # Inside a transaction every per-operation finalize only records
+            # its changes. The transaction executor validates and writes once.
+            buffer = TRANSACTION_BUFFER.get()
+            buffer.operation_count += 1
+            buffer.created_items.extend(created_items or [])
+            buffer.updated_items.extend(updated_items or [])
+            buffer.deleted_item_ids.extend(deleted_item_ids or [])
+            for warning in warnings_extra or []:
+                if warning not in buffer.warnings:
+                    buffer.warnings.append(warning)
+            return MutationResult(
+                document=loaded.document,
+                sequence=sequence,
+                created_item=(created_items[0] if created_items else None),
+                created_items=list(created_items or []),
+                updated_items=list(updated_items or []),
+                deleted_item_id=(
+                    deleted_item_ids[0] if deleted_item_ids else None
+                ),
+                deleted_item_ids=list(deleted_item_ids or []),
+                warnings=list(warnings_extra or []),
+                recovered_from=loaded.recovered_from,
+            )
+
         document = loaded.document
         now = utc_now_iso()
         recovered = loaded.recovered_from in ("backup", "snapshot")

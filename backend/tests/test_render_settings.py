@@ -41,6 +41,31 @@ def test_render_request_rejects_invalid_output(payload: dict) -> None:
         RenderCreateRequest(**payload)
 
 
+def test_render_request_accepts_range_and_quality() -> None:
+    request = RenderCreateRequest(
+        quality="draft", start_ms=1000, end_ms=2500
+    )
+    assert request.quality == "draft"
+    assert request.start_ms == 1000
+    assert request.end_ms == 2500
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"quality": "ultra"},
+        {"start_ms": 2000, "end_ms": 2000},
+        {"start_ms": 3000, "end_ms": 1000},
+        {"start_ms": -1},
+    ],
+)
+def test_render_request_rejects_invalid_range_or_quality(
+    payload: dict,
+) -> None:
+    with pytest.raises(ValidationError):
+        RenderCreateRequest(**payload)
+
+
 def test_project_create_requires_orientation() -> None:
     with pytest.raises(ValidationError):
         ProjectCreate(name="没有方向")

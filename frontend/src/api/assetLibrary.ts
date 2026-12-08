@@ -63,10 +63,14 @@ export async function refreshAssetLibrary(): Promise<LibraryRefreshResult> {
 export async function importLibraryAsset(
   projectId: string,
   libraryAssetId: string,
+  options: { replace?: boolean } = {},
 ): Promise<ImportLibraryAssetResult> {
   const { data } = await apiClient.post<ImportLibraryAssetResult>(
     `/projects/${encodeURIComponent(projectId)}/asset-library/import`,
-    { library_asset_id: libraryAssetId },
+    {
+      library_asset_id: libraryAssetId,
+      replace: options.replace ?? false,
+    },
     { timeout: 180_000 },
   )
   return data

@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from app.editing.effect_catalog import get_effect_spec
-from app.editing.schema import ClipItem
+from app.editing.schema import ClipItem, OverlayItem
 from app.effect_library.expressions import (
     ExpressionError,
     compile_expression,
@@ -114,7 +114,8 @@ def _resolve_value(
 
 
 def compile_filter_chain(
-    item: ClipItem, cache: dict[str, list[CompiledFilter]] | None = None
+    item: ClipItem | OverlayItem,
+    cache: dict[str, list[CompiledFilter]] | None = None,
 ) -> list[CompiledFilter]:
     key = item.id
     if cache is not None and key in cache:

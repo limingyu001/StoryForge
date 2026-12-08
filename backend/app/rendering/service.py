@@ -25,6 +25,11 @@ def default_video_bitrate_kbps(width: int, height: int, fps: int) -> int:
     return max(2000, min(40_000, int(bitrate)))
 
 
+def _draft_dimension(value: int) -> int:
+    halved = max(16, int(value) // 2)
+    return halved if halved % 2 == 0 else max(16, halved - 1)
+
+
 def estimate_size_bytes(
     duration_ms: int, video_bitrate_kbps: int, audio_bitrate_kbps: int
 ) -> int:
@@ -54,15 +59,35 @@ class RenderService:
         height: int | None = None,
         fps: int | None = None,
         video_bitrate_kbps: int | None = None,
+        quality: str = "standard",
+        start_ms: int | None = None,
+        end_ms: int | None = None,
     ) -> dict[str, Any]:
         if not document.sequences:
             raise ValueError("工程没有可导出的序列")
         sequence = document.sequences[0]
-        duration = sequence_duration_ms(sequence)
-        if duration <= 0:
+        timeline_duration = sequence_duration_ms(sequence)
+        if timeline_duration <= 0:
             raise ValueError("时间线为空，无法导出")
+        if quality not in {"draft", "standard", "high"}:
+            raise ValueError("不支持的导出画质")
+        range_start = max(0, int(start_ms or 0))
+        range_end = (
+            timeline_duration
+            if end_ms is None
+            else min(timeline_duration, int(end_ms))
+        )
+        if range_end > timeline_duration:
+            range_end = timeline_duration
+        if range_end <= range_start:
+            raise ValueError("导出区间为空或超出时间线")
+        duration = range_end - range_start
+
         out_width = int(width or sequence.format.width)
         out_height = int(height or sequence.format.height)
+        if quality == "draft" and width is None and height is None:
+            out_width = _draft_dimension(out_width)
+            out_height = _draft_dimension(out_height)
         out_fps = int(fps or sequence.format.fps)
         if out_width < 16 or out_height < 16 or out_width > 8192 or out_height > 8192:
             raise ValueError("导出分辨率需要在 16-8192 像素之间")
@@ -70,10 +95,14 @@ class RenderService:
             raise ValueError("导出宽高必须是偶数")
         if out_fps < 1 or out_fps > 120:
             raise ValueError("导出帧率需要在 1-120 fps 之间")
-        out_bitrate = int(
-            video_bitrate_kbps
-            or default_video_bitrate_kbps(out_width, out_height, out_fps)
+        default_bitrate = default_video_bitrate_kbps(
+            out_width, out_height, out_fps
         )
+        if quality == "draft":
+            default_bitrate = max(100, int(default_bitrate * 0.35))
+        elif quality == "high":
+            default_bitrate = int(default_bitrate * 1.25)
+        out_bitrate = int(video_bitrate_kbps or default_bitrate)
         if out_bitrate < 100 or out_bitrate > 100_000:
             raise ValueError("导出码率需要在 100-100000 kbps 之间")
         if cover is not None:
@@ -110,6 +139,10 @@ class RenderService:
             ),
             "size_bytes": None,
             "duration_ms": duration,
+            "timeline_duration_ms": timeline_duration,
+            "start_ms": range_start,
+            "end_ms": range_end,
+            "quality": quality,
             "created_at": now,
             "updated_at": now,
         }
@@ -132,6 +165,8 @@ class RenderService:
                     "height": out_height,
                     "fps": out_fps,
                     "video_bitrate_kbps": out_bitrate,
+                    "start_ms": range_start,
+                    "end_ms": range_end,
                 },
             ),
             name=f"render-{job_id}",
@@ -173,6 +208,8 @@ class RenderService:
                 cover,
                 width=output_spec["width"],
                 height=output_spec["height"],
+                start_ms=output_spec["start_ms"],
+                end_ms=output_spec["end_ms"],
             )
             if cover_path is not None:
                 status["cover"] = cover_path.name
@@ -191,6 +228,8 @@ class RenderService:
                 progress,
                 cover_path=cover_path,
                 video_bitrate_kbps=output_spec["video_bitrate_kbps"],
+                start_ms=output_spec["start_ms"],
+                end_ms=output_spec["end_ms"],
             )
             status["status"] = "completed"
             status["progress"] = 1.0
@@ -217,6 +256,8 @@ class RenderService:
         *,
         width: int | None = None,
         height: int | None = None,
+        start_ms: int = 0,
+        end_ms: int | None = None,
     ) -> Path | None:
         if cover is None:
             return None
@@ -241,9 +282,13 @@ class RenderService:
                 height=height,
             )
             try:
-                image = renderer.render_cover_frame(
-                    float(cover.get("time_ms", 0))
-                )
+                time_ms = float(cover.get("time_ms", 0))
+                if end_ms is not None and end_ms > start_ms:
+                    time_ms = max(
+                        float(start_ms),
+                        min(time_ms, float(max(start_ms, end_ms - 1))),
+                    )
+                image = renderer.render_cover_frame(time_ms)
             finally:
                 renderer.close()
         image.save(target, format="JPEG", quality=92, optimize=True)

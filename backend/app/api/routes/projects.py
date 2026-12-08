@@ -24,10 +24,11 @@ from app.api.deps import (
 from app.core.exceptions import StorageError
 from app.editing.service import EditingService
 from app.db.session import get_db
-from app.schemas.media import MediaFileRead
+from app.schemas.media import MediaFileRead, WaveformRead
 from app.schemas.project import ProjectCreate, ProjectRead
 from app.services.media_service import MediaService
 from app.services.project_service import ProjectService
+from app.services.waveform_service import WaveformService
 from app.storage.local import LocalStorageService
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -142,6 +143,23 @@ def delete_media(
             detail=str(exc),
         ) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/{project_id}/media/{media_id}/waveform",
+    response_model=WaveformRead,
+)
+def read_media_waveform(
+    project_id: str,
+    media_id: str,
+    points: int = Query(default=2000, ge=64, le=4000),
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    storage: LocalStorageService = Depends(get_storage_service),
+) -> WaveformRead:
+    project = project_service.get_project(db, project_id)
+    service = WaveformService(storage)
+    return WaveformRead(**service.get(db, project, media_id, points))
 
 
 @router.get("/{project_id}/media/{media_id}/content")

@@ -7,6 +7,7 @@ from app.editing.storyboard import StoryboardMixin
 from app.editing.subtitles import SubtitleMixin
 from app.editing.timeline import TimelineMixin
 from app.editing.tracks import TrackMixin
+from app.editing.transactions import TransactionMixin
 from app.editing.undo import UndoMixin
 from app.editing.versions import VersionMixin
 from app.editing.workspace import WorkspaceMixin
@@ -21,6 +22,7 @@ class EditingService(
     WorkspaceMixin,
     UndoMixin,
     TrackMixin,
+    TransactionMixin,
     TimelineMixin,
     EditingCore,
 ):

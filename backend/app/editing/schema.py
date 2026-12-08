@@ -32,7 +32,7 @@ from app.editing.ids import (
     new_id,
 )
 
-CURRENT_SCHEMA_VERSION = "1.5"
+CURRENT_SCHEMA_VERSION = "1.6"
 
 AssetId = Annotated[str, StringConstraints(pattern=ASSET_ID_PATTERN)]
 SequenceId = Annotated[str, StringConstraints(pattern=SEQUENCE_ID_PATTERN)]
@@ -438,6 +438,30 @@ class TextStyleSafeArea(EditingModel):
     height_pct: float = Field(default=90, gt=0, le=100)
 
 
+TextAnimationPreset = Literal[
+    "none",
+    "fade",
+    "slide_up",
+    "slide_down",
+    "pop",
+]
+
+
+class TextAnimation(EditingModel):
+    """Entrance/exit animation for one text style.
+
+    ``in_ms``/``out_ms`` are measured from the text item's timeline edges.
+    Preview and export share the same evaluation formula; see
+    ``rendering/text_render.py`` and ``frontend/src/utils/textAnimation.ts``.
+    """
+
+    preset: TextAnimationPreset = "none"
+    in_ms: int = Field(default=300, ge=0, le=10000)
+    out_ms: int = Field(default=300, ge=0, le=10000)
+    distance_px: int = Field(default=40, ge=0, le=400)
+    easing: KeyframeEasing = "ease_out"
+
+
 class TextVisualStyle(EditingModel):
     font: TextStyleFont = Field(default_factory=TextStyleFont)
     fill: TextStyleFill = Field(default_factory=TextStyleFill)
@@ -449,7 +473,19 @@ class TextVisualStyle(EditingModel):
     line_height: float = Field(default=1.25, gt=0)
     max_chars_per_line: int = Field(default=18, ge=1)
     safe_area: TextStyleSafeArea = Field(default_factory=TextStyleSafeArea)
-    animation: dict[str, Any] | None = None
+    animation: TextAnimation | None = None
+
+    @field_validator("animation", mode="before")
+    @classmethod
+    def normalize_animation(cls, value: Any) -> Any:
+        """Older documents may carry ``{}`` or unused dicts here."""
+        if value is None or value == {}:
+            return None
+        if isinstance(value, dict):
+            preset = value.get("preset")
+            if preset not in {"none", "fade", "slide_up", "slide_down", "pop"}:
+                value = {**value, "preset": "none"}
+        return value
 
 
 class TextStyle(TextVisualStyle):
@@ -481,6 +517,18 @@ class EffectInstance(EditingModel):
     params: dict[str, EffectParam] = Field(default_factory=dict)
 
 
+class AudioEnvelopePoint(EditingModel):
+    """One gain automation point on an audio clip.
+
+    ``at_ms`` is measured from the clip's timeline start (not from the source
+    in-point), so trimming the right edge never moves earlier points.
+    """
+
+    at_ms: int = Field(ge=0)
+    gain_db: float = Field(ge=-60, le=0)
+    easing: KeyframeEasing = "linear"
+
+
 class ClipItem(EditingModel):
     id: ItemId
     kind: Literal["clip"] = "clip"
@@ -495,6 +543,11 @@ class ClipItem(EditingModel):
     linked_group_id: LinkedGroupId | None = None
     shot_id: ShotId | None = None
     effects: list[EffectInstance] = Field(default_factory=list)
+    # Audio-only controls. Validation rejects them on non-audio tracks; video
+    # clips reach the same behaviour through their linked audio clip.
+    fade_in_ms: int = Field(default=0, ge=0)
+    fade_out_ms: int = Field(default=0, ge=0)
+    audio_envelope: list[AudioEnvelopePoint] | None = None
     provenance: Provenance = Field(default_factory=Provenance)
     created_at: str
     updated_at: str

@@ -91,6 +91,58 @@ def _validate_transform(
     return errors
 
 
+def _validate_audio_controls(
+    item: ClipItem,
+    *,
+    track_type: str,
+    duration_ms: int,
+) -> list[str]:
+    """Validate fade and envelope fields against the owning audio track."""
+    errors: list[str] = []
+    has_controls = (
+        item.fade_in_ms != 0
+        or item.fade_out_ms != 0
+        or item.audio_envelope is not None
+    )
+    if has_controls and track_type != "audio":
+        errors.append(
+            f"片段 {item.id} 的 fade_in_ms / fade_out_ms / audio_envelope "
+            f"只能用于音频轨"
+        )
+        return errors
+
+    if item.fade_in_ms < 0:
+        errors.append(f"片段 {item.id} 的 fade_in_ms 不能为负")
+    if item.fade_out_ms < 0:
+        errors.append(f"片段 {item.id} 的 fade_out_ms 不能为负")
+    if item.fade_in_ms + item.fade_out_ms > duration_ms:
+        errors.append(
+            f"片段 {item.id} 的 fade_in_ms + fade_out_ms 超出片段时长"
+        )
+
+    points = item.audio_envelope
+    if points is None:
+        return errors
+    if len(points) < 2 or len(points) > 64:
+        errors.append(f"片段 {item.id} 的 audio_envelope 必须有 2–64 个点")
+    previous: int | None = None
+    for point in points:
+        if point.at_ms > duration_ms:
+            errors.append(
+                f"片段 {item.id} 的 audio_envelope.at_ms 超出片段时长"
+            )
+        if point.gain_db < -60 or point.gain_db > 0:
+            errors.append(
+                f"片段 {item.id} 的 audio_envelope.gain_db 必须在 -60..0"
+            )
+        if previous is not None and point.at_ms <= previous:
+            errors.append(
+                f"片段 {item.id} 的 audio_envelope.at_ms 必须严格递增"
+            )
+        previous = point.at_ms
+    return errors
+
+
 def _transition_handles(
     from_item: ClipItem,
     to_item: ClipItem,
@@ -310,6 +362,13 @@ def _collect_errors(
                         errors.append(f"片段素材入点不能为负：{item.id}")
                     if item.source.out_ms <= item.source.in_ms:
                         errors.append(f"片段素材出点必须大于入点：{item.id}")
+                    errors.extend(
+                        _validate_audio_controls(
+                            item,
+                            track_type=track.type,
+                            duration_ms=item_timeline_duration_ms(item),
+                        )
+                    )
                     asset = asset_map.get(item.source.asset_id)
                     if asset is None:
                         errors.append(f"片段引用的素材不存在：{item.id}")
@@ -335,8 +394,6 @@ def _collect_errors(
                         errors.append(f"叠加片段只能放在叠加轨：{item.id}")
                     if item.duration_ms <= 0:
                         errors.append(f"叠加片段时长必须大于 0：{item.id}")
-                    if item.effects:
-                        errors.append(f"P3 暂不支持叠加片段效果：{item.id}")
                     if item.art_text is not None:
                         template = asset_map.get(
                             item.art_text.template_asset_id

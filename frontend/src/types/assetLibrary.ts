@@ -55,9 +55,12 @@ export interface ImportLibraryAssetResult {
   kind: 'asset' | 'font' | 'effect'
   library_asset_id: string
   already_imported: boolean
+  replaced?: boolean
   asset?: EditingAsset | null
   font?: EditingFont | null
   effect?: Record<string, unknown> | null
+  warnings?: string[]
+  affected_item_ids?: string[]
 }
 
 export interface LibraryInstallRecord {

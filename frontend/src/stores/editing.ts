@@ -21,6 +21,7 @@ import {
   batchMoveItems as batchMoveItemsRequest,
   deleteItem,
   deleteTrack as deleteTrackRequest,
+  executeTransaction,
   getEditingProject,
   getEffectCatalog,
   getTransitionCatalog,
@@ -31,6 +32,7 @@ import {
   removeEffect as removeEffectRequest,
   removeMarker as removeMarkerRequest,
   removeTransition as removeTransitionRequest,
+  replaceAssetContent,
   saveWorkspace,
   splitItem,
   undoEditing,
@@ -56,6 +58,8 @@ import type {
   EditingTrackState,
   EditingTransition,
   EditingWorkspaceState,
+  RecoveredFrom,
+  TransactionOperation,
   EffectCatalogEntry,
   ItemTransform,
   KeyframeEasing,
@@ -120,6 +124,12 @@ function loadClientId(): string {
   }
 }
 
+interface ClipboardEntry {
+  item: EditingItem
+  trackId: string
+  offsetMs: number
+}
+
 export const useEditingStore = defineStore('editing', () => {
   const clientId = ref(loadClientId())
   const projectId = ref('')
@@ -140,6 +150,7 @@ export const useEditingStore = defineStore('editing', () => {
   const rippleMode = ref<RippleMode>('lift')
   const rippleScope = ref<RippleScope>('linked')
   const linkAudio = ref(true)
+  const clipboard = ref<ClipboardEntry[]>([])
   const effectCatalog = ref<EffectCatalogEntry[]>([])
   const effectCatalogErrors = ref<string[]>([])
   const transitionCatalog = ref<TransitionCatalogEntry[]>([])
@@ -262,15 +273,20 @@ export const useEditingStore = defineStore('editing', () => {
     }
   }
 
-  function applyMutation(response: EditingMutationResponse): void {
-    if (!project.value) return
+  function applyMutation(response: {
+    sequence: EditingSequence | null
+    revision: number
+    recovered_from?: RecoveredFrom
+  }): void {
+    if (!project.value || !response.sequence) return
+    const nextSequence = response.sequence
     const index = project.value.sequences.findIndex(
-      (item) => item.id === response.sequence.id,
+      (item) => item.id === nextSequence.id,
     )
     if (index >= 0) {
-      project.value.sequences[index] = response.sequence
+      project.value.sequences[index] = nextSequence
     } else {
-      project.value.sequences = [response.sequence]
+      project.value.sequences = [nextSequence]
     }
     project.value.revision = response.revision
     if (response.recovered_from) {
@@ -474,6 +490,7 @@ export const useEditingStore = defineStore('editing', () => {
    */
   async function importLibraryAsset(
     libraryAssetId: string,
+    options: { replace?: boolean } = {},
   ): Promise<ImportLibraryAssetResult | null> {
     if (!projectId.value || saving.value) return null
     saving.value = true
@@ -483,9 +500,18 @@ export const useEditingStore = defineStore('editing', () => {
       const result = await importLibraryAssetRequest(
         projectId.value,
         libraryAssetId,
+        options,
       )
       if (result.kind === 'effect') {
         await refreshLibraries()
+      } else if (options.replace) {
+        const reloaded = await reload()
+        if (!reloaded) {
+          throw new Error(error.value || '素材更新后刷新工程失败')
+        }
+        if (result.kind === 'asset' && result.asset) {
+          selectedAssetId.value = result.asset.id
+        }
       } else {
         const synced = await syncAssets()
         if (!synced) {
@@ -501,6 +527,44 @@ export const useEditingStore = defineStore('editing', () => {
       error.value = extractErrorMessage(raw)
       saveState.value = 'error'
       return null
+    } finally {
+      saving.value = false
+    }
+  }
+
+  async function replaceAsset(
+    assetId: string,
+    file: File,
+    clamp = false,
+  ): Promise<boolean> {
+    if (!projectId.value || saving.value) return false
+    saving.value = true
+    saveState.value = 'saving'
+    error.value = ''
+    try {
+      const result = await replaceAssetContent(projectId.value, assetId, file, {
+        clamp,
+        expectedRevision: project.value?.revision ?? null,
+      })
+      await reload()
+      lastWarnings.value = result.warnings ?? []
+      selectedAssetId.value = assetId
+      saveState.value = 'saved'
+      return true
+    } catch (raw) {
+      const parsed = parseEditingError(raw)
+      if (parsed.code === 'EDITING_REVISION_CONFLICT') {
+        conflict.value = parsed
+        error.value = ''
+        saveState.value = 'conflict'
+      } else {
+        const issueText = parsed.issues.length
+          ? `（${parsed.issues.join('；')}）`
+          : ''
+        error.value = `${parsed.message}${issueText}`
+        saveState.value = 'error'
+      }
+      return false
     } finally {
       saving.value = false
     }
@@ -988,6 +1052,203 @@ export const useEditingStore = defineStore('editing', () => {
     )
   }
 
+  function cloneValue<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T
+  }
+
+  function addPayloadForItem(
+    item: EditingItem,
+    trackId: string,
+    startMs: number,
+  ): Record<string, unknown> {
+    const payload: Record<string, unknown> = {
+      kind: item.kind,
+      track_id: trackId,
+      timeline_start_ms: Math.max(0, Math.round(startMs)),
+      link_audio: false,
+      name: item.name,
+      enabled: item.enabled,
+      transform: cloneValue(item.transform),
+      effects: item.effects.map((effect) => ({
+        type: effect.type,
+        enabled: effect.enabled,
+        params: cloneValue(effect.params),
+      })),
+    }
+    if (item.kind === 'clip') {
+      payload.asset_id = item.source.asset_id
+      payload.source_in_ms = item.source.in_ms
+      payload.source_out_ms = item.source.out_ms
+      payload.speed = item.speed
+      payload.speed_curve = item.speed_curve
+        ? cloneValue(item.speed_curve)
+        : null
+      payload.blend_mode = item.blend_mode
+      payload.fade_in_ms = item.fade_in_ms ?? 0
+      payload.fade_out_ms = item.fade_out_ms ?? 0
+      payload.audio_envelope = item.audio_envelope
+        ? cloneValue(item.audio_envelope)
+        : null
+    } else if (item.kind === 'text') {
+      payload.content = item.text.content
+      payload.role = item.text.role
+      payload.style_id = item.text.style_id
+      payload.text_style = item.text.style
+        ? cloneValue(item.text.style)
+        : null
+      payload.duration_ms = item.duration_ms
+      payload.language = item.text.language
+      payload.speaker = item.text.speaker
+    } else {
+      payload.asset_id = item.overlay.asset_id
+      payload.art_text = item.overlay.art_text
+        ? cloneValue(item.overlay.art_text)
+        : null
+      payload.fit = item.overlay.fit
+      payload.blend_mode = item.blend_mode
+      payload.duration_ms = item.duration_ms
+    }
+    return payload
+  }
+
+  async function performTransaction(
+    operations: TransactionOperation[],
+    signature: string,
+  ): Promise<boolean> {
+    const current = sequence.value
+    if (!current || !operations.length || saving.value) return false
+    const key = keyFor(`transaction:${signature}`)
+    saving.value = true
+    saveState.value = 'saving'
+    error.value = ''
+    try {
+      const response = await executeTransaction(projectId.value, {
+        operations,
+        sequence_id: current.id,
+        expected_revision: current.revision,
+        idempotency_key: key,
+      })
+      if (!response.valid) {
+        error.value = response.issues.join('；') || '批量编辑失败'
+        saveState.value = 'error'
+        return false
+      }
+      applyMutation({
+        sequence: response.sequence,
+        revision: response.revision,
+      })
+      clearPending(key)
+      lastWarnings.value = response.warnings
+      saveState.value = 'saved'
+      scheduleWorkspaceSave()
+      if (response.created_items.length) {
+        selectedItemIds.value = response.created_items.map(
+          (item) => item.id,
+        )
+        selectedItemId.value = response.created_items.at(-1)?.id ?? null
+        const last = response.created_items.at(-1)
+        if (last) playheadMs.value = last.timeline_start_ms
+      }
+      return true
+    } catch (raw) {
+      const parsed = parseEditingError(raw)
+      if (parsed.code === 'EDITING_REVISION_CONFLICT') {
+        conflict.value = parsed
+        error.value = ''
+        saveState.value = 'conflict'
+      } else {
+        const issueText = parsed.issues.length
+          ? `（${parsed.issues.join('；')}）`
+          : ''
+        error.value = `${parsed.message}${issueText}`
+        saveState.value = 'error'
+      }
+      return false
+    } finally {
+      saving.value = false
+    }
+  }
+
+  function copySelection(): boolean {
+    const current = sequence.value
+    if (!current) return false
+    const selected = new Set(selectedItemIds.value)
+    if (!selected.size) return false
+    const entries: ClipboardEntry[] = []
+    for (const track of current.tracks) {
+      for (const item of track.items) {
+        if (!selected.has(item.id)) continue
+        entries.push({
+          item: cloneValue(item),
+          trackId: track.id,
+          offsetMs: 0,
+        })
+      }
+    }
+    if (!entries.length) return false
+    const earliest = Math.min(
+      ...entries.map((entry) => entry.item.timeline_start_ms),
+    )
+    clipboard.value = entries.map((entry) => ({
+      ...entry,
+      offsetMs: entry.item.timeline_start_ms - earliest,
+    }))
+    return true
+  }
+
+  function pasteAtPlayhead(): Promise<boolean> {
+    const current = sequence.value
+    if (!current || !clipboard.value.length) return Promise.resolve(false)
+    const operations: TransactionOperation[] = clipboard.value.map(
+      (entry) => ({
+        op: 'add_item',
+        payload: addPayloadForItem(
+          entry.item,
+          entry.trackId,
+          playheadMs.value + entry.offsetMs,
+        ),
+      }),
+    )
+    return performTransaction(
+      operations,
+      `paste:${JSON.stringify(operations)}`,
+    )
+  }
+
+  function duplicateSelection(offsetMs?: number): Promise<boolean> {
+    const current = sequence.value
+    if (!current) return Promise.resolve(false)
+    const selected = new Set(selectedItemIds.value)
+    const picked: Array<{ item: EditingItem; trackId: string }> = []
+    for (const track of current.tracks) {
+      for (const item of track.items) {
+        if (selected.has(item.id)) {
+          picked.push({ item, trackId: track.id })
+        }
+      }
+    }
+    if (!picked.length) return Promise.resolve(false)
+    const starts = picked.map((entry) => entry.item.timeline_start_ms)
+    const ends = picked.map(
+      (entry) => entry.item.timeline_start_ms + entry.item.duration_ms,
+    )
+    const span = Math.max(...ends) - Math.min(...starts)
+    const offset =
+      offsetMs ?? (picked.length === 1 ? picked[0].item.duration_ms : span)
+    const operations: TransactionOperation[] = picked.map((entry) => ({
+      op: 'add_item',
+      payload: addPayloadForItem(
+        entry.item,
+        entry.trackId,
+        entry.item.timeline_start_ms + offset,
+      ),
+    }))
+    return performTransaction(
+      operations,
+      `duplicate:${JSON.stringify(operations)}`,
+    )
+  }
+
   function moveItems(
     moves: Array<{ itemId: string; timelineStartMs: number }>,
   ): Promise<boolean> {
@@ -1401,6 +1662,7 @@ export const useEditingStore = defineStore('editing', () => {
     workspaceReady.value = false
     renderJobs.value = []
     currentRender.value = null
+    clipboard.value = []
   }
 
   // Workspace can only be saved after the first load has applied its state.
@@ -1433,6 +1695,10 @@ export const useEditingStore = defineStore('editing', () => {
     rippleMode,
     rippleScope,
     linkAudio,
+    clipboard,
+    copySelection,
+    pasteAtPlayhead,
+    duplicateSelection,
     effectCatalog,
     effectCatalogErrors,
     refreshLibraries,
@@ -1456,6 +1722,7 @@ export const useEditingStore = defineStore('editing', () => {
     reload,
     syncAssets,
     importLibraryAsset,
+    replaceAsset,
     undo,
     selectItem,
     selectItemOnly,

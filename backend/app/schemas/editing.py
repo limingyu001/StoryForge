@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.editing.ids import COVER_ID_PATTERN
 from app.editing.schema import (
+    AudioEnvelopePoint,
     BlendMode,
     CandidateRef,
     EffectParam,
@@ -19,6 +20,7 @@ from app.editing.schema import (
     TextStyleSafeArea,
     TextStyleShadow,
     TextStyleStroke,
+    TextAnimation,
     TextVisualStyle,
     TrackState,
 )
@@ -32,6 +34,18 @@ RippleScope = Literal["linked", "track", "all_tracks"]
 
 
 # --- Timeline requests ----------------------------------------------------
+
+
+class EffectSeed(BaseModel):
+    """Effect payload used when copying/duplicating items.
+
+    The server always assigns fresh effect IDs; callers may send the source
+    IDs and they are ignored.
+    """
+
+    type: str = Field(min_length=1, max_length=40)
+    enabled: bool = True
+    params: dict[str, EffectParam] = Field(default_factory=dict)
 
 
 class AddItemRequest(BaseModel):
@@ -51,10 +65,17 @@ class AddItemRequest(BaseModel):
     fit: Literal["contain", "cover", "original"] = "contain"
     transform: ItemTransform | None = None
     speed_curve: SpeedCurve | None = None
+    speed: float | None = Field(default=None, ge=0.25, le=4.0)
     blend_mode: BlendMode | None = None
     duration_ms: int | None = Field(default=None, gt=0)
     language: str | None = None
     speaker: str | None = None
+    name: str | None = Field(default=None, max_length=255)
+    enabled: bool = True
+    effects: list[EffectSeed] | None = None
+    fade_in_ms: int = Field(default=0, ge=0)
+    fade_out_ms: int = Field(default=0, ge=0)
+    audio_envelope: list[AudioEnvelopePoint] | None = None
     expected_revision: int = Field(ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
 
@@ -102,6 +123,7 @@ _UPDATE_NULLABLE_FIELDS = {
     "shot_id",
     "rationale",
     "deviation_reason",
+    "audio_envelope",
 }
 
 
@@ -127,6 +149,9 @@ class UpdateItemRequest(BaseModel):
     shot_id: str | None = None
     rationale: str | None = None
     deviation_reason: str | None = None
+    fade_in_ms: int | None = Field(default=None, ge=0)
+    fade_out_ms: int | None = Field(default=None, ge=0)
+    audio_envelope: list[AudioEnvelopePoint] | None = None
     linked: bool = True
     expected_revision: int = Field(ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
@@ -152,6 +177,8 @@ class UpdateItemRequest(BaseModel):
             "shot_id",
             "rationale",
             "deviation_reason",
+            "fade_in_ms",
+            "fade_out_ms",
         )
         # These fields are meaningfully nullable: ``text_style: null`` clears
         # an independent style, ``style_id: null`` falls back to the default
@@ -168,6 +195,20 @@ class UpdateItemRequest(BaseModel):
 
 
 UpdateClipRequest = UpdateItemRequest
+
+
+class TransactionOperation(BaseModel):
+    op: Literal["add_item", "update_item", "delete_item"]
+    item_id: str | None = Field(default=None, max_length=40)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class TransactionRequest(BaseModel):
+    operations: list[TransactionOperation] = Field(min_length=1, max_length=200)
+    dry_run: bool = False
+    sequence_id: str | None = Field(default=None, max_length=40)
+    expected_revision: int = Field(ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
 
 
 class SplitClipRequest(BaseModel):
@@ -404,6 +445,7 @@ class UpdateTextStyleRequest(BaseModel):
     line_height: float | None = Field(default=None, gt=0)
     max_chars_per_line: int | None = Field(default=None, ge=1)
     safe_area: TextStyleSafeArea | None = None
+    animation: TextAnimation | None = None
     expected_revision: int | None = Field(default=None, ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
 
@@ -459,6 +501,9 @@ class RenderCreateRequest(BaseModel):
     height: int | None = Field(default=None, ge=16, le=8192)
     fps: int | None = Field(default=None, ge=1, le=120)
     video_bitrate_kbps: int | None = Field(default=None, ge=100, le=100_000)
+    quality: Literal["draft", "standard", "high"] = "standard"
+    start_ms: int | None = Field(default=None, ge=0)
+    end_ms: int | None = Field(default=None, gt=0)
 
     @model_validator(mode="after")
     def validate_output(self) -> RenderCreateRequest:
@@ -468,6 +513,12 @@ class RenderCreateRequest(BaseModel):
             raise ValueError("导出宽度必须是偶数")
         if self.height is not None and self.height % 2:
             raise ValueError("导出高度必须是偶数")
+        if (
+            self.start_ms is not None
+            and self.end_ms is not None
+            and self.end_ms <= self.start_ms
+        ):
+            raise ValueError("导出区间的结束时间必须大于开始时间")
         return self
 
 
@@ -499,6 +550,10 @@ class RenderJobRead(BaseModel):
     estimated_size_bytes: int | None = None
     size_bytes: int | None = None
     duration_ms: int
+    timeline_duration_ms: int | None = None
+    start_ms: int = 0
+    end_ms: int | None = None
+    quality: Literal["draft", "standard", "high"] = "standard"
     created_at: str
     updated_at: str
 
@@ -614,6 +669,9 @@ class EditingItemRead(BaseModel):
     transform: dict[str, Any] = Field(default_factory=dict)
     blend_mode: str | None = None
     speed_curve: dict[str, Any] | None = None
+    fade_in_ms: int = 0
+    fade_out_ms: int = 0
+    audio_envelope: list[dict[str, Any]] | None = None
 
 
 class EditingTrackStateRead(BaseModel):
@@ -680,6 +738,13 @@ class EditingProjectRead(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class AssetReplaceRead(BaseModel):
+    asset: EditingAssetRead
+    affected_item_ids: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    clamped: bool = False
+
+
 class EditingMutationRead(BaseModel):
     revision: int
     sequence: EditingSequenceRead
@@ -690,6 +755,19 @@ class EditingMutationRead(BaseModel):
     deleted_item_ids: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     recovered_from: RecoveredFrom | None = None
+    idempotent_replay: bool = False
+
+
+class TransactionRead(BaseModel):
+    revision: int
+    sequence: EditingSequenceRead | None = None
+    created_items: list[EditingItemRead] = Field(default_factory=list)
+    updated_items: list[EditingItemRead] = Field(default_factory=list)
+    deleted_item_ids: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    dry_run: bool = False
+    valid: bool = True
+    issues: list[str] = Field(default_factory=list)
     idempotent_replay: bool = False
 
 
@@ -759,6 +837,17 @@ class TextStyleMutationRead(BaseModel):
 class SequenceValidateRead(BaseModel):
     valid: bool
     issues: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class SpeechIntervalRead(BaseModel):
+    start_ms: int
+    end_ms: int
+
+
+class SpeechIntervalsRead(BaseModel):
+    source: Literal["subtitle"] = "subtitle"
+    intervals: list[SpeechIntervalRead] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 

@@ -69,12 +69,16 @@ class LibraryRefreshResult(BaseModel):
 
 class ImportLibraryAssetRequest(BaseModel):
     library_asset_id: str = Field(min_length=1, max_length=80)
+    replace: bool = False
 
 
 class ImportLibraryAssetResult(BaseModel):
     kind: Literal["asset", "font", "effect"]
     library_asset_id: str
     already_imported: bool = False
+    replaced: bool = False
     asset: Any | None = None
     font: Any | None = None
     effect: dict[str, Any] | None = None
+    warnings: list[str] = Field(default_factory=list)
+    affected_item_ids: list[str] = Field(default_factory=list)

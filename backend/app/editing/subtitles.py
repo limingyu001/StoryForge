@@ -411,6 +411,12 @@ class SubtitleMixin:
                 style.max_chars_per_line = request.max_chars_per_line
             if request.safe_area is not None:
                 style.safe_area = request.safe_area.model_copy(deep=True)
+            if "animation" in request.model_fields_set:
+                style.animation = (
+                    request.animation.model_copy(deep=True)
+                    if request.animation is not None
+                    else None
+                )
             return self._finalize(
                 loaded,
                 operation="update_text_style",
@@ -419,6 +425,29 @@ class SubtitleMixin:
                 payload=style.model_dump(mode="json"),
                 change_extra={"text_style_id": style.id},
             )
+
+    def speech_intervals(
+        self,
+        db,
+        project: Project,
+        sequence_id: str,
+        *,
+        source: str = "subtitle",
+    ) -> dict[str, Any]:
+        """Read-only speech map used by the workbench and future ducking."""
+        from app.editing.speech import collect_speech_intervals
+
+        loaded = self.ensure_document(db, project)
+        sequence = self._find_sequence(loaded.document, sequence_id)
+        intervals, warnings = collect_speech_intervals(sequence)
+        return {
+            "source": "subtitle",
+            "intervals": [
+                {"start_ms": start, "end_ms": end}
+                for start, end in intervals
+            ],
+            "warnings": warnings,
+        }
 
     def export_srt(
         self,

@@ -1284,3 +1284,56 @@ def test_asset_library_api_search_and_import(
     payload = imported.json()
     assert payload["kind"] == "asset"
     assert payload["asset"]["type"] == "audio"
+
+class _StubClientV2:
+    def download_content(self, asset_id: str, *, max_bytes: int):
+        return AUDIO_BYTES + b"v2", {"content-type": "audio/mpeg"}
+
+
+def test_reimport_bgm_with_replace_keeps_ids(
+    sqlite_factory, storage, editing_service, project_media
+) -> None:
+    import hashlib
+
+    project_id, _ = project_media
+    first_importer = AssetImporter(
+        catalog=_StubCatalog(),
+        client=_StubClient(),
+        storage=storage,
+        editing_service=editing_service,
+        settings=_importer_settings(),
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        first = first_importer.import_asset(db, project, BGM_ID)
+        media_id = first["asset"]["media_id"]
+        old_media = db.get(MediaFile, media_id)
+        assert old_media is not None
+        old_path = old_media.file_path
+
+    replacement_importer = AssetImporter(
+        catalog=_StubCatalog(),
+        client=_StubClientV2(),
+        storage=storage,
+        editing_service=editing_service,
+        settings=_importer_settings(),
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        replaced = replacement_importer.import_asset(
+            db, project, BGM_ID, replace=True
+        )
+
+    assert replaced["replaced"] is True
+    assert replaced["already_imported"] is False
+    assert replaced["asset"]["id"] == first["asset"]["id"]
+    assert replaced["asset"]["media_id"] == media_id
+    expected_sha = hashlib.sha256(AUDIO_BYTES + b"v2").hexdigest()
+    assert replaced["asset"]["library"]["sha256"] == expected_sha
+
+    with sqlite_factory() as db:
+        media = db.get(MediaFile, media_id)
+        assert media is not None
+        assert media.file_path != old_path
+        assert (storage.project_dir(project_id) / media.file_path).is_file()
+    assert not (storage.project_dir(project_id) / old_path).exists()

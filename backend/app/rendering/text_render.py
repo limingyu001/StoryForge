@@ -6,7 +6,12 @@ from pathlib import Path
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont
 
 from app.editing.animation import evaluate_transform
-from app.editing.schema import TextItem, TextStyle, TextVisualStyle
+from app.editing.schema import (
+    TextAnimation,
+    TextItem,
+    TextStyle,
+    TextVisualStyle,
+)
 
 WINDOWS_FONTS = Path("C:/Windows/Fonts")
 SYSTEM_FONT_DIRS = (
@@ -149,6 +154,75 @@ def _wrap_text(
     return lines or [""]
 
 
+def _ease(progress: float, easing: str) -> float:
+    t = min(1.0, max(0.0, progress))
+    if easing == "ease_in":
+        return t * t * t
+    if easing == "ease_out":
+        return 1.0 - (1.0 - t) ** 3
+    if easing == "ease_in_out":
+        if t < 0.5:
+            return 4.0 * t * t * t
+        return 1.0 - ((-2.0 * t + 2.0) ** 3) / 2.0
+    return t
+
+
+def evaluate_text_animation(
+    animation: TextAnimation | None,
+    local_ms: float,
+    duration_ms: int,
+) -> dict[str, float]:
+    """Return ``{opacity, offset_y, scale}`` for one text item.
+
+    Mirrors ``frontend/src/utils/textAnimation.ts``; preview and export must
+    stay identical.
+    """
+    identity = {"opacity": 1.0, "offset_y": 0.0, "scale": 1.0}
+    if animation is None or animation.preset == "none":
+        return identity
+
+    duration = max(0, int(duration_ms))
+    if duration <= 0:
+        return identity
+    in_ms = min(animation.in_ms, duration)
+    out_ms = min(animation.out_ms, max(0, duration - in_ms))
+    if in_ms + out_ms > duration and in_ms + out_ms > 0:
+        ratio = duration / (in_ms + out_ms)
+        in_ms = int(in_ms * ratio)
+        out_ms = duration - in_ms
+
+    t_in = 1.0 if in_ms <= 0 else _ease(local_ms / in_ms, animation.easing)
+    t_out = (
+        1.0
+        if out_ms <= 0
+        else _ease((duration - local_ms) / out_ms, animation.easing)
+    )
+    progress = min(t_in, t_out)
+    distance = float(animation.distance_px)
+
+    if animation.preset == "fade":
+        return {"opacity": progress, "offset_y": 0.0, "scale": 1.0}
+    if animation.preset == "slide_up":
+        return {
+            "opacity": progress,
+            "offset_y": distance * (1.0 - progress),
+            "scale": 1.0,
+        }
+    if animation.preset == "slide_down":
+        return {
+            "opacity": progress,
+            "offset_y": -distance * (1.0 - progress),
+            "scale": 1.0,
+        }
+    if animation.preset == "pop":
+        return {
+            "opacity": progress,
+            "offset_y": 0.0,
+            "scale": 0.85 + 0.15 * progress,
+        }
+    return identity
+
+
 def render_text_block(
     item: TextItem,
     style: TextVisualStyle | TextStyle,
@@ -272,12 +346,16 @@ def render_text_layer(
         default_font_path=default_font_path,
     )
     values = evaluate_transform(item.transform, local_ms)
+    animation = evaluate_text_animation(
+        style.animation, local_ms, item.duration_ms
+    )
     image = block.image
-    if values["scale"] != 1.0:
+    total_scale = values["scale"] * animation["scale"]
+    if total_scale != 1.0:
         image = image.resize(
             (
-                max(1, int(image.width * values["scale"])),
-                max(1, int(image.height * values["scale"])),
+                max(1, int(image.width * total_scale)),
+                max(1, int(image.height * total_scale)),
             ),
             Image.Resampling.LANCZOS,
         )
@@ -285,9 +363,10 @@ def render_text_layer(
         image = image.rotate(
             values["rotation"], resample=Image.Resampling.BICUBIC, expand=True
         )
-    if values["opacity"] < 1.0:
+    opacity = values["opacity"] * animation["opacity"]
+    if opacity < 1.0:
         alpha = image.getchannel("A").point(
-            lambda value: int(value * values["opacity"])
+            lambda value: int(value * opacity)
         )
         image = image.copy()
         image.putalpha(alpha)
@@ -302,7 +381,7 @@ def render_text_layer(
         left = anchor_x - image.width / 2
     top = anchor_y - image.height / 2
     left += values["x"]
-    top += values["y"]
+    top += values["y"] + animation["offset_y"]
     canvas = Image.new("RGBA", (frame_width, frame_height), (0, 0, 0, 0))
     canvas.alpha_composite(image, (int(round(left)), int(round(top))))
     return canvas

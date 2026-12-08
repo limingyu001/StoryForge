@@ -2,7 +2,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
@@ -20,7 +28,10 @@ from app.asset_library.schemas import (
 from app.core.config import get_settings
 from app.core.exceptions import EditingNotFoundError, StorageError
 from app.db.session import get_db
+from app.editing.projection import build_asset_read
 from app.editing.service import EditingService
+from app.schemas.editing import AssetReplaceRead
+from app.services.asset_content_service import AssetContentService
 from app.rendering.art_text import (
     apply_art_text_fonts,
     apply_art_text_slots,
@@ -57,9 +68,43 @@ def import_library_asset(
 ) -> ImportLibraryAssetResult:
     project: Project = project_service.get_project(db, project_id)
     result = importer.import_asset(
-        db, project, payload.library_asset_id
+        db,
+        project,
+        payload.library_asset_id,
+        replace=payload.replace,
     )
     return ImportLibraryAssetResult(**result)
+
+
+@router.put("/assets/{asset_id}/content", response_model=AssetReplaceRead)
+async def replace_asset_content(
+    project_id: str,
+    asset_id: str,
+    file: UploadFile = File(...),
+    clamp: bool = Query(default=False),
+    expected_revision: int | None = Query(default=None, ge=1),
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+    storage: LocalStorageService = Depends(get_storage_service),
+) -> AssetReplaceRead:
+    project = project_service.get_project(db, project_id)
+    service = AssetContentService(storage, editing_service)
+    result = await service.replace_upload(
+        db,
+        project,
+        asset_id,
+        file,
+        clamp=clamp,
+        expected_revision=expected_revision,
+    )
+    editing_service.mark_project_editing(db, project)
+    return AssetReplaceRead(
+        asset=build_asset_read(result.asset, result.document, storage),
+        affected_item_ids=result.affected_item_ids,
+        warnings=result.warnings,
+        clamped=result.clamped,
+    )
 
 
 def _project_font_paths(document, storage) -> list[Path]:

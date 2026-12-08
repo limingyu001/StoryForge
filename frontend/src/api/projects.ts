@@ -1,5 +1,6 @@
 import { apiClient, API_BASE_URL } from '@/api/client'
 import type { MediaFile, Project, ProjectCreatePayload } from '@/types/project'
+import type { WaveformResponse } from '@/types/editing'
 
 export async function getProjects(): Promise<Project[]> {
   const { data } = await apiClient.get<Project[]>('/projects')
@@ -18,6 +19,18 @@ export async function createProject(payload: ProjectCreatePayload): Promise<Proj
 
 export async function deleteProject(projectId: string): Promise<void> {
   await apiClient.delete(`/projects/${encodeURIComponent(projectId)}`)
+}
+
+export async function getWaveform(
+  projectId: string,
+  mediaId: string,
+  points = 1200,
+): Promise<WaveformResponse> {
+  const { data } = await apiClient.get<WaveformResponse>(
+    `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/waveform`,
+    { params: { points } },
+  )
+  return data
 }
 
 export async function uploadVideo(
