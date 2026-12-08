@@ -6,10 +6,8 @@ from app.core.exceptions import (
     EditingDocumentUnrecoverableError,
     EditingNotFoundError,
     EditingSnapshotCorruptError,
-    EditingValidationError,
 )
 from app.editing.change_log import diff_documents
-from app.editing.core import asset_duration_ms
 from app.editing.ids import new_id
 from app.editing.schema import EditingDocument, LastWrite
 from app.editing.time import utc_now_iso
@@ -162,6 +160,7 @@ class VersionMixin:
                 restored,
                 storage=self.storage,
                 expected_project_id=project.id,
+                include_warnings=False,
             )
             self.store.write(
                 restored,

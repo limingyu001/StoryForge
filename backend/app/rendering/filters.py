@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageFilter
 
-from app.editing.effect_catalog import get_effect_spec
+from app.editing.effect_catalog import effect_specs
 from app.editing.schema import ClipItem, OverlayItem
 from app.effect_library.expressions import (
     ExpressionError,
@@ -116,15 +116,18 @@ def _resolve_value(
 def compile_filter_chain(
     item: ClipItem | OverlayItem,
     cache: dict[str, list[CompiledFilter]] | None = None,
+    specs: dict[str, dict] | None = None,
 ) -> list[CompiledFilter]:
     key = item.id
     if cache is not None and key in cache:
         return cache[key]
     compiled_filters: list[CompiledFilter] = []
+    if specs is None:
+        specs = effect_specs() if item.effects else {}
     for effect in item.effects:
         if not effect.enabled:
             continue
-        spec = get_effect_spec(effect.type)
+        spec = specs.get(effect.type)
         if spec is None or spec.get("kind") != "filter":
             continue
         renderer = spec.get("renderer") or {}

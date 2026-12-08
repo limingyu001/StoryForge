@@ -66,6 +66,7 @@ class UndoMixin:
                         restored,
                         storage=self.storage,
                         expected_project_id=project.id,
+                        include_warnings=False,
                     )
                 except EditingValidationError as exc:
                     logger.warning(

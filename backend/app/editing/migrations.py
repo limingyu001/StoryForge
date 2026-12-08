@@ -51,13 +51,12 @@ def migrate_v1_0_to_v1_1(document: EditingDocument) -> EditingDocument:
     return migrated
 
 
-def migrate_v1_1_to_v1_2(document: EditingDocument) -> EditingDocument:
-    """Stamp the 1.2 schema. New transform/style fields default on read."""
-    if document.schema_version != "1.1":
-        return document
-
+def _stamp_migration(
+    document: EditingDocument, from_version: str, to_version: str
+) -> EditingDocument:
+    """Bump the schema and write a system migration marker."""
     migrated = document.model_copy(deep=True)
-    migrated.schema_version = "1.2"
+    migrated.schema_version = to_version
     now = utc_now_iso()
     migrated.meta.revision += 1
     migrated.meta.updated_at = now
@@ -66,29 +65,27 @@ def migrate_v1_1_to_v1_2(document: EditingDocument) -> EditingDocument:
         transaction_id=new_id("txn"),
         idempotency_key=None,
         actor="system",
-        result={"operation": "migrate_schema", "from": "1.1", "to": "1.2"},
+        result={
+            "operation": "migrate_schema",
+            "from": from_version,
+            "to": to_version,
+        },
     )
     return migrated
+
+
+def migrate_v1_1_to_v1_2(document: EditingDocument) -> EditingDocument:
+    """Stamp the 1.2 schema. New transform/style fields default on read."""
+    if document.schema_version != "1.1":
+        return document
+    return _stamp_migration(document, "1.1", "1.2")
 
 
 def migrate_v1_2_to_v1_3(document: EditingDocument) -> EditingDocument:
     """Stamp the 1.3 schema. Blend modes and speed curves default on read."""
     if document.schema_version != "1.2":
         return document
-
-    migrated = document.model_copy(deep=True)
-    migrated.schema_version = "1.3"
-    now = utc_now_iso()
-    migrated.meta.revision += 1
-    migrated.meta.updated_at = now
-    migrated.meta.last_write = LastWrite(
-        revision=migrated.meta.revision,
-        transaction_id=new_id("txn"),
-        idempotency_key=None,
-        actor="system",
-        result={"operation": "migrate_schema", "from": "1.2", "to": "1.3"},
-    )
-    return migrated
+    return _stamp_migration(document, "1.2", "1.3")
 
 
 def migrate_v1_3_to_v1_4(document: EditingDocument) -> EditingDocument:
@@ -99,64 +96,27 @@ def migrate_v1_3_to_v1_4(document: EditingDocument) -> EditingDocument:
     """
     if document.schema_version != "1.3":
         return document
-
-    migrated = document.model_copy(deep=True)
-    migrated.schema_version = "1.4"
-    now = utc_now_iso()
-    migrated.meta.revision += 1
-    migrated.meta.updated_at = now
-    migrated.meta.last_write = LastWrite(
-        revision=migrated.meta.revision,
-        transaction_id=new_id("txn"),
-        idempotency_key=None,
-        actor="system",
-        result={"operation": "migrate_schema", "from": "1.3", "to": "1.4"},
-    )
-    return migrated
+    return _stamp_migration(document, "1.3", "1.4")
 
 
 def migrate_v1_4_to_v1_5(document: EditingDocument) -> EditingDocument:
     """Stamp the 1.5 schema: overlay tracks and art-text items."""
     if document.schema_version != "1.4":
         return document
-
-    migrated = document.model_copy(deep=True)
-    migrated.schema_version = "1.5"
-    now = utc_now_iso()
-    migrated.meta.revision += 1
-    migrated.meta.updated_at = now
-    migrated.meta.last_write = LastWrite(
-        revision=migrated.meta.revision,
-        transaction_id=new_id("txn"),
-        idempotency_key=None,
-        actor="system",
-        result={"operation": "migrate_schema", "from": "1.4", "to": "1.5"},
-    )
-    return migrated
+    return _stamp_migration(document, "1.4", "1.5")
 
 
 def migrate_v1_5_to_v1_6(document: EditingDocument) -> EditingDocument:
     """Stamp the 1.6 schema.
 
-    Audio fades and envelope points default on read (0 ms / ``None``), so
-    existing clips keep their current playback behaviour.
+    Audio fades/envelopes and text animation default on read, so existing
+    clips and styles keep their current playback behaviour.
     """
     if document.schema_version != "1.5":
         return document
-
-    migrated = document.model_copy(deep=True)
-    migrated.schema_version = CURRENT_SCHEMA_VERSION
-    now = utc_now_iso()
-    migrated.meta.revision += 1
-    migrated.meta.updated_at = now
-    migrated.meta.last_write = LastWrite(
-        revision=migrated.meta.revision,
-        transaction_id=new_id("txn"),
-        idempotency_key=None,
-        actor="system",
-        result={"operation": "migrate_schema", "from": "1.5", "to": "1.6"},
+    return _stamp_migration(
+        document, "1.5", CURRENT_SCHEMA_VERSION
     )
-    return migrated
 
 
 def migrate_document(document: EditingDocument) -> EditingDocument:

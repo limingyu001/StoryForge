@@ -56,11 +56,24 @@ function numberList(values: number[]): string {
   return values.map((value) => value.toFixed(6)).join(' ')
 }
 
+let catalogRef: EffectCatalogEntry[] | null = null
+let catalogByType = new Map<string, EffectCatalogEntry>()
+
+function catalogMap(
+  catalog: EffectCatalogEntry[],
+): Map<string, EffectCatalogEntry> {
+  if (catalog !== catalogRef) {
+    catalogRef = catalog
+    catalogByType = new Map(catalog.map((entry) => [entry.type, entry]))
+  }
+  return catalogByType
+}
+
 export function resolvedFiltersForItem(
   item: EditingClipItem | EditingOverlayItem,
   catalog: EffectCatalogEntry[],
 ): FilterResolveResult[] {
-  const byType = new Map(catalog.map((entry) => [entry.type, entry]))
+  const byType = catalogMap(catalog)
   const resolved: FilterResolveResult[] = []
   for (const effect of item.effects) {
     if (!effect.enabled) continue

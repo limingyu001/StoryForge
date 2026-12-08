@@ -3,6 +3,7 @@
 本文记录第一版工作台的边界与后续扩展方式。目标是先建立一个稳定、可运行、可读的骨架，而不是提前实现 Agent 或视频处理。
 
 > 下一阶段工作台能力补充见 [workbench-capability-roadmap.md](workbench-capability-roadmap.md)。
+> 代码审查、冗余清理与性能优化记录见 [performance-and-cleanup-review.md](performance-and-cleanup-review.md)。
 
 ## 1. 分层
 

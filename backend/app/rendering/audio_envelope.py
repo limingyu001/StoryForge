@@ -81,10 +81,26 @@ def fade_factor_array(
     return np.clip(factor, 0.0, 1.0)
 
 
+_EASING_CODES = {
+    "linear": 0,
+    "ease_in": 1,
+    "ease_out": 2,
+    "ease_in_out": 3,
+}
+_EASING_BY_CODE = {code: name for name, code in _EASING_CODES.items()}
+
+
 def _point_gains(points: Sequence[AudioEnvelopePoint]) -> tuple[np.ndarray, np.ndarray]:
     ats = np.array([point.at_ms for point in points], dtype=np.float64)
     gains = np.array([point.gain_db for point in points], dtype=np.float64)
     return ats, gains
+
+
+def _easing_codes(points: Sequence[AudioEnvelopePoint]) -> np.ndarray:
+    return np.array(
+        [_EASING_CODES.get(point.easing, 0) for point in points],
+        dtype=np.int8,
+    )
 
 
 def envelope_factor(
@@ -111,12 +127,10 @@ def envelope_factor(
     return float(min(1.0, max(0.0, 10 ** (gain_db / 20))))
 
 
-def envelope_factor_array(
+def _envelope_factor_array_generic(
     local_ms: np.ndarray,
-    points: Sequence[AudioEnvelopePoint] | None,
+    points: Sequence[AudioEnvelopePoint],
 ) -> np.ndarray:
-    if not points:
-        return np.ones_like(local_ms, dtype=np.float64)
     ats, gains = _point_gains(points)
     if len(points) == 1:
         return np.full_like(local_ms, 10 ** (gains[0] / 20), dtype=np.float64)
@@ -132,16 +146,71 @@ def envelope_factor_array(
         out=np.ones_like(local_ms, dtype=np.float64),
         where=spans > 0,
     )
-    easings = [point.easing for point in points]
-    eased = np.ones_like(local_ms, dtype=np.float64)
-    for easing in {"linear", "ease_in", "ease_out", "ease_in_out"}:
-        mask = np.array([easing == value for value in easings], dtype=bool)[clipped]
+    codes = _easing_codes(points)[clipped]
+    eased = progress.copy()
+    for code, easing in _EASING_BY_CODE.items():
+        mask = codes == code
         if np.any(mask):
             eased[mask] = _ease_array(progress[mask], easing)
     gain_db = gains[clipped] + (gains[clipped + 1] - gains[clipped]) * eased
     gain_db = np.where(local_ms <= ats[0], gains[0], gain_db)
     gain_db = np.where(local_ms >= ats[-1], gains[-1], gain_db)
     return np.clip(10 ** (gain_db / 20), 0.0, 1.0)
+
+
+def _envelope_factor_array_sorted(
+    local_ms: np.ndarray,
+    points: Sequence[AudioEnvelopePoint],
+) -> np.ndarray:
+    """Fast path for the renderer's monotonic per-sample time array.
+
+    Each envelope segment occupies one contiguous slice of the samples, so
+    every sample is touched once instead of gathering left/right points and
+    building per-easing boolean masks over the whole buffer.
+    """
+    ats, gains = _point_gains(points)
+    result = np.empty_like(local_ms, dtype=np.float64)
+    first_gain = float(min(1.0, 10 ** (gains[0] / 20)))
+    last_gain = float(min(1.0, 10 ** (gains[-1] / 20)))
+    before = int(np.searchsorted(local_ms, ats[0], side="left"))
+    after = int(np.searchsorted(local_ms, ats[-1], side="left"))
+    result[:before] = first_gain
+    result[after:] = last_gain
+    for index in range(len(points) - 1):
+        left_at = ats[index]
+        right_at = ats[index + 1]
+        span = right_at - left_at
+        if span <= 0:
+            continue
+        start = int(np.searchsorted(local_ms, left_at, side="left"))
+        end = int(np.searchsorted(local_ms, right_at, side="left"))
+        if end <= start:
+            continue
+        progress = (local_ms[start:end] - left_at) / span
+        eased = _ease_array(progress, points[index].easing)
+        gain_db = gains[index] + (gains[index + 1] - gains[index]) * eased
+        result[start:end] = np.clip(10 ** (gain_db / 20), 0.0, 1.0)
+    return result
+
+
+def envelope_factor_array(
+    local_ms: np.ndarray,
+    points: Sequence[AudioEnvelopePoint] | None,
+) -> np.ndarray:
+    if not points:
+        return np.ones_like(local_ms, dtype=np.float64)
+    if len(points) == 1:
+        return np.full_like(
+            local_ms, 10 ** (points[0].gain_db / 20), dtype=np.float64
+        )
+    if any(
+        points[index + 1].at_ms <= points[index].at_ms
+        for index in range(len(points) - 1)
+    ):
+        return _envelope_factor_array_generic(local_ms, points)
+    if local_ms.size > 1 and not np.all(local_ms[1:] >= local_ms[:-1]):
+        return _envelope_factor_array_generic(local_ms, points)
+    return _envelope_factor_array_sorted(local_ms, points)
 
 
 def audio_gain_factor(item: ClipItem, local_ms: float) -> float:

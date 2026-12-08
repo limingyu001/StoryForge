@@ -20,7 +20,6 @@ from app.editing.schema import (
     TextSourceRef,
     Transcript,
     TranscriptSegment,
-    item_timeline_duration_ms,
     item_timeline_end_ms,
 )
 from app.editing.time import utc_now_iso

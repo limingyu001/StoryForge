@@ -29,7 +29,6 @@ from app.editing.idempotency import IdempotencyLedger
 from app.editing.migrations import migrate_document
 from app.editing.projection import find_sequence
 from app.editing.schema import (
-    ClipItem,
     EditingAsset,
     EditingDocument,
     EditingItem,
@@ -38,7 +37,6 @@ from app.editing.schema import (
     LastWrite,
     Storyboard,
     TextStyle,
-    item_timeline_duration_ms,
     item_timeline_end_ms,
 )
 from app.editing.snapshot_store import SnapshotStore
@@ -243,6 +241,7 @@ class EditingCore:
                     document,
                     storage=self.storage,
                     expected_project_id=project.id,
+                    include_warnings=False,
                 )
                 return LoadedDocument(document, bootstrapped=True, before={})
             try:
@@ -303,6 +302,7 @@ class EditingCore:
                 document,
                 storage=self.storage,
                 expected_project_id=project.id,
+                include_warnings=False,
             )
         except EditingValidationError as exc:
             if migrated:

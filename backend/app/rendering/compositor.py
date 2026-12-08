@@ -188,6 +188,23 @@ class TimelineRenderer:
         self.assets: dict[str, EditingAsset] = {
             asset.id: asset for asset in document.assets.items
         }
+        # Rendering asks "which clip/transition is active at t?" for every
+        # frame. Pre-index the immutable render-time sequence so those lookups
+        # do not rescan every track and transition.
+        self.items_by_id: dict[str, Any] = {
+            item.id: item
+            for track in self.sequence.tracks
+            for item in track.items
+        }
+        self.track_item_ids: dict[str, set[str]] = {
+            track.id: {item.id for item in track.items}
+            for track in self.sequence.tracks
+        }
+        self.transitions_by_track: dict[str, list[Any]] = {}
+        for transition in self.sequence.transitions:
+            self.transitions_by_track.setdefault(
+                transition.track_id, []
+            ).append(transition)
         self.styles: dict[str, TextVisualStyle] = {
             style.id: style for style in document.text_styles
         }
@@ -202,6 +219,7 @@ class TimelineRenderer:
         self.decoder_last_used: dict[str, int] = {}
         self.text_blocks: dict[str, TextBlock] = {}
         self.filter_cache: dict[str, list] = {}
+        self._effect_specs: dict[str, dict] | None = None
         self.overlay_cache: dict[str, Image.Image] = {}
         self._font_paths: list[Path] | None = None
         self.rasterizer = ResvgRasterizer(
@@ -228,35 +246,47 @@ class TimelineRenderer:
             return None
         return path if path.is_file() else None
 
+    def item_at(self, track: EditingTrack, time_ms: float):
+        """Binary-search the sorted, non-overlapping items on one track."""
+        items = track.items
+        low, high = 0, len(items) - 1
+        found = -1
+        while low <= high:
+            middle = (low + high) // 2
+            item = items[middle]
+            if item.timeline_start_ms <= time_ms:
+                found = middle
+                low = middle + 1
+            else:
+                high = middle - 1
+        if found < 0:
+            return None
+        item = items[found]
+        if not getattr(item, "enabled", False):
+            return None
+        if isinstance(item, ClipItem):
+            end_ms = item_timeline_end_ms(item)
+        else:
+            end_ms = item.timeline_start_ms + int(item.duration_ms)
+        return item if time_ms < end_ms else None
+
     def clip_at(self, track: EditingTrack, time_ms: float) -> ClipItem | None:
-        for item in track.items:
-            if not isinstance(item, ClipItem) or not item.enabled:
-                continue
-            if item.timeline_start_ms <= time_ms < item_timeline_end_ms(item):
-                return item
-        return None
+        item = self.item_at(track, time_ms)
+        return item if isinstance(item, ClipItem) else None
 
     def active_transition(self, track: EditingTrack, time_ms: float):
-        for transition in self.sequence.transitions:
-            if transition.track_id != track.id:
+        track_ids = self.track_item_ids.get(track.id, set())
+        for transition in self.transitions_by_track.get(track.id, ()):
+            if (
+                transition.from_item_id not in track_ids
+                or transition.to_item_id not in track_ids
+            ):
                 continue
-            from_item = next(
-                (
-                    item
-                    for item in track.items
-                    if isinstance(item, ClipItem) and item.id == transition.from_item_id
-                ),
-                None,
-            )
-            to_item = next(
-                (
-                    item
-                    for item in track.items
-                    if isinstance(item, ClipItem) and item.id == transition.to_item_id
-                ),
-                None,
-            )
-            if from_item is None or to_item is None:
+            from_item = self.items_by_id.get(transition.from_item_id)
+            to_item = self.items_by_id.get(transition.to_item_id)
+            if not isinstance(from_item, ClipItem) or not isinstance(
+                to_item, ClipItem
+            ):
                 continue
             start, end = _transition_window(
                 transition, to_item.timeline_start_ms
@@ -309,8 +339,19 @@ class TimelineRenderer:
 
     # --- Video -----------------------------------------------------------
 
+    def effect_spec_map(self) -> dict[str, dict]:
+        if self._effect_specs is None:
+            from app.editing.effect_catalog import effect_specs
+
+            self._effect_specs = effect_specs()
+        return self._effect_specs
+
     def apply_video_filters(self, frame: Image.Image, item: ClipItem) -> Image.Image:
-        chain = compile_filter_chain(item, self.filter_cache)
+        if not item.effects:
+            return frame
+        chain = compile_filter_chain(
+            item, self.filter_cache, specs=self.effect_spec_map()
+        )
         return apply_filter_chain(frame, chain)
 
     def _apply_transform(
@@ -681,7 +722,9 @@ class TimelineRenderer:
         if image is None:
             return None
         if item.effects:
-            chain = compile_filter_chain(item, self.filter_cache)
+            chain = compile_filter_chain(
+                item, self.filter_cache, specs=self.effect_spec_map()
+            )
             if chain:
                 image = apply_filter_chain(image, chain)
         self.overlay_cache[item.id] = image
@@ -707,25 +750,19 @@ class TimelineRenderer:
         )
         rendered = False
         for track in tracks:
-            for item in track.items:
-                if not isinstance(item, OverlayItem) or not item.enabled:
-                    continue
-                if not (
-                    item.timeline_start_ms
-                    <= time_ms
-                    < item.timeline_start_ms + item.duration_ms
-                ):
-                    continue
-                image = self._overlay_image(item)
-                if image is None:
-                    continue
-                layer = self._apply_transform(
-                    image,
-                    item.transform,
-                    time_ms - item.timeline_start_ms,
-                )
-                canvas = composite_layer(canvas, layer, item.blend_mode)
-                rendered = True
+            active = self.item_at(track, time_ms)
+            if not isinstance(active, OverlayItem):
+                continue
+            image = self._overlay_image(active)
+            if image is None:
+                continue
+            layer = self._apply_transform(
+                image,
+                active.transform,
+                time_ms - active.timeline_start_ms,
+            )
+            canvas = composite_layer(canvas, layer, active.blend_mode)
+            rendered = True
         return canvas if rendered else None
 
     # --- Text ------------------------------------------------------------
@@ -765,42 +802,36 @@ class TimelineRenderer:
             key=lambda track: track.index,
         )
         for track in tracks:
-            for item in track.items:
-                if not isinstance(item, TextItem) or not item.enabled:
-                    continue
-                if not (
-                    item.timeline_start_ms
-                    <= time_ms
-                    < item.timeline_start_ms + item.duration_ms
-                ):
-                    continue
-                style = self.text_style(item)
-                if style is None:
-                    continue
-                font_path = self.font_path_for_style(style)
-                block = self.text_blocks.get(item.id)
-                if block is None:
-                    block = render_text_block(
-                        item,
-                        style,
-                        self.width,
-                        self.height,
-                        font_path=font_path,
-                        default_font_path=self.default_font_path,
-                    )
-                    self.text_blocks[item.id] = block
-                layer = render_text_layer(
+            item = self.item_at(track, time_ms)
+            if not isinstance(item, TextItem):
+                continue
+            style = self.text_style(item)
+            if style is None:
+                continue
+            font_path = self.font_path_for_style(style)
+            block = self.text_blocks.get(item.id)
+            if block is None:
+                block = render_text_block(
                     item,
                     style,
                     self.width,
                     self.height,
-                    time_ms - item.timeline_start_ms,
-                    block,
                     font_path=font_path,
                     default_font_path=self.default_font_path,
                 )
-                canvas = Image.alpha_composite(canvas, layer)
-                rendered = True
+                self.text_blocks[item.id] = block
+            layer = render_text_layer(
+                item,
+                style,
+                self.width,
+                self.height,
+                time_ms - item.timeline_start_ms,
+                block,
+                font_path=font_path,
+                default_font_path=self.default_font_path,
+            )
+            canvas = Image.alpha_composite(canvas, layer)
+            rendered = True
         return canvas if rendered else None
 
     # --- Audio -----------------------------------------------------------
@@ -808,9 +839,7 @@ class TimelineRenderer:
     def transition_handles(self, track: EditingTrack, item: ClipItem) -> tuple[int, int]:
         left = 0
         right = 0
-        for transition in self.sequence.transitions:
-            if transition.track_id != track.id:
-                continue
+        for transition in self.transitions_by_track.get(track.id, ()):
             start, end = _transition_window(
                 transition,
                 next(
@@ -854,6 +883,12 @@ class TimelineRenderer:
                 asset = self.assets.get(item.source.asset_id)
                 asset_duration = _asset_duration_ms(asset)
                 left_handle, right_handle = self.transition_handles(track, item)
+                if (
+                    item_timeline_end_ms(item) + right_handle <= start_ms
+                    or max(0, item.timeline_start_ms - left_handle)
+                    >= start_ms + duration_ms
+                ):
+                    continue
                 source_start = max(0, item.source.in_ms - left_handle)
                 source_end = item.source.out_ms + right_handle
                 if asset_duration is not None:
@@ -910,9 +945,7 @@ class TimelineRenderer:
                     / self.sample_rate
                     * 1000
                 )
-                for transition in self.sequence.transitions:
-                    if transition.track_id != track.id:
-                        continue
+                for transition in self.transitions_by_track.get(track.id, ()):
                     if item.id not in {
                         transition.from_item_id,
                         transition.to_item_id,

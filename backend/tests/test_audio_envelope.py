@@ -12,6 +12,7 @@ from app.editing.schema import AudioEnvelopePoint
 from app.rendering.audio_envelope import (
     audio_gain_factor,
     envelope_factor,
+    envelope_factor_array,
     fade_factor,
 )
 from app.rendering.compositor import TimelineRenderer
@@ -65,6 +66,30 @@ def test_envelope_multi_point_easing() -> None:
     assert envelope_factor(500, points) == pytest.approx(10 ** (-1.5 / 20))
     # Linear segment from -12 dB to -6 dB at half progress => -9 dB.
     assert envelope_factor(1500, points) == pytest.approx(10 ** (-9 / 20))
+
+
+def test_envelope_array_matches_scalar_for_sorted_and_unsorted_times() -> None:
+    points = [
+        AudioEnvelopePoint(at_ms=0, gain_db=0),
+        AudioEnvelopePoint(at_ms=1000, gain_db=-12, easing="ease_in"),
+        AudioEnvelopePoint(at_ms=2500, gain_db=-4, easing="ease_out"),
+        AudioEnvelopePoint(at_ms=4000, gain_db=-60),
+    ]
+    sorted_times = np.linspace(-500, 4500, 801)
+    expected = np.array(
+        [envelope_factor(float(value), points) for value in sorted_times]
+    )
+    assert np.allclose(envelope_factor_array(sorted_times, points), expected)
+
+    unsorted_times = sorted_times.copy()
+    rng = np.random.default_rng(7)
+    rng.shuffle(unsorted_times)
+    expected_unsorted = np.array(
+        [envelope_factor(float(value), points) for value in unsorted_times]
+    )
+    assert np.allclose(
+        envelope_factor_array(unsorted_times, points), expected_unsorted
+    )
 
 
 def test_audio_gain_factor_combines_fade_and_envelope() -> None:

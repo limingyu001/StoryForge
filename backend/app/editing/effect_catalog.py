@@ -25,7 +25,7 @@ CORE_EFFECT_CATALOG: dict[str, dict[str, Any]] = {
             "gain_db": {"type": "number", "min": -60.0, "max": 12.0, "default": 0.0}
         },
     },
-    }
+}
 
 TARGET_ALIASES = {
     "video": {"video", "clip"},
@@ -34,25 +34,38 @@ TARGET_ALIASES = {
 }
 
 
+def _core_spec(effect_type: str) -> dict[str, Any] | None:
+    spec = CORE_EFFECT_CATALOG.get(effect_type)
+    if spec is None:
+        return None
+    entry = deepcopy(spec)
+    entry.update(
+        {
+            "kind": "core",
+            "source": "builtin",
+            "author": "StoryForge",
+            "version": "1.0.0",
+        }
+    )
+    return entry
+
+
 def effect_specs() -> dict[str, dict[str, Any]]:
-    specs: dict[str, dict[str, Any]] = {}
-    for effect_type, spec in CORE_EFFECT_CATALOG.items():
-        entry = deepcopy(spec)
-        entry.update(
-            {
-                "kind": "core",
-                "source": "builtin",
-                "author": "StoryForge",
-                "version": "1.0.0",
-            }
-        )
-        specs[effect_type] = entry
+    specs = {
+        effect_type: _core_spec(effect_type)
+        for effect_type in CORE_EFFECT_CATALOG
+    }
     specs.update(get_effect_library().filters)
     return specs
 
 
 def get_effect_spec(effect_type: str) -> dict[str, Any] | None:
-    return effect_specs().get(effect_type)
+    # Core effects are the common case in validation and rendering. Resolve
+    # them without building/merging the whole library catalog each time.
+    core = _core_spec(effect_type)
+    if core is not None:
+        return core
+    return get_effect_library().filters.get(effect_type)
 
 
 def catalog_payload() -> dict[str, Any]:
@@ -97,11 +110,16 @@ def target_kind_for(track_type: str, item_kind: str) -> str:
     return "video"
 
 
-def is_target_allowed(effect_type: str, target: str) -> bool:
-    spec = get_effect_spec(effect_type)
-    if spec is None:
+def is_target_allowed(
+    effect_type: str,
+    target: str,
+    *,
+    spec: dict[str, Any] | None = None,
+) -> bool:
+    resolved = spec if spec is not None else get_effect_spec(effect_type)
+    if resolved is None:
         return False
-    allowed = set(spec["targets"])
+    allowed = set(resolved["targets"])
     return bool(allowed & TARGET_ALIASES.get(target, {target}))
 
 
@@ -120,14 +138,21 @@ def default_params(effect_type: str) -> dict[str, EffectParam]:
 
 
 def validate_effect_instance(
-    effect: EffectInstance, *, target: str
+    effect: EffectInstance,
+    *,
+    target: str,
+    specs: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
     issues: list[str] = []
-    spec = get_effect_spec(effect.type)
+    spec = (
+        specs.get(effect.type)
+        if specs is not None
+        else get_effect_spec(effect.type)
+    )
     if spec is None:
         issues.append(f"不支持的效果类型：{effect.type}")
         return issues
-    if not is_target_allowed(effect.type, target):
+    if not is_target_allowed(effect.type, target, spec=spec):
         issues.append(f"效果 {effect.type} 不能用在 {target} 上")
         return issues
 

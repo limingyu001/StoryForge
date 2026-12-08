@@ -18,7 +18,7 @@ from app.agents.director.revision_contracts import (
 )
 from app.agents.director.revision_orchestrator import DirectorRevisionOrchestrator
 from app.agents.director.session_state import SessionState
-from app.agents.editor.contracts import ApplyReport, EditingAgentCapabilities
+from app.agents.editor.contracts import EditingAgentCapabilities
 from app.agents.editor.port import EditingAgentPort
 from app.core.exceptions import (
     DirectorArtifactConflictError,

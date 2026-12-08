@@ -5,6 +5,7 @@ import {
   isClipItem,
   type EditingAsset,
   type EditingClipItem,
+  type EditingItem,
   type EditingSequence,
   type EditingTrack,
   type EditingTransition,
@@ -215,35 +216,101 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
   const sequence = (): EditingSequence | null => options.sequence()
   const durationMs = (): number => Math.max(0, sequence()?.duration_ms ?? 0)
 
+  interface SequenceIndex {
+    videoTracks: EditingTrack[]
+    audioTracks: EditingTrack[]
+    transitionsByTrack: Map<string, EditingTransition[]>
+    itemsById: Map<string, EditingItem>
+    trackItemIds: Map<string, Set<string>>
+    positionsById: Map<string, number>
+  }
+
+  let indexedSequence: EditingSequence | null = null
+  let sequenceIndexCache: SequenceIndex | null = null
+
+  /**
+   * The store replaces the sequence object on every edit, so a reference
+   * check is enough to keep this index fresh. During playback the object is
+   * stable, which removes per-frame filter/sort/scan work.
+   */
+  function sequenceIndex(): SequenceIndex {
+    const current = sequence()
+    if (current !== indexedSequence || sequenceIndexCache === null) {
+      indexedSequence = current
+      const tracks = current?.tracks ?? []
+      const itemsById = new Map<string, EditingItem>()
+      const trackItemIds = new Map<string, Set<string>>()
+      const positionsById = new Map<string, number>()
+      for (const track of tracks) {
+        const ids = new Set<string>()
+        track.items.forEach((item, index) => {
+          itemsById.set(item.id, item)
+          positionsById.set(item.id, index)
+          ids.add(item.id)
+        })
+        trackItemIds.set(track.id, ids)
+      }
+      const transitionsByTrack = new Map<string, EditingTransition[]>()
+      for (const transition of current?.transitions ?? []) {
+        const list = transitionsByTrack.get(transition.track_id) ?? []
+        list.push(transition)
+        transitionsByTrack.set(transition.track_id, list)
+      }
+      sequenceIndexCache = {
+        videoTracks: tracks
+          .filter((track) => track.type === 'video' && !track.state.hidden)
+          .sort((a, b) => a.index - b.index),
+        audioTracks: tracks
+          .filter((track) => track.type === 'audio' && !track.state.muted)
+          .sort((a, b) => a.index - b.index),
+        transitionsByTrack,
+        itemsById,
+        trackItemIds,
+        positionsById,
+      }
+    }
+    return sequenceIndexCache
+  }
+
   function videoTracks(): EditingTrack[] {
-    return (sequence()?.tracks ?? [])
-      .filter((track) => track.type === 'video' && !track.state.hidden)
-      .sort((a, b) => a.index - b.index)
+    return sequenceIndex().videoTracks
   }
 
   function audioTracks(): EditingTrack[] {
-    return (sequence()?.tracks ?? [])
-      .filter((track) => track.type === 'audio' && !track.state.muted)
-      .sort((a, b) => a.index - b.index)
+    return sequenceIndex().audioTracks
   }
 
   function clipAt(track: EditingTrack, timeMs: number): EditingClipItem | null {
-    for (const item of track.items) {
-      if (
-        isClipItem(item) &&
-        item.enabled &&
-        timeMs >= item.timeline_start_ms &&
-        timeMs < item.timeline_end_ms
-      ) {
-        return item
+    // Track items are sorted by timeline_start_ms and never overlap on a
+    // valid track, so the last start <= time is the only possible hit.
+    const items = track.items
+    let low = 0
+    let high = items.length - 1
+    let found = -1
+    while (low <= high) {
+      const middle = (low + high) >> 1
+      if (items[middle].timeline_start_ms <= timeMs) {
+        found = middle
+        low = middle + 1
+      } else {
+        high = middle - 1
       }
+    }
+    if (found < 0) return null
+    const item = items[found]
+    if (
+      isClipItem(item) &&
+      item.enabled &&
+      timeMs < item.timeline_end_ms
+    ) {
+      return item
     }
     return null
   }
 
   function nextClip(track: EditingTrack, item: EditingClipItem): EditingClipItem | null {
-    const index = track.items.findIndex((entry) => entry.id === item.id)
-    if (index < 0) return null
+    const index = sequenceIndex().positionsById.get(item.id)
+    if (index === undefined) return null
     for (let cursor = index + 1; cursor < track.items.length; cursor += 1) {
       const candidate = track.items[cursor]
       if (isClipItem(candidate) && candidate.enabled) return candidate
@@ -329,17 +396,18 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     toItem: EditingClipItem
     progress: number
   } | null {
-    for (const transition of sequence()?.transitions ?? []) {
-      if (transition.track_id !== track.id) continue
-      const fromItem = track.items.find(
-        (item): item is EditingClipItem =>
-          isClipItem(item) && item.id === transition.from_item_id,
-      )
-      const toItem = track.items.find(
-        (item): item is EditingClipItem =>
-          isClipItem(item) && item.id === transition.to_item_id,
-      )
-      if (!fromItem || !toItem) continue
+    const index = sequenceIndex()
+    const trackIds = index.trackItemIds.get(track.id)
+    for (const transition of index.transitionsByTrack.get(track.id) ?? []) {
+      if (
+        !trackIds?.has(transition.from_item_id) ||
+        !trackIds.has(transition.to_item_id)
+      ) {
+        continue
+      }
+      const fromItem = index.itemsById.get(transition.from_item_id)
+      const toItem = index.itemsById.get(transition.to_item_id)
+      if (!isClipItem(fromItem) || !isClipItem(toItem)) continue
       const window = transitionWindow(
         transition,
         fromItem.timeline_end_ms,

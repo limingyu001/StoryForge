@@ -104,8 +104,28 @@ async function refreshSpeechIntervals(): Promise<void> {
   }
 }
 
+// Speech intervals only change when subtitle tracks/items change. Watching a
+// narrow signature avoids re-fetching on every unrelated timeline edit.
+const speechIntervalSignature = computed(() => {
+  const current = sequence.value
+  if (!current) return ''
+  return current.tracks
+    .filter((track) => track.type === 'subtitle')
+    .map((track) => {
+      const items = track.items
+        .map((item) =>
+          item.kind === 'text'
+            ? `${item.id}:${item.timeline_start_ms}:${item.duration_ms}:${item.enabled ? 1 : 0}`
+            : item.id,
+        )
+        .join(',')
+      return `${track.id}:${track.state.hidden ? 1 : 0}:${items}`
+    })
+    .join('|')
+})
+
 watch(
-  () => [sequence.value?.id, sequence.value?.revision] as const,
+  speechIntervalSignature,
   () => void refreshSpeechIntervals(),
   { immediate: true },
 )

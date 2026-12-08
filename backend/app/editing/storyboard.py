@@ -6,7 +6,6 @@ from app.core.exceptions import EditingNotFoundError, EditingStoryboardNotApprov
 from app.editing.core import asset_duration_ms
 from app.editing.ids import new_id
 from app.editing.schema import (
-    CandidateRef,
     Shot,
     Storyboard,
     StoryboardRef,

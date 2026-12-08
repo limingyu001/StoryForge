@@ -9,7 +9,11 @@ from app.core.exceptions import (
     EditingValidationError,
     StorageError,
 )
-from app.editing.effect_catalog import target_kind_for, validate_effect_instance
+from app.editing.effect_catalog import (
+    effect_specs,
+    target_kind_for,
+    validate_effect_instance,
+)
 from app.editing.transition_catalog import (
     get_spec,
     validate_transition_duration,
@@ -310,6 +314,7 @@ def _collect_errors(
         }
         item_map: dict[str, tuple[EditingTrack, object]] = {}
         track_map: dict[str, EditingTrack] = {}
+        effect_spec_map: dict[str, dict] | None = None
 
         for track in sequence.tracks:
             register(track.id, "轨道")
@@ -353,7 +358,13 @@ def _collect_errors(
                 target = target_kind_for(track.type, item.kind)
                 for effect in item.effects:
                     register(effect.id, "效果")
-                    errors.extend(validate_effect_instance(effect, target=target))
+                    if effect_spec_map is None:
+                        effect_spec_map = effect_specs()
+                    errors.extend(
+                        validate_effect_instance(
+                            effect, target=target, specs=effect_spec_map
+                        )
+                    )
 
                 if item.kind == "clip":
                     if track.type in {"subtitle", "overlay"}:
@@ -721,11 +732,18 @@ def validate_document(
     *,
     storage: LocalStorageService | None = None,
     expected_project_id: str | None = None,
+    include_warnings: bool = True,
 ) -> list[str]:
-    """Raise on structural errors; return readable warnings otherwise."""
+    """Raise on structural errors; return readable warnings otherwise.
+
+    Internal write/load paths pass ``include_warnings=False`` because they only
+    need the error gate; the UI projection collects warnings once.
+    """
     errors = _collect_errors(document, expected_project_id=expected_project_id)
     if errors:
         raise EditingValidationError(errors)
+    if not include_warnings:
+        return []
     return _collect_warnings(document, storage=storage)
 
 

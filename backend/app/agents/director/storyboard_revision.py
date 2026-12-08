@@ -9,7 +9,6 @@ from typing import Any
 from app.agents.director.contracts import (
     Act,
     DirectorPlan,
-    Shot,
     Story,
 )
 from app.agents.director.json_utils import parse_json_object

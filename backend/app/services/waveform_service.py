@@ -13,7 +13,6 @@ import numpy as np
 
 from app.core.config import get_settings
 from app.core.exceptions import MediaNotFoundError, StorageError
-from app.editing.media_probe import probe_media_file
 from app.models.media_file import MediaFile
 from app.models.project import Project
 from app.storage.local import LocalStorageService
@@ -37,10 +36,6 @@ class WaveformService:
     @property
     def ffmpeg_bin(self) -> str:
         return str(getattr(self.config, "ffmpeg_bin", "ffmpeg") or "ffmpeg")
-
-    @property
-    def ffprobe_bin(self) -> str | None:
-        return getattr(self.config, "ffprobe_bin", None)
 
     def get(
         self,
@@ -142,9 +137,6 @@ class WaveformService:
         duration_ms = int(
             round(samples.size / WAVEFORM_SAMPLE_RATE * 1000)
         )
-        probe = probe_media_file(path, self.ffprobe_bin)
-        if probe.duration_ms is not None:
-            duration_ms = probe.duration_ms
         return peaks, duration_ms, warnings
 
     @staticmethod

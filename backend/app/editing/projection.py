@@ -3,13 +3,11 @@ from __future__ import annotations
 from app.core.config import get_settings
 from app.core.exceptions import StorageError
 from app.editing.schema import (
-    ClipItem,
     EditingAsset,
     EditingDocument,
     EditingFont,
     EditingItem,
     EditingSequence,
-    TextItem,
     item_timeline_duration_ms,
     sequence_duration_ms,
 )

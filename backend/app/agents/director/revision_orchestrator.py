@@ -29,10 +29,7 @@ from app.agents.director.revision_contracts import (
     SelectionContext,
     StoryboardRevision,
 )
-from app.agents.director.storyboard_revision import (
-    StoryboardRevisionResult,
-    plan_storyboard_revision,
-)
+from app.agents.director.storyboard_revision import plan_storyboard_revision
 
 
 @dataclass

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -8,6 +7,7 @@ from typing import Any
 from PIL import Image
 
 from app.editing.ids import new_id
+from app.editing.media_probe import probe_media_file
 from app.editing.schema import (
     CURRENT_SCHEMA_VERSION,
     AssetAnalysis,
@@ -82,29 +82,8 @@ def _analysis_status(run: AnalysisRun | None) -> str:
 def _probe_duration_ms(path: Path | None, ffprobe_bin: str | None) -> int | None:
     if path is None or not path.is_file():
         return None
-    try:
-        completed = subprocess.run(
-            [
-                ffprobe_bin or "ffprobe",
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                str(path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
-        )
-        seconds = float(completed.stdout.strip())
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    if seconds <= 0:
-        return None
-    return int(seconds * 1000)
+    # One ffprobe implementation for bootstrap, waveform and asset probing.
+    return probe_media_file(path, ffprobe_bin).duration_ms
 
 
 def _probe_image_size(

@@ -39,7 +39,6 @@ from app.agents.director.contracts import (
     Shot,
     Source,
     Story,
-    STRUCTURES,
     SubtitleCue,
     TextPlan,
 )
@@ -49,7 +48,7 @@ from app.agents.director.errors import (
 )
 from app.agents.director.fallback import _build_clip_pool, build_fallback_plan
 from app.agents.director.index_view import IndexView
-from app.agents.director.llm import DirectorLLM, LLMResult, StubLLM, default_llm
+from app.agents.director.llm import DirectorLLM, LLMResult, default_llm
 from app.agents.director.planning import (
     build_act_evidence,
     build_planning_context,

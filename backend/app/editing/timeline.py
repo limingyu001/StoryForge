@@ -25,6 +25,7 @@ from app.editing.effect_catalog import (
     catalog_payload,
     contains_keyframes,
     default_params,
+    effect_specs,
     get_effect_spec,
     target_kind_for,
     validate_effect_instance,
@@ -39,7 +40,6 @@ from app.editing.schema import (
     EditingTrack,
     EffectInstance,
     ItemTransform,
-    AudioEnvelopePoint,
     LinkedGroup,
     Marker,
     OverlayItem,
@@ -113,6 +113,7 @@ class TimelineMixin:
     def _clone_effects(self, seeds, *, target: str) -> list[EffectInstance]:
         """Copy effect seeds with fresh IDs so pasted items stay independent."""
         cloned: list[EffectInstance] = []
+        specs = effect_specs() if seeds else {}
         for seed in seeds or []:
             effect = EffectInstance(
                 id=new_id("fx"),
@@ -123,7 +124,9 @@ class TimelineMixin:
                     for name, param in seed.params.items()
                 },
             )
-            issues = validate_effect_instance(effect, target=target)
+            issues = validate_effect_instance(
+                effect, target=target, specs=specs
+            )
             if issues:
                 raise EditingValidationError(issues)
             cloned.append(effect)
@@ -1720,7 +1723,8 @@ class TimelineMixin:
             self._ensure_sequence_unlocked(sequence)
             track, item = self._find_item(sequence, item_id)
             self._ensure_track_unlocked(track)
-            if get_effect_spec(request.type) is None:
+            spec = get_effect_spec(request.type)
+            if spec is None:
                 raise EditingEffectUnsupportedError(request.type)
             if contains_keyframes(request.params):
                 raise EditingKeyframesNotSupportedError()
@@ -1733,7 +1737,9 @@ class TimelineMixin:
                 params=params,
             )
             issues = validate_effect_instance(
-                effect, target=target_kind_for(track.type, item.kind)
+                effect,
+                target=target_kind_for(track.type, item.kind),
+                specs={request.type: spec},
             )
             if issues:
                 raise EditingValidationError(issues)
