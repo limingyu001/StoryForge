@@ -221,6 +221,17 @@ index_status:  pending → indexing → ready / failed
 
 对外 API 的入口已经以 `project_id` 为标识，因此 Agent 不应依赖浏览器或本地绝对路径。
 
+Agent 接入前置（Phase 0）已落地：
+
+- `EditingService.write_as(actor)`：Agent 写入可标记 `actor="agent"`，provenance、`meta.last_write.actor` 和 change log 同步；工作台默认仍为 `user`。
+- `PUT /projects/{id}/editing/director-binding`：写入 `extensions.director.shot_map` / `first_cut_at`，校验引用片段、故事板镜头和状态；undo/版本恢复时裁剪失效引用。
+- `EditingService.apply_plan(...)`：按已解析的 `PlanApplyRequest` 在候选文档上一次构建轨道/片段/转场/联动/文字/绑定，一次校验、一次写盘、一个 revision、一个 undo；支持 `dry_run`。
+- 紧凑读：`GET /editing/brief`、`GET /editing/sequences/{id}/timeline`；紧凑写：`POST /editing/transactions?compact=true`。完整投影保持不变，现有前端不受影响。
+- 工具执行器位于 `backend/app/agents/editor/tools/`：`get_project_brief`、`read_timeline`、`read_item`、`list_capabilities`、`list_text_styles`、`list_transcripts`、`resolve_plan`、`assemble_first_cut`、`validate_edit`、`render`、`edit_items`、`edit_text`、`mix_audio`、`apply_detail_instruction`。首剪编译器在 `backend/app/agents/editor/plan_resolver.py` 与 `first_cut.py`，执行计划见 [editing-agent-executor-plan.md](editing-agent-executor-plan.md)。
+- `EditingAgentService` 默认实现 `EditingAgentPort`：细节指令走确定性 `apply_detail_instruction`，故事板修订仍返回 `unsupported`，等待区间重建原语。
+- 剪辑 Agent 编排设计见 [editing-agent-orchestration-design.md](editing-agent-orchestration-design.md)；开工交接见 [editing-agent-handoff.md](editing-agent-handoff.md)。
+- 详见 [editing-agent-tools-design.md](editing-agent-tools-design.md) 第 17 节。
+
 ### Timeline 工程（多轨 / 预览 / 导出已接入）
 
 `editing/project.json` 是剪辑结果的唯一可编辑真源，前端 `/projects/:projectId/editor` 完全从工程文档渲染素材池、故事板、转录、多轨时间线和检查器。当前 schema 为 `1.6`，旧文档自动按 `1.0→1.1→1.2→1.3→1.4→1.5→1.6` 链式迁移。`1.3` 为视频片段增加 `blend_mode` 与 `speed_curve`，并为导出增加可选封面（封面不写入工程文档）；`1.4`/`1.5` 增加素材库来源、项目字体、叠加轨与艺术字；`1.6` 为音频片段增加 `fade_in_ms`、`fade_out_ms` 与 `audio_envelope`，并为文本样式增加 `animation`（入场/出场预设）；预览与导出共用 `rendering/audio_envelope.py` 与 `rendering/text_render.py` 的同一套求值公式。片段时长统一由 `item_timeline_duration_ms` 计算：匀速为 `源区间 / speed`，曲线再除以曲线积分平均速度，因此两种变速都会改变时间线长度；曲线只保存归一化控制点，分割时分别重采样两半并保持各自时长与切点连续。

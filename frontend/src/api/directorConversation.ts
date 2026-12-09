@@ -7,6 +7,7 @@ import type {
   DirectorSelection,
   DirectorSession,
   DirectorTurn,
+  DirectorTurnProgress,
 } from '@/types/directorConversation'
 
 function base(projectId: string): string {
@@ -57,7 +58,24 @@ export async function sendDirectorMessage(
   const { data } = await apiClient.post<DirectorTurn>(
     `${base(projectId)}/sessions/${encodeURIComponent(sessionId)}/messages`,
     payload,
-    { timeout: 120_000 },
+    { timeout: 300_000 },
+  )
+  return data
+}
+
+export async function getDirectorTurnProgress(
+  projectId: string,
+  sessionId: string,
+  clientMessageId?: string,
+): Promise<DirectorTurnProgress> {
+  const { data } = await apiClient.get<DirectorTurnProgress>(
+    `${base(projectId)}/sessions/${encodeURIComponent(sessionId)}/progress`,
+    {
+      params: clientMessageId
+        ? { client_message_id: clientMessageId }
+        : undefined,
+      timeout: 5_000,
+    },
   )
   return data
 }
@@ -82,7 +100,7 @@ export async function confirmDirectorArtifact(
     expectedEditingRevision === undefined
       ? {}
       : { expected_editing_revision: expectedEditingRevision },
-    { timeout: 120_000 },
+    { timeout: 300_000 },
   )
   return data
 }

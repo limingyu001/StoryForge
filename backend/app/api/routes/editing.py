@@ -1,22 +1,32 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_editing_service, get_project_service, get_storage_service
 from app.api.routes.editing_common import mutation_read
 from app.db.session import get_db
 from app.editing.projection import (
+    build_brief,
+    build_compact_mutation_read,
+    build_director_binding,
     build_item_read,
     build_projection,
     build_sequence_read,
+    build_timeline_page,
+    find_sequence,
 )
 from app.editing.service import EditingService
+from app.schemas.plan import PlanApplyRequest
 from app.schemas.editing import (
     AddItemRequest,
     AddTrackRequest,
     BatchDeleteRequest,
     BatchMoveRequest,
+    CompactMutationRead,
+    DirectorBindingWriteRequest,
+    EditingBriefRead,
+    EditingDirectorBindingRead,
     EditingMutationRead,
     EditingProjectRead,
     LinkGroupRequest,
@@ -24,6 +34,7 @@ from app.schemas.editing import (
     SequenceValidateRead,
     SpeechIntervalsRead,
     SplitClipRequest,
+    TimelinePageRead,
     TransactionRead,
     TransactionRequest,
     UpdateItemRequest,
@@ -59,6 +70,86 @@ def get_editing_project(
     return result
 
 
+@router.get("/brief", response_model=EditingBriefRead)
+def get_editing_brief(
+    project_id: str,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+    storage: LocalStorageService = Depends(get_storage_service),
+) -> EditingBriefRead:
+    project = project_service.get_project(db, project_id)
+    loaded = editing_service.ensure_document(db, project)
+    return build_brief(
+        loaded.document, storage, recovered_from=loaded.recovered_from
+    )
+
+
+@router.get(
+    "/sequences/{sequence_id}/timeline",
+    response_model=TimelinePageRead,
+)
+def get_timeline_page(
+    project_id: str,
+    sequence_id: str,
+    start_ms: int | None = Query(default=None, ge=0),
+    end_ms: int | None = Query(default=None, ge=0),
+    track_types: str | None = Query(default=None),
+    kinds: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=200),
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> TimelinePageRead:
+    project = project_service.get_project(db, project_id)
+    loaded = editing_service.ensure_document(db, project)
+    sequence = find_sequence(loaded.document, sequence_id)
+    if sequence is None:
+        raise HTTPException(status_code=404, detail="序列不存在")
+    return build_timeline_page(
+        sequence,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        track_types=_split_query(track_types),
+        kinds=_split_query(kinds),
+        page=page,
+        page_size=page_size,
+    )
+
+
+def _split_query(value: str | None) -> set[str] | None:
+    if not value:
+        return None
+    return {part.strip() for part in value.split(",") if part.strip()}
+
+
+@router.put("/director-binding", response_model=EditingDirectorBindingRead)
+def write_director_binding(
+    project_id: str,
+    payload: DirectorBindingWriteRequest,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> EditingDirectorBindingRead:
+    project = project_service.get_project(db, project_id)
+    result = editing_service.write_director_binding(
+        db,
+        project,
+        payload.binding_payload(),
+        expected_revision=payload.expected_revision,
+        idempotency_key=payload.idempotency_key,
+    )
+    editing_service.mark_project_editing(db, project)
+    binding = build_director_binding(result.document)
+    if binding is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="导演绑定写入后无法读取",
+        )
+    return binding
+
+
 @router.post("/undo", response_model=EditingProjectRead)
 def undo_last_mutation(
     project_id: str,
@@ -77,18 +168,32 @@ def undo_last_mutation(
     return result
 
 
-@router.post("/transactions", response_model=TransactionRead)
+@router.post("/transactions", response_model=None)
 def execute_transaction(
     project_id: str,
     payload: TransactionRequest,
+    compact: bool = Query(default=False),
     db: Session = Depends(get_db),
     project_service: ProjectService = Depends(get_project_service),
     editing_service: EditingService = Depends(get_editing_service),
-) -> TransactionRead:
+) -> TransactionRead | CompactMutationRead:
     project = project_service.get_project(db, project_id)
     result = editing_service.execute_transaction(db, project, payload)
     if not payload.dry_run:
         editing_service.mark_project_editing(db, project)
+    if compact:
+        return build_compact_mutation_read(
+            result.document,
+            result.sequence,
+            created_items=result.created_items,
+            updated_items=result.updated_items,
+            deleted_item_ids=result.deleted_item_ids,
+            warnings=result.warnings,
+            issues=list(result.payload.get("issues", [])),
+            dry_run=bool(result.payload.get("dry_run", False)),
+            valid=bool(result.payload.get("valid", True)),
+            idempotent_replay=result.idempotent_replay,
+        )
     return TransactionRead(
         revision=result.document.meta.revision,
         sequence=(
@@ -103,6 +208,32 @@ def execute_transaction(
         dry_run=bool(result.payload.get("dry_run", False)),
         valid=bool(result.payload.get("valid", True)),
         issues=list(result.payload.get("issues", [])),
+        idempotent_replay=result.idempotent_replay,
+    )
+
+
+@router.post("/plan", response_model=CompactMutationRead)
+def apply_plan(
+    project_id: str,
+    payload: PlanApplyRequest,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+) -> CompactMutationRead:
+    project = project_service.get_project(db, project_id)
+    result = editing_service.apply_plan(db, project, payload)
+    if not payload.dry_run:
+        editing_service.mark_project_editing(db, project)
+    return build_compact_mutation_read(
+        result.document,
+        result.sequence,
+        created_items=result.created_items,
+        updated_items=result.updated_items,
+        deleted_item_ids=result.deleted_item_ids,
+        warnings=result.warnings,
+        issues=list(result.payload.get("issues", [])),
+        dry_run=bool(result.payload.get("dry_run", False)),
+        valid=bool(result.payload.get("valid", True)),
         idempotent_replay=result.idempotent_replay,
     )
 

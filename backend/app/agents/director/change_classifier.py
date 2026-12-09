@@ -56,6 +56,9 @@ _DETAIL_CATEGORIES = {
     "style",
     "pacing",
 }
+# ``structure`` / ``asset`` intents change the shot list even when the model
+# forgot to name an explicit structural operation.
+_STRUCTURAL_CATEGORIES = {"structure", "asset"}
 
 
 def classify_change(
@@ -142,6 +145,10 @@ def _guard(
             scope = "framework"
         elif decision.scope == "framework" and has_detail:
             scope = "detail"
+    if intent.category in _STRUCTURAL_CATEGORIES and not has_detail:
+        # "按现在的故事线开始剪辑 / 改镜头列表" must not be routed to the
+        # detail validator, which would answer "不支持 structure 类修改".
+        scope = "framework"
     if scope == "unclear" and intent.category in _DETAIL_CATEGORIES:
         # A global colour/audio/style request is a detail edit even when the
         # model forgot to name a target.

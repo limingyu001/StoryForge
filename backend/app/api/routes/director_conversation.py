@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+import uuid
 from typing import Callable, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.agents.director.errors import DirectorJobError
 from app.api.deps import get_director_conversation_service
 from app.core.exceptions import (
     DirectorArtifactConflictError,
@@ -23,14 +26,18 @@ from app.schemas.director_conversation import (
     DirectorMessageRead,
     DirectorSessionCreate,
     DirectorSessionRead,
+    DirectorTurnProgressRead,
     DirectorTurnRead,
 )
 from app.services.director_conversation_service import DirectorConversationService
+from app.services.director_progress import progress_registry
 
 router = APIRouter(
     prefix="/projects/{project_id}/director",
     tags=["director-conversation"],
 )
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
@@ -49,6 +56,13 @@ def _guard(call: Callable[[], T]) -> T:
     except (DirectorArtifactConflictError, DirectorJobConflictError) as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except DirectorJobError as exc:
+        # Model/network failures should surface as a readable upstream error,
+        # not an opaque HTTP 500 (and the turn progress records the failure).
+        logger.warning("Director turn failed: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
         ) from exc
 
 
@@ -112,9 +126,54 @@ def post_message(
         get_director_conversation_service
     ),
 ) -> DirectorTurnRead:
-    return _guard(
-        lambda: service.post_message(db, project_id, session_id, payload)
-    )
+    progress_key = payload.client_message_id or f"auto_{uuid.uuid4().hex[:8]}"
+    progress_registry.start(session_id, progress_key)
+    try:
+        result = _guard(
+            lambda: service.post_message(
+                db,
+                project_id,
+                session_id,
+                payload,
+                progress_key=progress_key,
+            )
+        )
+    except Exception as exc:
+        progress_registry.finish(
+            session_id,
+            progress_key,
+            error=str(exc) or exc.__class__.__name__,
+        )
+        raise
+    progress_registry.finish(session_id, progress_key)
+    return result
+
+
+@router.get(
+    "/sessions/{session_id}/progress",
+    response_model=DirectorTurnProgressRead,
+    summary="查询当前导演 turn 的进度（动作级，不是模型思维链）",
+)
+def get_turn_progress(
+    project_id: str,
+    session_id: str,
+    client_message_id: str | None = None,
+    db: Session = Depends(get_db),
+    service: DirectorConversationService = Depends(
+        get_director_conversation_service
+    ),
+) -> DirectorTurnProgressRead:
+    _guard(lambda: service.get_session(db, project_id, session_id))
+    data = progress_registry.get(session_id, client_message_id)
+    if data is None:
+        return DirectorTurnProgressRead(
+            session_id=session_id,
+            client_message_id=client_message_id,
+            stage="idle",
+            message="",
+            done=True,
+        )
+    return DirectorTurnProgressRead(**data)
 
 
 @router.get(

@@ -71,10 +71,25 @@ class DirectorArtifactStore:
                 revisions.append(int(match.group(1)))
         return max(revisions, default=0) + 1
 
-    def write_plan_revision(self, plan: DirectorPlan) -> Path:
+    def write_plan_revision(
+        self, plan: DirectorPlan, *, overwrite: bool = False
+    ) -> Path:
+        """Persist one immutable plan revision.
+
+        Revisions are allocated with :meth:`next_plan_revision`; an existing
+        file is never silently replaced, because two pending artifacts would
+        otherwise share (and clobber) the same ``plan.v{N}.json``.
+        """
+
         job_dir = self._job_dir(plan.job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
-        path = job_dir / f"plan.v{int(plan.plan_revision)}.json"
+        revision = int(plan.plan_revision)
+        path = job_dir / f"plan.v{revision}.json"
+        if path.exists() and not overwrite:
+            raise StorageError(
+                f"导演方案版本 {revision} 已存在，禁止覆盖；"
+                "请使用 next_plan_revision() 分配新版本"
+            )
         atomic_write_json(path, plan.model_dump(mode="json"))
         return path
 

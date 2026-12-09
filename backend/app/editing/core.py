@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import logging
 import shutil
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -85,6 +86,14 @@ TRANSACTION_BUFFER: ContextVar[TransactionBuffer | None] = ContextVar(
     "editing_transaction_buffer", default=None
 )
 
+# Who is performing the current write. The workbench UI leaves this at the
+# default; agent/tool callers wrap their work in ``service.write_as("agent")``.
+WRITE_ACTOR: ContextVar[str] = ContextVar("editing_write_actor", default="user")
+
+
+def current_actor() -> str:
+    return WRITE_ACTOR.get()
+
 
 @dataclass
 class MutationResult:
@@ -129,6 +138,24 @@ class EditingCore:
         self.idempotency = IdempotencyLedger(storage)
         self.snapshots = SnapshotStore(storage)
         self.workspaces = WorkspaceStore(storage)
+
+    # --- Actor -----------------------------------------------------------
+
+    @contextmanager
+    def write_as(self, actor: str) -> Iterator[None]:
+        """Tag every write inside this context with ``actor``.
+
+        The default is ``user`` so all existing workbench callers keep their
+        current behaviour. Agent tools wrap their execution in
+        ``service.write_as("agent")``; provenance, change-log records and
+        ``meta.last_write.actor`` all pick up the same value.
+        """
+
+        token = WRITE_ACTOR.set(actor or "user")
+        try:
+            yield
+        finally:
+            WRITE_ACTOR.reset(token)
 
     # --- Loading ---------------------------------------------------------
 
@@ -566,6 +593,7 @@ class EditingCore:
                 deleted_item_ids=list(deleted_item_ids or []),
                 warnings=list(warnings_extra or []),
                 recovered_from=loaded.recovered_from,
+                payload=payload or {},
             )
 
         document = loaded.document
@@ -604,7 +632,7 @@ class EditingCore:
             revision=document.meta.revision,
             transaction_id=transaction_id,
             idempotency_key=idempotency_key,
-            actor="user",
+            actor=current_actor(),
             result=result,
         )
 
@@ -634,7 +662,7 @@ class EditingCore:
         self.change_log.append(
             document.project_id,
             revision=document.meta.revision,
-            actor="user",
+            actor=current_actor(),
             transaction_id=transaction_id,
             op=operation,
             summary=summary,

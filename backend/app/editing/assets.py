@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.core.exceptions import EditingNotFoundError, EditingValidationError
 from app.editing.animation import normalize_transform
 from app.editing.audio_controls import fit_audio_controls
+from app.editing.core import current_actor
 from app.editing.schema import (
     AssetAnalysis,
     AssetProbe,
@@ -109,7 +110,7 @@ class AssetMixin:
                     )
                     fit_audio_controls(item, item_duration)
                     item.updated_at = now
-                    item.provenance.updated_by = "user"
+                    item.provenance.updated_by = current_actor()
                 warnings.append(
                     f"{len(affected)} 个片段的出点已裁剪到新素材时长"
                 )

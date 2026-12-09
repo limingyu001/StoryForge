@@ -11,6 +11,7 @@ from app.core.exceptions import (
     EditingTranscriptExistsError,
     EditingValidationError,
 )
+from app.editing.core import current_actor
 from app.editing.ids import new_id
 from app.editing.speed import timeline_local_ms
 from app.editing.schema import (
@@ -345,7 +346,8 @@ class SubtitleMixin:
                         shot_id=None,
                         effects=[],
                         provenance=Provenance(
-                            created_by="user", rationale="根据转录生成"
+                            created_by=current_actor(),
+                            rationale="根据转录生成",
                         ),
                         created_at=now,
                         updated_at=now,

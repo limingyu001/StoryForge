@@ -197,9 +197,36 @@ class UpdateItemRequest(BaseModel):
 UpdateClipRequest = UpdateItemRequest
 
 
+TransactionOp = Literal[
+    "add_item",
+    "update_item",
+    "delete_item",
+    "add_effect",
+    "update_effect",
+    "remove_effect",
+    "add_transition",
+    "update_transition",
+    "remove_transition",
+    "update_track",
+    "add_track",
+    "delete_track",
+    "move_item_to_track",
+    "link_group",
+    "unlink_group",
+    "split_item",
+]
+
+
 class TransactionOperation(BaseModel):
-    op: Literal["add_item", "update_item", "delete_item"]
-    item_id: str | None = Field(default=None, max_length=40)
+    op: TransactionOp
+    # Alias for items/tracks created earlier in the same transaction. Later
+    # operations may pass this alias in any id field.
+    local_id: str | None = Field(default=None, max_length=64)
+    item_id: str | None = Field(default=None, max_length=64)
+    effect_id: str | None = Field(default=None, max_length=40)
+    transition_id: str | None = Field(default=None, max_length=40)
+    track_id: str | None = Field(default=None, max_length=40)
+    group_id: str | None = Field(default=None, max_length=40)
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -468,6 +495,26 @@ class CreateCheckpointRequest(BaseModel):
 class SaveWorkspaceRequest(BaseModel):
     client_id: str = Field(min_length=1, max_length=64)
     state: dict[str, Any]
+
+
+class DirectorBindingWriteRequest(BaseModel):
+    """Director shot-map payload plus the usual revision/idempotency fields."""
+
+    session_id: str | None = Field(default=None, max_length=64)
+    plan_job_id: str | None = Field(default=None, max_length=64)
+    plan_revision: int | None = Field(default=None, ge=1)
+    first_cut_at: str | None = None
+    shot_map: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    applied_detail_instruction_ids: list[str] = Field(default_factory=list)
+    expected_revision: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=200)
+
+    def binding_payload(self) -> dict[str, Any]:
+        return self.model_dump(
+            mode="json",
+            exclude={"expected_revision", "idempotency_key"},
+            exclude_none=True,
+        )
 
 
 # --- Response DTOs --------------------------------------------------------
@@ -743,6 +790,115 @@ class AssetReplaceRead(BaseModel):
     affected_item_ids: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     clamped: bool = False
+
+
+class EditingSequenceBriefRead(BaseModel):
+    id: str
+    name: str
+    revision: int
+    duration_ms: int
+    locked: bool = False
+    format: EditingSequenceFormatRead
+
+
+class EditingTrackBriefRead(BaseModel):
+    id: str
+    type: TrackType
+    name: str
+    index: int
+    state: EditingTrackStateRead
+    item_count: int = 0
+
+
+class EditingAssetCountsRead(BaseModel):
+    total: int = 0
+    video: int = 0
+    audio: int = 0
+    image: int = 0
+    art_text: int = 0
+    offline: int = 0
+    unanalyzed_video: int = 0
+
+
+class EditingDirectorBindingBriefRead(BaseModel):
+    ready: bool = False
+    plan_job_id: str | None = None
+    plan_revision: int | None = None
+    first_cut_at: str | None = None
+    bound_shots: int = 0
+    missing_shots: int = 0
+
+
+class EditingBriefRead(BaseModel):
+    project_id: str
+    project_name: str
+    revision: int
+    schema_version: str
+    sequence: EditingSequenceBriefRead
+    tracks: list[EditingTrackBriefRead] = Field(default_factory=list)
+    assets: EditingAssetCountsRead = Field(default_factory=EditingAssetCountsRead)
+    director_binding: EditingDirectorBindingBriefRead | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class TimelineItemCompactRead(BaseModel):
+    id: str
+    kind: Literal["clip", "text", "overlay"]
+    track_id: str
+    track_type: TrackType
+    start_ms: int
+    end_ms: int
+    duration_ms: int
+    speed: float = 1.0
+    enabled: bool = True
+    asset_id: str | None = None
+    source_in_ms: int | None = None
+    source_out_ms: int | None = None
+    shot_id: str | None = None
+    shot_key: str | None = None
+    effect_types: list[str] = Field(default_factory=list)
+    transition_in_id: str | None = None
+    transition_out_id: str | None = None
+    text_preview: str | None = None
+    text_role: str | None = None
+    created_by: str | None = None
+    updated_by: str | None = None
+    user_modified: bool = False
+
+
+class TimelineTrackCompactRead(BaseModel):
+    id: str
+    type: TrackType
+    name: str
+    index: int
+    state: EditingTrackStateRead
+    items: list[TimelineItemCompactRead] = Field(default_factory=list)
+
+
+class TimelinePageRead(BaseModel):
+    sequence_id: str
+    sequence_revision: int
+    total_duration_ms: int
+    page: int = 1
+    page_size: int = 100
+    total: int = 0
+    has_more: bool = False
+    tracks: list[TimelineTrackCompactRead] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class CompactMutationRead(BaseModel):
+    revision: int
+    sequence_revision: int | None = None
+    created_item_ids: list[str] = Field(default_factory=list)
+    updated_item_ids: list[str] = Field(default_factory=list)
+    deleted_item_ids: list[str] = Field(default_factory=list)
+    counts: dict[str, int] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    issues: list[str] = Field(default_factory=list)
+    dry_run: bool = False
+    valid: bool = True
+    idempotent_replay: bool = False
 
 
 class EditingMutationRead(BaseModel):

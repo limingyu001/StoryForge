@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
+
+ProgressCallback = Callable[[str, str], None]
 
 from app.agents.director.contracts import (
     Act,
@@ -41,51 +44,130 @@ def plan_storyboard_revision(
     decision: ChangeDecision,
     context: RevisionContext,
     llm: DirectorLLM,
+    *,
+    progress: ProgressCallback | None = None,
+    max_parallel_acts: int = 3,
 ) -> StoryboardRevisionResult | None:
     affected_act_ids = _affected_act_ids(decision, intent, context)
     if not affected_act_ids:
         return None
 
     story = context.plan.story.model_copy(deep=True)
-    new_shots_by_act: dict[str, list[dict[str, Any]]] = {}
     warnings: list[str] = []
+    affected_acts = [
+        act for act in story.acts if act.act_id in affected_act_ids
+    ]
 
+    def _current_shots(act_id: str) -> list[dict[str, Any]]:
+        return [
+            shot.model_dump(mode="json")
+            for shot in context.plan.shots
+            if shot.act_id == act_id
+        ]
+
+    def _revise_act(act: Act):
+        current_shots = _current_shots(act.act_id)
+        try:
+            evidence = build_act_evidence(
+                act, context.inp.index, context.view
+            )
+            prompt = story_revision_prompt(
+                intent.model_dump(mode="json"),
+                act.model_dump(mode="json"),
+                current_shots,
+                evidence,
+                context.inp.constraints.model_dump(mode="json"),
+            )
+            result = llm.complete(
+                stage="story_revision",
+                prompt=prompt,
+                context={"revision": {}},
+            )
+            payload = parse_json_object(result.text)
+            if payload is None:
+                return (
+                    act.act_id,
+                    current_shots,
+                    [f"{act.act_id} 没有返回可解析的修订结果，保留原镜头"],
+                    None,
+                )
+            shots = coerce_shots(payload.get("shots"), act.act_id)
+            if not shots:
+                return (
+                    act.act_id,
+                    current_shots,
+                    [f"{act.act_id} 没有返回合法镜头，保留原镜头"],
+                    None,
+                )
+            raw_act = payload.get("act")
+            return (
+                act.act_id,
+                shots,
+                [],
+                raw_act if isinstance(raw_act, dict) else None,
+            )
+        except Exception as exc:  # noqa: BLE001 - one act must not kill the turn
+            return (
+                act.act_id,
+                current_shots,
+                [f"{act.act_id} 修订失败，保留原镜头：{exc}"],
+                None,
+            )
+
+    results: dict[str, tuple[str, list[dict[str, Any]], list[str], Any]] = {}
+    if len(affected_acts) <= 1 or max_parallel_acts <= 1:
+        for index, act in enumerate(affected_acts, start=1):
+            if progress:
+                progress(
+                    "story_revision",
+                    f"正在重规划第 {index}/{len(affected_acts)} 幕",
+                )
+            results[act.act_id] = _revise_act(act)
+    else:
+        workers = min(max_parallel_acts, len(affected_acts))
+        if progress:
+            progress(
+                "story_revision",
+                f"正在重规划 {len(affected_acts)} 幕（并发 {workers}）",
+            )
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(_revise_act, act): act for act in affected_acts
+            }
+            for future in as_completed(futures):
+                act = futures[future]
+                try:
+                    results[act.act_id] = future.result()
+                except Exception as exc:  # noqa: BLE001 - defensive
+                    results[act.act_id] = (
+                        act.act_id,
+                        _current_shots(act.act_id),
+                        [f"{act.act_id} 修订失败，保留原镜头：{exc}"],
+                        None,
+                    )
+                if progress:
+                    progress(
+                        "story_revision",
+                        f"正在重规划镜头列表：已完成 "
+                        f"{len(results)}/{len(affected_acts)} 幕",
+                    )
+
+    new_shots_by_act: dict[str, list[dict[str, Any]]] = {}
     for act in story.acts:
         if act.act_id not in affected_act_ids:
             continue
-        current_shots = [
-            shot.model_dump(mode="json")
-            for shot in context.plan.shots
-            if shot.act_id == act.act_id
-        ]
-        evidence = build_act_evidence(act, context.inp.index, context.view)
-        prompt = story_revision_prompt(
-            intent.model_dump(mode="json"),
-            act.model_dump(mode="json"),
-            current_shots,
-            evidence,
-            context.inp.constraints.model_dump(mode="json"),
+        _act_id, shots, act_warnings, raw_act = results.get(
+            act.act_id,
+            (
+                act.act_id,
+                _current_shots(act.act_id),
+                [f"{act.act_id} 没有完成修订，保留原镜头"],
+                None,
+            ),
         )
-        result = llm.complete(
-            stage="story_revision",
-            prompt=prompt,
-            context={"revision": {}},
-        )
-        payload = parse_json_object(result.text)
-        if payload is None:
-            warnings.append(f"{act.act_id} 没有返回可解析的修订结果，保留原镜头")
-            new_shots_by_act[act.act_id] = current_shots
-            continue
-
-        raw_shots = payload.get("shots")
-        shots = coerce_shots(raw_shots, act.act_id)
-        if not shots:
-            warnings.append(f"{act.act_id} 没有返回合法镜头，保留原镜头")
-            shots = current_shots
         new_shots_by_act[act.act_id] = shots
-
-        raw_act = payload.get("act")
-        if isinstance(raw_act, dict):
+        warnings.extend(act_warnings)
+        if raw_act is not None:
             _merge_act(act, raw_act, shots)
 
     # Merge shots act by act, preserving global order and renumbering display

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from app.editing.assets import AssetMixin
+from app.editing.binding import BindingMixin
 from app.editing.core import EditingCore, LoadedDocument, MutationResult
 from app.editing.fonts import FontMixin
+from app.editing.plan_apply import PlanApplyMixin
 from app.editing.storyboard import StoryboardMixin
 from app.editing.subtitles import SubtitleMixin
 from app.editing.timeline import TimelineMixin
@@ -15,6 +17,7 @@ from app.editing.workspace import WorkspaceMixin
 
 class EditingService(
     AssetMixin,
+    BindingMixin,
     FontMixin,
     StoryboardMixin,
     SubtitleMixin,
@@ -23,6 +26,7 @@ class EditingService(
     UndoMixin,
     TrackMixin,
     TransactionMixin,
+    PlanApplyMixin,
     TimelineMixin,
     EditingCore,
 ):

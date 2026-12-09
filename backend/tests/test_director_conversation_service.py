@@ -15,6 +15,7 @@ from app.core.exceptions import (
     DirectorArtifactConflictError,
 )
 from app.models.director_job import DirectorJob
+from app.models.project import Project
 from app.models.director_session import (
     DirectorArtifact,
     DirectorMessage,
@@ -288,3 +289,109 @@ def test_framework_apply_updates_plan_and_archives_old_session(
         db.refresh(session_record)
         assert session_record.status == "archived"
         assert new_session.plan_job_id == second_job_id
+
+def test_stale_artifact_is_marked_conflict_on_confirm(
+    sqlite_factory, storage, editing_service, project_media, sample_index, tmp_path
+) -> None:
+    project_id, _ = project_media
+    inp = _make_input(project_id, sample_index)
+    plan = make_plan(inp, tmp_path)
+    _write_editing_document(editing_service, project_id, plan)
+    shot_key = plan.shots[0].shot_key
+    llm = FakeLLM(
+        {
+            "revision_intent": detail_intent_payload(shot_key=shot_key),
+            "change_classify": {"scope": "detail"},
+            "detail_instruction": detail_instruction_payload(shot_key=shot_key),
+        }
+    )
+    service = _service(editing_service, storage, llm, AppliedAgent())
+
+    with sqlite_factory() as db:
+        _make_job(db, project_id=project_id, inp=inp, plan=plan)
+        session = service.create_session(db, project_id)
+        turn = service.post_message(
+            db,
+            project_id,
+            session.id,
+            DirectorMessageCreate(
+                text="把开头字幕改口语一点", mode="preview_only"
+            ),
+        )
+        artifact = turn.artifacts[0]
+        assert artifact.status in {"awaiting_confirm", "awaiting_apply"}
+
+        # The user edits the timeline after the artifact was generated.
+        project = db.get(Project, project_id)
+        document = editing_service.ensure_document(db, project).document
+        document.meta.revision += 1
+        editing_service.store.write(document, backup_current=False)
+        meta_after_edit = document.meta.revision
+
+        confirmed = service.confirm_artifact(db, project_id, artifact.id)
+        assert confirmed.status == "conflict"
+        assert confirmed.report is not None
+        assert "基线" in confirmed.report["interpreted_as"]
+
+        current = editing_service.ensure_document(db, project).document
+        assert current.meta.revision == meta_after_edit
+        session_record = db.get(DirectorSession, session.id)
+        db.refresh(session_record)
+        state = json.loads(session_record.session_state_json)
+        assert artifact.id not in state.get("pending_artifact_ids", [])
+
+
+def test_persist_artifact_regenerates_a_colliding_id(
+    sqlite_factory, storage, editing_service, project_media, sample_index, tmp_path
+) -> None:
+    import re
+
+    from app.agents.director.revision_contracts import (
+        DetailEditInstruction,
+        PlanBase,
+        RevisionIntent,
+    )
+
+    project_id, _ = project_media
+    inp = _make_input(project_id, sample_index)
+    plan = make_plan(inp, tmp_path)
+    service = _service(
+        editing_service, storage, FakeLLM(), AppliedAgent()
+    )
+
+    with sqlite_factory() as db:
+        _make_job(db, project_id=project_id, inp=inp, plan=plan)
+        session = service.create_session(db, project_id)
+        db.add(
+            DirectorArtifact(
+                id="ins_test",
+                session_id=session.id,
+                project_id=project_id,
+                kind="detail_edit",
+                status="applied",
+            )
+        )
+        db.commit()
+        session_record = db.get(DirectorSession, session.id)
+        artifact = DetailEditInstruction(
+            instruction_id="ins_test",
+            session_id=session.id,
+            project_id=project_id,
+            base=PlanBase(plan_job_id=plan.job_id, plan_revision=1),
+            intent=RevisionIntent(raw_text="x", summary="x"),
+            human_summary="x",
+        )
+        store = service.context_service.plan_store(project_id)
+        record = service._persist_artifact(
+            db,
+            session_record,
+            artifact,
+            "awaiting_apply",
+            store,
+            None,
+        )
+        db.commit()
+        assert record.id != "ins_test"
+        assert re.fullmatch(r"ins_[0-9a-f]{12}", record.id)
+        payload = json.loads(record.payload_json)
+        assert payload["instruction_id"] == record.id

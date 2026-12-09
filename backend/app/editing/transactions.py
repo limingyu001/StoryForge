@@ -1,8 +1,11 @@
 """Atomic multi-operation edits.
 
-The executor applies add/update/delete operations to one in-memory candidate
-document, validates the whole result once and writes once. Any failure leaves
-the project untouched and produces no revision or undo entry.
+The executor applies mutations to one in-memory candidate document, validates
+the whole result once and writes once. Any failure leaves the project untouched
+and produces no revision or undo entry.
+
+``local_id`` aliases let a later operation reference an item/track/effect/
+transition created earlier in the same transaction.
 """
 
 from __future__ import annotations
@@ -20,10 +23,19 @@ from app.editing.core import (
 )
 from app.editing.validation import collect_warnings, validate_document
 from app.schemas.editing import (
+    AddEffectRequest,
     AddItemRequest,
+    AddTrackRequest,
+    AddTransitionRequest,
+    LinkGroupRequest,
+    MoveToTrackRequest,
+    SplitClipRequest,
     TransactionOperation,
     TransactionRequest,
+    UpdateEffectRequest,
     UpdateItemRequest,
+    UpdateTrackRequest,
+    UpdateTransitionRequest,
 )
 
 _DELETE_MODES = {"lift", "ripple"}
@@ -158,88 +170,343 @@ class TransactionMixin:
     ) -> TransactionBuffer:
         buffer = TransactionBuffer()
         token = TRANSACTION_BUFFER.set(buffer)
+        local_ids: dict[str, str] = {}
         try:
             for index, operation in enumerate(operations, start=1):
-                if operation.op == "add_item":
-                    request = self._parse_operation(
-                        AddItemRequest,
-                        operation.payload,
-                        index=index,
-                        label="add_item",
-                        needs_expected_revision=True,
-                    )
-                    result = self._apply_add_item(
-                        loaded, sequence, request
-                    )
-                    created_ids = ",".join(
-                        item.id for item in result.created_items
-                    )
-                    buffer.operations.append(
-                        f"add_item:{created_ids}" if created_ids else "add_item"
-                    )
-                elif operation.op == "update_item":
-                    if not operation.item_id:
-                        raise EditingValidationError(
-                            [f"第 {index} 个操作（update_item）缺少 item_id"]
-                        )
-                    request = self._parse_operation(
-                        UpdateItemRequest,
-                        operation.payload,
-                        index=index,
-                        label="update_item",
-                        needs_expected_revision=True,
-                    )
-                    result = self._apply_update_item(
-                        loaded, sequence, operation.item_id, request
-                    )
-                    updated_ids = ",".join(
-                        item.id for item in result.updated_items
-                    )
-                    buffer.operations.append(
-                        f"update_item:{updated_ids}"
-                        if updated_ids
-                        else f"update_item:{operation.item_id}"
-                    )
-                elif operation.op == "delete_item":
-                    if not operation.item_id:
-                        raise EditingValidationError(
-                            [f"第 {index} 个操作（delete_item）缺少 item_id"]
-                        )
-                    mode = operation.payload.get("mode", "lift")
-                    ripple_scope = operation.payload.get(
-                        "ripple_scope", "linked"
-                    )
-                    if mode not in _DELETE_MODES:
-                        raise EditingValidationError(
-                            [f"第 {index} 个操作的 mode 不合法：{mode}"]
-                        )
-                    if ripple_scope not in _RIPPLE_SCOPES:
-                        raise EditingValidationError(
-                            [
-                                f"第 {index} 个操作的 ripple_scope 不合法："
-                                f"{ripple_scope}"
-                            ]
-                        )
-                    deleted_ids = self._delete_item_locked(
-                        loaded,
-                        sequence,
-                        operation.item_id,
-                        mode=mode,
-                        ripple_scope=ripple_scope,
-                        idempotency_key=None,
-                    ).deleted_item_ids
-                    buffer.operations.append(
-                        "delete_item:" + ",".join(deleted_ids)
-                        if deleted_ids
-                        else f"delete_item:{operation.item_id}"
-                    )
-                else:  # pragma: no cover - schema Literal blocks this
-                    raise EditingValidationError(
-                        [f"第 {index} 个操作类型不支持：{operation.op}"]
-                    )
+                self._apply_transaction_operation(
+                    loaded,
+                    sequence,
+                    operation,
+                    index=index,
+                    local_ids=local_ids,
+                    buffer=buffer,
+                )
         finally:
             TRANSACTION_BUFFER.reset(token)
         return buffer
+
+    def _apply_transaction_operation(
+        self,
+        loaded: LoadedDocument,
+        sequence,
+        operation: TransactionOperation,
+        *,
+        index: int,
+        local_ids: dict[str, str],
+        buffer: TransactionBuffer,
+    ) -> None:
+        self._ensure_sequence_unlocked(sequence)
+        op = operation.op
+
+        if op == "add_item":
+            request = self._parse_operation(
+                AddItemRequest,
+                operation.payload,
+                index=index,
+                label="add_item",
+                needs_expected_revision=True,
+            )
+            result = self._apply_add_item(loaded, sequence, request)
+            if operation.local_id:
+                self._register_alias(
+                    local_ids, operation.local_id, result.created_items, index
+                )
+            _record(buffer, op, result)
+            return
+
+        if op == "update_item":
+            item_id = self._require_id(operation.item_id, local_ids, index, op)
+            request = self._parse_operation(
+                UpdateItemRequest,
+                operation.payload,
+                index=index,
+                label="update_item",
+                needs_expected_revision=True,
+            )
+            result = self._apply_update_item(
+                loaded, sequence, item_id, request
+            )
+            _record(buffer, op, result)
+            return
+
+        if op == "delete_item":
+            item_id = self._require_id(operation.item_id, local_ids, index, op)
+            mode = operation.payload.get("mode", "lift")
+            ripple_scope = operation.payload.get("ripple_scope", "linked")
+            if mode not in _DELETE_MODES:
+                raise EditingValidationError(
+                    [f"第 {index} 个操作的 mode 不合法：{mode}"]
+                )
+            if ripple_scope not in _RIPPLE_SCOPES:
+                raise EditingValidationError(
+                    [
+                        f"第 {index} 个操作的 ripple_scope 不合法："
+                        f"{ripple_scope}"
+                    ]
+                )
+            result = self._delete_item_locked(
+                loaded,
+                sequence,
+                item_id,
+                mode=mode,
+                ripple_scope=ripple_scope,
+                idempotency_key=None,
+            )
+            _record(buffer, op, result)
+            return
+
+        if op == "add_effect":
+            item_id = self._require_id(operation.item_id, local_ids, index, op)
+            request = self._parse_operation(
+                AddEffectRequest,
+                operation.payload,
+                index=index,
+                label="add_effect",
+                needs_expected_revision=True,
+            )
+            track, item = self._find_item(sequence, item_id)
+            before = {effect.id for effect in item.effects}
+            result = self._apply_add_effect(loaded, sequence, item_id, request)
+            new_ids = {
+                effect.id for effect in self._find_item(sequence, item_id)[1].effects
+            } - before
+            if operation.local_id and new_ids:
+                self._register_value_alias(
+                    local_ids, operation.local_id, next(iter(new_ids)), index
+                )
+            _record(buffer, op, result)
+            return
+
+        if op == "update_effect":
+            item_id = self._require_id(operation.item_id, local_ids, index, op)
+            effect_id = self._require_id(operation.effect_id, local_ids, index, op)
+            request = self._parse_operation(
+                UpdateEffectRequest,
+                operation.payload,
+                index=index,
+                label="update_effect",
+                needs_expected_revision=True,
+            )
+            result = self._apply_update_effect(
+                loaded, sequence, item_id, effect_id, request
+            )
+            _record(buffer, op, result)
+            return
+
+        if op == "remove_effect":
+            item_id = self._require_id(operation.item_id, local_ids, index, op)
+            effect_id = self._require_id(operation.effect_id, local_ids, index, op)
+            result = self._apply_remove_effect(
+                loaded, sequence, item_id, effect_id, None
+            )
+            _record(buffer, op, result)
+            return
+
+        if op == "add_transition":
+            payload = _resolve_payload_refs(
+                operation.payload,
+                ("track_id", "from_item_id", "to_item_id"),
+                local_ids,
+            )
+            request = self._parse_operation(
+                AddTransitionRequest,
+                payload,
+                index=index,
+                label="add_transition",
+                needs_expected_revision=True,
+            )
+            before = {transition.id for transition in sequence.transitions}
+            result = self._apply_add_transition(loaded, sequence, request)
+            new_ids = {
+                transition.id for transition in sequence.transitions
+            } - before
+            if operation.local_id and new_ids:
+                self._register_value_alias(
+                    local_ids, operation.local_id, next(iter(new_ids)), index
+                )
+            _record(buffer, op, result)
+            return
+
+        if op == "update_transition":
+            transition_id = self._require_id(
+                operation.transition_id, local_ids, index, op
+            )
+            request = self._parse_operation(
+                UpdateTransitionRequest,
+                operation.payload,
+                index=index,
+                label="update_transition",
+                needs_expected_revision=True,
+            )
+            result = self._apply_update_transition(
+                loaded, sequence, transition_id, request
+            )
+            _record(buffer, op, result)
+            return
+
+        if op == "remove_transition":
+            transition_id = self._require_id(
+                operation.transition_id, local_ids, index, op
+            )
+            result = self._apply_remove_transition(
+                loaded, sequence, transition_id, None
+            )
+            _record(buffer, op, result)
+            return
+
+        if op == "update_track":
+            track_id = self._require_id(operation.track_id, local_ids, index, op)
+            request = self._parse_operation(
+                UpdateTrackRequest,
+                operation.payload,
+                index=index,
+                label="update_track",
+                needs_expected_revision=True,
+            )
+            result = self._apply_update_track(
+                loaded, sequence, track_id, request
+            )
+            _record(buffer, op, result)
+            return
+
+        if op == "add_track":
+            request = self._parse_operation(
+                AddTrackRequest,
+                operation.payload,
+                index=index,
+                label="add_track",
+                needs_expected_revision=True,
+            )
+            before = {track.id for track in sequence.tracks}
+            result = self._apply_add_track(loaded, sequence, request)
+            new_ids = {track.id for track in sequence.tracks} - before
+            if operation.local_id and new_ids:
+                self._register_value_alias(
+                    local_ids, operation.local_id, next(iter(new_ids)), index
+                )
+            _record(buffer, op, result)
+            return
+
+        if op == "delete_track":
+            track_id = self._require_id(operation.track_id, local_ids, index, op)
+            result = self._apply_delete_track(loaded, sequence, track_id, None)
+            _record(buffer, op, result)
+            return
+
+        if op == "move_item_to_track":
+            item_id = self._require_id(operation.item_id, local_ids, index, op)
+            payload = _resolve_payload_refs(
+                operation.payload, ("track_id",), local_ids
+            )
+            request = self._parse_operation(
+                MoveToTrackRequest,
+                payload,
+                index=index,
+                label="move_item_to_track",
+                needs_expected_revision=True,
+            )
+            result = self._apply_move_item_to_track(
+                loaded, sequence, item_id, request
+            )
+            _record(buffer, op, result)
+            return
+
+        if op == "link_group":
+            payload = _resolve_payload_refs(
+                operation.payload, ("item_ids",), local_ids
+            )
+            request = self._parse_operation(
+                LinkGroupRequest,
+                payload,
+                index=index,
+                label="link_group",
+                needs_expected_revision=True,
+            )
+            result = self._apply_link_group(loaded, sequence, request)
+            _record(buffer, op, result)
+            return
+
+        if op == "unlink_group":
+            group_id = self._require_id(operation.group_id, local_ids, index, op)
+            result = self._apply_unlink_group(loaded, sequence, group_id, None)
+            _record(buffer, op, result)
+            return
+
+        if op == "split_item":
+            item_id = self._require_id(operation.item_id, local_ids, index, op)
+            request = self._parse_operation(
+                SplitClipRequest,
+                operation.payload,
+                index=index,
+                label="split_item",
+                needs_expected_revision=True,
+            )
+            track, item = self._find_item(sequence, item_id)
+            self._ensure_track_unlocked(track)
+            if item.kind == "text":
+                result = self._split_text_locked(
+                    loaded, sequence, track, item, request.at_ms, None
+                )
+            else:
+                result = self._split_clip_locked(
+                    loaded,
+                    sequence,
+                    track,
+                    item,
+                    request.at_ms,
+                    linked=request.linked,
+                    idempotency_key=None,
+                )
+            _record(buffer, op, result)
+            return
+
+        # Schema Literal blocks unknown ops, but keep a defensive branch.
+        raise EditingValidationError(
+            [f"第 {index} 个操作类型不支持：{op}"]
+        )
+
+    @staticmethod
+    def _require_id(
+        value: str | None,
+        local_ids: dict[str, str],
+        index: int,
+        op: str,
+    ) -> str:
+        if not value:
+            raise EditingValidationError(
+                [f"第 {index} 个操作（{op}）缺少目标 ID"]
+            )
+        return local_ids.get(value, value)
+
+    @staticmethod
+    def _register_alias(
+        local_ids: dict[str, str],
+        alias: str,
+        created_items,
+        index: int,
+    ) -> None:
+        if alias in local_ids:
+            raise EditingValidationError(
+                [f"第 {index} 个操作的 local_id 重复：{alias}"]
+            )
+        if not created_items:
+            raise EditingValidationError(
+                [f"第 {index} 个操作的 local_id 没有对应创建项：{alias}"]
+            )
+        local_ids[alias] = created_items[0].id
+
+    @staticmethod
+    def _register_value_alias(
+        local_ids: dict[str, str],
+        alias: str,
+        value: str,
+        index: int,
+    ) -> None:
+        if alias in local_ids:
+            raise EditingValidationError(
+                [f"第 {index} 个操作的 local_id 重复：{alias}"]
+            )
+        local_ids[alias] = value
 
     @staticmethod
     def _parse_operation(
@@ -268,3 +535,30 @@ class TransactionMixin:
                     + "；".join(messages)
                 ]
             ) from exc
+
+
+def _resolve_payload_refs(
+    payload: dict[str, Any],
+    keys: tuple[str, ...],
+    local_ids: dict[str, str],
+) -> dict[str, Any]:
+    data = dict(payload or {})
+    for key in keys:
+        value = data.get(key)
+        if isinstance(value, str):
+            data[key] = local_ids.get(value, value)
+        elif isinstance(value, list):
+            data[key] = [
+                local_ids.get(item, item) if isinstance(item, str) else item
+                for item in value
+            ]
+    return data
+
+
+def _record(buffer: TransactionBuffer, label: str, result: MutationResult) -> None:
+    ids = [
+        *(item.id for item in result.created_items),
+        *(item.id for item in result.updated_items),
+        *result.deleted_item_ids,
+    ]
+    buffer.operations.append(f"{label}:{','.join(ids)}" if ids else label)

@@ -79,9 +79,10 @@ def detail_instruction_prompt(
         "2. forbidden_changes 必须包含 add_remove_shots、reorder_shots、replace_source。\n"
         "3. 用户明确指定的效果原样保留；用户没指定的，不要替剪辑 Agent 写死实现。\n"
         "4. 不要编造上下文里不存在的 shot_key / item_id。\n"
-        "5. 如果目标或效果不明确，在 intent.needs_clarification=true 并给出问题。\n\n"
+        "5. 如果目标或效果不明确，在 intent.needs_clarification=true 并给出问题。\n"
+        "6. instruction_id 由系统生成；不要输出该字段（输出了也会被忽略）。\n\n"
         "只输出一个 JSON 对象，格式：\n"
-        '{"kind":"detail_edit", "schema_version":"1.0", "instruction_id":"ins_temp", '
+        '{"kind":"detail_edit", "schema_version":"1.0", '
         '"intent":{...同结构化意图...}, "targets":[...], '
         '"desired_outcome":{"description":"...","content":null,"examples":[],"must_keep":[],"must_avoid":[]}, '
         '"constraints":{"preserve_shot_list":true,"preserve_shot_order":true,"preserve_total_duration":true,'

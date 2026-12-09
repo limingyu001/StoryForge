@@ -24,24 +24,29 @@ class TrackMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            track = self._create_track(
-                sequence,
-                request.type,
-                name=request.name,
-                index=request.index,
-            )
-            self._sort_tracks(sequence)
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="add_track",
-                summary=f"添加{track.type}轨道 {track.name}",
-                idempotency_key=request.idempotency_key,
-                payload={"track": track.model_dump(mode="json")},
-                change_extra={"track_id": track.id},
-            )
+            return self._apply_add_track(loaded, sequence, request)
+
+    def _apply_add_track(
+        self, loaded, sequence, request: AddTrackRequest
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        track = self._create_track(
+            sequence,
+            request.type,
+            name=request.name,
+            index=request.index,
+        )
+        self._sort_tracks(sequence)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="add_track",
+            summary=f"添加{track.type}轨道 {track.name}",
+            idempotency_key=request.idempotency_key,
+            payload={"track": track.model_dump(mode="json")},
+            change_extra={"track_id": track.id},
+        )
 
     def delete_track(
         self,
@@ -63,34 +68,45 @@ class TrackMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            track = self._find_track(sequence, track_id)
-            self._ensure_track_unlocked(track)
-            if track.items:
-                raise EditingValidationError(
-                    [f"轨道 {track.name} 仍有片段，不能删除"],
-                    message="只能删除空轨道",
-                )
-            peers = [entry for entry in sequence.tracks if entry.type == track.type]
-            # Overlay tracks are optional; the rest keep at least one lane.
-            if len(peers) <= 1 and track.type != "overlay":
-                raise EditingValidationError(
-                    [f"至少保留一条 {track.type} 轨道"],
-                    message="不能删除最后一条同类轨道",
-                )
-            sequence.tracks = [entry for entry in sequence.tracks if entry.id != track.id]
-            self._reindex_tracks(sequence)
-            self._sort_tracks(sequence)
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="delete_track",
-                summary=f"删除轨道 {track.name}",
-                idempotency_key=idempotency_key,
-                payload={"deleted_track_id": track.id},
-                change_extra={"track_id": track.id},
+            return self._apply_delete_track(
+                loaded, sequence, track_id, idempotency_key
             )
+
+    def _apply_delete_track(
+        self,
+        loaded,
+        sequence,
+        track_id: str,
+        idempotency_key: str | None = None,
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        track = self._find_track(sequence, track_id)
+        self._ensure_track_unlocked(track)
+        if track.items:
+            raise EditingValidationError(
+                [f"轨道 {track.name} 仍有片段，不能删除"],
+                message="只能删除空轨道",
+            )
+        peers = [entry for entry in sequence.tracks if entry.type == track.type]
+        # Overlay tracks are optional; the rest keep at least one lane.
+        if len(peers) <= 1 and track.type != "overlay":
+            raise EditingValidationError(
+                [f"至少保留一条 {track.type} 轨道"],
+                message="不能删除最后一条同类轨道",
+            )
+        sequence.tracks = [entry for entry in sequence.tracks if entry.id != track.id]
+        self._reindex_tracks(sequence)
+        self._sort_tracks(sequence)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="delete_track",
+            summary=f"删除轨道 {track.name}",
+            idempotency_key=idempotency_key,
+            payload={"deleted_track_id": track.id},
+            change_extra={"track_id": track.id},
+        )
 
     def move_item_to_track(
         self,
@@ -110,57 +126,68 @@ class TrackMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            source_track, item = self._find_item(sequence, item_id)
-            self._ensure_track_unlocked(source_track)
-            target = self._find_track(sequence, request.track_id)
-            self._ensure_track_unlocked(target)
-
-            expected_type = self._track_type_for_item(
-                loaded.document, item, source_track
-            )
-            if target.type != expected_type:
-                raise EditingValidationError(
-                    [f"片段只能移动到 {expected_type} 轨"],
-                    message="目标轨道类型不匹配",
-                )
-
-            candidate = item.model_copy(deep=True)
-            candidate.timeline_start_ms = (
-                request.timeline_start_ms
-                if request.timeline_start_ms is not None
-                else item.timeline_start_ms
-            )
-            self._assert_no_overlap(
-                target,
-                candidate,
-                ignore_item_id=item.id if target.id == source_track.id else None,
-                current_revision=sequence.revision,
+            return self._apply_move_item_to_track(
+                loaded, sequence, item_id, request
             )
 
-            if target.id != source_track.id:
-                source_track.items = [
-                    entry for entry in source_track.items if entry.id != item.id
-                ]
-                target.items.append(item)
-            item.timeline_start_ms = candidate.timeline_start_ms
-            self._sort_track(source_track)
-            if target.id != source_track.id:
-                self._sort_track(target)
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="move_item_to_track",
-                summary=f"移动片段 {item.id} 到 {target.name}",
-                idempotency_key=request.idempotency_key,
-                updated_items=[item],
-                change_extra={
-                    "item_id": item.id,
-                    "from_track_id": source_track.id,
-                    "to_track_id": target.id,
-                },
+    def _apply_move_item_to_track(
+        self,
+        loaded,
+        sequence,
+        item_id: str,
+        request: MoveToTrackRequest,
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        source_track, item = self._find_item(sequence, item_id)
+        self._ensure_track_unlocked(source_track)
+        target = self._find_track(sequence, request.track_id)
+        self._ensure_track_unlocked(target)
+
+        expected_type = self._track_type_for_item(
+            loaded.document, item, source_track
+        )
+        if target.type != expected_type:
+            raise EditingValidationError(
+                [f"片段只能移动到 {expected_type} 轨"],
+                message="目标轨道类型不匹配",
             )
+
+        candidate = item.model_copy(deep=True)
+        candidate.timeline_start_ms = (
+            request.timeline_start_ms
+            if request.timeline_start_ms is not None
+            else item.timeline_start_ms
+        )
+        self._assert_no_overlap(
+            target,
+            candidate,
+            ignore_item_id=item.id if target.id == source_track.id else None,
+            current_revision=sequence.revision,
+        )
+
+        if target.id != source_track.id:
+            source_track.items = [
+                entry for entry in source_track.items if entry.id != item.id
+            ]
+            target.items.append(item)
+        item.timeline_start_ms = candidate.timeline_start_ms
+        self._sort_track(source_track)
+        if target.id != source_track.id:
+            self._sort_track(target)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="move_item_to_track",
+            summary=f"移动片段 {item.id} 到 {target.name}",
+            idempotency_key=request.idempotency_key,
+            updated_items=[item],
+            change_extra={
+                "item_id": item.id,
+                "from_track_id": source_track.id,
+                "to_track_id": target.id,
+            },
+        )
 
     def _track_type_for_item(
         self, document, item: EditingItem, current_track=None

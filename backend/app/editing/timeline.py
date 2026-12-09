@@ -20,7 +20,7 @@ from app.editing.audio_controls import (
     split_fades,
     trim_envelope,
 )
-from app.editing.core import asset_duration_ms
+from app.editing.core import asset_duration_ms, current_actor
 from app.editing.effect_catalog import (
     catalog_payload,
     contains_keyframes,
@@ -231,7 +231,7 @@ class TimelineMixin:
             blend_mode=request.blend_mode or "normal",
             fit=request.fit,
             effects=self._clone_effects(request.effects, target="video"),
-            provenance=Provenance(created_by="user"),
+            provenance=Provenance(created_by=current_actor()),
             created_at=now,
             updated_at=now,
         )
@@ -347,7 +347,7 @@ class TimelineMixin:
                 if request.audio_envelope is not None and track_type == "audio"
                 else None
             ),
-            provenance=Provenance(created_by="user"),
+            provenance=Provenance(created_by=current_actor()),
             created_at=now,
             updated_at=now,
         )
@@ -387,7 +387,7 @@ class TimelineMixin:
                     linked_group_id=group_id,
                     shot_id=None,
                     effects=[],
-                    provenance=Provenance(created_by="user"),
+                    provenance=Provenance(created_by=current_actor()),
                     created_at=now,
                     updated_at=now,
                 )
@@ -490,7 +490,7 @@ class TimelineMixin:
             linked_group_id=None,
             shot_id=None,
             effects=self._clone_effects(request.effects, target="text"),
-            provenance=Provenance(created_by="user"),
+            provenance=Provenance(created_by=current_actor()),
             created_at=now,
             updated_at=now,
         )
@@ -616,7 +616,7 @@ class TimelineMixin:
         item.transform = candidate.transform
         item.enabled = candidate.enabled
         item.updated_at = now
-        item.provenance.updated_by = "user"
+        item.provenance.updated_by = current_actor()
         self._sort_track(track)
         return self._finalize(
             loaded,
@@ -723,7 +723,7 @@ class TimelineMixin:
         item.fit = candidate.fit
         item.enabled = candidate.enabled
         item.updated_at = now
-        item.provenance.updated_by = "user"
+        item.provenance.updated_by = current_actor()
         self._sort_track(track)
         return self._finalize(
             loaded,
@@ -911,7 +911,7 @@ class TimelineMixin:
         if request.deviation_reason is not None:
             item.provenance.deviation_reason = request.deviation_reason
         item.updated_at = now
-        item.provenance.updated_by = "user"
+        item.provenance.updated_by = current_actor()
 
         for other_track, other_item, other_candidate in group_updates:
             other_item.timeline_start_ms = other_candidate.timeline_start_ms
@@ -923,7 +923,7 @@ class TimelineMixin:
             other_item.fade_out_ms = other_candidate.fade_out_ms
             other_item.audio_envelope = other_candidate.audio_envelope
             other_item.updated_at = now
-            other_item.provenance.updated_by = "user"
+            other_item.provenance.updated_by = current_actor()
             self._sort_track(other_track)
             updated.append(other_item)
 
@@ -1008,14 +1008,14 @@ class TimelineMixin:
             linked_group_id=None,
             shot_id=None,
             effects=list(item.effects),
-            provenance=Provenance(created_by="user"),
+            provenance=Provenance(created_by=current_actor()),
             created_at=now,
             updated_at=now,
         )
         item.duration_ms = left_duration
         item.transform = normalize_transform(item.transform, left_duration)
         item.updated_at = now
-        item.provenance.updated_by = "user"
+        item.provenance.updated_by = current_actor()
         track.items.append(right)
         self._sort_track(track)
         return self._finalize(
@@ -1172,7 +1172,7 @@ class TimelineMixin:
             fade_in_ms=right_fades[0],
             fade_out_ms=right_fades[1],
             audio_envelope=right_envelope,
-            provenance=Provenance(created_by="user"),
+            provenance=Provenance(created_by=current_actor()),
             created_at=now,
             updated_at=now,
         )
@@ -1183,7 +1183,7 @@ class TimelineMixin:
         item.audio_envelope = left_envelope
         item.transform = normalize_transform(item.transform, at_ms - start)
         item.updated_at = now
-        item.provenance.updated_by = "user"
+        item.provenance.updated_by = current_actor()
         return right
 
     @staticmethod
@@ -1422,7 +1422,7 @@ class TimelineMixin:
                 if item.timeline_start_ms != new_start:
                     item.timeline_start_ms = new_start
                     item.updated_at = now
-                    item.provenance.updated_by = "user"
+                    item.provenance.updated_by = current_actor()
                 updated.append(item)
             for track in affected_tracks.values():
                 self._sort_track(track)
@@ -1530,7 +1530,7 @@ class TimelineMixin:
                             0, entry.timeline_start_ms - shift
                         )
                         entry.updated_at = now
-                        entry.provenance.updated_by = "user"
+                        entry.provenance.updated_by = current_actor()
                         shifted.append(entry)
                     self._sort_track(track)
 
@@ -1571,18 +1571,27 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            track = self._find_track(sequence, track_id)
-            track.state = request.state.model_copy(deep=True)
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="update_track",
-                summary=f"更新轨道 {track.id} 状态",
-                idempotency_key=request.idempotency_key,
-                change_extra={"track_id": track.id},
-            )
+            return self._apply_update_track(loaded, sequence, track_id, request)
+
+    def _apply_update_track(
+        self,
+        loaded,
+        sequence,
+        track_id: str,
+        request: UpdateTrackRequest,
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        track = self._find_track(sequence, track_id)
+        track.state = request.state.model_copy(deep=True)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="update_track",
+            summary=f"更新轨道 {track.id} 状态",
+            idempotency_key=request.idempotency_key,
+            change_extra={"track_id": track.id},
+        )
 
     def link_group(
         self,
@@ -1601,50 +1610,55 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            located = [self._find_item(sequence, item_id) for item_id in request.item_ids]
-            for track, item in located:
-                self._ensure_track_unlocked(track)
-                if item.linked_group_id is not None:
-                    raise EditingLinkedGroupInvalidError("片段已经在联动组里")
-                if item.kind != "clip":
-                    raise EditingLinkedGroupInvalidError("联动组只能包含视频片段")
-            videos = [(track, item) for track, item in located if track.type == "video"]
-            audios = [(track, item) for track, item in located if track.type == "audio"]
-            if len(videos) != 1 or len(audios) != 1:
-                raise EditingLinkedGroupInvalidError(
-                    "联动组必须包含一个视频片段和一个音频片段"
-                )
-            video_item = videos[0][1]
-            audio_item = audios[0][1]
-            if video_item.source.asset_id != audio_item.source.asset_id:
-                raise EditingLinkedGroupInvalidError("联动组片段必须来自同一素材")
-            if (
-                video_item.source.in_ms != audio_item.source.in_ms
-                or video_item.source.out_ms != audio_item.source.out_ms
-            ):
-                raise EditingLinkedGroupInvalidError("联动组片段必须使用同一素材区间")
-            group_id = new_id("lnk")
-            video_item.linked_group_id = group_id
-            audio_item.linked_group_id = group_id
-            sequence.linked_groups.append(
-                LinkedGroup(
-                    id=group_id,
-                    type="av",
-                    item_ids=[video_item.id, audio_item.id],
-                    created_at=utc_now_iso(),
-                )
+            return self._apply_link_group(loaded, sequence, request)
+
+    def _apply_link_group(
+        self, loaded, sequence, request: LinkGroupRequest
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        located = [self._find_item(sequence, item_id) for item_id in request.item_ids]
+        for track, item in located:
+            self._ensure_track_unlocked(track)
+            if item.linked_group_id is not None:
+                raise EditingLinkedGroupInvalidError("片段已经在联动组里")
+            if item.kind != "clip":
+                raise EditingLinkedGroupInvalidError("联动组只能包含视频片段")
+        videos = [(track, item) for track, item in located if track.type == "video"]
+        audios = [(track, item) for track, item in located if track.type == "audio"]
+        if len(videos) != 1 or len(audios) != 1:
+            raise EditingLinkedGroupInvalidError(
+                "联动组必须包含一个视频片段和一个音频片段"
             )
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="link_group",
-                summary=f"建立联动组 {group_id}",
-                idempotency_key=request.idempotency_key,
-                updated_items=[video_item, audio_item],
-                change_extra={"linked_group_id": group_id},
+        video_item = videos[0][1]
+        audio_item = audios[0][1]
+        if video_item.source.asset_id != audio_item.source.asset_id:
+            raise EditingLinkedGroupInvalidError("联动组片段必须来自同一素材")
+        if (
+            video_item.source.in_ms != audio_item.source.in_ms
+            or video_item.source.out_ms != audio_item.source.out_ms
+        ):
+            raise EditingLinkedGroupInvalidError("联动组片段必须使用同一素材区间")
+        group_id = new_id("lnk")
+        video_item.linked_group_id = group_id
+        audio_item.linked_group_id = group_id
+        sequence.linked_groups.append(
+            LinkedGroup(
+                id=group_id,
+                type="av",
+                item_ids=[video_item.id, audio_item.id],
+                created_at=utc_now_iso(),
             )
+        )
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="link_group",
+            summary=f"建立联动组 {group_id}",
+            idempotency_key=request.idempotency_key,
+            updated_items=[video_item, audio_item],
+            change_extra={"linked_group_id": group_id},
+        )
 
     def unlink_group(
         self,
@@ -1666,28 +1680,39 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            group = self._find_group(sequence, group_id)
-            updated = []
-            for item_id in group.item_ids:
-                track, item = self._find_item(sequence, item_id)
-                self._ensure_track_unlocked(track)
-                item.linked_group_id = None
-                item.updated_at = utc_now_iso()
-                updated.append(item)
-            sequence.linked_groups = [
-                entry for entry in sequence.linked_groups if entry.id != group_id
-            ]
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="unlink_group",
-                summary=f"解除联动组 {group_id}",
-                idempotency_key=idempotency_key,
-                updated_items=updated,
-                change_extra={"linked_group_id": group_id},
+            return self._apply_unlink_group(
+                loaded, sequence, group_id, idempotency_key
             )
+
+    def _apply_unlink_group(
+        self,
+        loaded,
+        sequence,
+        group_id: str,
+        idempotency_key: str | None = None,
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        group = self._find_group(sequence, group_id)
+        updated = []
+        for item_id in group.item_ids:
+            track, item = self._find_item(sequence, item_id)
+            self._ensure_track_unlocked(track)
+            item.linked_group_id = None
+            item.updated_at = utc_now_iso()
+            updated.append(item)
+        sequence.linked_groups = [
+            entry for entry in sequence.linked_groups if entry.id != group_id
+        ]
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="unlink_group",
+            summary=f"解除联动组 {group_id}",
+            idempotency_key=idempotency_key,
+            updated_items=updated,
+            change_extra={"linked_group_id": group_id},
+        )
 
     # --- Effects ---------------------------------------------------------
 
@@ -1720,40 +1745,45 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            track, item = self._find_item(sequence, item_id)
-            self._ensure_track_unlocked(track)
-            spec = get_effect_spec(request.type)
-            if spec is None:
-                raise EditingEffectUnsupportedError(request.type)
-            if contains_keyframes(request.params):
-                raise EditingKeyframesNotSupportedError()
-            params = default_params(request.type)
-            params.update(request.params)
-            effect = EffectInstance(
-                id=new_id("fx"),
-                type=request.type,
-                enabled=True,
-                params=params,
-            )
-            issues = validate_effect_instance(
-                effect,
-                target=target_kind_for(track.type, item.kind),
-                specs={request.type: spec},
-            )
-            if issues:
-                raise EditingValidationError(issues)
-            item.effects.append(effect)
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="add_effect",
-                summary=f"给 {item.id} 添加效果 {effect.type}",
-                idempotency_key=request.idempotency_key,
-                updated_items=[item],
-                change_extra={"effect_id": effect.id, "item_id": item.id},
-            )
+            return self._apply_add_effect(loaded, sequence, item_id, request)
+
+    def _apply_add_effect(
+        self, loaded, sequence, item_id: str, request: AddEffectRequest
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        track, item = self._find_item(sequence, item_id)
+        self._ensure_track_unlocked(track)
+        spec = get_effect_spec(request.type)
+        if spec is None:
+            raise EditingEffectUnsupportedError(request.type)
+        if contains_keyframes(request.params):
+            raise EditingKeyframesNotSupportedError()
+        params = default_params(request.type)
+        params.update(request.params)
+        effect = EffectInstance(
+            id=new_id("fx"),
+            type=request.type,
+            enabled=True,
+            params=params,
+        )
+        issues = validate_effect_instance(
+            effect,
+            target=target_kind_for(track.type, item.kind),
+            specs={request.type: spec},
+        )
+        if issues:
+            raise EditingValidationError(issues)
+        item.effects.append(effect)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="add_effect",
+            summary=f"给 {item.id} 添加效果 {effect.type}",
+            idempotency_key=request.idempotency_key,
+            updated_items=[item],
+            change_extra={"effect_id": effect.id, "item_id": item.id},
+        )
 
     def update_effect(
         self,
@@ -1774,31 +1804,43 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            track, item = self._find_item(sequence, item_id)
-            self._ensure_track_unlocked(track)
-            effect = self._find_effect(item, effect_id)
-            if request.params is not None:
-                if contains_keyframes(request.params):
-                    raise EditingKeyframesNotSupportedError()
-                effect.params.update(request.params)
-            if request.enabled is not None:
-                effect.enabled = request.enabled
-            issues = validate_effect_instance(
-                effect, target=target_kind_for(track.type, item.kind)
+            return self._apply_update_effect(
+                loaded, sequence, item_id, effect_id, request
             )
-            if issues:
-                raise EditingValidationError(issues)
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="update_effect",
-                summary=f"修改效果 {effect.id}",
-                idempotency_key=request.idempotency_key,
-                updated_items=[item],
-                change_extra={"effect_id": effect.id, "item_id": item.id},
-            )
+
+    def _apply_update_effect(
+        self,
+        loaded,
+        sequence,
+        item_id: str,
+        effect_id: str,
+        request: UpdateEffectRequest,
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        track, item = self._find_item(sequence, item_id)
+        self._ensure_track_unlocked(track)
+        effect = self._find_effect(item, effect_id)
+        if request.params is not None:
+            if contains_keyframes(request.params):
+                raise EditingKeyframesNotSupportedError()
+            effect.params.update(request.params)
+        if request.enabled is not None:
+            effect.enabled = request.enabled
+        issues = validate_effect_instance(
+            effect, target=target_kind_for(track.type, item.kind)
+        )
+        if issues:
+            raise EditingValidationError(issues)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="update_effect",
+            summary=f"修改效果 {effect.id}",
+            idempotency_key=request.idempotency_key,
+            updated_items=[item],
+            change_extra={"effect_id": effect.id, "item_id": item.id},
+        )
 
     def remove_effect(
         self,
@@ -1821,21 +1863,33 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            track, item = self._find_item(sequence, item_id)
-            self._ensure_track_unlocked(track)
-            self._find_effect(item, effect_id)
-            item.effects = [entry for entry in item.effects if entry.id != effect_id]
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="remove_effect",
-                summary=f"删除效果 {effect_id}",
-                idempotency_key=idempotency_key,
-                updated_items=[item],
-                change_extra={"effect_id": effect_id, "item_id": item.id},
+            return self._apply_remove_effect(
+                loaded, sequence, item_id, effect_id, idempotency_key
             )
+
+    def _apply_remove_effect(
+        self,
+        loaded,
+        sequence,
+        item_id: str,
+        effect_id: str,
+        idempotency_key: str | None = None,
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        track, item = self._find_item(sequence, item_id)
+        self._ensure_track_unlocked(track)
+        self._find_effect(item, effect_id)
+        item.effects = [entry for entry in item.effects if entry.id != effect_id]
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="remove_effect",
+            summary=f"删除效果 {effect_id}",
+            idempotency_key=idempotency_key,
+            updated_items=[item],
+            change_extra={"effect_id": effect_id, "item_id": item.id},
+        )
 
     # --- Transitions -----------------------------------------------------
 
@@ -1916,55 +1970,60 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            track, from_item, to_item = self._transition_targets(
-                sequence, request.track_id, request.from_item_id, request.to_item_id
+            return self._apply_add_transition(loaded, sequence, request)
+
+    def _apply_add_transition(
+        self, loaded, sequence, request: AddTransitionRequest
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        track, from_item, to_item = self._transition_targets(
+            sequence, request.track_id, request.from_item_id, request.to_item_id
+        )
+        self._ensure_track_unlocked(track)
+        transition_type = request.type or default_type_for_track(track.type)
+        spec = get_spec(transition_type)
+        if spec is None:
+            raise EditingTransitionInvalidCutError(
+                f"不支持的转场类型：{transition_type}"
             )
-            self._ensure_track_unlocked(track)
-            transition_type = request.type or default_type_for_track(track.type)
-            spec = get_spec(transition_type)
-            if spec is None:
-                raise EditingTransitionInvalidCutError(
-                    f"不支持的转场类型：{transition_type}"
-                )
-            duration_ms = (
-                request.duration_ms
-                if request.duration_ms is not None
-                else spec["default_duration_ms"]
-            )
-            alignment = request.alignment or spec["default_alignment"]
-            params = self._check_transition(
-                loaded.document,
-                sequence,
-                track,
-                from_item,
-                to_item,
-                transition_type,
-                duration_ms,
-                alignment,
-                request.params,
-            )
-            transition = Transition(
-                id=new_id("trn"),
-                track_id=track.id,
-                from_item_id=from_item.id,
-                to_item_id=to_item.id,
-                type=transition_type,
-                duration_ms=duration_ms,
-                alignment=alignment,
-                params=params,
-                created_at=utc_now_iso(),
-            )
-            sequence.transitions.append(transition)
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="add_transition",
-                summary=f"添加转场 {transition.id}",
-                idempotency_key=request.idempotency_key,
-                change_extra={"transition_id": transition.id},
-            )
+        duration_ms = (
+            request.duration_ms
+            if request.duration_ms is not None
+            else spec["default_duration_ms"]
+        )
+        alignment = request.alignment or spec["default_alignment"]
+        params = self._check_transition(
+            loaded.document,
+            sequence,
+            track,
+            from_item,
+            to_item,
+            transition_type,
+            duration_ms,
+            alignment,
+            request.params,
+        )
+        transition = Transition(
+            id=new_id("trn"),
+            track_id=track.id,
+            from_item_id=from_item.id,
+            to_item_id=to_item.id,
+            type=transition_type,
+            duration_ms=duration_ms,
+            alignment=alignment,
+            params=params,
+            created_at=utc_now_iso(),
+        )
+        sequence.transitions.append(transition)
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="add_transition",
+            summary=f"添加转场 {transition.id}",
+            idempotency_key=request.idempotency_key,
+            change_extra={"transition_id": transition.id},
+        )
 
     def update_transition(
         self,
@@ -1984,64 +2043,75 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            transition = next(
-                (
-                    entry
-                    for entry in sequence.transitions
-                    if entry.id == transition_id
-                ),
-                None,
+            return self._apply_update_transition(
+                loaded, sequence, transition_id, request
             )
-            if transition is None:
-                raise EditingNotFoundError("transition", transition_id)
-            track, from_item, to_item = self._transition_targets(
-                sequence,
-                transition.track_id,
-                transition.from_item_id,
-                transition.to_item_id,
+
+    def _apply_update_transition(
+        self,
+        loaded,
+        sequence,
+        transition_id: str,
+        request: UpdateTransitionRequest,
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        transition = next(
+            (
+                entry
+                for entry in sequence.transitions
+                if entry.id == transition_id
+            ),
+            None,
+        )
+        if transition is None:
+            raise EditingNotFoundError("transition", transition_id)
+        track, from_item, to_item = self._transition_targets(
+            sequence,
+            transition.track_id,
+            transition.from_item_id,
+            transition.to_item_id,
+        )
+        self._ensure_track_unlocked(track)
+        transition_type = request.type or transition.type
+        duration = request.duration_ms or transition.duration_ms
+        alignment = request.alignment or transition.alignment
+        if (
+            request.type is not None
+            and request.type != transition.type
+            and request.params is None
+        ):
+            params_source = None
+        else:
+            params_source = (
+                request.params
+                if request.params is not None
+                else transition.params
             )
-            self._ensure_track_unlocked(track)
-            transition_type = request.type or transition.type
-            duration = request.duration_ms or transition.duration_ms
-            alignment = request.alignment or transition.alignment
-            if (
-                request.type is not None
-                and request.type != transition.type
-                and request.params is None
-            ):
-                params_source = None
-            else:
-                params_source = (
-                    request.params
-                    if request.params is not None
-                    else transition.params
-                )
-            params = self._check_transition(
-                loaded.document,
-                sequence,
-                track,
-                from_item,
-                to_item,
-                transition_type,
-                duration,
-                alignment,
-                params_source,
-                ignore_id=transition.id,
-            )
-            transition.type = transition_type
-            transition.duration_ms = duration
-            transition.alignment = alignment
-            transition.params = params
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="update_transition",
-                summary=f"修改转场 {transition.id}",
-                idempotency_key=request.idempotency_key,
-                change_extra={"transition_id": transition.id},
-            )
+        params = self._check_transition(
+            loaded.document,
+            sequence,
+            track,
+            from_item,
+            to_item,
+            transition_type,
+            duration,
+            alignment,
+            params_source,
+            ignore_id=transition.id,
+        )
+        transition.type = transition_type
+        transition.duration_ms = duration
+        transition.alignment = alignment
+        transition.params = params
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="update_transition",
+            summary=f"修改转场 {transition.id}",
+            idempotency_key=request.idempotency_key,
+            change_extra={"transition_id": transition.id},
+        )
 
     def remove_transition(
         self,
@@ -2063,25 +2133,36 @@ class TimelineMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            if not any(
-                entry.id == transition_id for entry in sequence.transitions
-            ):
-                raise EditingNotFoundError("transition", transition_id)
-            sequence.transitions = [
-                entry
-                for entry in sequence.transitions
-                if entry.id != transition_id
-            ]
-            return self._finalize(
-                loaded,
-                sequence=sequence,
-                bump_sequence=True,
-                operation="remove_transition",
-                summary=f"删除转场 {transition_id}",
-                idempotency_key=idempotency_key,
-                change_extra={"transition_id": transition_id},
+            return self._apply_remove_transition(
+                loaded, sequence, transition_id, idempotency_key
             )
+
+    def _apply_remove_transition(
+        self,
+        loaded,
+        sequence,
+        transition_id: str,
+        idempotency_key: str | None = None,
+    ):
+        self._ensure_sequence_unlocked(sequence)
+        if not any(
+            entry.id == transition_id for entry in sequence.transitions
+        ):
+            raise EditingNotFoundError("transition", transition_id)
+        sequence.transitions = [
+            entry
+            for entry in sequence.transitions
+            if entry.id != transition_id
+        ]
+        return self._finalize(
+            loaded,
+            sequence=sequence,
+            bump_sequence=True,
+            operation="remove_transition",
+            summary=f"删除转场 {transition_id}",
+            idempotency_key=idempotency_key,
+            change_extra={"transition_id": transition_id},
+        )
 
     # --- Markers ---------------------------------------------------------
 

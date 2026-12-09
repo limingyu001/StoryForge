@@ -39,6 +39,13 @@ const bindingLabel = computed(() =>
   director.bindingReady ? '已绑定时间线' : '首轮剪辑未绑定',
 )
 
+function formatElapsed(ms: number): string {
+  if (!ms) return ''
+  const seconds = Math.floor(ms / 1000)
+  if (seconds < 60) return `${seconds}s`
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+}
+
 function artifactsFor(ids: string[]): DirectorArtifact[] {
   return ids
     .map((id) => director.artifacts[id])
@@ -164,6 +171,17 @@ watch(
       </div>
 
       <p v-if="director.error" class="chat-error">{{ director.error }}</p>
+
+      <div
+        v-if="director.sending && director.progressText"
+        class="chat-progress"
+      >
+        <span class="chat-progress-dot" aria-hidden="true"></span>
+        <span class="chat-progress-text">{{ director.progressText }}</span>
+        <span v-if="director.progressElapsedMs" class="chat-progress-time">
+          {{ formatElapsed(director.progressElapsedMs) }}
+        </span>
+      </div>
 
       <footer class="chat-composer">
         <p class="chat-context">{{ contextHint }}</p>
@@ -319,6 +337,49 @@ watch(
   font-size: 9px;
   line-height: 1.5;
   background: #fdf2ee;
+}
+
+.chat-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 10px 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  color: var(--text-soft);
+  font-size: 10px;
+  background: #f1f8f4;
+}
+
+.chat-progress-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--ember);
+  animation: chat-progress-pulse 1.1s ease-in-out infinite;
+}
+
+.chat-progress-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-progress-time {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+@keyframes chat-progress-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .chat-composer {

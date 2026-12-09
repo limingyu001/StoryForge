@@ -13,24 +13,33 @@ from app.editing.schema import (
 )
 from app.editing.validation import collect_warnings
 from app.schemas.editing import (
+    CompactMutationRead,
     EditingArtTextRead,
+    EditingAssetCountsRead,
     EditingAssetRead,
+    EditingBriefRead,
     EditingClipSourceRead,
+    EditingDirectorBindingBriefRead,
     EditingDirectorBindingRead,
     EditingEffectRead,
     EditingFontRead,
     EditingItemRead,
-    EditingOverlayRead,
     EditingMutationRead,
+    EditingOverlayRead,
     EditingProjectRead,
     EditingResolutionRead,
+    EditingSequenceBriefRead,
     EditingSequenceFormatRead,
     EditingSequenceRead,
     EditingSettingsRead,
     EditingTextRead,
+    EditingTrackBriefRead,
     EditingTrackRead,
     EditingTrackStateRead,
     LibrarySourceRead,
+    TimelineItemCompactRead,
+    TimelinePageRead,
+    TimelineTrackCompactRead,
 )
 from app.storage.local import LocalStorageService
 
@@ -374,4 +383,271 @@ def build_mutation_read(
 def find_sequence(document: EditingDocument, sequence_id: str) -> EditingSequence | None:
     return next(
         (sequence for sequence in document.sequences if sequence.id == sequence_id), None
+    )
+
+
+def build_brief(
+    document: EditingDocument,
+    storage: LocalStorageService,
+    *,
+    recovered_from: str | None = None,
+) -> EditingBriefRead:
+    """Compact project context for agent tooling.
+
+    Unlike :func:`build_projection`, this never returns item lists or transcript
+    bodies. It is intentionally cheap enough to call before every agent step.
+    """
+
+    if not document.sequences:
+        raise ValueError("编辑工程缺少序列")
+    sequence = document.sequences[0]
+
+    counts = EditingAssetCountsRead()
+    for asset in document.assets.items:
+        counts.total += 1
+        if asset.type in {"video", "audio", "image", "art_text"}:
+            setattr(counts, asset.type, getattr(counts, asset.type) + 1)
+        if _availability(asset, document, storage) == "offline":
+            counts.offline += 1
+        if asset.type == "video" and asset.analysis.status != "ready":
+            counts.unanalyzed_video += 1
+
+    binding = document.extensions.get("director") if document.extensions else None
+    binding_read = None
+    if isinstance(binding, dict):
+        shot_map = binding.get("shot_map")
+        shot_map = shot_map if isinstance(shot_map, dict) else {}
+        bound = 0
+        missing = 0
+        for entry in shot_map.values():
+            if not isinstance(entry, dict):
+                continue
+            status = str(entry.get("status") or "")
+            if status in {"missing", "unbound"}:
+                missing += 1
+            elif status in {"landed", "partial"} or entry.get("clip_item_ids"):
+                bound += 1
+        binding_read = EditingDirectorBindingBriefRead(
+            ready=bool(shot_map),
+            plan_job_id=(
+                str(binding.get("plan_job_id"))
+                if binding.get("plan_job_id")
+                else None
+            ),
+            plan_revision=(
+                int(binding["plan_revision"])
+                if isinstance(binding.get("plan_revision"), (int, float))
+                else None
+            ),
+            first_cut_at=(
+                str(binding.get("first_cut_at"))
+                if binding.get("first_cut_at")
+                else None
+            ),
+            bound_shots=bound,
+            missing_shots=missing,
+        )
+
+    warnings = collect_warnings(document, storage=storage)
+    if recovered_from in {"backup", "snapshot"}:
+        warnings.append(f"工程从 {recovered_from} 恢复")
+    return EditingBriefRead(
+        project_id=document.project_id,
+        project_name=document.meta.name,
+        revision=document.meta.revision,
+        schema_version=document.schema_version,
+        sequence=EditingSequenceBriefRead(
+            id=sequence.id,
+            name=sequence.name,
+            revision=sequence.revision,
+            duration_ms=sequence_duration_ms(sequence),
+            locked=sequence.locked,
+            format=EditingSequenceFormatRead(
+                fps=sequence.format.fps,
+                width=sequence.format.width,
+                height=sequence.format.height,
+                sample_rate=sequence.format.sample_rate,
+                color_space=sequence.format.color_space,
+            ),
+        ),
+        tracks=[
+            EditingTrackBriefRead(
+                id=track.id,
+                type=track.type,
+                name=track.name,
+                index=track.index,
+                state=EditingTrackStateRead(
+                    locked=track.state.locked,
+                    muted=track.state.muted,
+                    solo=track.state.solo,
+                    hidden=track.state.hidden,
+                ),
+                item_count=len(track.items),
+            )
+            for track in sequence.tracks
+        ],
+        assets=counts,
+        director_binding=binding_read,
+        warnings=warnings,
+    )
+
+
+def build_timeline_page(
+    sequence: EditingSequence,
+    *,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+    track_types: set[str] | None = None,
+    kinds: set[str] | None = None,
+    page: int = 1,
+    page_size: int = 100,
+    text_preview_chars: int = 200,
+    shot_keys: dict[str, str] | None = None,
+) -> TimelinePageRead:
+    """Windowed, paginated timeline view for agent context."""
+
+    page = max(1, page)
+    page_size = max(1, min(200, page_size))
+
+    transition_in: dict[str, str] = {}
+    transition_out: dict[str, str] = {}
+    for transition in sequence.transitions:
+        transition_in[transition.to_item_id] = transition.id
+        transition_out[transition.from_item_id] = transition.id
+
+    filtered: list[tuple[object, object]] = []
+    for track in sequence.tracks:
+        if track_types and track.type not in track_types:
+            continue
+        for item in track.items:
+            item_start = item.timeline_start_ms
+            item_end = item_start + item_timeline_duration_ms(item)
+            if end_ms is not None and item_start >= end_ms:
+                continue
+            if start_ms is not None and item_end <= start_ms:
+                continue
+            if kinds and item.kind not in kinds:
+                continue
+            filtered.append((track, item))
+
+    total = len(filtered)
+    offset = (page - 1) * page_size
+    page_items = filtered[offset : offset + page_size]
+    has_more = offset + page_size < total
+
+    grouped: dict[str, list[TimelineItemCompactRead]] = {}
+    track_order: list[object] = []
+    for track, item in page_items:
+        if track.id not in grouped:
+            grouped[track.id] = []
+            track_order.append(track)
+        duration = item_timeline_duration_ms(item)
+        effect_types = [effect.type for effect in getattr(item, "effects", [])]
+        asset_id = None
+        source_in = None
+        source_out = None
+        text_preview = None
+        text_role = None
+        if item.kind == "clip":
+            asset_id = item.source.asset_id
+            source_in = item.source.in_ms
+            source_out = item.source.out_ms
+        elif item.kind == "overlay":
+            asset_id = item.asset_id
+        elif item.kind == "text":
+            content = item.text.content
+            text_role = item.text.role
+            if text_preview_chars > 0 and len(content) > text_preview_chars:
+                text_preview = content[:text_preview_chars] + "…"
+            else:
+                text_preview = content
+        grouped[track.id].append(
+            TimelineItemCompactRead(
+                id=item.id,
+                kind=item.kind,
+                track_id=track.id,
+                track_type=track.type,
+                start_ms=item.timeline_start_ms,
+                end_ms=item.timeline_start_ms + duration,
+                duration_ms=duration,
+                speed=getattr(item, "speed", 1.0),
+                enabled=getattr(item, "enabled", True),
+                asset_id=asset_id,
+                source_in_ms=source_in,
+                source_out_ms=source_out,
+                shot_id=getattr(item, "shot_id", None),
+                shot_key=(shot_keys or {}).get(item.id),
+                effect_types=effect_types,
+                transition_in_id=transition_in.get(item.id),
+                transition_out_id=transition_out.get(item.id),
+                text_preview=text_preview,
+                text_role=text_role,
+                created_by=getattr(item.provenance, "created_by", None),
+                updated_by=getattr(item.provenance, "updated_by", None),
+                user_modified=(
+                    getattr(item.provenance, "created_by", None) == "user"
+                    or getattr(item.provenance, "updated_by", None) == "user"
+                ),
+            )
+        )
+
+    return TimelinePageRead(
+        sequence_id=sequence.id,
+        sequence_revision=sequence.revision,
+        total_duration_ms=sequence_duration_ms(sequence),
+        page=page,
+        page_size=page_size,
+        total=total,
+        has_more=has_more,
+        tracks=[
+            TimelineTrackCompactRead(
+                id=track.id,
+                type=track.type,
+                name=track.name,
+                index=track.index,
+                state=EditingTrackStateRead(
+                    locked=track.state.locked,
+                    muted=track.state.muted,
+                    solo=track.state.solo,
+                    hidden=track.state.hidden,
+                ),
+                items=grouped[track.id],
+            )
+            for track in track_order
+        ],
+    )
+
+
+def build_compact_mutation_read(
+    document: EditingDocument,
+    sequence: EditingSequence | None,
+    *,
+    created_items,
+    updated_items,
+    deleted_item_ids,
+    warnings,
+    issues,
+    dry_run: bool,
+    valid: bool,
+    idempotent_replay: bool,
+) -> CompactMutationRead:
+    created_ids = [item.id for item in created_items]
+    updated_ids = [item.id for item in updated_items]
+    deleted_ids = list(deleted_item_ids or [])
+    return CompactMutationRead(
+        revision=document.meta.revision,
+        sequence_revision=sequence.revision if sequence is not None else None,
+        created_item_ids=created_ids,
+        updated_item_ids=updated_ids,
+        deleted_item_ids=deleted_ids,
+        counts={
+            "created": len(created_ids),
+            "updated": len(updated_ids),
+            "deleted": len(deleted_ids),
+        },
+        warnings=list(warnings or []),
+        issues=list(issues or []),
+        dry_run=dry_run,
+        valid=valid,
+        idempotent_replay=idempotent_replay,
     )

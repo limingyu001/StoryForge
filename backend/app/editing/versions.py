@@ -224,6 +224,10 @@ class VersionMixin:
             # instructions, so their records no longer describe the edit.
             preserved["applied_detail_instruction_ids"] = []
             preserved.pop("applied_detail_instructions", None)
+            if isinstance(preserved.get("shot_map"), dict):
+                preserved["shot_map"] = _prune_binding_shot_map(
+                    preserved["shot_map"], restored
+                )
             restored.extensions["director"] = preserved
             return
 
@@ -237,6 +241,15 @@ class VersionMixin:
             or restored_binding.get("applied_detail_instructions")
             or []
         )
+        if isinstance(merged.get("shot_map"), dict):
+            merged["shot_map"] = _prune_binding_shot_map(
+                merged["shot_map"], restored
+            )
+            if current_binding.get("shot_map") and not merged["shot_map"]:
+                # Undoing the first cut removes every bound item. Keep the
+                # session/job metadata but disable the stale map so the next
+                # director turn knows a rebind is required.
+                merged["needs_reconcile"] = True
         restored.extensions["director"] = merged
 
     def _merge_restored(
@@ -328,3 +341,46 @@ class VersionMixin:
                 "current_revision": current,
                 "changes": changes,
             }
+
+
+def _prune_binding_shot_map(shot_map, document) -> dict:
+    """Drop item ids that no longer exist after an undo/version restore.
+
+    The binding metadata itself (session/job/plan) is preserved by the caller.
+    A shot whose items are gone is marked ``missing``; if every shot loses its
+    items, the map is cleared so ``binding_ready`` becomes false and the next
+    director turn asks for a rebind.
+    """
+
+    existing = {
+        item.id
+        for sequence in document.sequences
+        for track in sequence.tracks
+        for item in track.items
+    }
+    pruned: dict[str, dict] = {}
+    for shot_key, raw in shot_map.items():
+        if not isinstance(raw, dict):
+            continue
+        entry = dict(raw)
+        for field in ("clip_item_ids", "text_item_ids", "item_ids"):
+            value = entry.get(field)
+            if isinstance(value, list):
+                entry[field] = [
+                    item_id for item_id in value if item_id in existing
+                ]
+        if not any(
+            entry.get(field)
+            for field in ("clip_item_ids", "text_item_ids", "item_ids")
+        ):
+            entry["status"] = "missing"
+        pruned[shot_key] = entry
+    if pruned and not any(
+        any(
+            entry.get(field)
+            for field in ("clip_item_ids", "text_item_ids", "item_ids")
+        )
+        for entry in pruned.values()
+    ):
+        return {}
+    return pruned

@@ -49,14 +49,19 @@ class EditingAgentCapabilities(_Contract):
                 "style",
             ],
             limits={
-                "speed_range": [0.5, 2.0],
+                "speed_range": [0.25, 4.0],
                 "max_text_chars": 60,
                 "max_affected_shots_per_instruction": 150,
             },
-            text_animations=["fade", "float", "slide_up"],
+            text_animations=[
+                "none",
+                "fade",
+                "slide_up",
+                "slide_down",
+                "pop",
+            ],
             transition_types=[
                 "cross_dissolve",
-                "fade",
                 "slide",
                 "wipe",
                 "zoom_dissolve",

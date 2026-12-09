@@ -9,6 +9,7 @@ from app.core.exceptions import (
     EditingValidationError,
 )
 from app.editing.change_log import diff_documents
+from app.editing.core import current_actor
 from app.editing.ids import new_id
 from app.editing.migrations import migrate_document
 from app.editing.schema import EditingDocument, LastWrite
@@ -81,7 +82,7 @@ class UndoMixin:
                     revision=restored.meta.revision,
                     transaction_id=transaction_id,
                     idempotency_key=None,
-                    actor="user",
+                    actor=current_actor(),
                     result={"operation": "undo"},
                 )
                 self.store.write(
@@ -97,7 +98,7 @@ class UndoMixin:
                 self.change_log.append(
                     project.id,
                     revision=restored.meta.revision,
-                    actor="user",
+                    actor=current_actor(),
                     transaction_id=transaction_id,
                     op="undo",
                     summary="撤销上一步操作",

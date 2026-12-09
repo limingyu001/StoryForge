@@ -30,6 +30,16 @@ export interface DirectorSession {
   updated_at: string | null
 }
 
+export interface DirectorTurnProgress {
+  session_id: string
+  client_message_id: string | null
+  stage: string
+  message: string
+  elapsed_ms: number
+  done: boolean
+  error: string | null
+}
+
 export interface DirectorSelection {
   item_ids: string[]
   storyboard_shot_ids: string[]

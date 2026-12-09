@@ -65,6 +65,9 @@ class DirectorArtifactRead(BaseModel):
     status: str
     base_plan_revision: int
     base_editing_revision: int
+    # The immutable plan revision this storyboard artifact produces. ``None``
+    # for detail edits and legacy artifacts.
+    plan_revision: int | None = None
     human_summary: str
     payload: dict[str, Any] = Field(default_factory=dict)
     report: dict[str, Any] | None = None
@@ -79,6 +82,18 @@ class DirectorTurnRead(BaseModel):
     needs_clarification: bool = False
     clarification_question: str | None = None
     status: str = "draft"
+
+
+class DirectorTurnProgressRead(BaseModel):
+    """Action-level progress of one director turn (not model reasoning)."""
+
+    session_id: str
+    client_message_id: str | None = None
+    stage: str = "idle"
+    message: str = ""
+    elapsed_ms: int = 0
+    done: bool = False
+    error: str | None = None
 
 
 class DirectorArtifactConfirm(BaseModel):

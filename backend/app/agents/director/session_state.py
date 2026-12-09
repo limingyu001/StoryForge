@@ -39,6 +39,9 @@ class SessionState:
     last_applied_artifact_id: str | None = None
     last_apply_report: dict[str, Any] | None = None
     needs_reconcile: bool = False
+    # The initial "lay the plan as the first cut" offer. It is pending, but it
+    # must not block the user from asking for a revision before applying it.
+    initial_first_cut_artifact_id: str | None = None
 
     def merge_intent(self, intent: RevisionIntent) -> None:
         """Persist only the parts the user asked to remember.
@@ -100,6 +103,9 @@ class SessionState:
                 "last_applied_artifact_id": self.last_applied_artifact_id,
                 "last_apply_report": self.last_apply_report,
                 "needs_reconcile": self.needs_reconcile,
+                "initial_first_cut_artifact_id": (
+                    self.initial_first_cut_artifact_id
+                ),
             },
             ensure_ascii=False,
         )
@@ -132,6 +138,11 @@ class SessionState:
                 else None
             ),
             needs_reconcile=bool(payload.get("needs_reconcile")),
+            initial_first_cut_artifact_id=(
+                str(payload.get("initial_first_cut_artifact_id"))
+                if payload.get("initial_first_cut_artifact_id")
+                else None
+            ),
         )
         for attribute in (
             "banned_media_ids",

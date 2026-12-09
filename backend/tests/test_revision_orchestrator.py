@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from app.agents.director.revision_orchestrator import (
     DirectorRevisionOrchestrator,
 )
@@ -13,6 +15,7 @@ from revision_helpers import (
     detail_intent_payload,
     framework_intent_payload,
     make_context,
+    make_editing_view,
     make_plan,
 )
 
@@ -49,6 +52,9 @@ def test_detail_turn_returns_instruction_without_shot_list(
     assert artifact.constraints.preserve_shot_list is True
     assert turn.plan is None
     assert "不改镜头列表" in turn.result.message
+    # The model echoed a placeholder id; it must never become a DB primary key.
+    assert artifact.instruction_id != "ins_test"
+    assert re.fullmatch(r"ins_[0-9a-f]{12}", artifact.instruction_id)
 
 
 def test_framework_turn_returns_revised_shot_list(
@@ -82,6 +88,75 @@ def test_framework_turn_returns_revised_shot_list(
     assert turn.plan is not None
     assert turn.plan.plan_revision == plan.plan_revision + 1
     assert "改变镜头列表" in turn.result.message
+
+
+def test_apply_current_plan_creates_a_first_cut_artifact(
+    sample_input, tmp_path
+) -> None:
+    plan = make_plan(sample_input, tmp_path)
+    editing = make_editing_view(plan, bind_first_shot=False)
+    context = make_context(sample_input, plan, editing=editing)
+    payload = {
+        "raw_text": "按现在的故事线开始剪辑",
+        "summary": "按当前故事线执行剪辑",
+        "category": "structure",
+        "scope": "framework",
+        "targets": [],
+        "desired_outcome": {"description": "生成或应用现有时间线"},
+        "requested_operations": [
+            "apply_current_plan",
+            "start_editing",
+            "generate_timeline",
+        ],
+        "needs_clarification": False,
+        "confidence": 0.9,
+    }
+    llm = FakeLLM({"revision_intent": payload})
+
+    turn = DirectorRevisionOrchestrator(llm).handle_message(
+        "按现在的故事线开始剪辑", None, context
+    )
+
+    assert turn.result.needs_clarification is False
+    assert turn.result.status == "awaiting_apply"
+    assert llm.calls == ["revision_intent"]
+    artifact = turn.result.artifacts[0]
+    assert isinstance(artifact, StoryboardRevision)
+    assert artifact.plan_revision == plan.plan_revision
+    assert len(artifact.shots) == len(plan.shots)
+    assert artifact.apply.confirm_required is False
+    assert "首剪" in artifact.human_summary
+
+
+def test_structure_intent_is_never_routed_to_detail(
+    sample_input, tmp_path
+) -> None:
+    plan = make_plan(sample_input, tmp_path)
+    context = make_context(sample_input, plan)
+    act_id = "act_2"
+    act = next(item for item in plan.story.acts if item.act_id == act_id)
+    shots = _act_shots(plan, act_id)
+    payload = framework_intent_payload(act_id=act_id)
+    # No explicit structural operation: the guard must use the category.
+    payload["requested_operations"] = []
+    llm = FakeLLM(
+        {
+            "revision_intent": payload,
+            "change_classify": {"scope": "detail"},
+            "story_revision": {
+                "act": act.model_dump(mode="json"),
+                "shots": shots,
+            },
+        }
+    )
+
+    turn = DirectorRevisionOrchestrator(llm).handle_message(
+        "按现在的故事线开始剪辑", None, context
+    )
+
+    assert turn.result.needs_clarification is False
+    assert turn.result.artifacts
+    assert isinstance(turn.result.artifacts[0], StoryboardRevision)
 
 
 def test_clarification_does_not_call_more_stages(

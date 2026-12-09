@@ -31,6 +31,16 @@ def test_stub_capabilities_cover_detail_categories() -> None:
     caps = StubEditingAgent().capabilities()
     assert caps.supports_dry_run is True
     assert "subtitle_text" in caps.supported_detail_categories
+    assert caps.text_animations == [
+        "none",
+        "fade",
+        "slide_up",
+        "slide_down",
+        "pop",
+    ]
+    assert "cross_dissolve" in caps.transition_types
+    assert "fade" not in caps.transition_types
+    assert caps.limits["speed_range"] == [0.25, 4.0]
 
 
 def test_stub_detail_dry_run_preserves_shot_list() -> None:

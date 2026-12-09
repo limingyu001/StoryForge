@@ -1,7 +1,9 @@
 from functools import lru_cache
 
 from app.agents.director.llm import build_director_llm
-from app.agents.editor.stub import StubEditingAgent
+from app.agents.editor.orchestration.budget import RunBudget
+from app.agents.editor.orchestration.llm import build_editing_agent_llm
+from app.agents.editor.service import EditingAgentService
 from app.asset_library.catalog import AssetCatalog
 from app.asset_library.client import AssetLibraryClient
 from app.asset_library.importer import AssetImporter
@@ -105,14 +107,34 @@ def get_editing_service() -> EditingService:
 
 
 @lru_cache
-def get_editing_agent() -> StubEditingAgent:
+def get_editing_agent() -> EditingAgentService:
     """Return the editing-agent implementation.
 
-    Only the offline stub exists today. The real agent can replace this factory
-    without changing the director service.
+    v1 executes deterministic detail instructions; storyboard revisions remain
+    unsupported until the agent orchestration layer exists.
     """
 
-    return StubEditingAgent()
+    settings = get_settings()
+    return EditingAgentService(
+        editing_service=get_editing_service(),
+        render_service=get_render_service(),
+        session_factory=SessionLocal,
+        llm=build_editing_agent_llm(settings),
+        max_llm_attempts=settings.editing_agent_max_llm_attempts,
+        budget=RunBudget(
+            max_llm_calls=settings.editing_agent_max_llm_attempts,
+            max_tool_calls=settings.editing_agent_max_tool_calls,
+            max_total_tokens=settings.editing_agent_max_total_tokens,
+            max_cost_usd=settings.editing_agent_max_cost_usd,
+            max_affected_items=settings.editing_agent_max_affected_items,
+            max_operations=settings.editing_agent_max_operations,
+        ),
+        max_repair_attempts=settings.editing_agent_max_repair_attempts,
+        max_transaction_retries=(
+            settings.editing_agent_max_transaction_retries
+        ),
+        max_affected_shots=settings.editing_agent_max_affected_shots,
+    )
 
 
 @lru_cache

@@ -109,6 +109,15 @@ def test_session_message_artifact_and_capabilities(
     assert body["artifacts"][0]["status"] == "awaiting_confirm"
     artifact_id = body["artifacts"][0]["id"]
 
+    progress = api_client.get(
+        f"/api/projects/{project_id}/director/sessions/{session_id}/progress"
+    )
+    assert progress.status_code == 200, progress.text
+    progress_body = progress.json()
+    assert progress_body["done"] is True
+    assert progress_body["stage"] in {"done", "failed"}
+    assert progress_body["elapsed_ms"] >= 0
+
     read = api_client.get(
         f"/api/projects/{project_id}/director/artifacts/{artifact_id}"
     )
@@ -141,3 +150,18 @@ def test_missing_session_returns_404(api_client) -> None:
         f"/api/projects/{PROJECT_ID}/director/sessions/dsn_missing"
     )
     assert response.status_code == 404
+
+def test_guard_maps_director_model_failures_to_502() -> None:
+    import pytest
+    from fastapi import HTTPException
+
+    from app.agents.director.errors import DirectorJobError
+    from app.api.routes.director_conversation import _guard
+
+    def _boom():
+        raise DirectorJobError("E201", "upstream timeout")
+
+    with pytest.raises(HTTPException) as excinfo:
+        _guard(_boom)
+    assert excinfo.value.status_code == 502
+    assert "E201" in excinfo.value.detail

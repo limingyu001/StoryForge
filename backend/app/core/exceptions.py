@@ -295,6 +295,41 @@ class EditingNotFoundError(EditingError):
         return detail
 
 
+class EditingTimelineNotEmptyError(EditingError):
+    """Raised when a replace-mode first cut would overwrite an edited timeline.
+
+    ``state`` mirrors the ownership classification used by the editing agent:
+    ``director_first_cut`` / ``user_built`` / ``mixed`` / ``unbound``.
+    """
+
+    code = "EDITING_TIMELINE_NOT_EMPTY"
+    http_status = 409
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        state: str = "unknown",
+        item_count: int = 0,
+        user_item_count: int = 0,
+    ) -> None:
+        super().__init__(message)
+        self.state = state
+        self.item_count = item_count
+        self.user_item_count = user_item_count
+
+    def to_detail(self) -> dict:
+        detail = super().to_detail()
+        detail.update(
+            {
+                "state": self.state,
+                "item_count": self.item_count,
+                "user_item_count": self.user_item_count,
+            }
+        )
+        return detail
+
+
 class EditingItemOverlapError(EditingError):
     code = "EDITING_ITEM_OVERLAP"
     http_status = 422

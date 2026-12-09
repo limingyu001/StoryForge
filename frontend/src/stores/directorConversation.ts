@@ -6,6 +6,8 @@ import {
   confirmDirectorArtifact,
   createDirectorSession,
   getDirectorArtifact,
+  getDirectorSession,
+  getDirectorTurnProgress,
   getEditingAgentCapabilities,
   listDirectorMessages,
   sendDirectorMessage,
@@ -39,6 +41,9 @@ export const useDirectorConversationStore = defineStore(
     const loading = ref(false)
     const sending = ref(false)
     const error = ref('')
+    const progressText = ref('')
+    const progressElapsedMs = ref(0)
+    let progressTimer: number | null = null
     let loadedProjectId = ''
 
     const sessionReady = computed(() => Boolean(session.value?.id))
@@ -50,6 +55,94 @@ export const useDirectorConversationStore = defineStore(
       ),
     )
     const bindingReady = computed(() => session.value?.binding_ready ?? false)
+
+    function isTimeoutError(raw: unknown): boolean {
+      const value = raw as { code?: string; message?: string }
+      return (
+        value?.code === 'ECONNABORTED' ||
+        /timeout/i.test(value?.message || '')
+      )
+    }
+
+    function stopProgressPolling(): void {
+      if (progressTimer !== null) {
+        window.clearInterval(progressTimer)
+        progressTimer = null
+      }
+    }
+
+    function resetProgress(): void {
+      stopProgressPolling()
+      progressText.value = ''
+      progressElapsedMs.value = 0
+    }
+
+    async function pollProgress(
+      projectId: string,
+      sessionId: string,
+      clientMessageId: string,
+    ) {
+      try {
+        const progress = await getDirectorTurnProgress(
+          projectId,
+          sessionId,
+          clientMessageId,
+        )
+        if (progress.stage !== 'idle') {
+          progressText.value = progress.message
+          progressElapsedMs.value = progress.elapsed_ms
+        }
+        if (progress.done && progress.stage !== 'idle') {
+          stopProgressPolling()
+        }
+        return progress
+      } catch {
+        return null
+      }
+    }
+
+    function startProgressPolling(
+      projectId: string,
+      sessionId: string,
+      clientMessageId: string,
+    ): void {
+      stopProgressPolling()
+      void pollProgress(projectId, sessionId, clientMessageId)
+      progressTimer = window.setInterval(() => {
+        void pollProgress(projectId, sessionId, clientMessageId)
+      }, 1200)
+    }
+
+    async function waitForTurnCompletion(
+      projectId: string,
+      sessionId: string,
+      clientMessageId: string,
+    ): Promise<boolean> {
+      const deadline = Date.now() + 10 * 60 * 1000
+      let idlePolls = 0
+      while (Date.now() < deadline) {
+        const progress = await pollProgress(
+          projectId,
+          sessionId,
+          clientMessageId,
+        )
+        if (progress && progress.stage === 'idle') {
+          idlePolls += 1
+          if (idlePolls >= 15) return false
+        } else {
+          idlePolls = 0
+        }
+        if (progress?.done && progress.stage !== 'idle') {
+          if (progress.error) {
+            error.value = progress.error
+            return false
+          }
+          return true
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 2000))
+      }
+      return false
+    }
 
     function rememberArtifact(artifact: DirectorArtifact): void {
       artifacts.value = { ...artifacts.value, [artifact.id]: artifact }
@@ -128,6 +221,17 @@ export const useDirectorConversationStore = defineStore(
       }
     }
 
+    async function refreshSession(): Promise<void> {
+      const projectId = editing.projectId
+      const current = session.value
+      if (!projectId || !current) return
+      try {
+        session.value = await getDirectorSession(projectId, current.id)
+      } catch {
+        // The artifact status is still authoritative locally.
+      }
+    }
+
     async function send(
       text: string,
       mode: DirectorMessageMode = 'auto',
@@ -140,6 +244,7 @@ export const useDirectorConversationStore = defineStore(
       sending.value = true
       error.value = ''
       const clientMessageId = newClientMessageId()
+      startProgressPolling(projectId, current.id, clientMessageId)
       const optimistic: DirectorMessage = {
         id: `local-${clientMessageId}`,
         session_id: current.id,
@@ -170,15 +275,43 @@ export const useDirectorConversationStore = defineStore(
         if (turn.needs_clarification) {
           error.value = ''
         }
+        if (
+          turn.artifacts.some((artifact) => artifact.status === 'applied')
+        ) {
+          // Auto-apply happens inside the chat request; refresh the workbench
+          // timeline and the session's binding state without a page reload.
+          await editing.reload()
+          await refreshSession()
+        }
         return true
       } catch (raw) {
-        error.value = extractErrorMessage(raw)
+        if (isTimeoutError(raw)) {
+          // The backend turn may still be running; keep polling progress and
+          // reconcile from the server instead of dropping a completed turn.
+          error.value = '请求超时，后台可能仍在处理，正在等待结果…'
+          const reconciled = await waitForTurnCompletion(
+            projectId,
+            current.id,
+            clientMessageId,
+          )
+          if (reconciled) {
+            await loadMessages()
+            await editing.reload()
+            await refreshSession()
+            error.value = ''
+            return true
+          }
+          if (!error.value) error.value = extractErrorMessage(raw)
+        } else {
+          error.value = extractErrorMessage(raw)
+        }
         messages.value = messages.value.filter(
           (message) => message.id !== optimistic.id,
         )
         return false
       } finally {
         sending.value = false
+        resetProgress()
       }
     }
 
@@ -190,6 +323,7 @@ export const useDirectorConversationStore = defineStore(
         const artifact = await confirmDirectorArtifact(projectId, id)
         rememberArtifact(artifact)
         await editing.reload()
+        await refreshSession()
         return true
       } catch (raw) {
         error.value = extractErrorMessage(raw)
@@ -219,6 +353,7 @@ export const useDirectorConversationStore = defineStore(
       loading.value = false
       sending.value = false
       error.value = ''
+      resetProgress()
       loadedProjectId = ''
     }
 
@@ -230,6 +365,8 @@ export const useDirectorConversationStore = defineStore(
       loading,
       sending,
       error,
+      progressText,
+      progressElapsedMs,
       sessionReady,
       pendingArtifacts,
       bindingReady,

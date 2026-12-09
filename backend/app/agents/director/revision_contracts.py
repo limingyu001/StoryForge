@@ -166,6 +166,12 @@ class StoryboardRevision(_Contract):
     session_id: str
     project_id: str
     base: PlanBase
+    # The plan revision this artifact will apply. The artifact store allocates
+    # it with ``next_plan_revision()`` when the artifact is persisted; readers
+    # must use this value instead of guessing ``base.plan_revision + 1``.
+    # ``None`` marks a legacy artifact whose plan revision cannot be resolved;
+    # such an artifact must not be applied.
+    plan_revision: int | None = Field(default=None, ge=1)
     intent: RevisionIntent
     story: Story
     shots: list[Shot] = Field(default_factory=list)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any
 
@@ -21,6 +22,8 @@ from app.agents.director.revision_contracts import (
     RevisionIntent,
 )
 from app.agents.editor.contracts import EditingAgentCapabilities
+
+_INSTRUCTION_ID = re.compile(r"^ins_[0-9a-f]{12}$")
 
 _STRUCTURAL_FORBIDDEN = [
     "add_remove_shots",
@@ -163,7 +166,9 @@ def _coerce_instruction(
     apply_policy = _apply_policy(raw_apply)
 
     instruction_id = str(data.get("instruction_id") or "")
-    if not instruction_id.startswith("ins_"):
+    if not _INSTRUCTION_ID.fullmatch(instruction_id):
+        # Never trust a model-supplied placeholder such as "ins_temp"; artifact
+        # ids are database primary keys and must be unique.
         instruction_id = f"ins_{uuid.uuid4().hex[:12]}"
 
     human_summary = str(

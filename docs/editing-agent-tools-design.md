@@ -1,6 +1,9 @@
 # 剪辑 Agent 工具设计稿（v1）
 
-> 状态：设计稿，未实现
+> 状态：设计稿；Phase 0 五项前置能力、首剪闭环与细节修订工具已实现（2026-12-08），Agent 编排层尚未实现
+>
+> 执行计划与实现状态见 [editing-agent-executor-plan.md](editing-agent-executor-plan.md)。
+> 编排层设计见 [editing-agent-orchestration-design.md](editing-agent-orchestration-design.md)。
 > 前提：剪辑工作台 schema 1.6、导演 Agent 与导演会话已实现，剪辑 Agent 尚未接入
 > 范围：定义剪辑 Agent 可以调用的工具契约，不包含 Agent 编排、提示词、模型选择
 > 原则：工具是工作台稳定能力的薄适配层；先在 workbench 补能力，再做工具，最后做 Agent
@@ -112,6 +115,7 @@ v1 建议**进程内运行**，与导演 Agent 一样直接依赖 `EditingServic
 | 读上下文 | `get_project_brief` | 工程级摘要：revision、序列、轨道、素材、绑定状态 |
 | 读上下文 | `read_timeline` | 按窗口/轨道/镜头读取紧凑时间线 |
 | 读上下文 | `read_item` | 单个片段的完整细节 |
+| 读上下文 | `read_binding` | 导演 shot_map、act_id、悬空引用 |
 | 读上下文 | `resolve_plan` | 导演方案 → 工作台可执行解析，不写盘 |
 | 读上下文 | `list_capabilities` | 可用效果、转场、文字动画、混合模式、限制 |
 | 原子编辑 | `assemble_first_cut` | 导演方案 → 首版时间线，写绑定 |
@@ -1797,3 +1801,126 @@ Phase 4：剪辑 Agent
 以及
 用户细节修改 → 原子执行 → 验收 → 再预览
 ```
+
+---
+
+## 17. Phase 0 实现状态（2026-12-08）
+
+五项前置能力已落地，工具层尚未实现。
+
+### 17.1 actor / provenance
+
+- `EditingCore.write_as(actor)` 上下文管理器；
+- `WRITE_ACTOR` ContextVar，默认 `user`；
+- `Provenance.created_by` / `updated_by`、`meta.last_write.actor`、change log actor 统一读取当前 actor；
+- Agent 工具调用方式：
+
+```python
+with editing_service.write_as("agent"):
+    editing_service.apply_plan(...)
+```
+
+- 未包上下文的现有工作台调用行为不变，仍写 `user`。
+
+### 17.2 导演绑定写入
+
+- 新增 `backend/app/editing/binding.py::BindingMixin.write_director_binding`；
+- 新增 `PUT /projects/{id}/editing/director-binding`；
+- 校验：
+  - `shot_map` 结构；
+  - 引用的 `clip_item_ids` / `text_item_ids` / `item_ids` 必须存在；
+  - `storyboard_id` / `shot_id` 必须存在；
+  - `status` 取值；
+- 写入 `extensions.director`，一次 revision、一条 `bind_director` change log；
+- undo/版本恢复时：
+  - 仍保留 session/job/plan 元信息；
+  - 引用已不存在的 item 会被裁剪；
+  - 所有镜头都失去引用时清空 `shot_map` 并标记 `needs_reconcile=true`，让 `binding_ready` 变为 false。
+
+### 17.3 PlanApplier 一次写盘
+
+- 新增 `backend/app/editing/plan_apply.py::PlanApplyMixin.apply_plan`；
+- 新增 `backend/app/schemas/plan.py`：
+  - `PlanApplyRequest`
+  - `PlanTrackSpec` / `PlanClipSpec` / `PlanTextSpec` / `PlanOverlaySpec`
+  - `PlanTransitionSpec` / `PlanLinkedGroupSpec`
+  - `PlanDirectorBinding` / `PlanDirectorShotBinding`
+- 支持：
+  - `replace` / `append` / `merge`；
+  - 复用或创建轨道；
+  - 视频/音频/图片/文字/叠加片段；
+  - 转场；
+  - A/V 联动组；
+  - 用 `local_id` 引用同一次构建中的片段；
+  - 首剪绑定与时间线同一次写盘；
+  - `dry_run`。
+- 一次 `validate_document`、一次 `store.write`、一个 revision、一个 undo；
+- HTTP 入口：`POST /projects/{id}/editing/plan`，返回紧凑结果，支持 `dry_run`。
+
+### 17.4 紧凑读/写
+
+- `build_brief`：工程摘要，不含 item 列表；
+- `build_timeline_page`：按窗口/轨道/类型过滤、分页，最多 200 条/页；
+- `build_compact_mutation_read`：只返回 ID、revision、计数、warnings、issues；
+- 新增：
+  - `GET /projects/{id}/editing/brief`
+  - `GET /projects/{id}/editing/sequences/{sequence_id}/timeline`
+  - `POST /projects/{id}/editing/transactions?compact=true`
+- 其他 item 级写接口默认仍返回完整 sequence，保证现有前端不变；未来工具层直接使用 `build_compact_mutation_read` 或在进程内裁剪。
+
+### 17.5 能力声明
+
+- `EditingAgentCapabilities.default` 已修正：
+  - `text_animations = none/fade/slide_up/slide_down/pop`；
+  - `transition_types = cross_dissolve/slide/wipe/zoom_dissolve/audio_crossfade`；
+  - `speed_range = [0.25, 4.0]`。
+
+### 17.6 测试
+
+新增：
+
+- `backend/tests/test_editing_actor_binding.py`
+- `backend/tests/test_editing_plan_apply.py`
+- `backend/tests/test_editing_compact.py`
+- `backend/tests/test_editing_agent_stub.py` 增加能力断言
+
+验证：
+
+```text
+380 passed, 1 skipped（2026-12-08）
+```
+
+### 17.7 首版工具执行器（2026-12-08）
+
+已实现：
+
+- `ToolRegistry` / `ToolExecutor` / 统一错误映射 / 紧凑返回；
+- `get_project_brief` / `read_timeline` / `read_item` / `list_capabilities`；
+- `resolve_plan` / `assemble_first_cut`；
+- `validate_edit` / `render`；
+- 导演方案编译器：media_id→asset_id、转场/构图/字幕/音乐映射、首剪布局、A/V 联动、绑定；
+- 测试见 `test_editing_tool_plan.py` / `test_editing_tool_executor.py`。
+
+Phase 2 细节修订工具（2026-12-08）已实现：
+
+- `edit_items`：扩展事务 op（effect / transition / track / link / split / move / add_track / delete_track）+ `local_id`；
+- `edit_text`：add / update / remove / generate_subtitles；
+- `mix_audio`：add_cue / update_mix / duck / set_native；
+- `apply_detail_instruction`：确定性执行字幕文案/样式、调色、现有转场替换；语义不明确的类别返回 `unsupported`；
+- `list_text_styles` / `list_transcripts` 读工具。
+
+Phase 3 导演会话接入（2026-12-08）已实现：
+
+- `EditingAgentService` 实现 `EditingAgentPort`；
+- `DetailEditInstruction` 走 `apply_detail_instruction`，返回 `DryRunResult` / `ApplyReport`；
+- `StoryboardRevision` 仍返回 `unsupported`，等待故事板重剪原语；
+- `deps.get_editing_agent` 默认使用真实服务，测试仍可覆盖为 stub。
+
+仍未做：
+
+- 完整语义指令的 LLM 解释（当前只执行确定性字段）；
+- 工作台故事板创建（首剪绑定只写 clip/text item ids）；
+- 素材库音乐自动导入；
+- 严格帧网格吸附；
+- TTS 配音；
+- 故事板重剪所需的区间重建、换素材、整体移位原语。

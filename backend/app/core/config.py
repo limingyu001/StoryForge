@@ -109,6 +109,23 @@ class Settings(BaseSettings):
     editing_agent_backend: str = "stub"
     editing_agent_base_url: str = ""
     editing_agent_timeout_seconds: int = Field(default=120, ge=10)
+    # Empty model/API key fall back to the director LLM configuration.
+    editing_agent_model: str = ""
+    editing_agent_llm_api_key: str = ""
+    editing_agent_max_tokens: int = Field(default=4096, ge=256)
+    editing_agent_cost_per_1k_tokens: float = Field(default=0.002, ge=0)
+    editing_agent_max_llm_attempts: int = Field(default=2, ge=1, le=5)
+    # Per-turn RunBudget. The context builder alone can use ~30 reads for a
+    # 20-target turn, so the tool ceiling is intentionally above the design's
+    # original 12.
+    editing_agent_max_tool_calls: int = Field(default=60, ge=1)
+    editing_agent_max_total_tokens: int = Field(default=20_000, ge=0)
+    editing_agent_max_cost_usd: float = Field(default=0.20, ge=0)
+    editing_agent_max_operations: int = Field(default=200, ge=1)
+    editing_agent_max_affected_items: int = Field(default=150, ge=1)
+    editing_agent_max_affected_shots: int = Field(default=150, ge=1)
+    editing_agent_max_repair_attempts: int = Field(default=1, ge=0, le=5)
+    editing_agent_max_transaction_retries: int = Field(default=1, ge=0, le=5)
 
     # --- Text-to-speech (Xiaomi MiMo) ---
     tts_model: str = "mimo-v2.5-tts"
@@ -201,6 +218,14 @@ class Settings(BaseSettings):
             return ""
         key = dashscope.get("api_key")
         return key.strip() if isinstance(key, str) else ""
+
+    @property
+    def resolved_editing_agent_api_key(self) -> str:
+        """Explicit key wins; otherwise reuse the director's resolved key."""
+
+        if self.editing_agent_llm_api_key.strip():
+            return self.editing_agent_llm_api_key.strip()
+        return self.resolved_director_llm_api_key
 
     @property
     def resolved_mimo_api_key(self) -> str:
