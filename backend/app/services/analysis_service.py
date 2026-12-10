@@ -8,6 +8,7 @@ import logging
 import threading
 from concurrent.futures import Executor, ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -54,9 +55,36 @@ STAGE_MESSAGES = {
     "frames": "抽帧中",
     "ingest": "文档入库与切块",
     "embedding": "向量化",
+    "reuse": "复用已有分析结果",
     "done": "分析完成",
     "failed": "分析失败",
 }
+
+# Bump when the engine code, prompts or output schema change in a way that
+# invalidates previously produced documents. The engine config file is hashed
+# separately, so model/threshold changes are picked up automatically.
+ANALYSIS_PIPELINE_VERSION = "analysis-pipeline-1"
+
+
+@lru_cache(maxsize=4)
+def compute_pipeline_signature(config_path: str, pipeline_version: str) -> str:
+    """Fingerprint of everything that determines analysis document content."""
+    digest = hashlib.sha256()
+    digest.update(pipeline_version.encode("utf-8"))
+    digest.update(b"\0")
+    try:
+        raw = Path(config_path).read_bytes()
+    except OSError:
+        raw = b""
+    try:
+        payload = json.loads(raw.decode("utf-8-sig"))
+        canonical = json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    except (UnicodeError, ValueError):
+        canonical = raw
+    digest.update(canonical)
+    return digest.hexdigest()
 
 
 def _as_aware(value: datetime | None) -> datetime | None:
@@ -202,6 +230,9 @@ class AnalysisService:
             thread_name_prefix="storyforge-analysis",
         )
         self._start_lock = threading.Lock()
+        self.pipeline_signature = compute_pipeline_signature(
+            str(settings.analysis_config), ANALYSIS_PIPELINE_VERSION
+        )
 
     # --- public queries ---------------------------------------------------
 
@@ -293,6 +324,7 @@ class AnalysisService:
                     project=project,
                     media=media,
                     force=run is not None,
+                    allow_reuse=True,
                 )
                 results.append(
                     _batch_item(
@@ -332,7 +364,12 @@ class AnalysisService:
         project: Project,
         media: MediaFile,
         force: bool = False,
+        allow_reuse: bool | None = None,
     ) -> AnalysisRun:
+        # An explicit "重新分析" must run the engine; the batch path can opt in
+        # to reuse even when it is replacing a failed run.
+        if allow_reuse is None:
+            allow_reuse = not force
         if media.file_type == "audio":
             raise AnalysisConflictError("音频素材不支持内容分析")
         if media.file_type != "video":
@@ -380,6 +417,8 @@ class AnalysisService:
                 message=STAGE_MESSAGES["queued"],
                 work_dir=work_dir,
                 warnings=[],
+                pipeline_signature=self.pipeline_signature,
+                reuse_allowed=allow_reuse,
             )
             project.status = ProjectStatus.ANALYZING.value
             db.add(run)
@@ -448,6 +487,11 @@ class AnalysisService:
             self._mark_engine_failed(run_id, f"分析目录无效：{error}")
             return
         progress_path = output_dir / "debug" / "progress.jsonl"
+
+        # Same video already analysed in another project: copy its documents
+        # and re-ingest instead of paying for the engine + model calls again.
+        if run.reuse_allowed and self._try_reuse(db, run, media, output_dir):
+            return
 
         last_update = [0.0]
 
@@ -567,6 +611,208 @@ class AnalysisService:
             return
 
         self._cleanup_old_runs(run)
+
+    # --- reuse across projects -------------------------------------------
+
+    def _try_reuse(
+        self,
+        db: Session,
+        run: AnalysisRun,
+        media: MediaFile,
+        output_dir: Path,
+    ) -> bool:
+        """Fill ``run`` from an identical video's finished analysis.
+
+        Returns True when the run was handled (successfully or with a recorded
+        ingest failure). False means the caller should run the engine.
+        """
+        if not run.pipeline_signature:
+            return False
+        content_sha256 = self._ensure_content_sha256(db, media)
+        if not content_sha256:
+            return False
+        source = self._find_reusable_run(
+            db,
+            content_sha256=content_sha256,
+            pipeline_signature=run.pipeline_signature,
+            exclude_run_id=run.id,
+        )
+        if source is None:
+            db.rollback()
+            return False
+
+        try:
+            detail, index, detail_bytes, index_bytes = self._load_reusable_documents(
+                db, source
+            )
+        except Exception:
+            db.rollback()
+            logger.warning(
+                "Reusable analysis %s could not be loaded; running the engine",
+                source.id,
+                exc_info=True,
+            )
+            return False
+
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            (output_dir / "analysis_detail.json").write_bytes(detail_bytes)
+            (output_dir / "search_index.json").write_bytes(index_bytes)
+        except OSError as error:
+            db.rollback()
+            logger.warning(
+                "Could not copy reusable analysis %s for run %s: %s",
+                source.id,
+                run.id,
+                error,
+            )
+            return False
+
+        run = db.get(AnalysisRun, run.id)
+        if run is None:
+            db.rollback()
+            return False
+        run.engine_status = (
+            source.engine_status
+            if source.engine_status
+            in (EngineStatus.SUCCEEDED.value, EngineStatus.PARTIAL.value)
+            else EngineStatus.SUCCEEDED.value
+        )
+        run.index_status = IndexStatus.INDEXING.value
+        run.stage = "reuse"
+        run.progress = 92
+        run.message = STAGE_MESSAGES["reuse"]
+        run.detail_path = f"{(run.work_dir or '').rstrip('/')}/analysis_detail.json"
+        run.index_path = f"{(run.work_dir or '').rstrip('/')}/search_index.json"
+        run.detail_sha256 = hashlib.sha256(detail_bytes).hexdigest()
+        run.index_sha256 = hashlib.sha256(index_bytes).hexdigest()
+        run.duration_ms = source.duration_ms
+        run.has_audio = source.has_audio
+        run.warnings = list(source.warnings or [])
+        run.reused_from_run_id = source.id
+        db.commit()
+
+        try:
+            ingest_result = self.ingest_service.ingest_run(
+                db,
+                run=run,
+                media=media,
+                detail=detail,
+                index=index,
+                detail_path=run.detail_path,
+                index_path=run.index_path,
+                detail_sha256=run.detail_sha256,
+                index_sha256=run.index_sha256,
+                progress=lambda stage, progress, message: self._update_progress(
+                    run.id, stage, progress, message, allow_indexing=True
+                ),
+            )
+        except Exception as error:
+            logger.exception("reused analysis ingest failed for %s", run.id)
+            self._mark_index_failed(run.id, f"索引失败：{error}")
+            return True
+
+        try:
+            run = db.get(AnalysisRun, run.id)
+            if run is None:
+                return True
+            run.index_status = IndexStatus.READY.value
+            run.stage = "done"
+            run.progress = 100
+            run.message = "已复用相同视频的分析结果"
+            run.finished_at = datetime.now(timezone.utc)
+            run.warnings = _merge_warnings(run.warnings or [], ingest_result.warnings)
+            run.error = None
+            self._activate_run(db, run)
+            project = db.get(Project, run.project_id)
+            if project is not None:
+                project.status = self._desired_project_status(db, run.project_id)
+            db.commit()
+        except Exception as error:
+            logger.exception("failed to finalize reused analysis run %s", run.id)
+            self._mark_index_failed(run.id, f"索引收尾失败：{error}")
+            return True
+
+        self._cleanup_old_runs(run)
+        return True
+
+    def _find_reusable_run(
+        self,
+        db: Session,
+        *,
+        content_sha256: str,
+        pipeline_signature: str,
+        exclude_run_id: str,
+    ) -> AnalysisRun | None:
+        statement = (
+            select(AnalysisRun)
+            .join(MediaFile, MediaFile.id == AnalysisRun.media_id)
+            .where(
+                MediaFile.content_sha256 == content_sha256,
+                AnalysisRun.pipeline_signature == pipeline_signature,
+                AnalysisRun.engine_status.in_(
+                    [EngineStatus.SUCCEEDED.value, EngineStatus.PARTIAL.value]
+                ),
+                AnalysisRun.index_status == IndexStatus.READY.value,
+                AnalysisRun.is_active.is_(True),
+                AnalysisRun.id != exclude_run_id,
+            )
+            .order_by(
+                AnalysisRun.finished_at.desc().nullslast(),
+                AnalysisRun.created_at.desc(),
+                AnalysisRun.id.desc(),
+            )
+            .limit(1)
+        )
+        return db.scalar(statement)
+
+    def _ensure_content_sha256(self, db: Session, media: MediaFile) -> str | None:
+        if media.content_sha256:
+            return media.content_sha256
+        try:
+            digest = self.storage.hash_relative_file(
+                media.project_id, media.file_path
+            )
+        except (StorageError, OSError):
+            logger.debug(
+                "Could not hash media %s for analysis reuse", media.id, exc_info=True
+            )
+            return None
+        media.content_sha256 = digest
+        # Commit immediately so the worker never holds a write transaction
+        # while the engine runs (failure bookkeeping uses a second session).
+        db.commit()
+        return digest
+
+    def _load_reusable_documents(
+        self, db: Session, source: AnalysisRun
+    ) -> tuple[dict[str, Any], dict[str, Any], bytes, bytes]:
+        """Read the source run's two documents, preferring the on-disk copies."""
+        if source.detail_path and source.index_path:
+            try:
+                detail_file = self.storage.resolve_analysis_path(
+                    source.project_id, source.detail_path
+                )
+                index_file = self.storage.resolve_analysis_path(
+                    source.project_id, source.index_path
+                )
+                detail_bytes = detail_file.read_bytes()
+                index_bytes = index_file.read_bytes()
+                detail = json.loads(detail_bytes.decode("utf-8-sig"))
+                index = json.loads(index_bytes.decode("utf-8-sig"))
+                if isinstance(detail, dict) and isinstance(index, dict):
+                    return detail, index, detail_bytes, index_bytes
+            except (StorageError, OSError, UnicodeError, json.JSONDecodeError):
+                logger.debug(
+                    "Reusable analysis files unavailable for %s; using database payload",
+                    source.id,
+                    exc_info=True,
+                )
+
+        detail, index = self.ingest_service.load_documents_from_db(db, source)
+        detail_bytes = json.dumps(detail, ensure_ascii=False, indent=2).encode("utf-8")
+        index_bytes = json.dumps(index, ensure_ascii=False, indent=2).encode("utf-8")
+        return detail, index, detail_bytes, index_bytes
 
     # --- worker: reindex --------------------------------------------------
 
@@ -828,6 +1074,25 @@ class AnalysisService:
                     project = db.get(Project, project_id)
                     if project is not None:
                         project.status = self._desired_project_status(db, project_id)
+                # Runs produced before signatures existed are assumed to have
+                # used the current pipeline. This makes existing projects
+                # immediately reusable; a later config change naturally stops
+                # matching because the signature is recomputed.
+                db.execute(
+                    update(AnalysisRun)
+                    .where(
+                        AnalysisRun.pipeline_signature.is_(None),
+                        AnalysisRun.engine_status.in_(
+                            [
+                                EngineStatus.SUCCEEDED.value,
+                                EngineStatus.PARTIAL.value,
+                            ]
+                        ),
+                        AnalysisRun.index_status == IndexStatus.READY.value,
+                        AnalysisRun.is_active.is_(True),
+                    )
+                    .values(pipeline_signature=self.pipeline_signature)
+                )
                 db.commit()
             for run_id in queued_ids:
                 self._submit(self._execute_run_guarded, run_id)

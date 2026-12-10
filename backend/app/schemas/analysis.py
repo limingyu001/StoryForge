@@ -17,6 +17,7 @@ class AnalysisRunRead(BaseModel):
     warnings: list[Any] = Field(default_factory=list)
     error: str | None = None
     is_active: bool = False
+    reused_from_run_id: str | None = None
     detail_available: bool = False
     index_available: bool = False
     created_at: datetime

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, String, func
+from sqlalchemy import CHAR, BigInteger, DateTime, ForeignKey, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
@@ -34,6 +34,9 @@ class MediaFile(Base):
     file_path: Mapped[str] = mapped_column(String(500), nullable=False)
     file_type: Mapped[str] = mapped_column(String(32), nullable=False, default="video")
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # SHA-256 of the stored bytes. Used to find an existing analysis of the
+    # same video in another project; it is not a storage dedupe key.
+    content_sha256: Mapped[str | None] = mapped_column(CHAR(64), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

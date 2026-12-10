@@ -32,6 +32,7 @@ class MediaService:
             file_path=stored.relative_path,
             file_type=stored.media_type,
             file_size=stored.size,
+            content_sha256=stored.sha256,
         )
         try:
             project.status = ProjectStatus.UPLOADED.value

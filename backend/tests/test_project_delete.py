@@ -1,12 +1,6 @@
 from __future__ import annotations
 
 from app.models.analysis import AnalysisRun
-from app.models.director_job import DirectorJob
-from app.models.director_session import (
-    DirectorArtifact,
-    DirectorMessage,
-    DirectorSession,
-)
 from app.models.media_file import MediaFile
 from app.models.project import Project
 
@@ -31,63 +25,6 @@ def test_delete_project_removes_rows_and_storage(
         assert db.get(AnalysisRun, analysis_run) is None
     assert not project_dir.exists()
     assert api_client.get(f"/api/projects/{project_id}").status_code == 404
-
-
-def test_delete_project_removes_director_conversation_rows(
-    api_client, sqlite_factory, project_media
-) -> None:
-    project_id, _ = project_media
-    job_id = "job_" + "1" * 12
-    session_id = "dsn_" + "2" * 12
-    message_id = "msg_" + "3" * 12
-    artifact_id = "art_" + "4" * 12
-
-    with sqlite_factory() as db:
-        db.add(
-            DirectorJob(
-                id=job_id,
-                project_id=project_id,
-                status="completed",
-                input_hash="hash",
-                input_json="{}",
-            )
-        )
-        db.flush()
-        db.add(
-            DirectorSession(
-                id=session_id,
-                project_id=project_id,
-                plan_job_id=job_id,
-            )
-        )
-        db.flush()
-        db.add_all(
-            [
-                DirectorMessage(
-                    id=message_id,
-                    session_id=session_id,
-                    role="user",
-                    text="改一下开头",
-                ),
-                DirectorArtifact(
-                    id=artifact_id,
-                    session_id=session_id,
-                    project_id=project_id,
-                    kind="detail_edit",
-                    status="draft",
-                ),
-            ]
-        )
-        db.commit()
-
-    response = api_client.delete(f"/api/projects/{project_id}")
-    assert response.status_code == 204, response.text
-
-    with sqlite_factory() as db:
-        assert db.get(DirectorArtifact, artifact_id) is None
-        assert db.get(DirectorMessage, message_id) is None
-        assert db.get(DirectorSession, session_id) is None
-        assert db.get(DirectorJob, job_id) is None
 
 
 def test_delete_missing_project_returns_404(api_client) -> None:

@@ -132,11 +132,14 @@ CREATE TABLE IF NOT EXISTS media_files (
     file_path   VARCHAR(500) NOT NULL,
     file_type   VARCHAR(32)  NOT NULL DEFAULT 'video',
     file_size   BIGINT       NOT NULL,
+    content_sha256 CHAR(64),
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS ix_media_files_project_id
     ON media_files (project_id);
+CREATE INDEX IF NOT EXISTS ix_media_files_content_sha256
+    ON media_files (content_sha256);
 
 -- pgvector 扩展（由 postgres 超级用户预先执行；普通角色可跳过）
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -160,6 +163,9 @@ CREATE TABLE IF NOT EXISTS analysis_runs (
     warnings        JSONB        NOT NULL DEFAULT '[]',
     error           TEXT,
     is_active       BOOLEAN      NOT NULL DEFAULT FALSE,
+    pipeline_signature VARCHAR(64),
+    reused_from_run_id VARCHAR(40),
+    reuse_allowed   BOOLEAN      NOT NULL DEFAULT TRUE,
     started_at      TIMESTAMPTZ,
     finished_at     TIMESTAMPTZ,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
@@ -170,6 +176,8 @@ CREATE INDEX IF NOT EXISTS ix_analysis_runs_project_id ON analysis_runs (project
 CREATE INDEX IF NOT EXISTS ix_analysis_runs_media_id ON analysis_runs (media_id);
 CREATE INDEX IF NOT EXISTS ix_analysis_runs_engine_status ON analysis_runs (engine_status);
 CREATE INDEX IF NOT EXISTS ix_analysis_runs_is_active ON analysis_runs (is_active);
+CREATE INDEX IF NOT EXISTS ix_analysis_runs_pipeline_signature
+    ON analysis_runs (pipeline_signature);
 
 -- 每个视频只允许一个 active run
 CREATE UNIQUE INDEX IF NOT EXISTS uq_active_run_per_media

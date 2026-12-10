@@ -10,16 +10,10 @@ from app.api.deps import (
     get_asset_catalog,
     get_asset_importer,
     get_asset_library_client,
-    get_director_conversation_service,
-    get_director_service,
-    get_editing_agent,
 )
 from app.api.routes import (
     analysis,
-    director,
-    director_conversation,
     editing,
-    editing_agent,
     editing_effects,
     editing_library,
     editing_renders,
@@ -67,13 +61,8 @@ async def lifespan(app: FastAPI):
     get_analysis_service().recover_on_startup()
     logger.info("Storage root: %s", settings.storage_root)
     yield
-    director_service = get_director_service()
-    director_service.shutdown()
     # A closed ThreadPoolExecutor cannot be reused. Clearing the dependency
     # cache keeps repeated app lifespans (mainly the test suite) working.
-    get_director_service.cache_clear()
-    get_director_conversation_service.cache_clear()
-    get_editing_agent.cache_clear()
     get_asset_importer.cache_clear()
     get_asset_catalog.cache_clear()
     get_asset_library_client.cache_clear()
@@ -204,9 +193,6 @@ app.include_router(health.router, prefix=settings.api_prefix)
 app.include_router(projects.router, prefix=settings.api_prefix)
 app.include_router(asset_library_router, prefix=settings.api_prefix)
 app.include_router(editing_library.router, prefix=settings.api_prefix)
-app.include_router(director.router, prefix=settings.api_prefix)
-app.include_router(director_conversation.router, prefix=settings.api_prefix)
-app.include_router(editing_agent.router, prefix=settings.api_prefix)
 app.include_router(editing.router, prefix=settings.api_prefix)
 app.include_router(editing_effects.router, prefix=settings.api_prefix)
 app.include_router(editing_renders.router, prefix=settings.api_prefix)

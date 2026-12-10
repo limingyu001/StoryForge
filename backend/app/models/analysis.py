@@ -87,6 +87,16 @@ class AnalysisRun(Base):
     )
     error: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    # Fingerprint of the analysis pipeline (engine config + pipeline version).
+    # Results are only reused across projects when the fingerprint matches.
+    pipeline_signature: Mapped[str | None] = mapped_column(String(64), index=True)
+    # Set when this run was filled by copying another run's documents instead
+    # of invoking the analysis engine.
+    reused_from_run_id: Mapped[str | None] = mapped_column(String(40))
+    # False when the caller explicitly asked for a fresh analysis ("重新分析").
+    reuse_allowed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=sa_text("true")
+    )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(

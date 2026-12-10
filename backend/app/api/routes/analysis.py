@@ -43,6 +43,7 @@ def _to_run_read(run: AnalysisRun, media_file_name: str) -> AnalysisRunRead:
         warnings=list(run.warnings or []),
         error=run.error,
         is_active=bool(run.is_active),
+        reused_from_run_id=run.reused_from_run_id,
         detail_available=run.detail_path is not None and run.index_status == "ready",
         index_available=run.index_path is not None and run.index_status == "ready",
         created_at=run.created_at,
@@ -86,7 +87,11 @@ def start_analysis(
     project = project_service.get_project(db, project_id)
     media = media_service.get_media(db, project_id, media_id)
     run = analysis_service.start_analysis(
-        db, project=project, media=media, force=force
+        db,
+        project=project,
+        media=media,
+        force=force,
+        allow_reuse=not force,
     )
     return _to_run_read(run, media.file_name)
 

@@ -79,7 +79,8 @@ class AssetContentService:
                 )
             path = self.storage.get_media_path(project.id, stored.relative_path)
             probe = probe_media_file(path, self.ffprobe_bin)
-            digest = file_sha256(path)
+            # The upload path already hashed the bytes while streaming.
+            digest = stored.sha256 or file_sha256(path)
             return self._commit(
                 db,
                 project,
@@ -195,11 +196,13 @@ class AssetContentService:
             "file_path": media.file_path,
             "file_type": media.file_type,
             "file_size": media.file_size,
+            "content_sha256": media.content_sha256,
         }
         media.file_name = stored.file_name
         media.file_path = stored.relative_path
         media.file_type = stored.media_type
         media.file_size = stored.size
+        media.content_sha256 = sha256
         db.commit()
 
         try:
@@ -288,6 +291,7 @@ class AssetContentService:
                 media.file_path = old["file_path"]
                 media.file_type = old["file_type"]
                 media.file_size = old["file_size"]
+                media.content_sha256 = old["content_sha256"]
                 db.commit()
         except Exception:
             db.rollback()

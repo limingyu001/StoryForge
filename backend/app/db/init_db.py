@@ -77,6 +77,88 @@ def _ensure_project_columns() -> None:
                 )
 
 
+def _ensure_analysis_columns() -> None:
+    """Add analysis-reuse columns introduced after the initial rollout."""
+    with engine.begin() as connection:
+        if engine.dialect.name == "postgresql":
+            connection.execute(
+                text(
+                    "ALTER TABLE media_files ADD COLUMN IF NOT EXISTS "
+                    "content_sha256 CHAR(64)"
+                )
+            )
+            connection.execute(
+                text(
+                    "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS "
+                    "pipeline_signature VARCHAR(64)"
+                )
+            )
+            connection.execute(
+                text(
+                    "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS "
+                    "reused_from_run_id VARCHAR(40)"
+                )
+            )
+            connection.execute(
+                text(
+                    "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS "
+                    "reuse_allowed BOOLEAN NOT NULL DEFAULT true"
+                )
+            )
+            connection.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_media_files_content_sha256 "
+                    "ON media_files(content_sha256)"
+                )
+            )
+            connection.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_analysis_runs_pipeline_signature "
+                    "ON analysis_runs(pipeline_signature)"
+                )
+            )
+            return
+
+        if engine.dialect.name == "sqlite":
+            media_columns = {
+                row[1]
+                for row in connection.execute(
+                    text("PRAGMA table_info(media_files)")
+                ).fetchall()
+            }
+            if "content_sha256" not in media_columns:
+                connection.execute(
+                    text("ALTER TABLE media_files ADD COLUMN content_sha256 CHAR(64)")
+                )
+            run_columns = {
+                row[1]
+                for row in connection.execute(
+                    text("PRAGMA table_info(analysis_runs)")
+                ).fetchall()
+            }
+            if "pipeline_signature" not in run_columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE analysis_runs ADD COLUMN "
+                        "pipeline_signature VARCHAR(64)"
+                    )
+                )
+            if "reused_from_run_id" not in run_columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE analysis_runs ADD COLUMN "
+                        "reused_from_run_id VARCHAR(40)"
+                    )
+                )
+            if "reuse_allowed" not in run_columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE analysis_runs ADD COLUMN "
+                        "reuse_allowed BOOLEAN NOT NULL DEFAULT 1"
+                    )
+                )
+
+
 def init_db() -> None:
     """Create missing tables, pgvector extension and vector indexes.
 
@@ -91,6 +173,7 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _ensure_project_columns()
+    _ensure_analysis_columns()
 
     if engine.dialect.name == "postgresql":
         _create_vector_indexes()

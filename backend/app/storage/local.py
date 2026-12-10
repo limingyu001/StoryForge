@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import uuid
@@ -36,6 +37,7 @@ class StoredFile:
     relative_path: str
     size: int
     media_type: str = "video"
+    sha256: str | None = None
 
 
 class LocalStorageService:
@@ -161,6 +163,15 @@ class LocalStorageService:
             raise StorageError("素材文件不存在")
         return resolved
 
+    def hash_relative_file(self, project_id: str, relative_path: str) -> str:
+        """SHA-256 of a stored project file, streamed in fixed-size chunks."""
+        path = self.get_media_path(project_id, relative_path)
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(self.CHUNK_SIZE):
+                digest.update(chunk)
+        return digest.hexdigest()
+
     async def save_video_upload(self, project_id: str, upload: UploadFile) -> StoredFile:
         raw_name = upload.filename or ""
         # Browsers may send a full Windows path as filename; keep only the basename.
@@ -200,6 +211,7 @@ class LocalStorageService:
         part_path = source_dir / f".{uuid.uuid4().hex}.part"
 
         size = 0
+        hasher = hashlib.sha256()
         try:
             with part_path.open("wb") as output:
                 while chunk := await upload.read(self.CHUNK_SIZE):
@@ -207,6 +219,7 @@ class LocalStorageService:
                     if size > self.max_upload_size_bytes:
                         limit_mb = self.max_upload_size_bytes // (1024 * 1024)
                         raise UploadTooLargeError(f"文件超过大小限制（{limit_mb} MB）")
+                    hasher.update(chunk)
                     output.write(chunk)
 
             if size == 0:
@@ -222,6 +235,7 @@ class LocalStorageService:
             relative_path=f"source/{destination.name}",
             size=size,
             media_type=media_type,
+            sha256=hasher.hexdigest(),
         )
 
     def save_generated_audio(

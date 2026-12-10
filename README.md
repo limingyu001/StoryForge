@@ -1,19 +1,16 @@
 # StoryForge
 
-StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经支持多视频/音频/字幕轨、自定义文字、元素变换与关键帧、混合模式、曲线变速、标准转场参数清单、连续多轨预览，以及带封面的后端 FFmpeg 逐帧合成导出 MP4。导演 Agent 已接入：后端先从数据库汇总项目素材与内容分析，再调用真实模型生成故事板与镜头级方案，前端可以选择成片时长、启动作业、查看进度并审阅完整分镜。剪辑 Agent 仍是下一阶段的接入位置。
+StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「前端工作台 → FastAPI → 业务服务 → PostgreSQL / 本地文件存储」基础闭环，并接入了独立的视频分析引擎：视频可以创建、上传、分析、切块、向量化，并在项目内做语义检索；剪辑工作台已经支持多视频/音频/字幕轨、自定义文字、元素变换与关键帧、混合模式、曲线变速、标准转场参数清单、连续多轨预览，以及带封面的后端 FFmpeg 逐帧合成导出 MP4。导演 Agent 与剪辑 Agent 的旧实现已整体移除，等待重新设计；当前版本保留素材分析、剪辑工作台和渲染能力。
 
 分析引擎保持独立进程：后端编排任务、记录进度、落盘两份 JSON、切块、Embedding 和检索；引擎只负责「视频 → 两份 JSON + 中间产物」，不连接数据库。
 
 ## 已实现
 
 - 深色风格的 Vue 3 项目工作台（首页项目列表、创建项目、项目详情）
-- 上传视频并创建项目；创建时必须选择视频方向（横屏 16:9 / 竖屏 9:16 / 方形 1:1），项目时间线、预览、AI 导演画幅和导出都会沿用它；创建时和详情页都可以一次选择多个视频批量上传，逐个显示上传进度与失败原因
-- 项目删除：首页卡片和项目详情页都可以删除项目，二次确认后清理数据库记录、分析结果、导演作业、剪辑工程与整个项目目录
+- 上传视频并创建项目；创建时必须选择视频方向（横屏 16:9 / 竖屏 9:16 / 方形 1:1），项目时间线、预览和导出都会沿用它；创建时和详情页都可以一次选择多个视频批量上传，逐个显示上传进度与失败原因
+- 项目删除：首页卡片和项目详情页都可以删除项目，二次确认后清理数据库记录、分析结果、剪辑工程与整个项目目录
 - 一键分析：项目详情点一次即可把所有未完成的视频加入分析队列（已分析跳过、失败重试、索引失败自动重建）
 - 项目详情中的原始素材预览、项目元信息、处理流程、分析进度/摘要/场景面板、成片预览占位区
-- 导演 Agent：后端从 `analysis_documents` 汇总全局 index（素材清单、场景、高光、台词），调用 DashScope `qwen3.8-flash` 生成故事板与镜头表；前端选择成片时长、启动、轮询进度、查看方案与警告
-- 导演作业后台执行：`background=true` 时立即返回，状态按 `queued/loading/briefing/planning/scripting/validating/repairing` 推进；同一项目同时只允许一个作业。前端每 2 秒读取进度，显示已用时、动态进度条、阶段步骤、已读取素材/场景数，以及“第几幕 / 已产出多少镜头”
-- 导演方案审阅：项目详情页和剪辑工作台左栏「导演方案」都能查看；工作台会读取最近一版完成的方案，按幕展示 logline、结构、镜头数、总时长、降级原因、自检 warnings 和每个镜头的素材区间/角色/置信度。项目还没有编辑故事板时，进入工作台会自动打开导演方案
 - FastAPI 项目 CRUD 基础接口、视频上传、受控媒体流、健康检查
 - SQLAlchemy + PostgreSQL 的 `projects` / `media_files` 两张表
 - 每个项目独立的文件目录，统一由后端存储服务管理
@@ -52,7 +49,7 @@ StoryForge 是一个 AI 智能自动剪辑系统。当前版本已经打通「�
 - 工程文件原子写、`.bak` 与快照恢复；响应 DTO 不暴露 `relative_path` / `provenance` / 快照路径等服务器字段
 - UI 动画：当前版本忽略系统“减少动态效果”偏好，强制播放动画
 
-以下内容 **明确未实现**：剪辑 Agent（把导演方案自动铺到时间线）、LangGraph、项目级合并 overall、多序列、效果参数关键帧、图片/文字卡、评论审阅、自动故事板候选检索、多用户与权限系统。
+以下内容 **明确未实现**：导演 Agent、剪辑 Agent、LangGraph、项目级合并 overall、多序列、效果参数关键帧、图片/文字卡、评论审阅、自动故事板候选检索、多用户与权限系统。
 
 ## 技术栈
 
@@ -288,8 +285,7 @@ npm run dev
 16. 导出：点标题栏「导出成片」，先选分辨率和帧率（竖屏项目会给出 1080×1920、720×1280 等预设，也可直接输入宽高），再调视频码率；界面会实时显示预估文件大小。按需选择封面（当前时间线画面或导入图片），点「开始导出」。后台逐帧合成并显示进度，完成后下载 MP4，也可单独查看封面。静音/隐藏轨道会反映到成片。
 17. 效果/标记：右栏「效果」加 `opacity`/`audio_gain`；播放头放在标尺上按 `M` 加标记。
 18. 版本/界面恢复：右栏「版本」创建命名版本并恢复；播放头、缩放、横向滚动与选中状态会写入 `editing/workspace/<client_id>.json`，刷新后恢复。
-19. 导演 Agent：完成所有视频分析后，在项目详情右栏填写需求、选择成片时长并「启动导演 Agent」。后端先从数据库汇总素材与分析结果，再调用 `DIRECTOR_LLM_MODEL` 生成方案；右侧状态会按读取素材 → 规划故事板 → 生成分镜推进，完成后可「查看完整方案」。真实模型一次运行通常需要数分钟，页面刷新后会自动恢复轮询。
-20. 文本转语音：选中一条文字，在右栏「文字」里选择 MiMo 音色、可选填写语气，点「生成配音」。生成的 WAV 会保存为项目音频素材，并自动放到这条文字起点所在的音频轨；检查器里可以直接试听，音频片段也能继续移动、修剪和导出。
+19. 文本转语音：选中一条文字，在右栏「文字」里选择 MiMo 音色、可选填写语气，点「生成配音」。生成的 WAV 会保存为项目音频素材，并自动放到这条文字起点所在的音频轨；检查器里可以直接试听，音频片段也能继续移动、修剪和导出。
 
 如果不想重新跑分析，可用已有样例 JSON 回填演示项目：
 
@@ -320,21 +316,6 @@ cd backend
 | `ANALYSIS_MAX_CONCURRENCY` | `1` | 分析 Worker 数；默认串行 |
 | `ANALYSIS_KEEP_RUNS` | `2` | 每个视频保留最近几次 run 的中间产物 |
 | `ANALYSIS_AUTO_START` | `false` | 预留；当前上传后不自动分析 |
-| `DIRECTOR_LLM_BACKEND` | `openai` | `openai` 走 OpenAI 兼容接口；`stub` 为离线确定性导演（测试用） |
-| `DIRECTOR_LLM_BASE_URL` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 模型兼容接口地址 |
-| `DIRECTOR_LLM_MODEL` | `qwen3.8-flash` | 导演模型名 |
-| `DIRECTOR_LLM_API_KEY` | 空 | 为空时复用 `analysis_engine/api_keys.json -> dashscope.api_key` |
-| `DIRECTOR_LLM_TIMEOUT_SECONDS` | `120` | 单次模型调用超时 |
-| `DIRECTOR_LLM_MAX_TOKENS` | `8192` | 单次模型输出上限 |
-| `DIRECTOR_LLM_COST_PER_1K_TOKENS` | `0.002` | 仅用于导演内部成本上限估算，不是真实账单 |
-| `DIRECTOR_MAX_WORKERS` | `2` | 后台导演作业线程数 |
-| `DIRECTOR_CONVERSATION_CONTEXT_MESSAGES` | `12` | 每轮导演对话带回的历史消息数 |
-| `DIRECTOR_CONVERSATION_MAX_AFFECTED_SHOTS` | `40` | 单次修订最多影响的镜头数 |
-| `DIRECTOR_DETAIL_AUTO_APPLY_MAX_SHOTS` | `5` | 细节修改自动应用的影响上限 |
-| `DIRECTOR_CONVERSATION_TIMEOUT_SECONDS` | `120` | 单轮导演对话超时 |
-| `EDITING_AGENT_BACKEND` | `stub` | 剪辑 Agent 实现；当前只有离线 stub |
-| `EDITING_AGENT_BASE_URL` | 空 | 预留：独立部署的剪辑 Agent 地址 |
-| `EDITING_AGENT_TIMEOUT_SECONDS` | `120` | 剪辑 Agent 调用超时 |
 | `TTS_MODEL` | `mimo-v2.5-tts` | 文本转语音模型 |
 | `TTS_VOICE` | `mimo_default` | 默认预置音色 |
 | `TTS_TIMEOUT_SECONDS` | `120` | 单次 TTS 请求超时 |
@@ -370,28 +351,10 @@ cd backend
 | `GET` | `/health` | 返回 API、数据库、存储健康状态 |
 | `GET` | `/projects` | 项目列表（含素材摘要） |
 | `POST` | `/projects` | 创建项目，请求体 `{ "name": "项目名称", "orientation": "landscape" \| "portrait" \| "square" }`；`orientation` 必填 |
-| `DELETE` | `/projects/{project_id}` | 删除项目，同时清理素材文件、分析数据、导演作业和整个项目目录，不可恢复 |
+| `DELETE` | `/projects/{project_id}` | 删除项目，同时清理素材文件、分析数据和整个项目目录，不可恢复 |
 | `GET` | `/projects/{project_id}` | 项目详情（含 `media_files`） |
 | `POST` | `/projects/{project_id}/upload` | `multipart/form-data` 上传视频，字段名 `file` |
 | `GET` | `/projects/{project_id}/media/{media_id}/content` | 受控读取素材内容，支持 HTTP Range，用于播放器预览 |
-| `POST` | `/projects/{project_id}/director` | 创建导演作业；省略 `index` 时后端从项目素材与 active 分析结果汇总；`background=true` 立即返回并后台执行 |
-| `GET` | `/projects/{project_id}/director/jobs` | 项目导演作业列表（按开始时间倒序） |
-| `GET` | `/projects/{project_id}/director/jobs/{job_id}` | 作业状态、阶段、成本与错误 |
-| `GET` | `/projects/{project_id}/director/jobs/{job_id}/progress` | 实时进度：素材/场景数、已用时、已完成幕数、已产出镜头数；前端每 2 秒轮询 |
-| `POST` | `/projects/{project_id}/director/jobs/{job_id}/run` | 执行或续跑一个 queued/failed 作业 |
-| `GET` | `/projects/{project_id}/director/jobs/{job_id}/plan` | 读取 `DirectorPlan` JSON（未生成时 404） |
-| `POST` | `/projects/{project_id}/director/jobs/{job_id}/cancel` | 取消未结束的作业 |
-| `POST` | `/projects/{project_id}/director/jobs/{job_id}/review` | `{approve, feedback}`，用于 `policy.hitl=true` 的人工确认 |
-| `POST` | `/projects/{project_id}/director/sessions` | 创建/恢复导演对话会话；优先绑定剪辑工程里的首轮方案 |
-| `GET` | `/projects/{project_id}/director/sessions/{session_id}` | 会话状态、当前方案版本、首轮绑定状态 |
-| `GET` | `/projects/{project_id}/director/sessions/{session_id}/messages` | 对话历史 |
-| `POST` | `/projects/{project_id}/director/sessions/{session_id}/messages` | 发送修改意图；返回导演回复、`storyboard_revision` 或 `detail_edit` 产物 |
-| `GET` | `/projects/{project_id}/director/artifacts/{artifact_id}` | 修改产物详情与应用回执 |
-| `POST` | `/projects/{project_id}/director/artifacts/{artifact_id}/confirm` | 确认并应用修改 |
-| `POST` | `/projects/{project_id}/director/artifacts/{artifact_id}/cancel` | 取消未应用的修改 |
-| `GET` | `/projects/{project_id}/editing/agent/capabilities` | 剪辑 Agent 能力清单（当前为 stub） |
-| `POST` | `/projects/{project_id}/editing/agent/artifacts/dry-run` | 剪辑 Agent 预览修改 |
-| `POST` | `/projects/{project_id}/editing/agent/artifacts/apply` | 剪辑 Agent 应用修改（当前 stub 返回 `unsupported`） |
 | `POST` | `/projects/{project_id}/media/{media_id}/analysis?force=false` | 启动分析，202 + run；已有 active run 时普通启动 409 |
 | `POST` | `/projects/{project_id}/analysis/start-all` | 一键分析：把所有未完成视频加入队列；已分析跳过、失败重试、索引失败重建，返回逐视频动作汇总 |
 | `GET` | `/analysis/runs/{run_id}` | 查询状态、阶段、进度、warnings/error |

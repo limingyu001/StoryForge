@@ -194,16 +194,17 @@ index_status:  pending → indexing → ready / failed
 
 1. `POST /api/projects/{project_id}/media/{media_id}/analysis` 创建 `analysis_runs` 行，状态 `queued`，项目改为 `analyzing`。
 2. `AnalysisService` 通过单线程 `ThreadPoolExecutor` 串行执行。同一视频有 queued/running 任务时返回 409；已有 active run 时普通启动返回 409，前端二次确认后带 `force=true` 重新分析。
-3. `AnalysisEngineRunner` 用子进程调用 `analysis_engine/main.py`，参数包含 `--video`、`--output`、`--config`、`--progress-jsonl`；stdout/stderr 写入 `logs/analysis-{run_id}.log`，超时默认 1800 秒。
-4. 引擎阶段事件写入 `debug/progress.jsonl`；后端轮询并映射为 0–90% 的 `stage/progress/message`，入库与向量化继续推进到 100%。
-5. 引擎成功后校验两份 JSON，写入 `analysis_documents`（`overall` + `detail`），再抽取 7 类语义块并调用 Embedding。
-6. chunks 与文档在同一事务写入；成功后新 run 设为 `is_active=true`，旧 run 及其 chunks 设为 inactive；失败时保留旧 active run。
-7. 新 run 失败但引擎成功时，`engine_status` 保留 succeeded/partial，`index_status=failed`，可调用 `POST /api/analysis/runs/{run_id}/reindex` 只重跑切块与向量化。
-8. 后端重启时，running 任务标记 failed，queued 任务重新入队。
+3. 启动时先做跨项目复用：按 `media_files.content_sha256` 查找同一视频、`pipeline_signature` 一致、`engine_status in (succeeded, partial)` 且 `index_status=ready`、`is_active=true` 的 run。命中则把它的两份 JSON 复制到本项目 run 目录并直接重新入库，不启动分析引擎；`force=true`（重新分析）或 `reuse_allowed=false` 时跳过复用。未命中或复用失败才进入引擎。
+4. `AnalysisEngineRunner` 用子进程调用 `analysis_engine/main.py`，参数包含 `--video`、`--output`、`--config`、`--progress-jsonl`；stdout/stderr 写入 `logs/analysis-{run_id}.log`，超时默认 1800 秒。
+5. 引擎阶段事件写入 `debug/progress.jsonl`；后端轮询并映射为 0–90% 的 `stage/progress/message`，入库与向量化继续推进到 100%。
+6. 引擎成功后校验两份 JSON，写入 `analysis_documents`（`overall` + `detail`），再抽取 7 类语义块并调用 Embedding。
+7. chunks 与文档在同一事务写入；成功后新 run 设为 `is_active=true`，旧 run 及其 chunks 设为 inactive；失败时保留旧 active run。
+8. 新 run 失败但引擎成功时，`engine_status` 保留 succeeded/partial，`index_status=failed`，可调用 `POST /api/analysis/runs/{run_id}/reindex` 只重跑切块与向量化。
+9. 后端重启时，running 任务标记 failed，queued 任务重新入队。
 
 ### 检索
 
-`RetrievalService` 使用查询文本的 `text_type=query` 向量，在 `analysis_chunks` 上按 `project_id + is_active` 过滤并做余弦检索；支持 `media_id`、`kinds`、时间范围过滤，按 kind 配额去重。该接口目前仅用于调试和验收，不是导演 Agent 的正式工具定义。
+`RetrievalService` 使用查询文本的 `text_type=query` 向量，在 `analysis_chunks` 上按 `project_id + is_active` 过滤并做余弦检索；支持 `media_id`、`kinds`、时间范围过滤，按 kind 配额去重。该接口目前仅用于调试和验收。
 
 ### 证据引用
 
@@ -227,10 +228,7 @@ Agent 接入前置（Phase 0）已落地：
 - `PUT /projects/{id}/editing/director-binding`：写入 `extensions.director.shot_map` / `first_cut_at`，校验引用片段、故事板镜头和状态；undo/版本恢复时裁剪失效引用。
 - `EditingService.apply_plan(...)`：按已解析的 `PlanApplyRequest` 在候选文档上一次构建轨道/片段/转场/联动/文字/绑定，一次校验、一次写盘、一个 revision、一个 undo；支持 `dry_run`。
 - 紧凑读：`GET /editing/brief`、`GET /editing/sequences/{id}/timeline`；紧凑写：`POST /editing/transactions?compact=true`。完整投影保持不变，现有前端不受影响。
-- 工具执行器位于 `backend/app/agents/editor/tools/`：`get_project_brief`、`read_timeline`、`read_item`、`list_capabilities`、`list_text_styles`、`list_transcripts`、`resolve_plan`、`assemble_first_cut`、`validate_edit`、`render`、`edit_items`、`edit_text`、`mix_audio`、`apply_detail_instruction`。首剪编译器在 `backend/app/agents/editor/plan_resolver.py` 与 `first_cut.py`，执行计划见 [editing-agent-executor-plan.md](editing-agent-executor-plan.md)。
-- `EditingAgentService` 默认实现 `EditingAgentPort`：细节指令走确定性 `apply_detail_instruction`，故事板修订仍返回 `unsupported`，等待区间重建原语。
-- 剪辑 Agent 编排设计见 [editing-agent-orchestration-design.md](editing-agent-orchestration-design.md)；开工交接见 [editing-agent-handoff.md](editing-agent-handoff.md)。
-- 详见 [editing-agent-tools-design.md](editing-agent-tools-design.md) 第 17 节。
+- 旧的导演 Agent、剪辑 Agent、工具执行器和编排层已整体移除，等待重新设计。工作台保留 `write_as(actor)`、`director-binding`、`apply_plan`、紧凑读写等接入原语，供新的 Agent 设计复用。
 
 ### Timeline 工程（多轨 / 预览 / 导出已接入）
 
@@ -266,7 +264,7 @@ Agent 接入前置（Phase 0）已落地：
 
 ## 6. 当前不包含
 
-- 导演 Agent 的正式工具定义与 LangGraph 编排（v1 已实现状态机、真实模型调用与前端方案展示）
+- 导演 Agent、剪辑 Agent（旧实现已移除，等待重新设计）
 - 项目级合并 overall
 - Celery/Redis、任务取消、自动重试、分布式 Worker
 - Rerank、混合检索、查询改写、对话式检索 UI
@@ -276,7 +274,7 @@ Agent 接入前置（Phase 0）已落地：
 - 多轨混音表
 - slip/slide/roll、曲线级关键帧编辑、转场拖拽调时长
 - 评论/审阅/审批流、版本 diff 可视化
-- 自动故事板候选检索、剪辑 Agent（把导演方案自动铺到时间线）
+- 自动故事板候选检索
 - 多用户、登录、权限和项目归属
 - 改名校验、批量上传、断点续传
 - Alembic 数据库迁移、对象存储、Linux 部署适配

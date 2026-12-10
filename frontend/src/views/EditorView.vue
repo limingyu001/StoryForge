@@ -19,13 +19,11 @@ import {
 } from '@element-plus/icons-vue'
 
 import { extractErrorMessage } from '@/api/client'
-import { listDirectorJobs } from '@/api/director'
 import { getSpeechIntervals } from '@/api/editing'
 import { deleteMedia, uploadVideo } from '@/api/projects'
 import type { EditingAsset, SpeechInterval } from '@/types/editing'
 import AssetPool from '@/components/editor/AssetPool.vue'
 import ClipInspector from '@/components/editor/ClipInspector.vue'
-import DirectorWorkspacePanel from '@/components/editor/DirectorWorkspacePanel.vue'
 import EffectInspector from '@/components/editor/EffectInspector.vue'
 import FilterInspector from '@/components/editor/FilterInspector.vue'
 import PreviewStage from '@/components/editor/PreviewStage.vue'
@@ -43,7 +41,7 @@ import { useEditingStore } from '@/stores/editing'
 import { formatTimecode, msToPx, pxToMs } from '@/utils/time'
 import { validateVideoFile, MEDIA_ACCEPT } from '@/utils/upload'
 
-type LeftTab = 'assets' | 'storyboard' | 'director' | 'transcript'
+type LeftTab = 'assets' | 'storyboard' | 'transcript'
 type RightTab =
   | 'clip'
   | 'filter'
@@ -84,7 +82,6 @@ const leftTab = ref<LeftTab>('assets')
 const rightTab = ref<RightTab>('clip')
 const shortcutsVisible = ref(false)
 const renderVisible = ref(false)
-const directorPlanAvailable = ref(false)
 const speechIntervals = ref<SpeechInterval[]>([])
 let speechRequestToken = 0
 
@@ -169,30 +166,10 @@ watch(
     store.resetForProject()
     leftTab.value = 'assets'
     rightTab.value = 'clip'
-    directorPlanAvailable.value = false
-    if (id) void loadEditorAndDirectorState(id)
+    if (id) void store.loadEditor(id)
   },
   { immediate: true },
 )
-
-async function loadEditorAndDirectorState(id: string): Promise<void> {
-  const loaded = await store.loadEditor(id)
-  if (!loaded) return
-  try {
-    const jobs = await listDirectorJobs(id)
-    directorPlanAvailable.value = jobs.some(
-      (item) => item.status === 'completed' && item.has_plan,
-    )
-    const hasEditingStoryboard = (store.project?.storyboards?.length ?? 0) > 0
-    // The workbench used to hide the director's storyboard completely. If the
-    // project has a director plan but no hand-built storyboard yet, open it.
-    if (directorPlanAvailable.value && !hasEditingStoryboard) {
-      leftTab.value = 'director'
-    }
-  } catch {
-    directorPlanAvailable.value = false
-  }
-}
 
 watch(
   () => selectedItem.value?.kind,
@@ -905,28 +882,10 @@ function handleKeydown(event: KeyboardEvent): void {
             </button>
             <button
               type="button"
-              :class="{ active: leftTab === 'director' }"
-              @click="leftTab = 'director'"
-            >
-              导演
-              <span v-if="directorPlanAvailable" class="tab-dot" aria-hidden="true"></span>
-            </button>
-            <button
-              type="button"
               :class="{ active: leftTab === 'transcript' }"
               @click="leftTab = 'transcript'"
             >
               转录
-            </button>
-          </div>
-
-          <div
-            v-if="leftTab === 'storyboard' && directorPlanAvailable"
-            class="director-hint"
-          >
-            <span>导演 Agent 已经生成了故事板方案。</span>
-            <button type="button" @click="leftTab = 'director'">
-              查看导演方案
             </button>
           </div>
 
@@ -948,11 +907,6 @@ function handleKeydown(event: KeyboardEvent): void {
             @update-library="handleUpdateLibraryAsset"
           />
           <StoryboardPanel v-else-if="leftTab === 'storyboard'" />
-          <DirectorWorkspacePanel
-            v-else-if="leftTab === 'director'"
-            :project-id="projectId"
-            :assets-by-id="store.assetsById"
-          />
           <TranscriptPanel v-else />
         </div>
 
@@ -1430,28 +1384,6 @@ function handleKeydown(event: KeyboardEvent): void {
   background: var(--ember);
 }
 
-.director-hint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border: 1px solid #d8e9e0;
-  border-radius: 9px;
-  color: #3f7a5c;
-  font-size: 10px;
-  background: #f4faf6;
-}
-
-.director-hint button {
-  flex: 0 0 auto;
-  padding: 0;
-  border: 0;
-  color: var(--ember);
-  font-size: 10px;
-  cursor: pointer;
-  background: transparent;
-}
 
 .tab-bar button.active {
   color: var(--text);

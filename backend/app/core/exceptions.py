@@ -88,40 +88,6 @@ class AssetLibraryTooLargeError(AssetLibraryError):
     http_status = 413
 
 
-class DirectorJobNotFoundError(StoryForgeError):
-    def __init__(self, job_id: str) -> None:
-        super().__init__(f"导演作业 {job_id} 不存在")
-        self.job_id = job_id
-
-
-class DirectorJobConflictError(StoryForgeError):
-    """Raised when an action is not legal for the job's current state."""
-
-
-class DirectorSessionNotFoundError(StoryForgeError):
-    def __init__(self, session_id: str) -> None:
-        super().__init__(f"导演会话 {session_id} 不存在")
-        self.session_id = session_id
-
-
-class DirectorArtifactNotFoundError(StoryForgeError):
-    def __init__(self, artifact_id: str) -> None:
-        super().__init__(f"导演修改产物 {artifact_id} 不存在")
-        self.artifact_id = artifact_id
-
-
-class DirectorArtifactConflictError(StoryForgeError):
-    """Raised when an artifact cannot be confirmed or applied in its state."""
-
-
-class DirectorInstructionInvalidError(StoryForgeError):
-    """Raised when a generated instruction fails deterministic validation."""
-
-
-class EditingAgentUnavailableError(StoryForgeError):
-    """Raised when the editing agent is not configured or cannot be reached."""
-
-
 class AnalysisNotFoundError(StoryForgeError):
     def __init__(self, run_id: str) -> None:
         super().__init__(f"分析任务 {run_id} 不存在")
