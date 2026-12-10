@@ -1,6 +1,7 @@
 import json
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -104,6 +105,10 @@ class Settings(BaseSettings):
     director_conversation_max_affected_shots: int = Field(default=40, ge=1)
     director_detail_auto_apply_max_shots: int = Field(default=5, ge=1)
     director_conversation_timeout_seconds: int = Field(default=120, ge=10)
+    # ``legacy_plan`` keeps the director's exact shot list + orchestration path.
+    # ``brief`` routes new projects through StorylineBrief + the agentic
+    # editor. Legacy stays the default until brief mode passes evaluation.
+    editing_mode: Literal["legacy_plan", "brief"] = "legacy_plan"
     # ``stub`` keeps the editing agent offline until the real implementation
     # exists. ``internal`` / ``http`` are reserved for later phases.
     editing_agent_backend: str = "stub"
@@ -111,6 +116,9 @@ class Settings(BaseSettings):
     editing_agent_timeout_seconds: int = Field(default=120, ge=10)
     # Empty model/API key fall back to the director LLM configuration.
     editing_agent_model: str = ""
+    # Qwen3-style hybrid models may think by default; the bounded planner is a
+    # single structured decision, so thinking only burns output tokens.
+    editing_agent_enable_thinking: bool = False
     editing_agent_llm_api_key: str = ""
     editing_agent_max_tokens: int = Field(default=4096, ge=256)
     editing_agent_cost_per_1k_tokens: float = Field(default=0.002, ge=0)
@@ -119,13 +127,26 @@ class Settings(BaseSettings):
     # 20-target turn, so the tool ceiling is intentionally above the design's
     # original 12.
     editing_agent_max_tool_calls: int = Field(default=60, ge=1)
-    editing_agent_max_total_tokens: int = Field(default=20_000, ge=0)
-    editing_agent_max_cost_usd: float = Field(default=0.20, ge=0)
+    # Brief mode generates a long build in per-act stages; each stage gets a
+    # fresh budget. 60k tokens / $0.60 covers one act with several reads.
+    editing_agent_max_total_tokens: int = Field(default=60_000, ge=0)
+    editing_agent_max_cost_usd: float = Field(default=0.60, ge=0)
     editing_agent_max_operations: int = Field(default=200, ge=1)
     editing_agent_max_affected_items: int = Field(default=150, ge=1)
     editing_agent_max_affected_shots: int = Field(default=150, ge=1)
     editing_agent_max_repair_attempts: int = Field(default=1, ge=0, le=5)
     editing_agent_max_transaction_retries: int = Field(default=1, ge=0, le=5)
+    # Brief-mode (agentic editor) per-turn limits.
+    editing_agent_brief_max_llm_calls: int = Field(default=10, ge=1, le=30)
+    editing_agent_brief_max_tool_calls: int = Field(default=40, ge=1)
+    editing_agent_brief_max_searches: int = Field(default=10, ge=0)
+    editing_agent_brief_max_candidate_attempts: int = Field(default=3, ge=0)
+    editing_agent_brief_max_wall_clock_seconds: int = Field(default=180, ge=10)
+    # Total cap for a staged build across all acts; keep it below the client
+    # confirm timeout.
+    editing_agent_brief_total_wall_clock_seconds: int = Field(
+        default=540, ge=30
+    )
 
     # --- Text-to-speech (Xiaomi MiMo) ---
     tts_model: str = "mimo-v2.5-tts"

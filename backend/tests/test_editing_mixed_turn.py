@@ -54,6 +54,12 @@ def _write_binding(editing_service, project_id: str, plan: DirectorPlan) -> None
     document = make_document(
         project_id=project_id, items=[make_item()]
     )
+    # ``make_document`` writes schema 1.0; keep the fixture at the current
+    # schema so ``ensure_document`` does not migrate (and bump revisions)
+    # between the director context read and the editing-agent apply.
+    from app.editing.schema import CURRENT_SCHEMA_VERSION
+
+    document.schema_version = CURRENT_SCHEMA_VERSION
     document.extensions["director"] = {
         "session_id": "dsn_test",
         "plan_job_id": plan.job_id,
@@ -78,6 +84,7 @@ class _BumpingAgent(StubEditingAgent):
 
     def apply(self, artifact, *, editing_revision: int) -> ApplyReport:
         self.calls.append((artifact.kind, editing_revision))
+        new_revision = editing_revision + 1
         if artifact.kind == "storyboard_revision":
             with self.session_factory() as db:
                 project = db.get(Project, artifact.project_id)
@@ -88,11 +95,14 @@ class _BumpingAgent(StubEditingAgent):
                 self.editing_service.store.write(
                     document, backup_current=False
                 )
+                # Report the revision that actually landed (asset sync may
+                # have moved it before our bump).
+                new_revision = document.meta.revision
         return ApplyReport(
             artifact_id=artifact_id(artifact),
             status="applied",
             base_revision=editing_revision,
-            new_revision=editing_revision + 1,
+            new_revision=new_revision,
             interpreted_as="测试执行成功",
             shot_list_changed=artifact.kind == "storyboard_revision",
         )
@@ -151,7 +161,15 @@ def _mixed_llm(plan: DirectorPlan) -> FakeLLM:
 
 
 def _run_mixed(
-    sqlite_factory, storage, editing_service, project_media, sample_index, tmp_path, agent
+    sqlite_factory,
+    storage,
+    editing_service,
+    project_media,
+    sample_index,
+    tmp_path,
+    agent,
+    *,
+    mode="apply_directly",
 ):
     project_id, _ = project_media
     inp = _make_input(project_id, sample_index)
@@ -172,7 +190,7 @@ def _run_mixed(
             project_id,
             session.id,
             DirectorMessageCreate(
-                text="换掉第二幕，同时改开头字幕", mode="apply_directly"
+                text="换掉第二幕，同时改开头字幕", mode=mode
             ),
         )
         detail_record = db.get(DirectorArtifact, turn.artifacts[1].id)
@@ -212,6 +230,69 @@ def test_mixed_turn_applies_framework_then_rebased_detail(
     assert agent.calls[1][1] != agent.calls[0][1]
     assert detail_payload["base"]["editing_revision"] == agent.calls[1][1]
     assert turn.artifacts[1].base_editing_revision == agent.calls[1][1]
+    # The detail half points at the stored framework record so a later manual
+    # confirm can rebase safely.
+    assert detail_payload["follows_artifact_id"] == turn.artifacts[0].id
+
+
+def test_late_confirm_rebases_detail_after_framework(
+    sqlite_factory, storage, editing_service, project_media, sample_index, tmp_path
+) -> None:
+    """Confirming the two mixed cards separately must still rebase the detail."""
+
+    project_id, _ = project_media
+    inp = _make_input(project_id, sample_index)
+    plan = make_plan(inp, tmp_path)
+    _write_binding(editing_service, project_id, plan)
+    agent = _BumpingAgent(editing_service, sqlite_factory)
+    service = DirectorConversationService(
+        storage=storage,
+        editing_service=editing_service,
+        llm=_mixed_llm(plan),
+        editing_agent=agent,
+        context_messages=5,
+    )
+    with sqlite_factory() as db:
+        _make_job(db, project_id, inp, plan)
+        session = service.create_session(db, project_id)
+        turn = service.post_message(
+            db,
+            project_id,
+            session.id,
+            DirectorMessageCreate(
+                text="换掉第二幕，同时改开头字幕", mode="preview_only"
+            ),
+        )
+        framework_id = turn.artifacts[0].id
+        detail_id = turn.artifacts[1].id
+        assert turn.artifacts[0].status != "applied"
+        assert turn.artifacts[1].status != "applied"
+
+        # Confirming the detail before its framework card is a no-op: it must
+        # not run against the old shot list.
+        pending = service.confirm_artifact(db, project_id, detail_id)
+        assert pending.status not in {"applied", "conflict"}
+        assert [call[0] for call in agent.calls] == []
+
+        framework = service.confirm_artifact(db, project_id, framework_id)
+        assert framework.status == "applied"
+
+        detail = service.confirm_artifact(db, project_id, detail_id)
+        assert detail.status == "applied", detail.report
+        assert [call[0] for call in agent.calls] == [
+            "storyboard_revision",
+            "detail_edit",
+        ]
+        # The detail was rebased onto the framework's new revision (asset sync
+# may move the revision more than once, so only require forward motion).
+        assert agent.calls[1][1] > agent.calls[0][1]
+        framework_record = db.get(DirectorArtifact, framework_id)
+        framework_report = json.loads(framework_record.report_json)
+        assert agent.calls[1][1] == framework_report["new_revision"]
+        record = db.get(DirectorArtifact, detail_id)
+        payload = json.loads(record.payload_json)
+        assert payload["base"]["editing_revision"] == agent.calls[1][1]
+        assert record.base_editing_revision == agent.calls[1][1]
 
 
 def test_failed_framework_artifact_prevents_the_detail(

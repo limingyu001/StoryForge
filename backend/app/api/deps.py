@@ -1,6 +1,7 @@
 from functools import lru_cache
 
 from app.agents.director.llm import build_director_llm
+from app.agents.editor.brief.budget import BriefBudget
 from app.agents.editor.orchestration.budget import RunBudget
 from app.agents.editor.orchestration.llm import build_editing_agent_llm
 from app.agents.editor.service import EditingAgentService
@@ -134,6 +135,26 @@ def get_editing_agent() -> EditingAgentService:
             settings.editing_agent_max_transaction_retries
         ),
         max_affected_shots=settings.editing_agent_max_affected_shots,
+        retrieval_service=get_retrieval_service(),
+        asset_catalog=get_asset_catalog(),
+        brief_budget=BriefBudget(
+            max_llm_calls=settings.editing_agent_brief_max_llm_calls,
+            max_tool_calls=settings.editing_agent_brief_max_tool_calls,
+            max_searches=settings.editing_agent_brief_max_searches,
+            max_candidate_attempts=(
+                settings.editing_agent_brief_max_candidate_attempts
+            ),
+            max_wall_clock_ms=(
+                settings.editing_agent_brief_max_wall_clock_seconds * 1000
+            ),
+            max_total_tokens=settings.editing_agent_max_total_tokens,
+            max_cost_usd=settings.editing_agent_max_cost_usd,
+            max_operations=settings.editing_agent_max_operations,
+            max_affected_items=settings.editing_agent_max_affected_items,
+        ),
+        brief_total_wall_clock_seconds=(
+            settings.editing_agent_brief_total_wall_clock_seconds
+        ),
     )
 
 
@@ -146,6 +167,7 @@ def get_director_conversation_service() -> DirectorConversationService:
         llm=build_director_llm(settings),
         editing_agent=get_editing_agent(),
         context_messages=settings.director_conversation_context_messages,
+        editing_mode=settings.editing_mode,
     )
 
 

@@ -90,6 +90,19 @@ export async function getDirectorArtifact(
   return data
 }
 
+export async function regenerateDirectorBrief(
+  projectId: string,
+  sessionId: string,
+  payload: { notes?: string; client_message_id?: string } = {},
+): Promise<DirectorTurn> {
+  const { data } = await apiClient.post<DirectorTurn>(
+    `${base(projectId)}/sessions/${encodeURIComponent(sessionId)}/brief/regenerate`,
+    payload,
+    { timeout: 120_000 },
+  )
+  return data
+}
+
 export async function confirmDirectorArtifact(
   projectId: string,
   artifactId: string,
@@ -100,7 +113,7 @@ export async function confirmDirectorArtifact(
     expectedEditingRevision === undefined
       ? {}
       : { expected_editing_revision: expectedEditingRevision },
-    { timeout: 300_000 },
+    { timeout: 600_000 },
   )
   return data
 }

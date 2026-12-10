@@ -45,6 +45,15 @@ class DirectorMessageCreate(BaseModel):
     client_message_id: str | None = Field(default=None, max_length=64)
 
 
+class BriefRegenerateRequest(BaseModel):
+    """Explicit "regenerate brief" action; never goes through intent parsing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    notes: str = Field(default="", max_length=2000)
+    client_message_id: str | None = Field(default=None, max_length=64)
+
+
 class DirectorMessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

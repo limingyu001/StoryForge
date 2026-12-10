@@ -80,6 +80,8 @@ class RetrievalService:
                     "media_file_name": file_name,
                     "kind": chunk.kind,
                     "ref": chunk.ref,
+                    "chunk_key": chunk.chunk_key,
+                    "entity_id": chunk.entity_id,
                     "scene_id": chunk.scene_id,
                     "span": {"start_ms": chunk.start_ms, "end_ms": chunk.end_ms},
                     "score": round(max(-1.0, min(1.0, score)), 4),

@@ -199,9 +199,14 @@ class TransactionMixin:
         op = operation.op
 
         if op == "add_item":
+            # A compiler may create a track earlier in the same transaction
+            # and refer to it by local id from the add-item payload.
+            payload = _resolve_payload_refs(
+                operation.payload, ("track_id",), local_ids
+            )
             request = self._parse_operation(
                 AddItemRequest,
-                operation.payload,
+                payload,
                 index=index,
                 label="add_item",
                 needs_expected_revision=True,

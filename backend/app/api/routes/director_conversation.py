@@ -20,6 +20,7 @@ from app.core.exceptions import (
 )
 from app.db.session import get_db
 from app.schemas.director_conversation import (
+    BriefRegenerateRequest,
     DirectorArtifactConfirm,
     DirectorArtifactRead,
     DirectorMessageCreate,
@@ -147,6 +148,31 @@ def post_message(
         raise
     progress_registry.finish(session_id, progress_key)
     return result
+
+
+@router.post(
+    "/sessions/{session_id}/brief/regenerate",
+    response_model=DirectorTurnRead,
+    summary="按当前导演方案重新生成一份故事线 brief（不经过镜头意图解析）",
+)
+def regenerate_brief(
+    project_id: str,
+    session_id: str,
+    payload: BriefRegenerateRequest,
+    db: Session = Depends(get_db),
+    service: DirectorConversationService = Depends(
+        get_director_conversation_service
+    ),
+) -> DirectorTurnRead:
+    return _guard(
+        lambda: service.regenerate_brief(
+            db,
+            project_id,
+            session_id,
+            notes=payload.notes,
+            client_message_id=payload.client_message_id,
+        )
+    )
 
 
 @router.get(

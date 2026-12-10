@@ -17,6 +17,7 @@ from typing import Annotated, Any, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from app.agents.director.contracts import Shot, Story
+from app.agents.editor.brief.contracts import EditProposal, StorylineBrief
 from app.agents.editor.contracts import ApplyReport
 
 ChangeScope = Literal["framework", "detail", "mixed", "unclear"]
@@ -34,7 +35,12 @@ ChangeCategory = Literal[
     "other",
 ]
 Persistence = Literal["this_turn", "session", "project"]
-ArtifactKind = Literal["storyboard_revision", "detail_edit"]
+ArtifactKind = Literal[
+    "storyboard_revision",
+    "detail_edit",
+    "storyline_brief",
+    "edit_proposal",
+]
 ArtifactStatus = Literal[
     "draft",
     "awaiting_confirm",
@@ -189,6 +195,14 @@ class DetailEditInstruction(_Contract):
     session_id: str
     project_id: str
     base: PlanBase
+    # In a mixed turn the detail half is composed against the framework's new
+    # plan but before that framework artifact is applied. If the user confirms
+    # the two cards separately, the detail must be rebased onto the revision
+    # produced by this framework artifact — but only if nothing else changed
+    # in between. Persisted by the conversation service after id allocation.
+    follows_artifact_id: str | None = Field(
+        default=None, max_length=64
+    )
     intent: RevisionIntent
     targets: list[EditTarget] = Field(default_factory=list)
     desired_outcome: DesiredOutcome = Field(default_factory=DesiredOutcome)
@@ -201,7 +215,12 @@ class DetailEditInstruction(_Contract):
 
 
 DirectorArtifact = Annotated[
-    Union[StoryboardRevision, DetailEditInstruction],
+    Union[
+        StoryboardRevision,
+        DetailEditInstruction,
+        StorylineBrief,
+        EditProposal,
+    ],
     Field(discriminator="kind"),
 ]
 
@@ -240,14 +259,18 @@ def parse_artifact(payload: dict[str, Any]) -> DirectorArtifact:
 
 
 def artifact_id(artifact: DirectorArtifact) -> str:
-    return (
-        artifact.revision_id
-        if artifact.kind == "storyboard_revision"
-        else artifact.instruction_id
-    )
+    if artifact.kind == "storyboard_revision":
+        return artifact.revision_id
+    if artifact.kind == "detail_edit":
+        return artifact.instruction_id
+    if artifact.kind == "storyline_brief":
+        return artifact.brief_id
+    return artifact.proposal_id
 
 
 def artifact_summary(artifact: DirectorArtifact) -> str:
+    if artifact.kind == "edit_proposal":
+        return artifact.summary
     return artifact.human_summary
 
 

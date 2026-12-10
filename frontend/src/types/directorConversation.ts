@@ -1,6 +1,10 @@
 export type DirectorSessionStatus = 'active' | 'archived'
 
-export type DirectorArtifactKind = 'storyboard_revision' | 'detail_edit'
+export type DirectorArtifactKind =
+  | 'storyboard_revision'
+  | 'detail_edit'
+  | 'storyline_brief'
+  | 'edit_proposal'
 
 export type DirectorArtifactStatus =
   | 'draft'
@@ -110,6 +114,41 @@ export interface DirectorArtifactPayload {
     plan_revision?: number
     editing_revision?: number
   }
+  // StorylineBrief
+  brief_id?: string
+  scope?: 'build' | 'revise'
+  notes?: string
+  total_duration_ms?: number | null
+  must_keep?: string[]
+  must_avoid?: string[]
+  acts?: Array<{
+    act_id: string
+    purpose?: string
+    target_duration_ms?: number
+    beats?: Array<{
+      beat_id: string
+      purpose?: string
+      description?: string
+      target_duration_ms?: number | null
+      mood?: string
+      preferred_media_ids?: string[]
+      locked_media_ids?: string[]
+    }>
+  }>
+  style?: {
+    pace?: string
+    color?: string
+    music_mood?: string
+    text_style?: string
+    references?: string[]
+  }
+  // EditProposal
+  proposal_id?: string
+  summary?: string
+  operations?: Array<{ op: string; reason?: string; summary?: string }>
+  confidence?: number
+  needs_confirmation?: boolean
+  brief_snapshot?: DirectorArtifactPayload | null
 }
 
 export interface DirectorApplyReport {
@@ -137,6 +176,35 @@ export interface DirectorApplyReport {
   total_duration_ms?: number
   undo_version_id?: string | null
   applied_at?: string | null
+  candidate_id?: string | null
+  proposal_id?: string | null
+  proposal_artifact_id?: string
+  issues?: string[]
+  acceptance?: {
+    valid?: boolean
+    issues?: string[]
+    warnings?: string[]
+    beat_coverage?: Record<string, { covered?: boolean }>
+    duration_delta_ms?: number | null
+    duplicate_segments?: unknown[]
+  }
+  beat_coverage?: Record<string, { covered?: boolean }>
+  duration_delta_ms?: number | null
+  duplicate_segments?: unknown[]
+  stages?: Array<{
+    index?: number
+    total?: number
+    beats?: string[]
+    candidates?: number
+    attempts?: number
+    outcome?: string
+    llm_calls?: number
+    tool_calls?: number
+    tokens?: number
+    reasoning_tokens?: number
+    errors?: string[]
+  }>
+  budget?: Record<string, unknown>
 }
 
 export interface DirectorArtifact {

@@ -129,3 +129,11 @@ class ApplyReport(_Contract):
     total_duration_ms: int = 0
     undo_version_id: str | None = None
     applied_at: str | None = None
+    # Brief-mode proposal report (Phase 4/5). Optional so legacy reports are
+    # unchanged and old artifacts stay parseable.
+    candidate_id: str | None = None
+    proposal_id: str | None = None
+    acceptance: dict[str, Any] = Field(default_factory=dict)
+    beat_coverage: dict[str, Any] = Field(default_factory=dict)
+    duration_delta_ms: int | None = None
+    duplicate_segments: list[dict[str, Any]] = Field(default_factory=list)

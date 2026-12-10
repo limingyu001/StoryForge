@@ -1,6 +1,11 @@
 # 剪辑 Agent 编排设计稿（v2）
 
-> 状态：Phase 0–E 已实现（2026-12-09）：契约/编译器、上下文/LLM、orchestrator/执行/验收回滚、首剪（含初始方案卡片）与 mixed turn、重剪 v1（整条时间线重建）、RunBudget/重试矩阵/fallback；区间级重剪与部分高风险实测未实现
+> 状态：Phase 0–E 已实现（2026-12-09），作为 **legacy 编排路径** 保留。
+>
+> **2026-12-09 方向变更**：核心执行逻辑将改为 brief-first / agentic editor，
+> 见 [`docs/editing-agent-agentic-redesign.md`](editing-agent-agentic-redesign.md)。
+> 本文档描述的是“导演精确镜头表 → 一次性上下文 → EditPlan”的旧路径；
+> 新实现不要继续在本文的固定镜头表约束上追加能力，但也不要删除本文对应的代码。
 > 前置：工具执行器、首剪编译器、细节修订工具、`EditingAgentService` 已实现（当前细节指令只执行确定性字段子集）
 > 范围：剪辑 Agent 如何接收导演产物、读上下文、做决定、调用工具、校验并回报
 > 不包含：导演 Agent 的意图理解、故事板重剪原语、专业音频处理（降噪/EQ/响度）

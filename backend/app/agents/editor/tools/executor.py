@@ -26,6 +26,9 @@ class ToolExecutor:
         editing_service,
         render_service=None,
         session_id: str | None = None,
+        retrieval_service=None,
+        asset_catalog=None,
+        asset_importer=None,
         registry: ToolRegistry | None = None,
     ) -> None:
         self.db = db
@@ -33,6 +36,9 @@ class ToolExecutor:
         self.editing_service = editing_service
         self.render_service = render_service
         self.session_id = session_id
+        self.retrieval_service = retrieval_service
+        self.asset_catalog = asset_catalog
+        self.asset_importer = asset_importer
         self.registry = registry or default_registry
 
     def schemas(self) -> list[dict[str, Any]]:
@@ -72,6 +78,9 @@ class ToolExecutor:
             editing_service=self.editing_service,
             render_service=self.render_service,
             session_id=self.session_id,
+            retrieval_service=self.retrieval_service,
+            asset_catalog=self.asset_catalog,
+            asset_importer=self.asset_importer,
         )
         try:
             if spec.read_only:

@@ -59,6 +59,31 @@ class IdempotencyLedger:
             return None
         return entry
 
+    def delete(self, project_id: str, key: str | None) -> None:
+        """Forget one key so a rolled-back apply can be retried.
+
+        Acceptance failures undo the transaction; the key must not keep
+        replaying a write that no longer exists on disk.
+        """
+
+        if not key:
+            return
+        entries = self._load(project_id)
+        if key not in entries:
+            return
+        entries.pop(key, None)
+        try:
+            atomic_write_json(
+                self.storage.editing_idempotency_path(project_id),
+                {"schema_version": "1.0", "entries": entries},
+            )
+        except OSError:
+            logger.warning(
+                "Unable to delete idempotency key for %s",
+                project_id,
+                exc_info=True,
+            )
+
     def record(
         self,
         project_id: str,

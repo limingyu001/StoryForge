@@ -10,6 +10,7 @@ import {
   getDirectorTurnProgress,
   getEditingAgentCapabilities,
   listDirectorMessages,
+  regenerateDirectorBrief,
   sendDirectorMessage,
 } from '@/api/directorConversation'
 import { extractErrorMessage } from '@/api/client'
@@ -315,19 +316,66 @@ export const useDirectorConversationStore = defineStore(
       }
     }
 
-    async function confirmArtifact(id: string): Promise<boolean> {
+    async function regenerateBrief(_id: string, notes = ''): Promise<boolean> {
       const projectId = editing.projectId
-      if (!projectId) return false
+      const current = session.value
+      if (!projectId || !current || sending.value) return false
+      sending.value = true
       error.value = ''
       try {
-        const artifact = await confirmDirectorArtifact(projectId, id)
-        rememberArtifact(artifact)
+        const turn = await regenerateDirectorBrief(projectId, current.id, {
+          notes,
+        })
+        for (const artifact of turn.artifacts) rememberArtifact(artifact)
+        messages.value = [...messages.value, turn.message]
+        await loadMessages()
         await editing.reload()
         await refreshSession()
         return true
       } catch (raw) {
         error.value = extractErrorMessage(raw)
         return false
+      } finally {
+        sending.value = false
+      }
+    }
+
+    const confirming = ref<Record<string, boolean>>({})
+
+    function isConfirming(id: string): boolean {
+      return Boolean(confirming.value[id])
+    }
+
+    async function confirmArtifact(id: string): Promise<boolean> {
+      const projectId = editing.projectId
+      const current = session.value
+      if (!projectId || !current || confirming.value[id] || sending.value) {
+        return false
+      }
+      const isBrief = artifacts.value[id]?.kind === 'storyline_brief'
+      confirming.value = { ...confirming.value, [id]: true }
+      sending.value = true
+      error.value = ''
+      if (isBrief) {
+        startProgressPolling(projectId, current.id, `brief:${id}`)
+      }
+      try {
+        const artifact = await confirmDirectorArtifact(projectId, id)
+        rememberArtifact(artifact)
+        // Confirming a brief creates a new EditProposal message/artifact.
+        await loadMessages()
+        await editing.reload()
+        await refreshSession()
+        return true
+      } catch (raw) {
+        error.value = extractErrorMessage(raw)
+        return false
+      } finally {
+        if (isBrief) resetProgress()
+        sending.value = false
+        const next = { ...confirming.value }
+        delete next[id]
+        confirming.value = next
       }
     }
 
@@ -375,6 +423,8 @@ export const useDirectorConversationStore = defineStore(
       send,
       confirmArtifact,
       cancelArtifact,
+      regenerateBrief,
+      isConfirming,
       reset,
     }
   },

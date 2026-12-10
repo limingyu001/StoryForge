@@ -71,12 +71,31 @@ async function handleConfirm(id: string): Promise<void> {
   const ok = await director.confirmArtifact(id)
   if (!ok) return
   const artifact = director.artifacts[id]
-  if (artifact?.status === 'applied') {
+  if (artifact?.status === 'applied' && artifact.kind === 'storyline_brief') {
+    ElMessage.success('已生成剪辑提案，请确认后再写入时间线')
+  } else if (
+    artifact?.status === 'applied' &&
+    artifact.kind === 'edit_proposal'
+  ) {
+    ElMessage.success('剪辑提案已应用')
+  } else if (artifact?.status === 'applied') {
     ElMessage.success('修改已应用')
   } else if (artifact?.status === 'unsupported') {
     ElMessage.warning('剪辑 Agent 尚未接入，修改指令已生成但未执行')
+  } else if (
+    ['failed', 'rejected', 'conflict'].includes(artifact?.status ?? '')
+  ) {
+    ElMessage.error('应用失败，请查看卡片里的回执')
   } else {
     ElMessage.info('修改已处理')
+  }
+  scrollToBottom()
+}
+
+async function handleRegenerate(id: string): Promise<void> {
+  const ok = await director.regenerateBrief(id)
+  if (ok) {
+    ElMessage.success('已按当前导演方案重新生成故事线 brief')
   }
   scrollToBottom()
 }
@@ -163,8 +182,10 @@ watch(
               v-for="artifact in artifactsFor(message.artifact_ids)"
               :key="artifact.id"
               :artifact="artifact"
+              :busy="director.isConfirming(artifact.id)"
               @confirm="handleConfirm"
               @cancel="handleCancel"
+              @regenerate="handleRegenerate"
             />
           </template>
         </div>

@@ -28,6 +28,9 @@ class LLMResult:
     tokens_out: int = 0
     cost_usd: float = 0.0
     model: str = "stub"
+    # Provider-reported reasoning tokens (included in ``tokens_out`` when the
+    # provider counts them that way). Diagnostics only; budget uses tokens_out.
+    reasoning_tokens: int = 0
 
 
 @runtime_checkable
@@ -128,6 +131,10 @@ class OpenAICompatibleEditPlanLLM:
     timeout_s: int = 60
     max_tokens: int = 4096
     cost_per_1k_tokens: float = 0.002
+    # Qwen3-style models may default to thinking. The bounded planner is a
+    # single structured decision; disabling thinking saves output tokens.
+    # ``None`` means the provider rejected the flag; omit it from then on.
+    enable_thinking: bool | None = False
     system_prompt: str = field(default=EDIT_PLAN_SYSTEM_PROMPT)
 
     def complete(
@@ -135,30 +142,52 @@ class OpenAICompatibleEditPlanLLM:
     ) -> LLMResult:
         if not self.api_key:
             raise EditPlanLLMError("未配置 EDITING_AGENT_LLM_API_KEY")
-        body = json.dumps(
-            {
-                "model": self.model,
-                "temperature": 0.1,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {"role": "system", "content": self.system_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-                "max_tokens": self.max_tokens,
-            }
-        ).encode("utf-8")
-        request = urllib.request.Request(
-            f"{self.base_url.rstrip('/')}/chat/completions",
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
-            method="POST",
-        )
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "temperature": 0.1,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": self.max_tokens,
+        }
+        if self.enable_thinking is not None:
+            payload["enable_thinking"] = bool(self.enable_thinking)
+
+        def _call(body_payload: dict[str, Any]):
+            request = urllib.request.Request(
+                f"{self.base_url.rstrip('/')}/chat/completions",
+                data=json.dumps(body_payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.api_key}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(
+                request, timeout=self.timeout_s
+            ) as response:
+                return json.loads(response.read().decode("utf-8"))
+
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
-                raw = json.loads(response.read().decode("utf-8"))
+            raw = _call(payload)
+        except urllib.error.HTTPError as exc:
+            # Some OpenAI-compatible providers reject vendor-specific fields.
+            # Drop ``enable_thinking`` once instead of failing every call.
+            if exc.code == 400 and "enable_thinking" in payload:
+                self.enable_thinking = None
+                payload.pop("enable_thinking", None)
+                try:
+                    raw = _call(payload)
+                except (urllib.error.URLError, TimeoutError, ValueError) as retry_exc:
+                    raise EditPlanLLMError(
+                        f"编辑 Agent 模型调用失败：{retry_exc}"
+                    ) from retry_exc
+            else:
+                raise EditPlanLLMError(
+                    f"编辑 Agent 模型调用失败：HTTP {exc.code}"
+                ) from exc
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             raise EditPlanLLMError(f"编辑 Agent 模型调用失败：{exc}") from exc
         try:
@@ -166,6 +195,12 @@ class OpenAICompatibleEditPlanLLM:
             usage = raw.get("usage", {})
             tokens_in = int(usage.get("prompt_tokens", 0))
             tokens_out = int(usage.get("completion_tokens", 0))
+            details = usage.get("completion_tokens_details") or {}
+            reasoning_tokens = int(
+                details.get("reasoning_tokens", 0)
+                or usage.get("reasoning_tokens", 0)
+                or 0
+            )
         except (KeyError, IndexError, TypeError) as exc:
             raise EditPlanLLMError("编辑 Agent 模型返回格式不符合预期") from exc
         return LLMResult(
@@ -176,6 +211,7 @@ class OpenAICompatibleEditPlanLLM:
                 (tokens_in + tokens_out) / 1000 * self.cost_per_1k_tokens, 6
             ),
             model=self.model,
+            reasoning_tokens=reasoning_tokens,
         )
 
 
@@ -210,6 +246,9 @@ def build_editing_agent_llm(settings: Any) -> EditPlanLLM:
         max_tokens=int(getattr(settings, "editing_agent_max_tokens", 4096)),
         cost_per_1k_tokens=float(
             getattr(settings, "editing_agent_cost_per_1k_tokens", 0.002)
+        ),
+        enable_thinking=bool(
+            getattr(settings, "editing_agent_enable_thinking", False)
         ),
     )
 

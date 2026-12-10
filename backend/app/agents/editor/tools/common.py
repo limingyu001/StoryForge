@@ -35,6 +35,11 @@ class ToolContext:
     editing_service: EditingService
     render_service: Any | None = None
     session_id: str | None = None
+    # Optional brief-mode dependencies. Legacy tools ignore them; retrieval
+    # tools degrade to a structured "not configured" payload when absent.
+    retrieval_service: Any | None = None
+    asset_catalog: Any | None = None
+    asset_importer: Any | None = None
 
     @property
     def storage(self):
