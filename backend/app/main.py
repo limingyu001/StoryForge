@@ -12,6 +12,7 @@ from app.api.deps import (
     get_asset_library_client,
 )
 from app.api.routes import (
+    agent,
     analysis,
     editing,
     editing_effects,
@@ -25,6 +26,7 @@ from app.api.routes import (
     health,
     projects,
 )
+from app.agent.errors import AgentError
 from app.asset_library.routes import router as asset_library_router
 from app.core.config import get_settings
 from app.core.exceptions import (
@@ -63,6 +65,11 @@ async def lifespan(app: FastAPI):
     yield
     # A closed ThreadPoolExecutor cannot be reused. Clearing the dependency
     # cache keeps repeated app lifespans (mainly the test suite) working.
+    from app.api.deps import get_turn_orchestrator
+
+    if get_turn_orchestrator.cache_info().currsize:
+        get_turn_orchestrator().shutdown()
+    get_turn_orchestrator.cache_clear()
     get_asset_importer.cache_clear()
     get_asset_catalog.cache_clear()
     get_asset_library_client.cache_clear()
@@ -177,6 +184,16 @@ async def editing_error_handler(request: Request, exc: EditingError) -> JSONResp
     return JSONResponse(status_code=exc.http_status, content={"detail": exc.to_detail()})
 
 
+@app.exception_handler(AgentError)
+async def agent_error_handler(request: Request, exc: AgentError) -> JSONResponse:
+    if exc.http_status >= 500:
+        logger.warning("Agent error: %s", exc)
+    return JSONResponse(
+        status_code=exc.http_status,
+        content={"detail": exc.to_detail()},
+    )
+
+
 @app.exception_handler(AssetLibraryError)
 async def asset_library_error_handler(
     request: Request, exc: AssetLibraryError
@@ -201,6 +218,7 @@ app.include_router(editing_subtitles.router, prefix=settings.api_prefix)
 app.include_router(editing_tts.router, prefix=settings.api_prefix)
 app.include_router(editing_versions.router, prefix=settings.api_prefix)
 app.include_router(editing_workspace.router, prefix=settings.api_prefix)
+app.include_router(agent.router, prefix=settings.api_prefix)
 app.include_router(analysis.router, prefix=settings.api_prefix)
 
 

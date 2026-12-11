@@ -85,7 +85,7 @@ FastAPI 路由层（api/routes）
 2. `EditingService` 在 `editing/.project.lock` 的保护下检查 `project.json`：
    - 主文件和 `.bak` 都不存在 → 优先尝试最新快照，没有快照才从 `projects` / `media_files` / active `analysis_runs` 生成初始文档；
    - 主文件损坏 → 尝试 `.bak`，再尝试最新快照；修复后以当前可用值 +1 写回，且不覆盖好的备份；
-   - schema `1.0`～`1.5` → 先按源版本写备份，再沿 `1.0→1.1→1.2→1.3→1.4→1.5→1.6` 链式迁移（补齐默认字段，不改用户数据）；
+   - schema `1.0`～`1.6` → 先按源版本写备份，再沿 `1.0→1.1→1.2→1.3→1.4→1.5→1.6→1.7` 链式迁移（补齐默认字段，不改用户数据）；
    - 已有文档 → 按 `source.media_id` 补齐新上传素材、刷新分析缓存和时长，不删除离线素材。
 3. 文档通过 Pydantic + 语义校验后写盘；前端只收到投影后的 DTO（素材、序列、故事板、样式、转录、settings、warnings），拿不到 `relative_path` 或快照路径。
 4. 没有素材/名称/分析缓存变化时不写盘；任何成功写都会追加 `changes.jsonl` 并更新幂等账本。
@@ -122,7 +122,7 @@ storage/projects/project_<id>/
 │   ├── frames/      # 预留：关键帧 / 缩略图
 │   └── audio/       # 预留：音频、配乐、TTS
 ├── editing/         # 工程文档 + .bak + .lock + changes + idempotency
-│   ├── project.json             # schema 1.6 当前状态
+│   ├── project.json             # schema 1.7 当前状态
 │   ├── project.json.bak         # 上一次成功写入
 │   ├── project.json.pre-1.1.*   # 迁移前备份
 │   ├── changes.jsonl            # 追加式变更流
@@ -170,7 +170,7 @@ index_status:  pending → indexing → ready / failed
 
 剪辑工程**不新增数据库表**，以 `storage/projects/{project_id}/editing/project.json` 为唯一可编辑真源。数据库只负责项目、素材文件和分析 run；文档引用 `media_id` 和项目内相对路径，不复制分析结果。
 
-- `schema_version = "1.6"`，`document_type = "storyforge.editing_project"`；旧文档打开时按 `1.0→1.1→1.2→1.3→1.4→1.5→1.6` 链式迁移（只补版本/默认字段，不改用户数据）。
+- `schema_version = "1.7"`，`document_type = "storyforge.editing_project"`；旧文档打开时按 `1.0→1.1→1.2→1.3→1.4→1.5→1.6→1.7` 链式迁移（只补版本/默认字段，不改用户数据）。
 - 顶层包含 `meta`、`settings`、`assets`、`collections`、`text_styles`、`transcripts`、`storyboards`、`sequences`、`extensions`。
 - `sequences[].tracks[]` 初始为 `V1` / `A1` / `S1`，可继续添加同类型轨道；`items[]` 是 `clip` / `text` 判别联合；音频片段可引用视频素材音轨或独立音频素材，文字只放 `subtitle` 轨。
 - 片段保存 `timeline_start_ms`、素材窗口 `source.in_ms/out_ms`（text 用 `duration_ms`）和 `transform`（x/y/scale/rotation/opacity/anchor/keyframes）；`timeline_end_ms`、序列 `duration_ms` 等派生值读取时计算，不落盘。
@@ -210,29 +210,69 @@ index_status:  pending → indexing → ready / failed
 
 所有 chunk 的 `ref` 都是指向 `analysis_detail.json` 的 JSON Pointer（如 `/scenes/0`、`/dimensions/visual/segments/1/frames/3`）。API 和 Agent 后续通过 `analysis_documents.payload` 回查证据，不读取服务器文件路径。
 
-### Agent 工作流
+### Agent 工作流（Phase 2：storyboard + S1–S5）
 
-推荐新增 `agent_service` 和独立任务表，让 Agent：
+新导演/剪辑 Agent 位于 `backend/app/agent/`，按 `docs/new-director-editor-agent-design.md` 实现。用户只和导演对话；导演只产出故事板，剪辑只写草稿，正式提交由编排层在阶段 checkpoint 完成。
 
-- 通过后端服务接收 `project_id` 与用户需求；
-- 通过数据库获取素材元数据；
-- 通过存储服务获取受控文件路径（仅后端内部使用）；
-- 将中间结果写回 `analysis/`、`editing/`；
-- 通过状态接口回报进度。
+模块边界：
 
-对外 API 的入口已经以 `project_id` 为标识，因此 Agent 不应依赖浏览器或本地绝对路径。
+- `orchestrator.py`：一个 turn 的执行器。创建/复用草稿，运行导演循环和 S1–S5 剪辑循环，逐阶段校验、提交 checkpoint。同一项目同时只跑一个 turn；任务在线程池后台执行。
+- `stages.py`：固定阶段定义与后期阶段规划。S1 必跑；S2–S5 由用户明确意图（“精剪/调色/配乐/加字幕”）和 storyboard `constraints`（`fine_cut.enabled`、`visual.look`、`music.enabled`、`subtitles.enabled`）共同决定；`只粗剪 / 不要后期 / skip_post_stages=true` 直接跳过后期。
+- `llm.py` + `protocol.py`：OpenAI 兼容 chat-completions 客户端（默认 DashScope `qwen3.8-flash`），使用严格 JSON 决策协议 `tool / emit / ask / report / done`，不用 provider native tool calling。请求默认先带 `response_format={"type":"json_schema",...}` 约束决策信封，provider 返回 400/422 时依次降级到 `json_object`、再到纯提示词（`AGENT_JSON_MODE`）；`finish_reason=length` 会明确报告为输出截断。结构化输出只保证信封形状，不保证工具参数合法，所以循环仍做解析、修复和二次校验，最多 2 次修复；修复耗尽且本阶段有成功写入时会请求一次强制收尾报告。
+- `director_tools.py`：`emit_storyboard`、`ask_user`。`emit_storyboard` 拒绝 beat 中出现 `source_in_ms/source_out_ms/timeline_start_ms` 等精确时间，校验后写入草稿并立即释放给剪辑；`preview_only=true` 时只存 artifact，不启动剪辑。导演在 `constraints` 里只写后期开关和风格，不写具体曲目/滤镜型号。
+- `editor_tools.py`：核心写工具 `execute_operations`、`add_text`、`run_operation`、`report_stage`，按阶段加载 `audio_edit` / `duck_audio` / `tts` / `import_asset` / `import_transcript` / `generate_subtitles` / `update_text_style`。所有写操作经 `DraftMixin` → `MutationCore` 或草稿字幕/样式方法，每步只推进 `draft_revision`，并写 `draft.updated` / `draft.diff` 事件。
+- `read_tools.py`：项目简报、素材列表/素材卡、语义检索、`analysis-window`、时间线摘要/窗口、片段/依赖/能力、故事板对账、草稿校验；`read_capabilities(stage=...)` 返回当前阶段的操作、效果、转场和文本样式目录，`read_speech_intervals` 返回字幕/转录映射后的人声区间，`search_library` 搜索在线素材库。
+- `operation_registry.py`：16 个 transaction op + `add_text` / `audio_edit` / `duck_audio` / `tts` / `import_asset` / `import_transcript` / `generate_subtitles` / `update_text_style` 复合操作目录，支持 `list_operations` / `describe_operation` / `run_operation`。
+- `store.py` + `models.py`：复用 `director_sessions/messages/artifacts/events/jobs` 五张表；启动时自动补 agent 列（`active_draft_id`、`current_turn_id`、`base_sequence_revision`、`cancel_requested` 等）。
 
-Agent 接入前置（Phase 0）已落地：
+阶段执行与提交：
 
-- `EditingService.write_as(actor)`：Agent 写入可标记 `actor="agent"`，provenance、`meta.last_write.actor` 和 change log 同步；工作台默认仍为 `user`。
-- `PUT /projects/{id}/editing/director-binding`：写入 `extensions.director.shot_map` / `first_cut_at`，校验引用片段、故事板镜头和状态；undo/版本恢复时裁剪失效引用。
-- `EditingService.apply_plan(...)`：按已解析的 `PlanApplyRequest` 在候选文档上一次构建轨道/片段/转场/联动/文字/绑定，一次校验、一次写盘、一个 revision、一个 undo；支持 `dry_run`。
-- 紧凑读：`GET /editing/brief`、`GET /editing/sequences/{id}/timeline`；紧凑写：`POST /editing/transactions?compact=true`。完整投影保持不变，现有前端不受影响。
-- 旧的导演 Agent、剪辑 Agent、工具执行器和编排层已整体移除，等待重新设计。工作台保留 `write_as(actor)`、`director-binding`、`apply_plan`、紧凑读写等接入原语，供新的 Agent 设计复用。
+1. 导演读项目简报、素材卡、时间线摘要，产出 2–8 个 beat 的 storyboard 和后期开关。
+2. 编排层把 storyboard 写入草稿并 `approved_by="director_agent"`，同时把序列绑定到该故事板。
+3. S1 剪辑对每个 beat 选 1–4 个片段，写 `beat_id` 和 rationale，把 V1/A1 铺出来。编排层做硬校验：整份文档结构、每个 beat 落地且时长在 `duration_range_ms`、总时长在故事板范围 ±2%/±1s。失败最多再修 2 轮；仍失败则 `partial`，不提交。
+4. 通过后把 `beat_map` 写进草稿，调用 `commit_draft(stage="first_cut")`：一次全文档校验、一次 CAS 写盘、一个 revision、一个 undo 点、一条 change feed。
+5. 编排层按 `stages.plan_post_stages()` 依次运行 S2 精剪、S3 视觉、S4 音频、S5 字幕。每个阶段有独立目标、规则、工具集和步数预算；阶段结束先做该阶段校验，再提交对应 checkpoint（`fine_cut` / `visual` / `audio` / `subtitles`）。没有产生文档变更的阶段记 `checkpoint.skipped`，不产生空 revision。
+6. 已有时间线上的纯后期请求（“配个乐”“调个色”“加字幕”“精剪一下”）会跳过导演和 S1，直接在当前草稿上运行对应阶段，避免重复铺片；空时间线或明确要求重新剪时才走完整 storyboard + 粗剪流程。
+7. 任一阶段校验失败/冲突/步数上限：任务标记 `partial`，该阶段草稿保留供预览和丢弃；已提交的早期 checkpoint 保留。全部完成时 artifact 标记 `applied`，草稿销毁。
+
+S2–S5 的本地能力：
+
+- S2 精剪：`update_item` 修剪出入点/变速、`split_item`、ripple `delete_item`、`add/update/remove_transition`。
+- S3 视觉：`add/update/remove_effect`（效果目录含内置滤镜和 LUT）、`update_item` 的 transform/blend、`add_item` overlay/art_text、`import_asset` 导入滤镜/叠加。
+- S4 音频：`audio_edit`（淡入淡出/包络）、`duck_audio`（按字幕或转录映射的人声区间写包络）、`tts`（MiMo 合成并落到音频轨）、`import_asset` 导入 BGM/SFX。
+- S5 字幕：`import_transcript`（复用分析语音句段）、`generate_subtitles`（拆句/帧对齐/防重叠）、`add_text`、`update_text_style`（共享样式）和 `update_item` 的独立 `text_style`。
+
+API（`/api/projects/{id}/agent`）：
+
+```text
+POST /sessions
+GET  /sessions/{sid}
+POST /sessions/{sid}/messages          # client_message_id 幂等
+GET  /turns/{turn_id}
+GET  /turns/{turn_id}/events?since_seq=
+GET  /turns/{turn_id}/events/stream    # SSE
+POST /turns/{turn_id}/cancel
+POST /turns/{turn_id}/answers
+GET  /artifacts/{artifact_id}
+GET  /drafts/{draft_id}/brief|timeline|project
+POST /drafts/{draft_id}/discard
+```
+
+事件包括 `turn.started`、`director.tool`、`director.artifact`、`editor.stage.plan`、`editor.stage.started`、`editor.stage.report`、`editor.tool`、`agent.loop_guard`、`draft.updated`、`draft.diff`、`checkpoint.started/committed/skipped/failed`、`user.question`、`turn.completed/failed/blocked/cancelled`。前端编辑器右侧的「AI 剪辑」抽屉轮询 turn + events，按 `draft_id` 读取草稿 brief/timeline/project；主预览和主时间线直接渲染草稿（视频可播放、可拖动播放头、可缩放），编辑操作在草稿视图下锁定，可用横幅一键切回正式文档继续手动编辑。任一 checkpoint 提交后刷新正式文档。
+
+剪辑每阶段步数上限默认 400（`AGENT_EDITOR_STAGE_STEPS`），每个阶段独立计数。达到上限时不丢弃草稿：任务标记 `partial`，当前阶段 `blocked`，草稿保留供预览和丢弃，已提交的早期 checkpoint 保留。
+
+循环还会检测空转：连续 30 次只读调用会提醒模型停止重复读取，50 次直接结束本阶段；同一工具+参数重复 4 次提醒，8 次结束。结束时不提交当前阶段，草稿保留，并写 `agent.loop_guard` 事件。剪辑历史窗口默认 32 条（`AGENT_HISTORY_MESSAGES`），减少因上下文过短而反复读取同一片段。
+
+如果剪辑本阶段已经有成功写入，但连续多次输出非 JSON（例如只写了自然语言总结或输出被截断），协议修复耗尽后会额外请求一次“只输出收尾 report”的最小 JSON；成功则照常校验并提交本阶段，失败才标记 `partial` 并保留草稿。该事件为 `agent.final_report`。
+
+未实现（后续 Phase）：shotsList/instruction 路径、EditorFeedback 2 轮闭环、冲突后的自动重放、历史压缩与成本统计。
+
+Phase 0 保留的接入原语仍有效：`EditingService.write_as(actor)`、`PUT /editing/director-binding`（含 `beat_map`）、`apply_plan`、紧凑读写、`analysis-window` 和素材卡接口。
 
 ### Timeline 工程（多轨 / 预览 / 导出已接入）
 
-`editing/project.json` 是剪辑结果的唯一可编辑真源，前端 `/projects/:projectId/editor` 完全从工程文档渲染素材池、故事板、转录、多轨时间线和检查器。当前 schema 为 `1.6`，旧文档自动按 `1.0→1.1→1.2→1.3→1.4→1.5→1.6` 链式迁移。`1.3` 为视频片段增加 `blend_mode` 与 `speed_curve`，并为导出增加可选封面（封面不写入工程文档）；`1.4`/`1.5` 增加素材库来源、项目字体、叠加轨与艺术字；`1.6` 为音频片段增加 `fade_in_ms`、`fade_out_ms` 与 `audio_envelope`，并为文本样式增加 `animation`（入场/出场预设）；预览与导出共用 `rendering/audio_envelope.py` 与 `rendering/text_render.py` 的同一套求值公式。片段时长统一由 `item_timeline_duration_ms` 计算：匀速为 `源区间 / speed`，曲线再除以曲线积分平均速度，因此两种变速都会改变时间线长度；曲线只保存归一化控制点，分割时分别重采样两半并保持各自时长与切点连续。
+`editing/project.json` 是剪辑结果的唯一可编辑真源，前端 `/projects/:projectId/editor` 完全从工程文档渲染素材池、故事板、转录、多轨时间线和检查器。当前 schema 为 `1.7`，旧文档自动按 `1.0→1.1→1.2→1.3→1.4→1.5→1.6→1.7` 链式迁移。`1.3` 为视频片段增加 `blend_mode` 与 `speed_curve`，并为导出增加可选封面（封面不写入工程文档）；`1.4`/`1.5` 增加素材库来源、项目字体、叠加轨与艺术字；`1.6` 为音频片段增加 `fade_in_ms`、`fade_out_ms` 与 `audio_envelope`，并为文本样式增加 `animation`（入场/出场预设）；`1.7` 为故事板增加 beat 模式（`mode`/`beats[]`/`beat_id`）与 `extensions.director.beat_map`，旧 shot 故事板保持默认 `mode="shots"`；预览与导出共用 `rendering/audio_envelope.py` 与 `rendering/text_render.py` 的同一套求值公式。片段时长统一由 `item_timeline_duration_ms` 计算：匀速为 `源区间 / speed`，曲线再除以曲线积分平均速度，因此两种变速都会改变时间线长度；曲线只保存归一化控制点，分割时分别重采样两半并保持各自时长与切点连续。
 
 - 轨道：`video` / `audio` / `subtitle` 均可多轨；组内 `index` 唯一，视频 `index` 越大越在上层。前端显示视频轨按 index 降序、音频/字幕按升序。放置片段时优先选空闲同类轨，全部占用则自动补轨；也可手动添加/删除空轨、把片段移动到其他兼容轨道。
 - 素材：视频与独立音频均可上传；音频素材经 ffprobe 写入时长，不进入内容分析。音频片段只落 audio 轨，视频素材的联动音频也落 audio 轨。

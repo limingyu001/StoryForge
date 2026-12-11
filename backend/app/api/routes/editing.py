@@ -73,12 +73,18 @@ def get_editing_project(
 @router.get("/brief", response_model=EditingBriefRead)
 def get_editing_brief(
     project_id: str,
+    draft_id: str | None = Query(default=None),
     db: Session = Depends(get_db),
     project_service: ProjectService = Depends(get_project_service),
     editing_service: EditingService = Depends(get_editing_service),
     storage: LocalStorageService = Depends(get_storage_service),
 ) -> EditingBriefRead:
     project = project_service.get_project(db, project_id)
+    if draft_id is not None:
+        draft = editing_service.get_draft(project_id, draft_id)
+        result = build_brief(draft.document, storage)
+        result.draft_revision = draft.draft_revision
+        return result
     loaded = editing_service.ensure_document(db, project)
     return build_brief(
         loaded.document, storage, recovered_from=loaded.recovered_from
@@ -92,6 +98,7 @@ def get_editing_brief(
 def get_timeline_page(
     project_id: str,
     sequence_id: str,
+    draft_id: str | None = Query(default=None),
     start_ms: int | None = Query(default=None, ge=0),
     end_ms: int | None = Query(default=None, ge=0),
     track_types: str | None = Query(default=None),
@@ -103,6 +110,22 @@ def get_timeline_page(
     editing_service: EditingService = Depends(get_editing_service),
 ) -> TimelinePageRead:
     project = project_service.get_project(db, project_id)
+    if draft_id is not None:
+        draft = editing_service.get_draft(project_id, draft_id)
+        sequence = find_sequence(draft.document, sequence_id)
+        if sequence is None:
+            raise HTTPException(status_code=404, detail="序列不存在")
+        result = build_timeline_page(
+            sequence,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            track_types=_split_query(track_types),
+            kinds=_split_query(kinds),
+            page=page,
+            page_size=page_size,
+        )
+        result.draft_revision = draft.draft_revision
+        return result
     loaded = editing_service.ensure_document(db, project)
     sequence = find_sequence(loaded.document, sequence_id)
     if sequence is None:

@@ -11,7 +11,9 @@ from app.editing.schema import (
     CandidateRef,
     EffectParam,
     ItemTransform,
+    NarrativeRole,
     SpeedCurve,
+    StoryboardMode,
     TextRole,
     TextStyleBackground,
     TextStyleFill,
@@ -57,6 +59,7 @@ class AddItemRequest(BaseModel):
     source_out_ms: int | None = Field(default=None, gt=0)
     link_audio: bool = True
     shot_id: str | None = Field(default=None, max_length=40)
+    beat_id: str | None = Field(default=None, max_length=40)
     content: str | None = None
     role: TextRole = "subtitle"
     style_id: str | None = Field(default=None, max_length=40)
@@ -121,6 +124,7 @@ _UPDATE_NULLABLE_FIELDS = {
     "style_id",
     "speaker",
     "shot_id",
+    "beat_id",
     "rationale",
     "deviation_reason",
     "audio_envelope",
@@ -147,6 +151,7 @@ class UpdateItemRequest(BaseModel):
     duration_ms: int | None = Field(default=None, gt=0)
     speaker: str | None = None
     shot_id: str | None = None
+    beat_id: str | None = None
     rationale: str | None = None
     deviation_reason: str | None = None
     fade_in_ms: int | None = Field(default=None, ge=0)
@@ -175,6 +180,7 @@ class UpdateItemRequest(BaseModel):
             "duration_ms",
             "speaker",
             "shot_id",
+            "beat_id",
             "rationale",
             "deviation_reason",
             "fade_in_ms",
@@ -363,13 +369,44 @@ class UpdateMarkerRequest(BaseModel):
 # --- Storyboard requests --------------------------------------------------
 
 
+class BeatInput(BaseModel):
+    """Beat payload for a whole-list storyboard write.
+
+    ``id`` is optional: existing beats keep their id when the list is replaced;
+    new beats get a server-generated ``bt_`` id.
+    """
+
+    id: str | None = Field(default=None, max_length=40)
+    order: int = Field(ge=1)
+    purpose: str = Field(min_length=1)
+    narrative_role: NarrativeRole | None = None
+    duration_target_ms: int = Field(default=0, ge=0)
+    duration_range_ms: list[int] = Field(default_factory=lambda: [0, 0])
+    preferred_asset_ids: list[str] = Field(default_factory=list)
+    locked_asset_ids: list[str] = Field(default_factory=list)
+    must_include: list[str] = Field(default_factory=list)
+    must_avoid: list[str] = Field(default_factory=list)
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def check_duration_range(self) -> "BeatInput":
+        if len(self.duration_range_ms) != 2:
+            raise ValueError("duration_range_ms 必须包含两个值")
+        low, high = self.duration_range_ms
+        if low <= 0 or high < low:
+            raise ValueError("beat duration_range_ms 非法")
+        return self
+
+
 class CreateStoryboardRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     brief: str = ""
     platform: str = ""
+    mode: StoryboardMode = "shots"
     target_duration_ms: int = Field(default=0, ge=0)
     duration_range_ms: list[int] = Field(default_factory=lambda: [0, 0])
     constraints: dict[str, Any] = Field(default_factory=dict)
+    beats: list[BeatInput] = Field(default_factory=list)
     expected_revision: int = Field(ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
 
@@ -378,9 +415,11 @@ class UpdateStoryboardRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     brief: str | None = None
     platform: str | None = None
+    mode: StoryboardMode | None = None
     target_duration_ms: int | None = Field(default=None, ge=0)
     duration_range_ms: list[int] | None = None
     constraints: dict[str, Any] | None = None
+    beats: list[BeatInput] | None = None
     expected_revision: int = Field(ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
 
@@ -498,13 +537,14 @@ class SaveWorkspaceRequest(BaseModel):
 
 
 class DirectorBindingWriteRequest(BaseModel):
-    """Director shot-map payload plus the usual revision/idempotency fields."""
+    """Director shot/beat-map payload plus the usual revision/idempotency fields."""
 
     session_id: str | None = Field(default=None, max_length=64)
     plan_job_id: str | None = Field(default=None, max_length=64)
     plan_revision: int | None = Field(default=None, ge=1)
     first_cut_at: str | None = None
     shot_map: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    beat_map: dict[str, dict[str, Any]] = Field(default_factory=dict)
     applied_detail_instruction_ids: list[str] = Field(default_factory=list)
     expected_revision: int | None = Field(default=None, ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
@@ -711,6 +751,7 @@ class EditingItemRead(BaseModel):
     text: EditingTextRead | None = None
     overlay: EditingOverlayRead | None = None
     shot_id: str | None = None
+    beat_id: str | None = None
     linked_group_id: str | None = None
     effects: list[EditingEffectRead] = Field(default_factory=list)
     transform: dict[str, Any] = Field(default_factory=dict)
@@ -765,6 +806,7 @@ class EditingDirectorBindingRead(BaseModel):
     plan_revision: int | None = None
     first_cut_at: str | None = None
     shot_map: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    beat_map: dict[str, dict[str, Any]] = Field(default_factory=dict)
     applied_detail_instruction_ids: list[str] = Field(default_factory=list)
 
 
@@ -827,6 +869,8 @@ class EditingDirectorBindingBriefRead(BaseModel):
     first_cut_at: str | None = None
     bound_shots: int = 0
     missing_shots: int = 0
+    bound_beats: int = 0
+    missing_beats: int = 0
 
 
 class EditingBriefRead(BaseModel):
@@ -839,6 +883,7 @@ class EditingBriefRead(BaseModel):
     assets: EditingAssetCountsRead = Field(default_factory=EditingAssetCountsRead)
     director_binding: EditingDirectorBindingBriefRead | None = None
     warnings: list[str] = Field(default_factory=list)
+    draft_revision: int | None = None
 
 
 class TimelineItemCompactRead(BaseModel):
@@ -855,6 +900,7 @@ class TimelineItemCompactRead(BaseModel):
     source_in_ms: int | None = None
     source_out_ms: int | None = None
     shot_id: str | None = None
+    beat_id: str | None = None
     shot_key: str | None = None
     effect_types: list[str] = Field(default_factory=list)
     transition_in_id: str | None = None
@@ -885,6 +931,7 @@ class TimelinePageRead(BaseModel):
     has_more: bool = False
     tracks: list[TimelineTrackCompactRead] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    draft_revision: int | None = None
 
 
 class CompactMutationRead(BaseModel):
@@ -959,11 +1006,25 @@ class ReconcileShotRead(BaseModel):
     missing: bool = False
 
 
+class ReconcileBeatRead(BaseModel):
+    beat_id: str
+    order: int
+    status: Literal["landed", "missing", "deviation"]
+    item_ids: list[str] = Field(default_factory=list)
+    actual_duration_ms: int = 0
+    target_duration_ms: int = 0
+    range_ms: list[int] = Field(default_factory=list)
+    deviation_ms: int = 0
+    missing: bool = False
+
+
 class StoryboardReconcileRead(BaseModel):
     storyboard_id: str
     storyboard_revision: int
     sequence_id: str
+    mode: StoryboardMode = "shots"
     shots: list[ReconcileShotRead] = Field(default_factory=list)
+    beats: list[ReconcileBeatRead] = Field(default_factory=list)
     orphan_item_ids: list[str] = Field(default_factory=list)
 
 

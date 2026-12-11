@@ -1,17 +1,20 @@
 import copy
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
     get_analysis_service,
+    get_editing_service,
     get_media_service,
     get_project_service,
     get_retrieval_service,
 )
 from app.db.session import get_db
+from app.editing.service import EditingService
 from app.models.analysis import AnalysisRun
 from app.models.media_file import MediaFile
 from app.schemas.analysis import (
@@ -19,9 +22,12 @@ from app.schemas.analysis import (
     AnalysisBatchResponse,
     AnalysisRunRead,
     AnalysisSearchRequest,
+    AnalysisWindowRead,
+    AssetCardsRead,
     RetrievalResponse,
 )
 from app.services.analysis_service import AnalysisService, run_elapsed_seconds
+from app.services.analysis_window import build_asset_card, slice_analysis_window
 from app.services.media_service import MediaService
 from app.services.project_service import ProjectService
 from app.services.retrieval_service import RetrievalService
@@ -213,3 +219,163 @@ def search_project_analysis(
         top_k=payload.top_k,
     )
     return RetrievalResponse(query=payload.query, results=results)
+
+
+# --- Agent read surface: asset cards / analysis windows ------------------
+
+
+def _project_asset(project_id: str, asset_id: str, editing_service):
+    document = editing_service.read_document_for_view(project_id)
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="编辑工程尚未创建",
+        )
+    asset = next(
+        (item for item in document.assets.items if item.id == asset_id), None
+    )
+    if asset is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="素材不存在"
+        )
+    return asset
+
+
+def _active_run(db: Session, project_id: str, asset) -> AnalysisRun | None:
+    if asset.analysis.run_id:
+        run = db.get(AnalysisRun, asset.analysis.run_id)
+        if run is not None and run.project_id == project_id:
+            return run
+    return db.scalar(
+        select(AnalysisRun)
+        .where(
+            AnalysisRun.project_id == project_id,
+            AnalysisRun.media_id == asset.source.media_id,
+            AnalysisRun.is_active.is_(True),
+        )
+        .limit(1)
+    )
+
+
+@router.get(
+    "/projects/{project_id}/assets/cards",
+    response_model=AssetCardsRead,
+)
+def get_asset_cards(
+    project_id: str,
+    ids: str | None = Query(default=None),
+    max_chars: int = Query(default=200, ge=0, le=2000),
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+    analysis_service: AnalysisService = Depends(get_analysis_service),
+) -> AssetCardsRead:
+    project_service.get_project(db, project_id)
+    document = editing_service.read_document_for_view(project_id)
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="编辑工程尚未创建",
+        )
+
+    assets = list(document.assets.items)
+    if ids:
+        wanted = [part.strip() for part in ids.split(",") if part.strip()]
+        asset_map = {asset.id: asset for asset in assets}
+        missing = [asset_id for asset_id in wanted if asset_id not in asset_map]
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"素材不存在：{missing[0]}",
+            )
+        selected = [asset_map[asset_id] for asset_id in wanted]
+    else:
+        selected = assets
+
+    omitted = max(0, len(selected) - 50)
+    cards = []
+    for asset in selected[:50]:
+        overall = None
+        run = _active_run(db, project_id, asset)
+        if run is not None:
+            overall = analysis_service.get_document_payload(
+                db, run.id, "overall"
+            )
+        card = build_asset_card(asset, overall, max_chars=max_chars)
+        if overall is not None:
+            card.analysis_status = "ready"
+        cards.append(card)
+    return AssetCardsRead(
+        cards=cards,
+        omitted=omitted,
+        truncated=omitted > 0,
+    )
+
+
+@router.get(
+    "/projects/{project_id}/assets/{asset_id}/analysis-window",
+    response_model=AnalysisWindowRead,
+)
+def get_analysis_window(
+    project_id: str,
+    asset_id: str,
+    start_ms: int | None = Query(default=None, ge=0),
+    end_ms: int | None = Query(default=None, ge=0),
+    kinds: str | None = Query(default=None),
+    max_frames: int = Query(default=8, ge=0, le=8),
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+    analysis_service: AnalysisService = Depends(get_analysis_service),
+) -> AnalysisWindowRead:
+    project_service.get_project(db, project_id)
+    asset = _project_asset(project_id, asset_id, editing_service)
+    if asset.type not in {"video"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该素材类型没有内容分析",
+        )
+    if (
+        start_ms is not None
+        and end_ms is not None
+        and start_ms >= end_ms
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="start_ms 必须小于 end_ms",
+        )
+    run = _active_run(db, project_id, asset)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="素材没有可用的分析结果",
+        )
+    detail = analysis_service.get_document_payload(db, run.id, "detail")
+    if detail is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="分析详情尚未生成",
+        )
+    selected = (
+        {part.strip() for part in kinds.split(",") if part.strip()}
+        if kinds
+        else None
+    )
+    asset_duration = (
+        asset.analysis.duration_ms
+        or (
+            asset.source.probe.duration_ms
+            if asset.source.probe is not None
+            else None
+        )
+    )
+    return slice_analysis_window(
+        asset.id,
+        run.id,
+        detail,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        kinds=selected,
+        max_frames=max_frames,
+        duration_ms=asset_duration,
+    )

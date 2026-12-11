@@ -29,6 +29,13 @@ from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from app.db.session import Base, SessionLocal, engine  # noqa: E402
 from app.editing.service import EditingService  # noqa: E402
+from app.agent.models import (  # noqa: E402
+    DirectorArtifact,
+    DirectorEvent,
+    DirectorJob,
+    DirectorMessage,
+    DirectorSession,
+)
 from app.models import MediaFile, Project  # noqa: E402
 from app.models.analysis import AnalysisDocument, AnalysisRun  # noqa: E402
 from app.models.project import ProjectStatus  # noqa: E402
@@ -48,6 +55,11 @@ def _tables() -> None:
 def db_session():
     with SessionLocal() as session:
         for model in (
+            DirectorEvent,
+            DirectorArtifact,
+            DirectorMessage,
+            DirectorJob,
+            DirectorSession,
             AnalysisDocument,
             AnalysisRun,
             MediaFile,
@@ -268,9 +280,13 @@ def api_client(sqlite_factory, storage, editing_config):
     )
     app.dependency_overrides[get_tts_service] = lambda: tts_service
 
+    client = TestClient(app)
+    # Drafts live in one EditingService instance. Expose the exact instance the
+    # overrides use so tests can create drafts that the API then reads.
+    client.editing_service = editing_service
     try:
         # Not used as a context manager, so lifespan (real DB/analysis) is not
         # executed; only the overridden dependencies run.
-        yield TestClient(app)
+        yield client
     finally:
         app.dependency_overrides.clear()

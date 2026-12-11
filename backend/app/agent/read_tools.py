@@ -1,0 +1,1293 @@
+"""Shared read tools for the director and editor agents.
+
+Every tool returns the compact envelope from design section 8.5 and only
+exposes ids/times/previews the model needs. Full analysis detail and filesystem
+paths never enter the context.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import select
+
+from app.agent.errors import AgentToolError
+from app.agent.tools import AgentContext, ToolSpec, Toolbox, ok
+from app.editing.projection import build_brief, build_timeline_page
+from app.editing.schema import (
+    EditingAsset,
+    EditingItem,
+    Storyboard,
+    item_timeline_duration_ms,
+    sequence_duration_ms,
+)
+from app.editing.validation import collect_warnings, validate_document
+from app.models.analysis import AnalysisRun
+from app.services.analysis_window import build_asset_card, slice_analysis_window
+
+_DEFAULT_CARD_CHARS = 200
+
+
+def _dump(value) -> dict[str, Any]:
+    if value is None:
+        return {}
+    return value.model_dump(mode="json")
+
+
+def _asset_duration(asset: EditingAsset) -> int | None:
+    if asset.analysis.duration_ms is not None:
+        return asset.analysis.duration_ms
+    if asset.source.probe is not None:
+        return asset.source.probe.duration_ms
+    return None
+
+
+def _asset_map(ctx: AgentContext) -> dict[str, EditingAsset]:
+    return {asset.id: asset for asset in ctx.current_document().assets.items}
+
+
+def _active_run(ctx: AgentContext, asset: EditingAsset) -> AnalysisRun | None:
+    if asset.analysis.run_id:
+        run = ctx.db.get(AnalysisRun, asset.analysis.run_id)
+        if run is not None and run.project_id == ctx.project.id:
+            return run
+    if asset.source.media_id:
+        return ctx.db.scalar(
+            select(AnalysisRun)
+            .where(
+                AnalysisRun.project_id == ctx.project.id,
+                AnalysisRun.media_id == asset.source.media_id,
+                AnalysisRun.is_active.is_(True),
+            )
+            .limit(1)
+        )
+    return None
+
+
+def _analysis_payload(
+    ctx: AgentContext, asset: EditingAsset, kind: str
+) -> dict[str, Any] | None:
+    run = _active_run(ctx, asset)
+    if run is None:
+        return None
+    payload = None
+    if ctx.analysis_service is not None:
+        try:
+            payload = ctx.analysis_service.get_document_payload(
+                ctx.db, run.id, kind
+            )
+        except Exception:
+            payload = None
+    if isinstance(payload, dict):
+        return payload
+    from app.models.analysis import AnalysisDocument
+
+    row = ctx.db.scalar(
+        select(AnalysisDocument).where(
+            AnalysisDocument.run_id == run.id,
+            AnalysisDocument.kind == kind,
+        )
+    )
+    return row.payload if row is not None and isinstance(row.payload, dict) else None
+
+
+def _current_storyboard(ctx: AgentContext) -> Storyboard | None:
+    document = ctx.current_document()
+    sequence = ctx.current_sequence()
+    if sequence is not None and sequence.storyboard_ref is not None:
+        for storyboard in document.storyboards:
+            if storyboard.id == sequence.storyboard_ref.id:
+                return storyboard
+    return document.storyboards[0] if document.storyboards else None
+
+
+def _reconcile(ctx: AgentContext) -> dict[str, Any]:
+    sequence = ctx.current_sequence()
+    storyboard = _current_storyboard(ctx)
+    if sequence is None:
+        raise AgentToolError("工程缺少序列", code="AGENT_NO_SEQUENCE")
+    if storyboard is None:
+        raise AgentToolError(
+            "当前没有故事板",
+            code="AGENT_STORYBOARD_NOT_FOUND",
+            hint="先让导演产出 storyboard",
+            retryable=True,
+        )
+    if storyboard.mode == "beats":
+        result = ctx.editing_service._reconcile_beats(sequence, storyboard)
+    else:
+        result = ctx.editing_service._reconcile_shots(sequence, storyboard)
+    result = dict(result)
+    result["total_duration_ms"] = sequence_duration_ms(sequence)
+    result["target_range_ms"] = list(storyboard.duration_range_ms)
+    return result
+
+
+def _window_lines(page) -> list[str]:
+    lines: list[str] = []
+    for track in page.tracks:
+        for item in track.items:
+            lines.append(_item_line(track, item))
+    return lines
+
+
+def _item_line(track, item) -> str:
+    start = item.start_ms / 1000
+    end = item.end_ms / 1000
+    label = f"{item.id} {track.name} {start:.1f}-{end:.1f}s"
+    if item.kind == "clip":
+        source = ""
+        if item.source_in_ms is not None and item.source_out_ms is not None:
+            source = (
+                f" 源 {item.source_in_ms / 1000:.1f}-"
+                f"{item.source_out_ms / 1000:.1f}s"
+            )
+        return f"{label} clip {item.asset_id}{source}"
+    if item.kind == "text":
+        return f"{label} text {item.text_preview or ''!r}"
+    return f"{label} overlay {item.asset_id}"
+
+
+# --- Handlers -------------------------------------------------------------
+
+
+def _get_project_brief(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    document = ctx.current_document()
+    try:
+        brief = build_brief(document, ctx.editing_service.storage)
+    except ValueError as exc:
+        raise AgentToolError(str(exc), code="AGENT_NO_SEQUENCE") from exc
+    if ctx.draft is not None:
+        brief.draft_revision = ctx.draft.draft_revision
+    return ok(
+        "get_project_brief",
+        f"{brief.project_name}，{len(brief.tracks)} 条轨道",
+        {"brief": brief.model_dump(mode="json")},
+    )
+
+
+def _list_assets(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    document = ctx.current_document()
+    limit = min(int(args.get("limit") or 80), 100)
+    type_filter = args.get("type")
+    rows = []
+    for asset in document.assets.items:
+        if type_filter and asset.type != type_filter:
+            continue
+        rows.append(
+            {
+                "asset_id": asset.id,
+                "name": asset.name,
+                "type": asset.type,
+                "duration_ms": _asset_duration(asset),
+                "analysis_status": asset.analysis.status,
+                "tags": list(asset.tags),
+                "flag": asset.flag,
+            }
+        )
+    omitted = max(0, len(rows) - limit)
+    return ok(
+        "list_assets",
+        f"{len(rows)} 个素材" + (f"，另有 {omitted} 个未展开" if omitted else ""),
+        {"assets": rows[:limit], "total": len(rows), "omitted": omitted},
+    )
+
+
+def _get_asset_cards(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    document = ctx.current_document()
+    asset_map = _asset_map(ctx)
+    raw_ids = args.get("asset_ids") or args.get("ids")
+    if isinstance(raw_ids, str):
+        raw_ids = [part.strip() for part in raw_ids.split(",") if part.strip()]
+    selected: list[EditingAsset]
+    if raw_ids:
+        missing = [asset_id for asset_id in raw_ids if asset_id not in asset_map]
+        if missing:
+            raise AgentToolError(
+                f"素材不存在：{missing[0]}",
+                code="AGENT_ASSET_NOT_FOUND",
+                hint="先用 list_assets 确认素材 id",
+            )
+        selected = [asset_map[asset_id] for asset_id in raw_ids]
+    else:
+        selected = list(document.assets.items)
+    max_chars = int(args.get("max_chars") or _DEFAULT_CARD_CHARS)
+    limit = 50
+    cards = []
+    failures = []
+    for asset in selected[:limit]:
+        overall = None
+        try:
+            overall = _analysis_payload(ctx, asset, "overall")
+        except Exception as exc:  # analysis is optional for audio/image
+            failures.append(f"{asset.id}: {exc}")
+        card = build_asset_card(asset, overall, max_chars=max_chars)
+        if overall is not None:
+            card.analysis_status = "ready"
+        cards.append(card.model_dump(mode="json"))
+    omitted = max(0, len(selected) - limit)
+    return ok(
+        "get_asset_cards",
+        f"{len(cards)} 张素材卡"
+        + (f"，另有 {omitted} 个未展开" if omitted else ""),
+        {"cards": cards, "total": len(selected), "omitted": omitted},
+        warnings=failures,
+        next_hint="需要精确时间点时对候选素材用 probe_asset",
+    )
+
+
+def _search_material(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    query = str(args.get("query") or "").strip()
+    if not query:
+        raise AgentToolError("query 不能为空", code="AGENT_INVALID_ARGUMENT")
+    asset_id = args.get("asset_id")
+    media_id = None
+    if asset_id:
+        asset = _asset_map(ctx).get(asset_id)
+        if asset is None:
+            raise AgentToolError("素材不存在", code="AGENT_ASSET_NOT_FOUND")
+        media_id = asset.source.media_id
+    kinds = args.get("kinds")
+    if isinstance(kinds, str):
+        kinds = [part.strip() for part in kinds.split(",") if part.strip()]
+    try:
+        results = ctx.retrieval_service.search(
+            ctx.db,
+            project_id=ctx.project.id,
+            query=query,
+            media_id=media_id,
+            kinds=kinds if isinstance(kinds, list) else None,
+            start_ms=args.get("start_ms"),
+            end_ms=args.get("end_ms"),
+            top_k=int(args.get("top_k") or 8),
+        )
+    except Exception as exc:
+        raise AgentToolError(
+            "语义检索不可用（向量索引或 embedding 服务未就绪）",
+            code="AGENT_SEARCH_UNAVAILABLE",
+            hint="可以改用 list_assets + probe_asset 选段",
+            retryable=True,
+            details={"reason": str(exc)[:200]},
+        ) from exc
+    compact = [
+        {
+            key: item.get(key)
+            for key in (
+                "media_id",
+                "media_file_name",
+                "kind",
+                "ref",
+                "span",
+                "score",
+                "text",
+            )
+        }
+        for item in results
+    ]
+    return ok(
+        "search_material",
+        f"找到 {len(compact)} 条与“{query}”相关的片段",
+        {"results": compact},
+    )
+
+
+def _probe_asset(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    asset_id = str(args.get("asset_id") or "")
+    asset = _asset_map(ctx).get(asset_id)
+    if asset is None:
+        raise AgentToolError("素材不存在", code="AGENT_ASSET_NOT_FOUND")
+    if asset.type != "video":
+        return ok(
+            "probe_asset",
+            f"{asset.name} 是 {asset.type} 素材，没有内容分析",
+            {"asset_id": asset.id, "duration_ms": _asset_duration(asset)},
+        )
+    payload = _analysis_payload(ctx, asset, "detail")
+    if payload is None:
+        raise AgentToolError(
+            "该素材还没有可用的分析详情",
+            code="AGENT_ANALYSIS_NOT_READY",
+            hint="改用 list_assets 查看 analysis_status，或换一个 ready 的素材",
+            retryable=True,
+        )
+    run = _active_run(ctx, asset)
+    kinds = args.get("kinds")
+    if isinstance(kinds, str):
+        kinds = {part.strip() for part in kinds.split(",") if part.strip()}
+    elif isinstance(kinds, list):
+        kinds = set(kinds)
+    else:
+        kinds = None
+    window = slice_analysis_window(
+        asset.id,
+        run.id if run is not None else "",
+        payload,
+        start_ms=args.get("start_ms"),
+        end_ms=args.get("end_ms"),
+        kinds=kinds,
+        max_frames=int(args.get("max_frames") or 8),
+        duration_ms=_asset_duration(asset),
+    )
+    return ok(
+        "probe_asset",
+        f"{asset.name} 在窗口内有 {len(window.scenes)} 个场景、"
+        f"{len(window.moments)} 个关键瞬间、{len(window.utterances)} 句台词",
+        window.model_dump(mode="json"),
+        warnings=["内容已截断"] if window.truncated else None,
+    )
+
+
+def _read_timeline_summary(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    sequence = ctx.current_sequence()
+    if sequence is None:
+        raise AgentToolError("工程缺少序列", code="AGENT_NO_SEQUENCE")
+    tracks = []
+    item_count = 0
+    for track in sequence.tracks:
+        tracks.append(
+            {
+                "track_id": track.id,
+                "name": track.name,
+                "type": track.type,
+                "items": len(track.items),
+                "locked": track.state.locked,
+            }
+        )
+        item_count += len(track.items)
+    storyboard_summary = None
+    storyboard = _current_storyboard(ctx)
+    if storyboard is not None:
+        try:
+            storyboard_summary = _reconcile(ctx)
+        except AgentToolError:
+            storyboard_summary = None
+    page = build_timeline_page(sequence, page_size=20)
+    return ok(
+        "read_timeline_summary",
+        f"总时长 {sequence_duration_ms(sequence) / 1000:.1f}s，"
+        f"{item_count} 个片段，{len(sequence.tracks)} 条轨道",
+        {
+            "sequence_id": sequence.id,
+            "sequence_revision": sequence.revision,
+            "total_duration_ms": sequence_duration_ms(sequence),
+            "tracks": tracks,
+            "item_count": item_count,
+            "visible_items": [line for line in _window_lines(page)],
+            "storyboard": storyboard_summary,
+        },
+    )
+
+
+def _read_window(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    sequence = ctx.current_sequence()
+    if sequence is None:
+        raise AgentToolError("工程缺少序列", code="AGENT_NO_SEQUENCE")
+    track_types = args.get("track_types")
+    if isinstance(track_types, str):
+        track_types = {part.strip() for part in track_types.split(",") if part.strip()}
+    kinds = args.get("kinds")
+    if isinstance(kinds, str):
+        kinds = {part.strip() for part in kinds.split(",") if part.strip()}
+    page = build_timeline_page(
+        sequence,
+        start_ms=args.get("start_ms"),
+        end_ms=args.get("end_ms"),
+        track_types=track_types if isinstance(track_types, set) else None,
+        kinds=kinds if isinstance(kinds, set) else None,
+        page=int(args.get("page") or 1),
+        page_size=int(
+            args.get("page_size")
+            or ctx.summary.get("timeline_page_size")
+            or 80
+        ),
+    )
+    lines = _window_lines(page)
+    return ok(
+        "read_window",
+        f"{args.get('start_ms', 0)}-{args.get('end_ms', 'end')}ms 内有 "
+        f"{page.total} 个片段",
+        {
+            "sequence_id": sequence.id,
+            "page": page.page,
+            "total": page.total,
+            "has_more": page.has_more,
+            "lines": lines,
+            "items": [
+                item.model_dump(mode="json")
+                for track in page.tracks
+                for item in track.items
+            ],
+        },
+    )
+
+
+def _find_items(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    document = ctx.current_document()
+    asset_id = args.get("asset_id")
+    beat_id = args.get("beat_id")
+    kinds = args.get("kinds")
+    if isinstance(kinds, str):
+        kinds = {part.strip() for part in kinds.split(",") if part.strip()}
+    track_types = args.get("track_types")
+    if isinstance(track_types, str):
+        track_types = {part.strip() for part in track_types.split(",") if part.strip()}
+    text_query = str(args.get("text_query") or "").strip().lower()
+    start_ms = args.get("start_ms")
+    end_ms = args.get("end_ms")
+    limit = min(int(args.get("limit") or 50), 50)
+    matches = []
+    for sequence in document.sequences:
+        for track in sequence.tracks:
+            if track_types and track.type not in track_types:
+                continue
+            for item in track.items:
+                if kinds and item.kind not in kinds:
+                    continue
+                item_start = item.timeline_start_ms
+                item_end = item_start + item_timeline_duration_ms(item)
+                if start_ms is not None and item_end <= start_ms:
+                    continue
+                if end_ms is not None and item_start >= end_ms:
+                    continue
+                if asset_id:
+                    item_asset = None
+                    if item.kind == "clip":
+                        item_asset = item.source.asset_id
+                    elif item.kind == "overlay":
+                        item_asset = item.asset_id
+                    if item_asset != asset_id:
+                        continue
+                if beat_id and getattr(item, "beat_id", None) != beat_id:
+                    continue
+                if text_query and item.kind == "text":
+                    if text_query not in item.text.content.lower():
+                        continue
+                elif text_query and item.kind != "text":
+                    continue
+                matches.append(
+                    {
+                        "item_id": item.id,
+                        "kind": item.kind,
+                        "track_id": track.id,
+                        "track_type": track.type,
+                        "start_ms": item_start,
+                        "end_ms": item_end,
+                        "asset_id": (
+                            item.source.asset_id
+                            if item.kind == "clip"
+                            else getattr(item, "asset_id", None)
+                        ),
+                        "beat_id": getattr(item, "beat_id", None),
+                        "text_preview": (
+                            item.text.content[:120] if item.kind == "text" else None
+                        ),
+                    }
+                )
+    return ok(
+        "find_items",
+        f"找到 {len(matches)} 个片段",
+        {"items": matches[:limit], "total": len(matches)},
+    )
+
+
+def _read_selection(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    document = ctx.current_document()
+    item_ids = list((ctx.selection or {}).get("item_ids") or [])
+    found = []
+    index = {
+        item.id: item
+        for sequence in document.sequences
+        for track in sequence.tracks
+        for item in track.items
+    }
+    for item_id in item_ids:
+        item = index.get(item_id)
+        if item is not None:
+            found.append(_item_read(item))
+    return ok(
+        "read_selection",
+        f"选中 {len(found)} 个片段，播放头 {ctx.playhead_ms or 0}ms",
+        {
+            "item_ids": item_ids,
+            "items": found,
+            "time_range": (ctx.selection or {}).get("time_range"),
+            "playhead_ms": ctx.playhead_ms,
+            "asset_ids": (ctx.selection or {}).get("asset_ids") or [],
+        },
+    )
+
+
+def _item_read(item: EditingItem) -> dict[str, Any]:
+    data = item.model_dump(mode="json")
+    return {
+        "item_id": item.id,
+        "kind": item.kind,
+        "timeline_start_ms": item.timeline_start_ms,
+        "duration_ms": item_timeline_duration_ms(item),
+        "beat_id": getattr(item, "beat_id", None),
+        "shot_id": getattr(item, "shot_id", None),
+        "asset_id": (
+            item.source.asset_id
+            if item.kind == "clip"
+            else getattr(item, "asset_id", None)
+        ),
+        "source": (
+            data.get("source") if item.kind == "clip" else None
+        ),
+        "speed": getattr(item, "speed", None),
+        "text": data.get("text") if item.kind == "text" else None,
+        "effects": [
+            {"effect_id": effect.id, "type": effect.type}
+            for effect in getattr(item, "effects", [])
+        ],
+        "linked_group_id": getattr(item, "linked_group_id", None),
+        "created_by": getattr(item.provenance, "created_by", None),
+        "updated_by": getattr(item.provenance, "updated_by", None),
+        "enabled": getattr(item, "enabled", True),
+    }
+
+
+def _read_item(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    item_id = str(args.get("item_id") or "")
+    if not item_id:
+        raise AgentToolError("item_id 不能为空", code="AGENT_INVALID_ARGUMENT")
+    for sequence in ctx.current_document().sequences:
+        for track in sequence.tracks:
+            for item in track.items:
+                if item.id == item_id:
+                    return ok(
+                        "read_item",
+                        f"{item.kind} {item.id}",
+                        {"item": _item_read(item), "track_id": track.id},
+                    )
+    raise AgentToolError(
+        f"片段不存在：{item_id}",
+        code="AGENT_ITEM_NOT_FOUND",
+        hint="先用 read_window / find_items 确认 id",
+    )
+
+
+def _read_storyboard(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    storyboard_id = args.get("storyboard_id")
+    storyboard = None
+    if storyboard_id:
+        storyboard = next(
+            (
+                item
+                for item in ctx.current_document().storyboards
+                if item.id == storyboard_id
+            ),
+            None,
+        )
+    else:
+        storyboard = _current_storyboard(ctx)
+    if storyboard is None:
+        raise AgentToolError(
+            "当前没有故事板",
+            code="AGENT_STORYBOARD_NOT_FOUND",
+            retryable=True,
+        )
+    return ok(
+        "read_storyboard",
+        f"{storyboard.name}（{storyboard.mode}，{storyboard.status}）",
+        {"storyboard": _dump(storyboard)},
+    )
+
+
+def _reconcile_storyboard(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    result = _reconcile(ctx)
+    beats = result.get("beats") or []
+    landed = sum(
+        1
+        for beat in beats
+        if not beat.get("missing") and beat.get("status") != "missing"
+    )
+    deviations = sum(
+        1 for beat in beats if beat.get("status") == "deviation"
+    )
+    summary = (
+        f"{landed}/{len(beats)} 个 beat 已落地，"
+        f"总时长 {result.get('total_duration_ms', 0) / 1000:.1f}s"
+    )
+    if deviations:
+        summary += f"，{deviations} 个时长偏离目标但可能仍在范围内"
+    return ok("reconcile_storyboard", summary, result)
+
+
+_DIRECTOR_CAPABILITIES = {
+    "stages": ["first_cut", "fine_cut", "visual", "audio", "subtitles"],
+    "phase": "storyboard -> S1–S5",
+    "artifacts": ["storyboard"],
+    "rules": [
+        "storyboard 只写段落目的、时长范围、倾向素材、must include/avoid",
+        "不写源出入点和时间线位置",
+        "用 constraints 里的 music/subtitles/visual/fine_cut 开关决定后期阶段",
+        "用户说只粗剪时设置 skip_post_stages=true",
+        "shotsList / instruction 在 Phase 3 开放",
+    ],
+}
+
+_EDITOR_CAPABILITIES = {
+    "stages": ["first_cut", "fine_cut", "visual", "audio", "subtitles"],
+    "phase": "S1–S5",
+    "description": (
+        "按 storyboard 铺片，然后按需做精剪、视觉、音频和字幕；"
+        "所有变更只写草稿。"
+    ),
+}
+
+
+def _effect_capabilities() -> list[dict[str, Any]]:
+    from app.editing.effect_catalog import effect_specs
+
+    entries: list[dict[str, Any]] = []
+    for name, spec in effect_specs().items():
+        params: dict[str, Any] = {}
+        for param, definition in (spec.get("params") or {}).items():
+            params[param] = {
+                key: definition[key]
+                for key in ("type", "default", "min", "max", "options")
+                if key in definition
+            }
+        entries.append(
+            {
+                "type": name,
+                "label": spec.get("label") or name,
+                "description": str(spec.get("description") or "")[:120],
+                "targets": list(spec.get("targets") or []),
+                "params": params,
+            }
+        )
+    return entries
+
+
+def _transition_capabilities() -> list[dict[str, Any]]:
+    from app.editing.transition_catalog import transition_specs
+
+    entries: list[dict[str, Any]] = []
+    for name, spec in transition_specs().items():
+        params: dict[str, Any] = {}
+        for param, definition in (spec.get("params") or {}).items():
+            params[param] = {
+                key: definition[key]
+                for key in ("type", "default", "min", "max", "options")
+                if key in definition
+            }
+        entries.append(
+            {
+                "type": name,
+                "label": spec.get("label") or name,
+                "description": str(spec.get("description") or "")[:100],
+                "track_types": list(spec.get("track_types") or []),
+                "default_duration_ms": spec.get("default_duration_ms"),
+                "min_duration_ms": spec.get("min_duration_ms"),
+                "max_duration_ms": spec.get("max_duration_ms"),
+                "alignments": list(spec.get("alignments") or []),
+                "params": params,
+            }
+        )
+    return entries
+
+
+def _editor_capabilities(ctx: AgentContext, stage: str) -> dict[str, Any]:
+    from app.agent.operation_registry import operation_registry
+    from app.agent.stages import inspect_stage, normalize_stage
+
+    stage = normalize_stage(stage)
+    document = ctx.current_document()
+    operations = [
+        {
+            "name": spec.name,
+            "summary": spec.summary,
+            "category": spec.category,
+            "stage": list(spec.stage),
+        }
+        for spec in operation_registry.list(stage=stage)
+    ]
+    return {
+        **_EDITOR_CAPABILITIES,
+        "stage": inspect_stage(stage),
+        "operations": operations,
+        "effects": (
+            _effect_capabilities() if stage == "visual" else []
+        ),
+        "transitions": (
+            _transition_capabilities() if stage == "fine_cut" else []
+        ),
+        "text_styles": [
+            {
+                "style_id": style.id,
+                "name": style.name,
+                "role": getattr(style, "role", None),
+                "font_size_px": getattr(style.font, "size_px", None),
+                "font_family": getattr(style.font, "family", None),
+            }
+            for style in document.text_styles
+        ]
+        if stage in {"visual", "subtitles"}
+        else [],
+        "default_text_style_id": document.settings.default_text_style_id,
+        "text_animations": [
+            "none",
+            "fade",
+            "slide_up",
+            "slide_down",
+            "pop",
+        ],
+    }
+
+
+def _list_capabilities(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    role = str(args.get("role") or "editor")
+    if role == "director":
+        return ok("list_capabilities", "能力目录", _DIRECTOR_CAPABILITIES)
+    stage = str(args.get("stage") or ctx.stage or "first_cut")
+    data = _editor_capabilities(ctx, stage)
+    return ok(
+        "list_capabilities",
+        f"{stage} 阶段能力目录",
+        data,
+    )
+
+
+def _analysis_speech_intervals(ctx: AgentContext, sequence) -> list[tuple[int, int]]:
+    from app.editing.speech import intervals_for_segments
+
+    document = ctx.current_document()
+    used_assets = {
+        item.source.asset_id
+        for track in sequence.tracks
+        if track.type == "video" and not track.state.hidden
+        for item in track.items
+        if item.kind == "clip" and item.enabled
+    }
+    intervals: list[tuple[int, int]] = []
+    for asset in document.assets.items:
+        if asset.id not in used_assets:
+            continue
+        payload = _analysis_payload(ctx, asset, "detail")
+        if not isinstance(payload, dict):
+            continue
+        utterances = (
+            payload.get("dimensions", {})
+            .get("speech", {})
+            .get("utterances", [])
+        )
+        segments: list[tuple[int, int]] = []
+        for utterance in utterances if isinstance(utterances, list) else []:
+            if not isinstance(utterance, dict) or utterance.get("status") != "ok":
+                continue
+            span = utterance.get("span") or {}
+            start = span.get("start_ms")
+            end = span.get("end_ms")
+            if isinstance(start, int) and isinstance(end, int) and end > start:
+                segments.append((start, end))
+        if segments:
+            intervals.extend(
+                intervals_for_segments(sequence, asset.id, segments)
+            )
+    return intervals
+
+
+def collect_agent_speech_intervals(
+    ctx: AgentContext,
+) -> tuple[list[tuple[int, int]], list[str]]:
+    """Speech intervals from subtitles, transcripts and analysis utterances."""
+
+    from app.editing.speech import collect_speech_intervals, merge_intervals
+
+    sequence = ctx.current_sequence()
+    if sequence is None:
+        raise AgentToolError("工程缺少序列", code="AGENT_NO_SEQUENCE")
+    intervals, warnings = collect_speech_intervals(
+        sequence, ctx.current_document()
+    )
+    analysis = _analysis_speech_intervals(ctx, sequence)
+    if analysis:
+        intervals = merge_intervals(list(intervals) + analysis)
+        warnings = []
+    return intervals, warnings
+
+
+def _read_speech_intervals(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    intervals, warnings = collect_agent_speech_intervals(ctx)
+    return ok(
+        "read_speech_intervals",
+        f"{len(intervals)} 段人声区间",
+        {
+            "intervals": [
+                {"start_ms": start, "end_ms": end}
+                for start, end in intervals
+            ]
+        },
+        warnings=warnings,
+        next_hint="用它给 BGM 设置 duck_audio，或检查字幕是否覆盖人声",
+    )
+
+
+def _search_library(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    importer = getattr(ctx, "asset_importer", None)
+    catalog = getattr(importer, "catalog", None)
+    if catalog is None:
+        raise AgentToolError(
+            "在线素材库未接入当前 agent",
+            code="AGENT_ASSET_LIBRARY_UNAVAILABLE",
+            hint="改用工程里已有的素材，或让用户手动导入",
+            retryable=False,
+        )
+    query = str(args.get("query") or args.get("q") or "").strip()
+    asset_type = str(args.get("type") or "").strip() or None
+    try:
+        result = catalog.search(
+            asset_type=asset_type,
+            q=query or None,
+            page=1,
+            page_size=max(1, min(int(args.get("limit") or 10), 30)),
+        )
+    except Exception as exc:
+        raise AgentToolError(
+            f"素材库搜索失败：{exc}",
+            code="AGENT_ASSET_LIBRARY_UNAVAILABLE",
+            hint="稍后重试，或改用工程里已有素材",
+        ) from exc
+    items = [
+        {
+            "library_asset_id": item.id,
+            "type": item.type,
+            "name": item.name,
+            "description": (item.description or "")[:120],
+            "tags": item.tags[:8],
+            "duration_ms": item.duration_ms,
+            "format": item.format,
+            "family": item.family,
+        }
+        for item in result.items
+    ]
+    return ok(
+        "search_library",
+        f"素材库找到 {result.total} 条，返回 {len(items)} 条",
+        {"items": items, "total": result.total, "stale": result.stale},
+        next_hint="选中后调用 import_asset(library_asset_id=...)",
+    )
+
+
+def _read_dependencies(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    document = ctx.current_document()
+    sequence = ctx.current_sequence()
+    if sequence is None:
+        raise AgentToolError("工程缺少序列", code="AGENT_NO_SEQUENCE")
+    styles = [
+        {
+            "style_id": style.id,
+            "name": style.name,
+            "role": getattr(style, "role", None),
+            "font_size_px": getattr(style.font, "size_px", None),
+        }
+        for style in document.text_styles
+    ]
+    data: dict[str, Any] = {
+        "text_styles": styles,
+        "fonts": [
+            {"font_id": font.id, "name": font.name, "family": font.family}
+            for font in document.fonts
+        ],
+        "transcripts": [
+            {
+                "transcript_id": transcript.id,
+                "asset_id": transcript.asset_id,
+                "language": transcript.language,
+                "segment_count": len(transcript.segments),
+            }
+            for transcript in document.transcripts
+        ],
+        "linked_groups": [
+            {"group_id": group.id, "item_ids": list(group.item_ids)}
+            for group in sequence.linked_groups
+        ],
+        "transitions": [
+            {
+                "transition_id": transition.id,
+                "type": transition.type,
+                "track_id": transition.track_id,
+                "duration_ms": transition.duration_ms,
+                "alignment": transition.alignment,
+                "from_item_id": transition.from_item_id,
+                "to_item_id": transition.to_item_id,
+            }
+            for transition in sequence.transitions
+        ],
+        "markers": [
+            {
+                "marker_id": marker.id,
+                "time_ms": marker.time_ms,
+                "name": marker.name,
+            }
+            for marker in sequence.markers
+        ],
+    }
+    raw_types = args.get("types")
+    if isinstance(raw_types, str):
+        raw_types = [part.strip() for part in raw_types.split(",")]
+    if isinstance(raw_types, list) and raw_types:
+        aliases = {
+            "style": "text_styles",
+            "styles": "text_styles",
+            "text_style": "text_styles",
+            "text_styles": "text_styles",
+            "font": "fonts",
+            "fonts": "fonts",
+            "transcript": "transcripts",
+            "transcripts": "transcripts",
+            "linked_group": "linked_groups",
+            "linked_groups": "linked_groups",
+            "transition": "transitions",
+            "transitions": "transitions",
+            "marker": "markers",
+            "markers": "markers",
+        }
+        wanted = {
+            aliases.get(str(item).strip().lower(), str(item).strip().lower())
+            for item in raw_types
+            if str(item).strip()
+        }
+        data = {key: value for key, value in data.items() if key in wanted}
+    return ok(
+        "read_dependencies",
+        f"{len(styles)} 个文本样式，{len(sequence.transitions)} 个转场",
+        data,
+    )
+
+
+def _validate_timeline(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    document = ctx.current_document()
+    try:
+        warnings = validate_document(
+            document,
+            storage=ctx.editing_service.storage,
+            expected_project_id=ctx.project.id,
+        )
+    except Exception as exc:
+        issues = getattr(exc, "issues", [str(exc)])
+        return ok(
+            "validate_timeline",
+            "结构校验未通过",
+            {"valid": False, "issues": list(issues), "warnings": []},
+        )
+    extras = collect_warnings(document, storage=ctx.editing_service.storage)
+    all_warnings = list(warnings) + [w for w in extras if w not in warnings]
+    return ok(
+        "validate_timeline",
+        "结构校验通过" if not all_warnings else f"通过，{len(all_warnings)} 条 warning",
+        {"valid": True, "issues": [], "warnings": all_warnings},
+    )
+
+
+def _list_operations(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    from app.agent.operation_registry import operation_registry
+    from app.agent.stages import normalize_stage
+
+    category = args.get("category")
+    stage = args.get("stage")
+    if stage:
+        stage = normalize_stage(str(stage))
+    read_only = args.get("read_only")
+    specs = operation_registry.list(
+        category=str(category) if category else None,
+        stage=str(stage) if stage else None,
+        read_only=read_only if isinstance(read_only, bool) else None,
+    )
+    return ok(
+        "list_operations",
+        f"{len(specs)} 个操作",
+        {
+            "operations": [
+                {
+                    "name": spec.name,
+                    "summary": spec.summary,
+                    "category": spec.category,
+                    "stage": list(spec.stage),
+                    "read_only": spec.read_only,
+                }
+                for spec in specs
+            ]
+        },
+    )
+
+
+def _describe_operation(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    from app.agent.operation_registry import operation_registry
+
+    name = str(
+        args.get("name")
+        or args.get("operation_id")
+        or args.get("operation")
+        or ""
+    ).strip()
+    spec = operation_registry.get(name)
+    if spec is None:
+        raise AgentToolError(
+            f"未知操作：{name}",
+            code="AGENT_OPERATION_NOT_FOUND",
+            hint="先用 list_operations 查看操作名",
+        )
+    return ok("describe_operation", spec.summary, spec.describe())
+
+
+def _read_timeline_alias(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    return _read_window(ctx, args)
+
+
+def register_read_tools(box: Toolbox) -> None:
+    specs = [
+        ToolSpec(
+            "get_project_brief",
+            "读项目名、画幅、轨数、素材计数、故事板绑定与阶段",
+            {"type": "object", "properties": {}},
+            _get_project_brief,
+            stage=["first_cut", "visual", "audio", "subtitles"],
+        ),
+        ToolSpec(
+            "list_assets",
+            "列出素材 id、名称、类型、时长、分析状态、tags、flag",
+            {
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+            },
+            _list_assets,
+        ),
+        ToolSpec(
+            "get_asset_cards",
+            "批量取素材卡：简介、语气、关键词、结构、亮点",
+            {
+                "type": "object",
+                "properties": {
+                    "asset_ids": {"type": "array", "items": {"type": "string"}},
+                    "max_chars": {"type": "integer"},
+                },
+            },
+            _get_asset_cards,
+        ),
+        ToolSpec(
+            "search_material",
+            "语义检索画面、台词、声音事件、关键瞬间",
+            {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "asset_id": {"type": "string"},
+                    "kinds": {"type": "array", "items": {"type": "string"}},
+                    "start_ms": {"type": "integer"},
+                    "end_ms": {"type": "integer"},
+                    "top_k": {"type": "integer"},
+                },
+                "required": ["query"],
+            },
+            _search_material,
+        ),
+        ToolSpec(
+            "probe_asset",
+            "看某素材某时间窗的场景、关键瞬间、台词、声音事件、帧",
+            {
+                "type": "object",
+                "properties": {
+                    "asset_id": {"type": "string"},
+                    "start_ms": {"type": "integer"},
+                    "end_ms": {"type": "integer"},
+                    "kinds": {"type": "array", "items": {"type": "string"}},
+                    "max_frames": {"type": "integer"},
+                },
+                "required": ["asset_id"],
+            },
+            _probe_asset,
+        ),
+        ToolSpec(
+            "read_timeline_summary",
+            "读当前时间线摘要、轨道统计和故事板覆盖",
+            {"type": "object", "properties": {}},
+            _read_timeline_summary,
+        ),
+        ToolSpec(
+            "read_window",
+            "按时间窗读多轨片段；返回 item id、轨道、起止、源区间、beat",
+            {
+                "type": "object",
+                "properties": {
+                    "start_ms": {"type": "integer"},
+                    "end_ms": {"type": "integer"},
+                    "track_types": {"type": "array", "items": {"type": "string"}},
+                    "kinds": {"type": "array", "items": {"type": "string"}},
+                    "page": {"type": "integer"},
+                    "page_size": {"type": "integer"},
+                },
+            },
+            _read_window,
+        ),
+        ToolSpec(
+            "read_timeline",
+            "分页读时间线（read_window 的别名，便于剪辑使用）",
+            {
+                "type": "object",
+                "properties": {
+                    "start_ms": {"type": "integer"},
+                    "end_ms": {"type": "integer"},
+                    "track_types": {"type": "array", "items": {"type": "string"}},
+                    "kinds": {"type": "array", "items": {"type": "string"}},
+                    "page": {"type": "integer"},
+                    "page_size": {"type": "integer"},
+                },
+            },
+            _read_timeline_alias,
+        ),
+        ToolSpec(
+            "find_items",
+            "按轨道类型、item 类型、时间、素材、beat、文本找片段",
+            {"type": "object", "properties": {}},
+            _find_items,
+        ),
+        ToolSpec(
+            "read_selection",
+            "读当前选中 item、播放头和选中时间范围",
+            {"type": "object", "properties": {}},
+            _read_selection,
+        ),
+        ToolSpec(
+            "read_item",
+            "读单个 item 的完整字段",
+            {
+                "type": "object",
+                "properties": {"item_id": {"type": "string"}},
+                "required": ["item_id"],
+            },
+            _read_item,
+        ),
+        ToolSpec(
+            "read_storyboard",
+            "读当前故事板（beats 或 shots）及 revision",
+            {"type": "object", "properties": {"storyboard_id": {"type": "string"}}},
+            _read_storyboard,
+        ),
+        ToolSpec(
+            "reconcile_storyboard",
+            "检查每个 beat 是否落地、时长、偏离、缺失",
+            {"type": "object", "properties": {}},
+            _reconcile_storyboard,
+        ),
+        ToolSpec(
+            "read_dependencies",
+            "读文本样式、字体、转录、联动组、转场、标记；types 可按需过滤",
+            {
+                "type": "object",
+                "properties": {
+                    "types": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    }
+                },
+            },
+            _read_dependencies,
+        ),
+        ToolSpec(
+            "read_capabilities",
+            "读当前阶段可用操作、效果、转场、文本样式和能力",
+            {
+                "type": "object",
+                "properties": {
+                    "role": {"type": "string"},
+                    "stage": {"type": "string"},
+                },
+            },
+            _list_capabilities,
+        ),
+        ToolSpec(
+            "list_capabilities",
+            "同 read_capabilities",
+            {
+                "type": "object",
+                "properties": {
+                    "role": {"type": "string"},
+                    "stage": {"type": "string"},
+                },
+            },
+            _list_capabilities,
+        ),
+        ToolSpec(
+            "read_speech_intervals",
+            "读字幕/人声在时间线上合并后的区间，用于 BGM 闪避和字幕对齐",
+            {"type": "object", "properties": {}},
+            _read_speech_intervals,
+            stage=["audio", "subtitles"],
+        ),
+        ToolSpec(
+            "search_library",
+            "搜索在线素材库；type 可选 bgm/sfx/filters/overlays/fonts/art_text",
+            {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "type": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+            },
+            _search_library,
+            stage=["visual", "audio"],
+        ),
+        ToolSpec(
+            "validate_timeline",
+            "对草稿做结构校验，返回 issues / warnings",
+            {"type": "object", "properties": {}},
+            _validate_timeline,
+            category="validate",
+        ),
+        ToolSpec(
+            "list_operations",
+            "列出操作目录，可按 category / stage / read_only 过滤",
+            {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string"},
+                    "stage": {"type": "string"},
+                    "read_only": {"type": "boolean"},
+                },
+            },
+            _list_operations,
+            category="catalog",
+        ),
+        ToolSpec(
+            "describe_operation",
+            "读某个操作的完整参数 schema、示例和恢复建议",
+            {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "operation_id": {"type": "string"},
+                },
+            },
+            _describe_operation,
+            category="catalog",
+        ),
+    ]
+    for spec in specs:
+        box.register(spec)

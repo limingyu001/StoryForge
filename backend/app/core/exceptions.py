@@ -209,6 +209,66 @@ class EditingRevisionConflictError(EditingError):
         return detail
 
 
+class EditingDraftNotFoundError(EditingError):
+    code = "EDITING_DRAFT_NOT_FOUND"
+    http_status = 404
+
+    def __init__(self, draft_id: str) -> None:
+        super().__init__(f"草稿 {draft_id} 不存在或已过期")
+        self.draft_id = draft_id
+
+    def to_detail(self) -> dict:
+        detail = super().to_detail()
+        detail["draft_id"] = self.draft_id
+        return detail
+
+
+class EditingDraftBusyError(EditingError):
+    code = "EDITING_DRAFT_BUSY"
+    http_status = 409
+
+    def __init__(self, project_id: str) -> None:
+        super().__init__("该项目已有进行中的剪辑草稿，请先停止或提交")
+        self.project_id = project_id
+
+
+class EditingDraftConflictError(EditingError):
+    code = "EDITING_DRAFT_CONFLICT"
+    http_status = 409
+
+    def __init__(
+        self,
+        *,
+        draft_id: str,
+        base_editing_revision: int,
+        current_editing_revision: int,
+        base_sequence_revision: int,
+        current_sequence_revision: int,
+        changed: list[dict] | None = None,
+    ) -> None:
+        super().__init__("正式工程在草稿期间被修改，请选择基于新版本重试或丢弃草稿")
+        self.draft_id = draft_id
+        self.base_editing_revision = base_editing_revision
+        self.current_editing_revision = current_editing_revision
+        self.base_sequence_revision = base_sequence_revision
+        self.current_sequence_revision = current_sequence_revision
+        self.changed = changed or []
+
+    def to_detail(self) -> dict:
+        detail = super().to_detail()
+        detail.update(
+            {
+                "draft_id": self.draft_id,
+                "base_editing_revision": self.base_editing_revision,
+                "current_editing_revision": self.current_editing_revision,
+                "base_sequence_revision": self.base_sequence_revision,
+                "current_sequence_revision": self.current_sequence_revision,
+                "changed": self.changed,
+            }
+        )
+        return detail
+
+
 _NOT_FOUND_CODES = {
     "asset": "EDITING_ASSET_NOT_FOUND",
     "item": "EDITING_ITEM_NOT_FOUND",
@@ -216,6 +276,7 @@ _NOT_FOUND_CODES = {
     "track": "EDITING_TRACK_NOT_FOUND",
     "storyboard": "EDITING_STORYBOARD_NOT_FOUND",
     "shot": "EDITING_SHOT_NOT_FOUND",
+    "beat": "EDITING_BEAT_NOT_FOUND",
     "transcript": "EDITING_TRANSCRIPT_NOT_FOUND",
     "text_style": "EDITING_TEXT_STYLE_NOT_FOUND",
     "effect": "EDITING_EFFECT_NOT_FOUND",
@@ -233,6 +294,7 @@ _NOT_FOUND_LABELS = {
     "track": "轨道",
     "storyboard": "故事板",
     "shot": "镜头",
+    "beat": "beat",
     "transcript": "转录",
     "text_style": "文本样式",
     "effect": "效果",

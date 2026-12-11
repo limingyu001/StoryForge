@@ -159,6 +159,82 @@ def _ensure_analysis_columns() -> None:
                 )
 
 
+def _ensure_director_columns() -> None:
+    """Add Phase 1 agent columns to the legacy ``director_*`` tables."""
+    additions: dict[str, list[tuple[str, str]]] = {
+        "director_sessions": [
+            ("active_draft_id", "VARCHAR(64)"),
+            ("current_turn_id", "VARCHAR(64)"),
+        ],
+        "director_artifacts": [
+            ("base_sequence_revision", "INTEGER"),
+        ],
+        "director_jobs": [
+            ("session_id", "VARCHAR(40)"),
+            ("stage", "VARCHAR(32)"),
+            ("draft_id", "VARCHAR(64)"),
+            ("result_json", "TEXT"),
+            (
+                "cancel_requested",
+                "BOOLEAN NOT NULL DEFAULT false",
+            ),
+        ],
+    }
+    with engine.begin() as connection:
+        is_postgres = engine.dialect.name == "postgresql"
+        for table, columns in additions.items():
+            if is_postgres:
+                for name, definition in columns:
+                    connection.execute(
+                        text(
+                            f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS "
+                            f"{name} {definition}"
+                        )
+                    )
+                continue
+            existing = {
+                row[1]
+                for row in connection.execute(
+                    text(f"PRAGMA table_info({table})")
+                ).fetchall()
+            }
+            for name, definition in columns:
+                if name in existing:
+                    continue
+                sqlite_definition = definition.replace(
+                    "DEFAULT false", "DEFAULT 0"
+                )
+                connection.execute(
+                    text(
+                        f"ALTER TABLE {table} ADD COLUMN "
+                        f"{name} {sqlite_definition}"
+                    )
+                )
+
+        if is_postgres:
+            # Legacy columns were too narrow for structured agent errors.
+            for statement in (
+                "ALTER TABLE director_jobs "
+                "ALTER COLUMN error_code TYPE VARCHAR(64)",
+                "ALTER TABLE director_jobs "
+                "ALTER COLUMN error_message TYPE TEXT",
+            ):
+                connection.execute(text(statement))
+
+        for statement in (
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_director_events_job_seq "
+            "ON director_events(job_id, seq)",
+            "CREATE INDEX IF NOT EXISTS ix_director_messages_client "
+            "ON director_messages(session_id, client_message_id)",
+        ):
+            try:
+                connection.execute(text(statement))
+            except SQLAlchemyError as error:
+                # Legacy rows may already violate the unique event index. Do
+                # not block startup: append_event still retries on conflict.
+                logger.warning("Director index skipped: %s", error)
+
+
 def init_db() -> None:
     """Create missing tables, pgvector extension and vector indexes.
 
@@ -174,6 +250,7 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     _ensure_project_columns()
     _ensure_analysis_columns()
+    _ensure_director_columns()
 
     if engine.dialect.name == "postgresql":
         _create_vector_indexes()

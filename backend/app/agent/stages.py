@@ -1,0 +1,407 @@
+"""Fixed post-production stages and the rules that decide which ones run.
+
+The first cut (S1) is always run by the orchestrator. Later stages are planned
+from two inputs:
+
+* explicit user intent in the turn text ("加个字幕", "配个轻快的音乐",
+  "只粗剪"), and
+* the storyboard's ``constraints`` switches written by the director
+  (``music.enabled`` / ``subtitles.enabled`` / ``visual.look`` /
+  ``fine_cut.enabled``).
+
+A stage that has nothing to do is never started, so it cannot produce an empty
+checkpoint.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+POST_STAGE_ORDER = ["fine_cut", "visual", "audio", "subtitles"]
+
+
+@dataclass(frozen=True)
+class StageSpec:
+    name: str
+    code: str
+    label: str
+    goal: str
+    allowed_operations: tuple[str, ...] = field(default_factory=tuple)
+    rules: tuple[str, ...] = field(default_factory=tuple)
+    checkpoint: str = ""
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "stage": self.name,
+            "code": self.code,
+            "label": self.label,
+            "goal": self.goal,
+            "allowed_operations": list(self.allowed_operations),
+            "checkpoint": self.checkpoint or self.name,
+        }
+
+
+STAGE_SPECS: dict[str, StageSpec] = {
+    "first_cut": StageSpec(
+        name="first_cut",
+        code="S1",
+        label="粗剪",
+        goal=(
+            "按 storyboard 把 V1/A1 铺出来，每个 beat 至少落地一次，"
+            "顺序正确，总时长在故事板范围内。"
+        ),
+        allowed_operations=(
+            "add_item",
+            "update_item",
+            "delete_item",
+            "split_item",
+            "add_track",
+            "delete_track",
+            "move_item_to_track",
+            "link_group",
+            "unlink_group",
+            "add_text",
+        ),
+        rules=(
+            "每个 beat 写 beat_id；视频素材需要原声时用 link_audio=true。",
+            "beat 起点由前面 beat 的实际时长累加，不要写死绝对时间。",
+            "同类片段一次事务批量落下，避免一步一个片段。",
+        ),
+        checkpoint="first_cut",
+    ),
+    "fine_cut": StageSpec(
+        name="fine_cut",
+        code="S2",
+        label="精剪",
+        goal=(
+            "修出入点、删停顿、调节奏、分割片段、加转场、变速，"
+            "让切点更顺，但保持 beat 顺序和总时长稳定。"
+        ),
+        allowed_operations=(
+            "update_item",
+            "split_item",
+            "delete_item",
+            "move_item_to_track",
+            "add_transition",
+            "update_transition",
+            "remove_transition",
+        ),
+        rules=(
+            "修剪用 update_item 的 source_in_ms / source_out_ms，"
+            "时间线位置用 timeline_start_ms。",
+            "删停顿优先 delete_item 且 mode=ripple，让后续片段前移，"
+            "避免留下空洞。",
+            "加转场前先用 read_capabilities(stage=...) 看可用类型和时长范围；"
+            "转场两端必须同轨、首尾相接。",
+            "变速用 update_item 的 speed（0.25–4.0）；带转场的片段不能直接 split。",
+            "read_window 已经给出片段列表；只对真正要改的片段用 read_item，"
+            "不要逐条遍历整条时间线，也不要反复读同一个 item。",
+            "不要改 beat 顺序、不要改故事板结构。",
+        ),
+        checkpoint="fine_cut",
+    ),
+    "visual": StageSpec(
+        name="visual",
+        code="S3",
+        label="视觉",
+        goal=(
+            "加滤镜/调色/曝光、透明度/混合/构图、叠加素材和艺术字，"
+            "统一画面风格。"
+        ),
+        allowed_operations=(
+            "add_effect",
+            "update_effect",
+            "remove_effect",
+            "update_item",
+            "add_item",
+            "add_track",
+            "import_asset",
+        ),
+        rules=(
+            "先用 read_capabilities(stage=\"visual\") 看效果目录；"
+            "add_effect 的 type 必须来自目录。",
+            "效果参数写在 payload.params，结构是 "
+            '{"参数名": {"value": 值}}。',
+            "构图/透明度优先用 update_item 的 transform / blend_mode，"
+            "不要为同一效果叠加多个滤镜。",
+            "叠加素材用 add_item kind=overlay；艺术字用 art_text 模板，"
+            "不要用普通字幕代替。",
+            "内置效果不够时，search_library(type=\"filters\") 找到后用 "
+            "import_asset 导入；叠加/艺术字同理。",
+            "不要改片段顺序、出入点和 beat 结构。",
+        ),
+        checkpoint="visual",
+    ),
+    "audio": StageSpec(
+        name="audio",
+        code="S4",
+        label="音频",
+        goal=(
+            "铺 BGM/SFX/TTS，调音量、淡入淡出、闪避，保证人声清晰、"
+            "没有削波。"
+        ),
+        allowed_operations=(
+            "audio_edit",
+            "duck_audio",
+            "tts",
+            "import_asset",
+            "add_item",
+            "update_item",
+            "delete_item",
+            "move_item_to_track",
+            "add_track",
+        ),
+        rules=(
+            "BGM/SFX 只能放在音频轨；现有工程没有合适素材时，"
+            "先 search_library(type=\"bgm\" 或 \"sfx\") 再 import_asset。",
+            "A1 通常是原声/对白轨；BGM/SFX 放独立音频轨。"
+            "add_item 不传 track_id 时会自动找空轨或建新轨，"
+            "不要直接把 BGM 叠到已满的 A1 上。",
+            "音频片段用 audio_edit 改 fade_in_ms / fade_out_ms / audio_envelope；"
+            "增益写 audio_envelope 的 gain_db。",
+            "有人声时对 BGM 调 duck_audio（默认 -12dB），"
+            "不要靠整体压低 BGM 音量。",
+            "先调 gain/fade，最后再 duck_audio；duck_audio 会整体重写包络。",
+            "TTS 用 tts 工具，它会把生成的配音作为音频素材放到指定时间。",
+            "不要改视频片段的结构和出入点。",
+        ),
+        checkpoint="audio",
+    ),
+    "subtitles": StageSpec(
+        name="subtitles",
+        code="S5",
+        label="字幕",
+        goal=(
+            "导入或复用转录，生成字幕，调整样式与时间对齐；"
+            "字幕不重叠、跟语音区间对齐。"
+        ),
+        allowed_operations=(
+            "import_transcript",
+            "generate_subtitles",
+            "add_text",
+            "update_text_style",
+            "update_item",
+            "delete_item",
+        ),
+        rules=(
+            "先 read_dependencies 看已有转录和文本样式。",
+            "有分析转录时用 import_transcript + generate_subtitles；"
+            "没有转录时才逐条 add_text。",
+            "只改目标字幕时用 update_item 的 text_style 写独立样式；"
+            "text_style 是完整快照，先 read_item 取当前 style 再改，"
+            "未写的字段会回到默认值。",
+            "用户明确说“所有字幕”时才用 update_text_style 改共享样式。",
+            "字幕必须落在字幕轨，不能重叠；不要改片段顺序和出入点。",
+        ),
+        checkpoint="subtitles",
+    ),
+}
+
+
+_STAGE_ALIASES = {
+    "s1": "first_cut",
+    "s2": "fine_cut",
+    "s3": "visual",
+    "s4": "audio",
+    "s5": "subtitles",
+    "粗剪": "first_cut",
+    "精剪": "fine_cut",
+    "视觉": "visual",
+    "音频": "audio",
+    "字幕": "subtitles",
+}
+
+
+def normalize_stage(stage: str | None) -> str:
+    value = str(stage or "").strip().lower()
+    value = _STAGE_ALIASES.get(value, value)
+    return value if value in STAGE_SPECS else "first_cut"
+
+
+def stage_spec(stage: str) -> StageSpec:
+    return STAGE_SPECS.get(stage) or STAGE_SPECS["first_cut"]
+
+
+def inspect_stage(stage: str) -> dict[str, Any]:
+    return stage_spec(stage).describe()
+
+
+# --- Intent parsing -------------------------------------------------------
+
+_FIRST_CUT_ONLY = re.compile(
+    r"(只|仅|先)(要|做|需|剪)?(粗剪|初剪)|"
+    r"只剪|先粗剪|不用后期|不要后期|无需后期|不做后期|只做粗剪"
+)
+_NEGATION = re.compile(
+    r"(不要|不用|别|无需|不加|不需要|去掉|取消|不做|无)[^，。；,.;\n]{0,8}"
+)
+_EXCLUSIVE = re.compile(r"(只|仅|只要|只需要)[^，。；,.;\n]{0,6}")
+
+_STAGE_KEYWORDS: dict[str, re.Pattern[str]] = {
+    "fine_cut": re.compile(
+        r"精剪|细剪|修剪|出入点|节奏|删停顿|卡点|转场|变速|慢动作|快放|调整切点"
+    ),
+    "visual": re.compile(
+        r"滤镜|调个?色|调下色|调一下色|色调|曝光|亮度|对比度|饱和度|"
+        r"画面风格|视觉效果|叠加|艺术字|标题特效|特效|贴纸|合成"
+    ),
+    "audio": re.compile(
+        r"音乐|BGM|bgm|配个?乐|配段?乐|来点音乐|加个?音乐|音效|音量|"
+        r"淡入|淡出|闪避|旁白|配音|TTS|tts|人声|声音|原声|静音"
+    ),
+    "subtitles": re.compile(
+        r"字幕|转录|台词|文字稿|听写|srt|SRT|双语|逐字稿"
+    ),
+}
+
+_NEGATED_KEYWORDS: dict[str, re.Pattern[str]] = {
+    "fine_cut": re.compile(
+        r"不精剪|不用精剪|不要精剪|不修剪|不要转场|不用转场|不加转场"
+    ),
+    "visual": re.compile(r"不要效果|不用效果|不要滤镜|不用滤镜|不要调色|不用调色"),
+    "audio": re.compile(
+        r"不要音乐|不用音乐|不要BGM|不要bgm|别配乐|不要配乐|不配乐|"
+        r"不要音效|不用音效|不要声音|不加音乐"
+    ),
+    "subtitles": re.compile(r"不要字幕|不用字幕|不加字幕|别加字幕|无需字幕|无字幕"),
+}
+
+_POST_STAGE_ALIASES = {
+    "fine_cut": {"fine_cut", "fine-cut", "s2", "精剪"},
+    "visual": {"visual", "s3", "视觉"},
+    "audio": {"audio", "s4", "音频"},
+    "subtitles": {"subtitles", "subtitle", "s5", "字幕"},
+}
+
+
+def _constraint_enabled(value: Any) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, dict):
+        if value.get("enabled") is False:
+            return False
+        return bool(value.get("enabled"))
+    return False
+
+
+def _constraints_stages(constraints: dict[str, Any]) -> set[str]:
+    stages: set[str] = set()
+    if _constraint_enabled(constraints.get("fine_cut")):
+        stages.add("fine_cut")
+    visual = constraints.get("visual")
+    if (
+        _constraint_enabled(visual)
+        or (isinstance(visual, str) and visual.strip())
+        or (
+            isinstance(visual, dict)
+            and visual.get("enabled") is not False
+            and str(visual.get("look") or "").strip()
+        )
+    ):
+        stages.add("visual")
+    if _constraint_enabled(constraints.get("music")) or _constraint_enabled(
+        constraints.get("sfx")
+    ) or _constraint_enabled(constraints.get("voiceover")):
+        stages.add("audio")
+    if _constraint_enabled(constraints.get("subtitles")):
+        stages.add("subtitles")
+
+    explicit = constraints.get("post_stages")
+    if isinstance(explicit, list):
+        # An explicit list replaces the inferred switches.
+        stages = set()
+        for raw in explicit:
+            name = str(raw or "").strip().lower()
+            for stage, aliases in _POST_STAGE_ALIASES.items():
+                if name in aliases:
+                    stages.add(stage)
+    if constraints.get("skip_post_stages") is True:
+        return set()
+    return stages
+
+
+def _user_stages(text: str) -> set[str]:
+    if not text:
+        return set()
+    stages: set[str] = set()
+    for stage, pattern in _STAGE_KEYWORDS.items():
+        match = pattern.search(text)
+        if match is None:
+            continue
+        if _NEGATED_KEYWORDS.get(stage) and _NEGATED_KEYWORDS[stage].search(text):
+            continue
+        prefix = text[max(0, match.start() - 8) : match.start()]
+        if _NEGATION.search(prefix):
+            continue
+        stages.add(stage)
+    return stages
+
+
+def _negated_stages(text: str) -> set[str]:
+    """Stages the user explicitly asked not to do in this turn."""
+
+    if not text:
+        return set()
+    stages: set[str] = set()
+    for stage, pattern in _STAGE_KEYWORDS.items():
+        match = pattern.search(text)
+        if match is None:
+            continue
+        if _NEGATED_KEYWORDS.get(stage) and _NEGATED_KEYWORDS[stage].search(text):
+            stages.add(stage)
+            continue
+        prefix = text[max(0, match.start() - 8) : match.start()]
+        if _NEGATION.search(prefix):
+            stages.add(stage)
+    return stages
+
+
+def _exclusive_stage(text: str) -> str | None:
+    """Return the single stage named after 只/仅, if one is unambiguous."""
+
+    if not text:
+        return None
+    matched: set[str] = set()
+    for stage, pattern in _STAGE_KEYWORDS.items():
+        for match in pattern.finditer(text):
+            prefix = text[max(0, match.start() - 8) : match.start()]
+            if _EXCLUSIVE.search(prefix):
+                matched.add(stage)
+    if len(matched) == 1:
+        return next(iter(matched))
+    return None
+
+
+def plan_post_stages(
+    *,
+    user_text: str,
+    constraints: dict[str, Any] | None = None,
+) -> list[str]:
+    """Return the ordered post-production stages that should run.
+
+    Explicit user intent wins over storyboard switches; a user who says
+    "只粗剪" gets no post stages, and "只加字幕" gets only S5.
+    """
+
+    text = str(user_text or "")
+    inferred = _constraints_stages(dict(constraints or {}))
+    from_user = _user_stages(text)
+    if _FIRST_CUT_ONLY.search(text):
+        # "只粗剪" (or "先粗剪，不要后期") suppresses storyboard switches,
+        # but "先粗剪，再加字幕" still names an explicit post stage.
+        inferred = set()
+        stages = from_user - _negated_stages(text)
+    else:
+        stages = (inferred | from_user) - _negated_stages(text)
+    exclusive = _exclusive_stage(text)
+    if exclusive is not None:
+        stages = {exclusive}
+    if constraints and constraints.get("skip_post_stages") is True:
+        stages = set()
+    return [stage for stage in POST_STAGE_ORDER if stage in stages]
+
+
+def is_post_stage(stage: str) -> bool:
+    return stage in POST_STAGE_ORDER

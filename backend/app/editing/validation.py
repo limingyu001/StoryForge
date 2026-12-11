@@ -244,32 +244,78 @@ def _collect_errors(
     # --- Storyboards ----------------------------------------------------
     storyboard_map = {}
     shot_map = {}
+    beat_map = {}
     for storyboard in document.storyboards:
         register(storyboard.id, "故事板")
         storyboard_map[storyboard.id] = storyboard
-        orders = [shot.order for shot in storyboard.shots]
-        if sorted(orders) != list(range(1, len(orders) + 1)):
-            errors.append(f"镜头 order 必须从 1 连续排列：{storyboard.id}")
         if storyboard.status == "approved" and (
             not storyboard.approved_by or not storyboard.approved_at
         ):
             errors.append(f"已批准故事板缺少批准信息：{storyboard.id}")
-        for shot in storyboard.shots:
-            register(shot.id, "镜头")
-            shot_map[shot.id] = shot
-            if shot.duration_range_ms and len(shot.duration_range_ms) == 2:
-                if shot.duration_range_ms[0] > shot.duration_range_ms[1]:
-                    errors.append(f"镜头时长范围非法：{shot.id}")
-            for candidate in shot.candidate_refs:
-                asset = asset_map.get(candidate.asset_id)
-                if asset is None:
-                    errors.append(f"镜头候选素材不存在：{shot.id}")
-                    continue
-                duration = _asset_duration_ms(asset)
-                if candidate.out_ms <= candidate.in_ms:
-                    errors.append(f"镜头候选区间非法：{shot.id}")
-                if duration is not None and candidate.out_ms > duration:
-                    errors.append(f"镜头候选区间超出素材时长：{shot.id}")
+
+        if storyboard.mode == "beats":
+            if not storyboard.beats:
+                errors.append(f"beats 模式故事板缺少 beat：{storyboard.id}")
+            if storyboard.shots:
+                errors.append(f"beats 模式故事板不能包含 shots：{storyboard.id}")
+            orders = [beat.order for beat in storyboard.beats]
+            if sorted(orders) != list(range(1, len(orders) + 1)):
+                errors.append(f"beat order 必须从 1 连续排列：{storyboard.id}")
+            beat_ids = [beat.id for beat in storyboard.beats]
+            if len(set(beat_ids)) != len(beat_ids):
+                errors.append(f"beat id 重复：{storyboard.id}")
+            total_min = 0
+            total_max = 0
+            for beat in storyboard.beats:
+                register(beat.id, "beat")
+                beat_map[beat.id] = beat
+                if len(beat.duration_range_ms) != 2:
+                    errors.append(f"beat 时长范围必须包含两个值：{beat.id}")
+                else:
+                    low, high = beat.duration_range_ms
+                    if low <= 0 or high < low:
+                        errors.append(f"beat 时长范围非法：{beat.id}")
+                    else:
+                        total_min += low
+                        total_max += high
+                for asset_id in [
+                    *beat.preferred_asset_ids,
+                    *beat.locked_asset_ids,
+                ]:
+                    if asset_id not in asset_map:
+                        errors.append(f"beat 引用的素材不存在：{beat.id}")
+            if (
+                len(storyboard.duration_range_ms) == 2
+                and storyboard.duration_range_ms[0] > 0
+            ):
+                low, high = storyboard.duration_range_ms
+                if total_min > high or total_max < low:
+                    errors.append(
+                        f"各 beat 时长范围总和与故事板总范围不相交：{storyboard.id}"
+                    )
+        else:
+            if storyboard.beats:
+                errors.append(f"shots 模式故事板不能包含 beats：{storyboard.id}")
+            shots = storyboard.shots
+            orders = [shot.order for shot in shots]
+            if sorted(orders) != list(range(1, len(orders) + 1)):
+                errors.append(f"镜头 order 必须从 1 连续排列：{storyboard.id}")
+            for shot in shots:
+                register(shot.id, "镜头")
+                shot_map[shot.id] = shot
+                if shot.duration_range_ms and len(shot.duration_range_ms) == 2:
+                    if shot.duration_range_ms[0] > shot.duration_range_ms[1]:
+                        errors.append(f"镜头时长范围非法：{shot.id}")
+                for candidate in shot.candidate_refs:
+                    asset = asset_map.get(candidate.asset_id)
+                    if asset is None:
+                        errors.append(f"镜头候选素材不存在：{shot.id}")
+                        continue
+                    duration = _asset_duration_ms(asset)
+                    if candidate.out_ms <= candidate.in_ms:
+                        errors.append(f"镜头候选区间非法：{shot.id}")
+                    if duration is not None and candidate.out_ms > duration:
+                        errors.append(f"镜头候选区间超出素材时长：{shot.id}")
 
     # --- Transcripts ----------------------------------------------------
     transcript_map = {}
@@ -340,6 +386,9 @@ def _collect_errors(
                     errors.append(f"片段时间线起点不能为负：{item.id}")
                 if item.speed <= 0:
                     errors.append(f"片段速度必须大于 0：{item.id}")
+                beat_id = getattr(item, "beat_id", None)
+                if beat_id is not None and beat_id not in beat_map:
+                    errors.append(f"片段引用的 beat 不存在：{item.id}")
                 if previous_start is not None and item.timeline_start_ms < previous_start:
                     errors.append(f"同轨片段必须按 timeline_start_ms 升序：{track.id}")
                 if previous_end is not None and item.timeline_start_ms < previous_end:
@@ -592,6 +641,54 @@ def _collect_warnings(
             warnings.append(f"素材「{asset.name}」时长未知，默认按 5 秒加入")
 
     for storyboard in document.storyboards:
+        if storyboard.mode == "beats":
+            if len(storyboard.beats) > 12:
+                warnings.append(
+                    f"故事板「{storyboard.name}」有 {len(storyboard.beats)} 个 beat，"
+                    f"建议控制在 3–8 个"
+                )
+            total_target = sum(
+                beat.duration_target_ms for beat in storyboard.beats
+            )
+            if (
+                storyboard.duration_range_ms
+                and len(storyboard.duration_range_ms) == 2
+            ):
+                low, high = storyboard.duration_range_ms
+                if total_target < low or total_target > high:
+                    warnings.append(
+                        f"故事板「{storyboard.name}」beat 目标时长合计 "
+                        f"{total_target}ms 超出范围"
+                    )
+            for beat in storyboard.beats:
+                if (
+                    beat.duration_target_ms > 0
+                    and len(beat.duration_range_ms) == 2
+                    and not (
+                        beat.duration_range_ms[0]
+                        <= beat.duration_target_ms
+                        <= beat.duration_range_ms[1]
+                    )
+                ):
+                    warnings.append(
+                        f"beat「{beat.purpose or beat.id}」目标时长不在范围内"
+                    )
+                for asset_id in [
+                    *beat.preferred_asset_ids,
+                    *beat.locked_asset_ids,
+                ]:
+                    asset = asset_map.get(asset_id)
+                    if (
+                        asset is not None
+                        and asset.type == "video"
+                        and asset.analysis.status != "ready"
+                    ):
+                        warnings.append(
+                            f"beat「{beat.purpose or beat.id}」引用了尚未分析"
+                            f"完成的视频素材「{asset.name}」"
+                        )
+            continue
+
         total_target = sum(shot.duration_target_ms for shot in storyboard.shots)
         if storyboard.duration_range_ms and len(storyboard.duration_range_ms) == 2:
             low, high = storyboard.duration_range_ms

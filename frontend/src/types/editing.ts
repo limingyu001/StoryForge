@@ -114,6 +114,7 @@ export interface EditingItemBase {
   speed: number
   enabled: boolean
   shot_id: string | null
+  beat_id: string | null
   linked_group_id: string | null
   effects: EditingEffect[]
   transform: ItemTransform
@@ -367,6 +368,22 @@ export interface EditingSettings {
 
 export type StoryboardStatus = 'draft' | 'approved' | 'rejected' | 'archived'
 export type ShotStatus = 'draft' | 'approved' | 'rejected'
+export type StoryboardMode = 'beats' | 'shots'
+export type NarrativeRole = 'hook' | 'build' | 'turn' | 'payoff' | 'outro'
+
+export interface EditingBeat {
+  id: string
+  order: number
+  purpose: string
+  narrative_role: NarrativeRole | null
+  duration_target_ms: number
+  duration_range_ms: [number, number]
+  preferred_asset_ids: string[]
+  locked_asset_ids: string[]
+  must_include: string[]
+  must_avoid: string[]
+  notes: string | null
+}
 
 export interface EditingCandidateRef {
   asset_id: string
@@ -396,11 +413,13 @@ export interface EditingStoryboard {
   name: string
   revision: number
   status: StoryboardStatus
+  mode: StoryboardMode
   brief: string
   platform: string
   target_duration_ms: number
   duration_range_ms: [number, number]
   constraints: Record<string, unknown>
+  beats: EditingBeat[]
   shots: EditingShot[]
   approved_by: string | null
   approved_at: string | null
@@ -442,6 +461,7 @@ export interface EditingDirectorBinding {
   plan_revision?: number | null
   first_cut_at?: string | null
   shot_map?: Record<string, Record<string, unknown>>
+  beat_map?: Record<string, Record<string, unknown>>
   applied_detail_instruction_ids?: string[]
 }
 
@@ -586,11 +606,25 @@ export interface EditingReconcileShot {
   missing: boolean
 }
 
+export interface EditingReconcileBeat {
+  beat_id: string
+  order: number
+  status: 'landed' | 'missing' | 'deviation'
+  item_ids: string[]
+  actual_duration_ms: number
+  target_duration_ms: number
+  range_ms: number[]
+  deviation_ms: number
+  missing: boolean
+}
+
 export interface EditingReconcileResponse {
   storyboard_id: string
   storyboard_revision: number
   sequence_id: string
+  mode: StoryboardMode
   shots: EditingReconcileShot[]
+  beats: EditingReconcileBeat[]
   orphan_item_ids: string[]
 }
 
@@ -761,6 +795,7 @@ export interface AddItemPayload {
   source_out_ms?: number | null
   link_audio?: boolean
   shot_id?: string | null
+  beat_id?: string | null
   content?: string | null
   role?: TextRole
   style_id?: string | null
@@ -857,6 +892,7 @@ export interface UpdateItemPayload {
   duration_ms?: number | null
   speaker?: string | null
   shot_id?: string | null
+  beat_id?: string | null
   rationale?: string | null
   deviation_reason?: string | null
   fade_in_ms?: number | null
@@ -960,13 +996,29 @@ export interface UpdateMarkerPayload {
   idempotency_key?: string | null
 }
 
+export interface BeatInputPayload {
+  id?: string | null
+  order: number
+  purpose: string
+  narrative_role?: NarrativeRole | null
+  duration_target_ms?: number
+  duration_range_ms: [number, number]
+  preferred_asset_ids?: string[]
+  locked_asset_ids?: string[]
+  must_include?: string[]
+  must_avoid?: string[]
+  notes?: string | null
+}
+
 export interface CreateStoryboardPayload {
   name: string
   brief?: string
   platform?: string
+  mode?: StoryboardMode
   target_duration_ms?: number
   duration_range_ms?: [number, number]
   constraints?: Record<string, unknown>
+  beats?: BeatInputPayload[]
   expected_revision: number
   idempotency_key?: string | null
 }
@@ -975,9 +1027,11 @@ export interface UpdateStoryboardPayload {
   name?: string
   brief?: string
   platform?: string
+  mode?: StoryboardMode
   target_duration_ms?: number
   duration_range_ms?: [number, number]
   constraints?: Record<string, unknown>
+  beats?: BeatInputPayload[]
   expected_revision: number
   idempotency_key?: string | null
 }

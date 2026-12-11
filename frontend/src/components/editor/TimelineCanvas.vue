@@ -40,10 +40,14 @@ const props = defineProps<{
   selectedItemIds: string[]
   selectedTransitionId: string | null
   disabled: boolean
+  /** Preview mode: allow playhead/zoom/scroll, block every edit. */
+  readonly?: boolean
   warnings: string[]
   speechIntervals?: SpeechInterval[]
   hasClipboard?: boolean
 }>()
+
+const editDisabled = computed(() => props.disabled || Boolean(props.readonly))
 
 const emit = defineEmits<{
   (event: 'select-item', itemId: string): void
@@ -602,25 +606,25 @@ function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack)
         ? `复制选中的 ${props.selectedItemIds.length} 个片段`
         : '复制片段',
       hint: 'Ctrl+C',
-      disabled: props.disabled,
+      disabled: editDisabled.value,
     },
     {
       id: 'duplicate',
       label: '复制到片段后面',
       hint: 'Ctrl+D',
-      disabled: props.disabled || locked,
+      disabled: editDisabled.value || locked,
     },
     {
       id: 'paste',
       label: '粘贴到播放头',
       hint: 'Ctrl+V',
-      disabled: props.disabled || !props.hasClipboard,
+      disabled: editDisabled.value || !props.hasClipboard,
     },
     {
       id: 'split',
       label: '在播放头处分割',
       hint: 'S',
-      disabled: props.disabled || locked || !inside,
+      disabled: editDisabled.value || locked || !inside,
     },
     {
       id: 'delete',
@@ -629,7 +633,7 @@ function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack)
         : '删除片段',
       hint: 'Delete',
       danger: true,
-      disabled: props.disabled || locked,
+      disabled: editDisabled.value || locked,
     },
   ]
   if (!multi) {
@@ -643,7 +647,7 @@ function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack)
           label: available
             ? `移动到 ${target.name}（轨道 ${target.index + 1}）`
             : `移动到 ${target.name}（该位置被占用）`,
-          disabled: props.disabled || target.state.locked || !available,
+          disabled: editDisabled.value || target.state.locked || !available,
         })
       }
     }
@@ -655,7 +659,7 @@ function openClipMenu(event: MouseEvent, item: EditingItem, track: EditingTrack)
         id: 'unlink',
         label: '解除音视频联动',
         hint: 'L',
-        disabled: props.disabled,
+        disabled: editDisabled.value,
       },
     )
   }
@@ -690,7 +694,7 @@ function trackPeers(track: EditingTrack): EditingTrack[] {
 
 function canDeleteTrack(track: EditingTrack): boolean {
   return (
-    !props.disabled &&
+    !editDisabled.value &&
     !track.state.locked &&
     !track.items.length &&
     (track.type === 'overlay' || trackPeers(track).length > 1)
@@ -710,16 +714,16 @@ function openTrackMenu(event: MouseEvent, track: EditingTrack): void {
   openMenu(
     event,
     [
-      { id: 'locked', label: state.locked ? '解锁轨道' : '锁定轨道', disabled: props.disabled },
-      { id: 'muted', label: state.muted ? '取消静音' : '静音轨道', disabled: props.disabled },
-      { id: 'solo', label: state.solo ? '取消独奏' : '独奏轨道', disabled: props.disabled },
+      { id: 'locked', label: state.locked ? '解锁轨道' : '锁定轨道', disabled: editDisabled.value },
+      { id: 'muted', label: state.muted ? '取消静音' : '静音轨道', disabled: editDisabled.value },
+      { id: 'solo', label: state.solo ? '取消独奏' : '独奏轨道', disabled: editDisabled.value },
       { id: 'divider-visibility', divider: true },
-      { id: 'hidden', label: state.hidden ? '显示轨道' : '隐藏轨道', disabled: props.disabled },
+      { id: 'hidden', label: state.hidden ? '显示轨道' : '隐藏轨道', disabled: editDisabled.value },
       { id: 'divider-tracks', divider: true },
-      { id: 'add-video', label: '添加视频轨', disabled: props.disabled },
-      { id: 'add-audio', label: '添加音频轨', disabled: props.disabled },
-      { id: 'add-subtitle', label: '添加字幕轨', disabled: props.disabled },
-      { id: 'add-overlay', label: '添加叠加轨', disabled: props.disabled },
+      { id: 'add-video', label: '添加视频轨', disabled: editDisabled.value },
+      { id: 'add-audio', label: '添加音频轨', disabled: editDisabled.value },
+      { id: 'add-subtitle', label: '添加字幕轨', disabled: editDisabled.value },
+      { id: 'add-overlay', label: '添加叠加轨', disabled: editDisabled.value },
       {
         id: 'delete-track',
         label: deleteTrackLabel(track),
@@ -749,18 +753,18 @@ function openLaneMenu(event: MouseEvent, track?: EditingTrack): void {
   const atMs = clampPlayhead(frameTimeAt(event.clientX))
   const items: ContextMenuItem[] = [
     { id: 'seek', label: '把播放头移到这里', hint: '点击' },
-    { id: 'marker', label: '在这里添加标记', hint: 'M', disabled: props.disabled },
+    { id: 'marker', label: '在这里添加标记', hint: 'M', disabled: editDisabled.value },
     {
       id: 'paste',
       label: '粘贴到播放头',
       hint: 'Ctrl+V',
-      disabled: props.disabled || !props.hasClipboard,
+      disabled: editDisabled.value || !props.hasClipboard,
     },
     { id: 'divider-actions', divider: true },
-    { id: 'add-video', label: '添加视频轨', disabled: props.disabled },
-    { id: 'add-audio', label: '添加音频轨', disabled: props.disabled },
-    { id: 'add-subtitle', label: '添加字幕轨', disabled: props.disabled },
-    { id: 'add-overlay', label: '添加叠加轨', disabled: props.disabled },
+    { id: 'add-video', label: '添加视频轨', disabled: editDisabled.value },
+    { id: 'add-audio', label: '添加音频轨', disabled: editDisabled.value },
+    { id: 'add-subtitle', label: '添加字幕轨', disabled: editDisabled.value },
+    { id: 'add-overlay', label: '添加叠加轨', disabled: editDisabled.value },
   ]
   if (track) {
     items.push(
@@ -775,7 +779,7 @@ function openLaneMenu(event: MouseEvent, track?: EditingTrack): void {
   }
   items.push(
     { id: 'divider-more', divider: true },
-    { id: 'undo', label: '撤销上一步操作', hint: 'Ctrl+Z', disabled: props.disabled },
+    { id: 'undo', label: '撤销上一步操作', hint: 'Ctrl+Z', disabled: editDisabled.value },
     { id: 'fit', label: '让整条时间线适配窗口' },
     { id: 'shortcuts', label: '快捷键说明', hint: '?' },
   )
@@ -803,7 +807,7 @@ function openMarkerMenu(event: MouseEvent, marker: EditingMarker): void {
         id: 'delete',
         label: '删除标记',
         danger: true,
-        disabled: props.disabled,
+        disabled: editDisabled.value,
       },
     ],
     (id) => {
@@ -821,7 +825,7 @@ function openTransitionMenu(event: MouseEvent, transition: EditingTransition): v
         id: 'delete',
         label: '删除转场',
         danger: true,
-        disabled: props.disabled,
+        disabled: editDisabled.value,
       },
     ],
     (id) => {
@@ -1115,7 +1119,7 @@ function startDrag(
   track: EditingTrack,
   mode: DragMode,
 ): void {
-  if (props.disabled || event.button !== 0 || track.state.locked) return
+  if (editDisabled.value || event.button !== 0 || track.state.locked) return
 
   if (event.ctrlKey || event.metaKey) {
     event.preventDefault()
@@ -1452,7 +1456,7 @@ function toggleTrackState(
   track: EditingTrack,
   field: keyof EditingTrackState,
 ): void {
-  if (props.disabled) return
+  if (editDisabled.value) return
   emit('update-track', {
     trackId: track.id,
     state: { ...track.state, [field]: !track.state[field] },
@@ -1460,7 +1464,7 @@ function toggleTrackState(
 }
 
 function onDragOver(event: DragEvent): void {
-  if (props.disabled || !event.dataTransfer) return
+  if (editDisabled.value || !event.dataTransfer) return
   if (Array.from(event.dataTransfer.types).includes('application/x-storyforge-asset')) {
     event.preventDefault()
     event.dataTransfer.dropEffect = 'copy'
@@ -1469,7 +1473,7 @@ function onDragOver(event: DragEvent): void {
 
 function onDrop(event: DragEvent, track?: EditingTrack): void {
   event.preventDefault()
-  if (props.disabled || !event.dataTransfer) return
+  if (editDisabled.value || !event.dataTransfer) return
   const assetId = event.dataTransfer.getData('application/x-storyforge-asset')
   if (!assetId) return
   const startMs = frameTimeAt(event.clientX)

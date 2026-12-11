@@ -118,3 +118,27 @@ def get_analysis_service() -> AnalysisService:
 @lru_cache
 def get_retrieval_service() -> RetrievalService:
     return RetrievalService(embedding_service=get_embedding_service())
+
+
+@lru_cache
+def get_agent_store():
+    from app.agent.store import AgentStore
+
+    return AgentStore()
+
+
+@lru_cache
+def get_turn_orchestrator():
+    from app.agent.orchestrator import TurnOrchestrator
+
+    settings = get_settings()
+    return TurnOrchestrator(
+        settings=settings,
+        editing_service=get_editing_service(),
+        analysis_service=get_analysis_service(),
+        retrieval_service=get_retrieval_service(),
+        asset_importer=get_asset_importer(),
+        tts_service=get_tts_service(),
+        session_factory=SessionLocal,
+        store=get_agent_store(),
+    )

@@ -54,7 +54,7 @@ def test_speech_intervals_skip_disabled_items_and_hidden_tracks() -> None:
     track.state.hidden = True
     intervals, warnings = collect_speech_intervals(sequence)
     assert intervals == []
-    assert warnings == ["没有可用的字幕片段，无法生成对白区间"]
+    assert warnings == ["没有可用的字幕或转录句段，无法生成对白区间"]
 
 
 def test_speech_intervals_empty_document_warns() -> None:

@@ -104,6 +104,10 @@ class TimelineMixin:
         self, loaded, sequence, request: AddItemRequest
     ):
         self._ensure_sequence_unlocked(sequence)
+        if request.beat_id and not self._beat_exists(
+            loaded.document, request.beat_id
+        ):
+            raise EditingNotFoundError("beat", request.beat_id)
         if request.kind == "text":
             return self._add_text_locked(loaded, sequence, request)
         if request.kind == "overlay":
@@ -230,6 +234,7 @@ class TimelineMixin:
             ),
             blend_mode=request.blend_mode or "normal",
             fit=request.fit,
+            beat_id=request.beat_id,
             effects=self._clone_effects(request.effects, target="video"),
             provenance=Provenance(created_by=current_actor()),
             created_at=now,
@@ -334,6 +339,7 @@ class TimelineMixin:
             ),
             linked_group_id=None,
             shot_id=request.shot_id,
+            beat_id=request.beat_id,
             effects=self._clone_effects(
                 request.effects, target=track_type
             ),
@@ -386,6 +392,7 @@ class TimelineMixin:
                     ),
                     linked_group_id=group_id,
                     shot_id=None,
+                    beat_id=request.beat_id,
                     effects=[],
                     provenance=Provenance(created_by=current_actor()),
                     created_at=now,
@@ -489,6 +496,7 @@ class TimelineMixin:
             ),
             linked_group_id=None,
             shot_id=None,
+            beat_id=request.beat_id,
             effects=self._clone_effects(request.effects, target="text"),
             provenance=Provenance(created_by=current_actor()),
             created_at=now,
@@ -563,6 +571,10 @@ class TimelineMixin:
             raise EditingValidationError(["字幕片段不支持混合模式"])
         if request.shot_id is not None:
             raise EditingValidationError(["字幕片段不支持 shot_id"])
+        if request.beat_id is not None and not self._beat_exists(
+            loaded.document, request.beat_id
+        ):
+            raise EditingNotFoundError("beat", request.beat_id)
         if (
             request.fade_in_ms is not None
             or request.fade_out_ms is not None
@@ -593,6 +605,8 @@ class TimelineMixin:
             candidate.text.role = request.role
         if "speaker" in request.model_fields_set:
             candidate.text.speaker = request.speaker
+        if "beat_id" in request.model_fields_set:
+            candidate.beat_id = request.beat_id
         if request.enabled is not None:
             candidate.enabled = request.enabled
         if request.transform is not None:
@@ -615,6 +629,7 @@ class TimelineMixin:
         item.text = candidate.text
         item.transform = candidate.transform
         item.enabled = candidate.enabled
+        item.beat_id = candidate.beat_id
         item.updated_at = now
         item.provenance.updated_by = current_actor()
         self._sort_track(track)
@@ -644,6 +659,10 @@ class TimelineMixin:
             raise EditingValidationError(["叠加片段不支持字幕样式"])
         if request.shot_id is not None:
             raise EditingValidationError(["叠加片段不支持 shot_id"])
+        if request.beat_id is not None and not self._beat_exists(
+            loaded.document, request.beat_id
+        ):
+            raise EditingNotFoundError("beat", request.beat_id)
         if (
             request.fade_in_ms is not None
             or request.fade_out_ms is not None
@@ -654,6 +673,8 @@ class TimelineMixin:
             raise EditingValidationError(["叠加片段不支持 speaker"])
 
         candidate = item.model_copy(deep=True)
+        if "beat_id" in request.model_fields_set:
+            candidate.beat_id = request.beat_id
         if request.timeline_start_ms is not None:
             candidate.timeline_start_ms = request.timeline_start_ms
         if request.duration_ms is not None:
@@ -722,6 +743,7 @@ class TimelineMixin:
         item.blend_mode = candidate.blend_mode
         item.fit = candidate.fit
         item.enabled = candidate.enabled
+        item.beat_id = candidate.beat_id
         item.updated_at = now
         item.provenance.updated_by = current_actor()
         self._sort_track(track)
@@ -792,6 +814,10 @@ class TimelineMixin:
             loaded.document, request.shot_id
         ):
             raise EditingNotFoundError("shot", request.shot_id)
+        if request.beat_id is not None and not self._beat_exists(
+            loaded.document, request.beat_id
+        ):
+            raise EditingNotFoundError("beat", request.beat_id)
 
         frame_ms = 1000 / sequence.format.fps
         old_duration = item_timeline_duration_ms(item)
@@ -804,6 +830,8 @@ class TimelineMixin:
         candidate.blend_mode = new_blend
         if request.transform is not None:
             candidate.transform = request.transform.model_copy(deep=True)
+        if "beat_id" in request.model_fields_set:
+            candidate.beat_id = request.beat_id
         if request.fade_in_ms is not None:
             candidate.fade_in_ms = request.fade_in_ms
         if request.fade_out_ms is not None:
@@ -906,6 +934,7 @@ class TimelineMixin:
             item.enabled = request.enabled
         if request.shot_id is not None:
             item.shot_id = request.shot_id
+        item.beat_id = candidate.beat_id
         if request.rationale is not None:
             item.provenance.rationale = request.rationale
         if request.deviation_reason is not None:
@@ -1007,6 +1036,7 @@ class TimelineMixin:
             ),
             linked_group_id=None,
             shot_id=None,
+            beat_id=item.beat_id,
             effects=list(item.effects),
             provenance=Provenance(created_by=current_actor()),
             created_at=now,
@@ -1168,6 +1198,7 @@ class TimelineMixin:
             ),
             linked_group_id=new_group_id,
             shot_id=item.shot_id if track.type == "video" else None,
+            beat_id=item.beat_id,
             effects=list(item.effects),
             fade_in_ms=right_fades[0],
             fade_out_ms=right_fades[1],

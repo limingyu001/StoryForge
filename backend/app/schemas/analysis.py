@@ -81,3 +81,111 @@ class RetrievalItem(BaseModel):
 class RetrievalResponse(BaseModel):
     query: str
     results: list[RetrievalItem] = Field(default_factory=list)
+
+
+# --- Asset cards / analysis windows (agent read surface) ------------------
+
+
+class AnalysisSpanRead(BaseModel):
+    start_ms: int
+    end_ms: int
+
+
+class AssetCardStructureRead(BaseModel):
+    role: str | None = None
+    span: AnalysisSpanRead
+    summary: str = ""
+
+
+class AssetCardHighlightRead(BaseModel):
+    span: AnalysisSpanRead
+    title: str
+    reason: str | None = None
+
+
+class AssetCardStatsRead(BaseModel):
+    scene_count: int = 0
+    utterance_count: int = 0
+    key_moment_count: int = 0
+    audio_event_count: int = 0
+
+
+class AssetCardRead(BaseModel):
+    asset_id: str
+    name: str
+    duration_ms: int | None = None
+    analysis_status: str = "missing"
+    title: str = ""
+    one_line: str = ""
+    content_type: str = ""
+    tone: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    structure: list[AssetCardStructureRead] = Field(default_factory=list)
+    highlights: list[AssetCardHighlightRead] = Field(default_factory=list)
+    stats: AssetCardStatsRead = Field(default_factory=AssetCardStatsRead)
+
+
+class AssetCardsRead(BaseModel):
+    cards: list[AssetCardRead] = Field(default_factory=list)
+    omitted: int = 0
+    truncated: bool = False
+
+
+class AnalysisWindowSceneRead(BaseModel):
+    scene_id: str | None = None
+    ref: str
+    span: AnalysisSpanRead
+    summary: str = ""
+    narrative_role: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    usable_ranges: list[AnalysisSpanRead] = Field(default_factory=list)
+
+
+class AnalysisWindowMomentRead(BaseModel):
+    moment_id: str | None = None
+    ref: str
+    span: AnalysisSpanRead
+    title: str = ""
+    reason: str | None = None
+
+
+class AnalysisWindowUtteranceRead(BaseModel):
+    utterance_id: str | None = None
+    ref: str
+    span: AnalysisSpanRead
+    text: str = ""
+
+
+class AnalysisWindowAudioEventRead(BaseModel):
+    event_id: str | None = None
+    ref: str
+    span: AnalysisSpanRead
+    label: str = ""
+
+
+class AnalysisWindowFrameRead(BaseModel):
+    timestamp_ms: int
+    ref: str
+    description: str = ""
+    reason: str | None = None
+
+
+class AnalysisWindowChangeRead(BaseModel):
+    change_id: str | None = None
+    ref: str
+    span: AnalysisSpanRead
+    description: str = ""
+
+
+class AnalysisWindowRead(BaseModel):
+    asset_id: str
+    run_id: str
+    window: AnalysisSpanRead
+    scenes: list[AnalysisWindowSceneRead] = Field(default_factory=list)
+    moments: list[AnalysisWindowMomentRead] = Field(default_factory=list)
+    utterances: list[AnalysisWindowUtteranceRead] = Field(default_factory=list)
+    audio_events: list[AnalysisWindowAudioEventRead] = Field(default_factory=list)
+    frames: list[AnalysisWindowFrameRead] = Field(default_factory=list)
+    changes: list[AnalysisWindowChangeRead] = Field(default_factory=list)
+    usable_ranges: list[AnalysisSpanRead] = Field(default_factory=list)
+    truncated: bool = False

@@ -114,9 +114,18 @@ def migrate_v1_5_to_v1_6(document: EditingDocument) -> EditingDocument:
     """
     if document.schema_version != "1.5":
         return document
-    return _stamp_migration(
-        document, "1.5", CURRENT_SCHEMA_VERSION
-    )
+    return _stamp_migration(document, "1.5", "1.6")
+
+
+def migrate_v1_6_to_v1_7(document: EditingDocument) -> EditingDocument:
+    """Stamp the 1.7 schema.
+
+    ``Storyboard.mode``/``beats`` and item ``beat_id`` default on read, so
+    existing shot-mode storyboards keep their data and behaviour unchanged.
+    """
+    if document.schema_version != "1.6":
+        return document
+    return _stamp_migration(document, "1.6", CURRENT_SCHEMA_VERSION)
 
 
 def migrate_document(document: EditingDocument) -> EditingDocument:
@@ -134,4 +143,6 @@ def migrate_document(document: EditingDocument) -> EditingDocument:
         migrated = migrate_v1_4_to_v1_5(migrated)
     if migrated.schema_version == "1.5":
         migrated = migrate_v1_5_to_v1_6(migrated)
+    if migrated.schema_version == "1.6":
+        migrated = migrate_v1_6_to_v1_7(migrated)
     return migrated

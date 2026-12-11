@@ -20,7 +20,9 @@ from app.editing.core import (
     LoadedDocument,
     MutationResult,
     TransactionBuffer,
+    current_actor,
 )
+from app.editing.mutation_core import MutationCore
 from app.editing.validation import collect_warnings, validate_document
 from app.schemas.editing import (
     AddEffectRequest,
@@ -67,27 +69,15 @@ class TransactionMixin:
             if request.dry_run:
                 return self._dry_run_transaction(loaded, sequence, request)
 
-            buffer = self._apply_transaction_operations(
-                loaded, sequence, request.operations
+            core = MutationCore(
+                self,
+                loaded.document,
+                actor=current_actor(),
+                compute_diff=False,
             )
-            deleted = set(buffer.deleted_item_ids)
-            created = []
-            updated = []
-            created_ids: set[str] = set()
-            updated_ids: set[str] = set()
-            for item in buffer.created_items:
-                if item.id in deleted or item.id in created_ids:
-                    continue
-                created.append(item)
-                created_ids.add(item.id)
-            for item in buffer.updated_items:
-                if item.id in deleted or item.id in created_ids:
-                    continue
-                if item.id in updated_ids:
-                    continue
-                updated.append(item)
-                updated_ids.add(item.id)
-
+            outcome = core.apply_operations(
+                sequence.id, request.operations
+            )
             return self._finalize(
                 loaded,
                 sequence=sequence,
@@ -95,13 +85,13 @@ class TransactionMixin:
                 operation="transaction",
                 summary=f"批量编辑（{len(request.operations)} 个操作）",
                 idempotency_key=request.idempotency_key,
-                created_items=created,
-                updated_items=updated,
-                deleted_item_ids=list(buffer.deleted_item_ids),
-                warnings_extra=buffer.warnings,
+                created_items=outcome.created_items,
+                updated_items=outcome.updated_items,
+                deleted_item_ids=outcome.deleted_item_ids,
+                warnings_extra=outcome.warnings,
                 change_extra={
                     "operation_count": len(request.operations),
-                    "operations": buffer.operations[:50],
+                    "operations": outcome.operation_log[:50],
                 },
             )
 

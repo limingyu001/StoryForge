@@ -23,6 +23,7 @@ from app.core.exceptions import (
 from app.editing.animation import normalize_transform
 from app.editing.core import MutationResult, asset_duration_ms, current_actor
 from app.editing.ids import new_id
+from app.editing.mutation_core import MutationCore
 from app.editing.schema import (
     ArtTextContent,
     ClipItem,
@@ -106,7 +107,13 @@ class PlanApplyMixin:
                 )
 
             self._ensure_sequence_unlocked(sequence)
-            buffer = self._build_plan(loaded.document, sequence, request)
+            core = MutationCore(
+                self,
+                loaded.document,
+                actor=current_actor(),
+                compute_diff=False,
+            )
+            outcome = core.apply_plan(sequence.id, request)
             return self._finalize(
                 loaded,
                 sequence=sequence,
@@ -114,19 +121,23 @@ class PlanApplyMixin:
                 operation="apply_plan",
                 summary=(
                     f"应用剪辑方案（{request.mode}，"
-                    f"{len(buffer.created_items)} 个片段）"
+                    f"{len(outcome.created_items)} 个片段）"
                 ),
                 idempotency_key=request.idempotency_key,
-                created_items=buffer.created_items,
-                updated_items=buffer.updated_items,
-                deleted_item_ids=buffer.deleted_item_ids,
-                warnings_extra=buffer.warnings,
+                created_items=outcome.created_items,
+                updated_items=outcome.updated_items,
+                deleted_item_ids=outcome.deleted_item_ids,
+                warnings_extra=outcome.warnings,
                 change_extra={
                     "mode": request.mode,
-                    "created_count": len(buffer.created_items),
-                    "deleted_count": len(buffer.deleted_item_ids),
+                    "created_count": len(outcome.created_items),
+                    "deleted_count": len(outcome.deleted_item_ids),
                 },
-                payload={"created_item_ids": [i.id for i in buffer.created_items]},
+                payload={
+                    "created_item_ids": [
+                        item.id for item in outcome.created_items
+                    ]
+                },
             )
 
     # --- Build -----------------------------------------------------------
@@ -284,6 +295,7 @@ class PlanApplyMixin:
             ),
             linked_group_id=None,
             shot_id=spec.shot_id,
+            beat_id=spec.beat_id,
             effects=self._clone_effects(spec.effects, target=track.type),
             fade_in_ms=spec.fade_in_ms if track.type == "audio" else 0,
             fade_out_ms=spec.fade_out_ms if track.type == "audio" else 0,
@@ -348,6 +360,7 @@ class PlanApplyMixin:
             ),
             linked_group_id=None,
             shot_id=None,
+            beat_id=spec.beat_id,
             effects=self._clone_effects(spec.effects, target="text"),
             provenance=Provenance(created_by=current_actor()),
             created_at=now,
@@ -406,6 +419,7 @@ class PlanApplyMixin:
             fit=spec.fit,
             linked_group_id=None,
             shot_id=None,
+            beat_id=spec.beat_id,
             effects=self._clone_effects(spec.effects, target="video"),
             provenance=Provenance(created_by=current_actor()),
             created_at=now,
@@ -527,12 +541,38 @@ class PlanApplyMixin:
                 data["storyboard_shot_id"] = entry.storyboard_shot_id
                 data["shot_id"] = entry.storyboard_shot_id
             shot_map[shot_key] = data
+
+        beat_map: dict[str, dict[str, Any]] = {}
+        for beat_key, entry in binding.beat_map.items():
+            clip_ids = [
+                self._resolve_ref(ref, buffer, sequence) for ref in entry.clip_refs
+            ]
+            text_ids = [
+                self._resolve_ref(ref, buffer, sequence) for ref in entry.text_refs
+            ]
+            item_ids = [
+                self._resolve_ref(ref, buffer, sequence) for ref in entry.item_refs
+            ]
+            data: dict[str, Any] = {
+                "clip_item_ids": clip_ids,
+                "text_item_ids": text_ids,
+                "item_ids": item_ids,
+                "status": entry.status,
+            }
+            if entry.storyboard_id:
+                data["storyboard_id"] = entry.storyboard_id
+            if entry.storyboard_beat_id:
+                data["storyboard_beat_id"] = entry.storyboard_beat_id
+                data["beat_id"] = entry.storyboard_beat_id
+            beat_map[beat_key] = data
+
         return {
             "session_id": binding.session_id,
             "plan_job_id": binding.plan_job_id,
             "plan_revision": binding.plan_revision,
             "first_cut_at": binding.first_cut_at or utc_now_iso(),
             "shot_map": shot_map,
+            "beat_map": beat_map,
             "applied_detail_instruction_ids": list(
                 binding.applied_detail_instruction_ids
             ),

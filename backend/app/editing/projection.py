@@ -145,6 +145,7 @@ def build_item_read(item: EditingItem) -> EditingItemRead:
         speed=item.speed,
         enabled=item.enabled,
         shot_id=item.shot_id,
+        beat_id=getattr(item, "beat_id", None),
         linked_group_id=item.linked_group_id,
         effects=effects,
         transform=item.transform.model_dump(mode="json"),
@@ -273,6 +274,7 @@ def build_director_binding(
     if not isinstance(raw, dict):
         return None
     shot_map = raw.get("shot_map")
+    beat_map = raw.get("beat_map")
     return EditingDirectorBindingRead(
         session_id=(
             str(raw.get("session_id")) if raw.get("session_id") else None
@@ -289,6 +291,7 @@ def build_director_binding(
             str(raw.get("first_cut_at")) if raw.get("first_cut_at") else None
         ),
         shot_map=shot_map if isinstance(shot_map, dict) else {},
+        beat_map=beat_map if isinstance(beat_map, dict) else {},
         applied_detail_instruction_ids=[
             str(item)
             for item in (
@@ -417,18 +420,28 @@ def build_brief(
     if isinstance(binding, dict):
         shot_map = binding.get("shot_map")
         shot_map = shot_map if isinstance(shot_map, dict) else {}
-        bound = 0
-        missing = 0
-        for entry in shot_map.values():
-            if not isinstance(entry, dict):
-                continue
-            status = str(entry.get("status") or "")
-            if status in {"missing", "unbound"}:
-                missing += 1
-            elif status in {"landed", "partial"} or entry.get("clip_item_ids"):
-                bound += 1
+        beat_map = binding.get("beat_map")
+        beat_map = beat_map if isinstance(beat_map, dict) else {}
+
+        def _count(entries: dict) -> tuple[int, int]:
+            bound = 0
+            missing = 0
+            for entry in entries.values():
+                if not isinstance(entry, dict):
+                    continue
+                status = str(entry.get("status") or "")
+                if status in {"missing", "unbound"}:
+                    missing += 1
+                elif status in {"landed", "partial"} or entry.get(
+                    "clip_item_ids"
+                ):
+                    bound += 1
+            return bound, missing
+
+        bound, missing = _count(shot_map)
+        bound_beats, missing_beats = _count(beat_map)
         binding_read = EditingDirectorBindingBriefRead(
-            ready=bool(shot_map),
+            ready=bool(shot_map or beat_map),
             plan_job_id=(
                 str(binding.get("plan_job_id"))
                 if binding.get("plan_job_id")
@@ -446,6 +459,8 @@ def build_brief(
             ),
             bound_shots=bound,
             missing_shots=missing,
+            bound_beats=bound_beats,
+            missing_beats=missing_beats,
         )
 
     warnings = collect_warnings(document, storage=storage)
@@ -576,6 +591,7 @@ def build_timeline_page(
                 source_in_ms=source_in,
                 source_out_ms=source_out,
                 shot_id=getattr(item, "shot_id", None),
+                beat_id=getattr(item, "beat_id", None),
                 shot_key=(shot_keys or {}).get(item.id),
                 effect_types=effect_types,
                 transition_in_id=transition_in.get(item.id),

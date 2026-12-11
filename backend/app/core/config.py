@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     # --- Editing workspace (P0: local project.json, single sequence) ---
     editing_lock_timeout_seconds: int = Field(default=5, ge=1, le=60)
     editing_max_document_mb: int = Field(default=32, ge=1, le=256)
+    # Server-side agent drafts are in-process only. A draft that is not touched
+    # for this long is dropped; the formal document is never affected.
+    editing_draft_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
     editing_default_fps: int = Field(default=30, ge=1, le=240)
     editing_default_width: int = Field(default=1920, ge=1)
     editing_default_height: int = Field(default=1080, ge=1)
@@ -83,6 +86,46 @@ class Settings(BaseSettings):
     # Optional fallback font used by the export renderer when a text style
     # does not reference a project font and the legacy family map misses.
     editing_default_font_path: str = ""
+
+    # --- Director / editor agents ---------------------------------------
+    # The agent loop uses an OpenAI-compatible chat-completions endpoint and a
+    # strict JSON decision protocol (tool / emit / ask / report / done).
+    agent_enabled: bool = True
+    agent_base_url: str = (
+        "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    )
+    # Empty means: reuse ``analysis_api_keys_file -> dashscope.api_key``.
+    agent_api_key: str = ""
+    agent_director_model: str = "qwen3.8-flash"
+    agent_editor_model: str = "qwen3.8-flash"
+    agent_director_temperature: float = Field(default=0.7, ge=0, le=2)
+    agent_editor_temperature: float = Field(default=0.2, ge=0, le=2)
+    agent_max_output_tokens: int = Field(default=4096, ge=256, le=32768)
+    agent_llm_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    agent_enable_thinking: bool = False
+    # Ask OpenAI-compatible providers for a JSON object where supported. The
+    # loop still parses/repairs, because JSON mode guarantees syntax, not the
+    # decision schema, and a max_tokens cut can still truncate the object.
+    agent_json_mode: bool = True
+    agent_prompt_version: str = "phase1-v1"
+    # Step budgets from the design doc (7.7). Storyboard is the Phase 1 path.
+    agent_director_storyboard_steps: int = Field(default=8, ge=1, le=64)
+    agent_director_repair_steps: int = Field(default=2, ge=0, le=8)
+    # Editing a long storyboard needs many read/write tool calls. 40 was too
+    # low in practice; keep a high safety ceiling instead of a tight budget.
+    agent_editor_stage_steps: int = Field(default=400, ge=1, le=2000)
+    agent_editor_repair_rounds: int = Field(default=2, ge=0, le=5)
+    agent_timeline_page_size: int = Field(default=80, ge=1, le=200)
+    # Keep a small window of tool messages; older turns are summarized.
+    agent_history_messages: int = Field(default=32, ge=2, le=100)
+    # Soft character budget for one model call; roughly 4 chars per token.
+    # Tool results are already capped at 16k chars each.
+    agent_max_input_chars: int = Field(
+        default=160_000, ge=20_000, le=800_000
+    )
+    # Tests set this to run a turn inline; production always runs background.
+    agent_run_inline: bool = False
+    agent_event_poll_seconds: float = Field(default=0.4, ge=0.05, le=5)
 
     # --- Text-to-speech (Xiaomi MiMo) ---
     tts_model: str = "mimo-v2.5-tts"
@@ -159,6 +202,22 @@ class Settings(BaseSettings):
         except (OSError, ValueError):
             return {}
         return payload if isinstance(payload, dict) else {}
+
+    @property
+    def resolved_agent_api_key(self) -> str:
+        """Explicit agent key wins; otherwise reuse ``dashscope.api_key``."""
+
+        if self.agent_api_key.strip():
+            return self.agent_api_key.strip()
+        dashscope = self._analysis_api_keys().get("dashscope")
+        if not isinstance(dashscope, dict):
+            return ""
+        key = dashscope.get("api_key")
+        return key.strip() if isinstance(key, str) else ""
+
+    @property
+    def agent_chat_endpoint(self) -> str:
+        return f"{self.agent_base_url.rstrip('/')}/chat/completions"
 
     @property
     def resolved_mimo_api_key(self) -> str:

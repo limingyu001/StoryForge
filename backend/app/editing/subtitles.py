@@ -53,6 +53,118 @@ class SubtitleMixin:
             raise EditingNotFoundError("transcript", segment_id)
         return segment
 
+    def _import_transcript_into(
+        self,
+        db: Session,
+        document,
+        asset_id: str,
+        *,
+        force: bool,
+    ) -> tuple[Transcript, list[str]]:
+        """Add/refresh a transcript in ``document`` from analysis utterances.
+
+        Shared by the formal write path and the draft path; only in-memory
+        document mutation happens here.
+        """
+
+        asset = self._find_asset(document, asset_id)
+        existing = next(
+            (
+                item
+                for item in document.transcripts
+                if item.asset_id == asset.id
+            ),
+            None,
+        )
+        if existing is not None and not force:
+            raise EditingTranscriptExistsError(existing.id)
+
+        if not asset.source.media_id:
+            raise EditingAnalysisNotReadyError("素材没有对应的媒体记录")
+        run = db.scalar(
+            select(AnalysisRun)
+            .where(
+                AnalysisRun.media_id == asset.source.media_id,
+                AnalysisRun.is_active.is_(True),
+            )
+            .order_by(AnalysisRun.created_at.desc())
+        )
+        if run is None or run.index_status != "ready":
+            raise EditingAnalysisNotReadyError()
+        detail = db.scalar(
+            select(AnalysisDocument).where(
+                AnalysisDocument.run_id == run.id,
+                AnalysisDocument.kind == "detail",
+            )
+        )
+        payload = detail.payload if detail is not None else None
+        utterances = []
+        if isinstance(payload, dict):
+            utterances = (
+                payload.get("dimensions", {})
+                .get("speech", {})
+                .get("utterances", [])
+            )
+
+        segments: list[TranscriptSegment] = []
+        for utterance in utterances if isinstance(utterances, list) else []:
+            if not isinstance(utterance, dict) or utterance.get("status") != "ok":
+                continue
+            span = utterance.get("span") or {}
+            start = span.get("start_ms")
+            end = span.get("end_ms")
+            text = utterance.get("text")
+            if not isinstance(start, int) or not isinstance(end, int) or end <= start:
+                continue
+            if not isinstance(text, str) or not text.strip():
+                continue
+            segments.append(
+                TranscriptSegment(
+                    id=new_id("tseg"),
+                    start_ms=start,
+                    end_ms=end,
+                    text=text,
+                    speaker=utterance.get("speaker"),
+                    confidence=utterance.get("confidence"),
+                    analysis_utterance_id=utterance.get("utterance_id"),
+                )
+            )
+
+        now = utc_now_iso()
+        warnings: list[str] = []
+        if not segments:
+            warnings.append("这次分析里没有可用的语音句段")
+        if existing is None:
+            transcript = Transcript(
+                id=new_id("trs"),
+                asset_id=asset.id,
+                language=asset_analysis_language(document, asset.id),
+                source="analysis",
+                analysis_run_id=run.id,
+                revision=1,
+                segments=segments,
+                created_at=now,
+                updated_at=now,
+            )
+            document.transcripts.append(transcript)
+        else:
+            transcript = existing
+            if any(
+                item.kind == "text"
+                and item.text.source_ref is not None
+                and item.text.source_ref.transcript_id == transcript.id
+                for sequence in document.sequences
+                for track in sequence.tracks
+                for item in track.items
+            ):
+                warnings.append("已有字幕引用这份转录，覆盖后引用会变成软引用")
+            transcript.analysis_run_id = run.id
+            transcript.segments = segments
+            transcript.source = "analysis"
+            transcript.revision += 1
+            transcript.updated_at = now
+        return transcript, warnings
+
     def import_transcript(
         self,
         db: Session,
@@ -67,16 +179,15 @@ class SubtitleMixin:
                 expected_revision=request.expected_revision,
                 idempotency_key=request.idempotency_key,
             )
-            asset = self._find_asset(loaded.document, asset_id)
-            existing = next(
-                (
-                    item
-                    for item in loaded.document.transcripts
-                    if item.asset_id == asset.id
-                ),
-                None,
-            )
             if replay:
+                existing = next(
+                    (
+                        item
+                        for item in loaded.document.transcripts
+                        if item.asset_id == asset_id
+                    ),
+                    None,
+                )
                 return self._replay_result(
                     loaded,
                     payload=(
@@ -85,94 +196,9 @@ class SubtitleMixin:
                         else {}
                     ),
                 )
-            if existing is not None and not request.force:
-                raise EditingTranscriptExistsError(existing.id)
-
-            if not asset.source.media_id:
-                raise EditingAnalysisNotReadyError("素材没有对应的媒体记录")
-            run = db.scalar(
-                select(AnalysisRun)
-                .where(
-                    AnalysisRun.media_id == asset.source.media_id,
-                    AnalysisRun.is_active.is_(True),
-                )
-                .order_by(AnalysisRun.created_at.desc())
+            transcript, warnings = self._import_transcript_into(
+                db, loaded.document, asset_id, force=request.force
             )
-            if run is None or run.index_status != "ready":
-                raise EditingAnalysisNotReadyError()
-            detail = db.scalar(
-                select(AnalysisDocument).where(
-                    AnalysisDocument.run_id == run.id,
-                    AnalysisDocument.kind == "detail",
-                )
-            )
-            payload = detail.payload if detail is not None else None
-            utterances = []
-            if isinstance(payload, dict):
-                utterances = (
-                    payload.get("dimensions", {})
-                    .get("speech", {})
-                    .get("utterances", [])
-                )
-
-            segments: list[TranscriptSegment] = []
-            for utterance in utterances if isinstance(utterances, list) else []:
-                if not isinstance(utterance, dict) or utterance.get("status") != "ok":
-                    continue
-                span = utterance.get("span") or {}
-                start = span.get("start_ms")
-                end = span.get("end_ms")
-                text = utterance.get("text")
-                if not isinstance(start, int) or not isinstance(end, int) or end <= start:
-                    continue
-                if not isinstance(text, str) or not text.strip():
-                    continue
-                segments.append(
-                    TranscriptSegment(
-                        id=new_id("tseg"),
-                        start_ms=start,
-                        end_ms=end,
-                        text=text,
-                        speaker=utterance.get("speaker"),
-                        confidence=utterance.get("confidence"),
-                        analysis_utterance_id=utterance.get("utterance_id"),
-                    )
-                )
-
-            now = utc_now_iso()
-            warnings: list[str] = []
-            if not segments:
-                warnings.append("这次分析里没有可用的语音句段")
-            if existing is None:
-                transcript = Transcript(
-                    id=new_id("trs"),
-                    asset_id=asset.id,
-                    language=asset_analysis_language(loaded.document, asset.id),
-                    source="analysis",
-                    analysis_run_id=run.id,
-                    revision=1,
-                    segments=segments,
-                    created_at=now,
-                    updated_at=now,
-                )
-                loaded.document.transcripts.append(transcript)
-            else:
-                transcript = existing
-                if any(
-                    item.kind == "text"
-                    and item.text.source_ref is not None
-                    and item.text.source_ref.transcript_id == transcript.id
-                    for sequence in loaded.document.sequences
-                    for track in sequence.tracks
-                    for item in track.items
-                ):
-                    warnings.append("已有字幕引用这份转录，覆盖后引用会变成软引用")
-                transcript.analysis_run_id = run.id
-                transcript.segments = segments
-                transcript.source = "analysis"
-                transcript.revision += 1
-                transcript.updated_at = now
-
             return self._finalize(
                 loaded,
                 operation="import_transcript",
@@ -236,6 +262,119 @@ class SubtitleMixin:
                 },
             )
 
+    def _generate_subtitle_items(
+        self,
+        document,
+        sequence,
+        request: GenerateSubtitlesRequest,
+    ) -> tuple[Transcript, list[TextItem], list[str], list[str]]:
+        """Compile transcript segments into subtitle items in memory."""
+
+        self._ensure_sequence_unlocked(sequence)
+        transcript = self._find_transcript(document, request.transcript_id)
+        track = self._resolve_subtitle_track(sequence, request.track_id)
+        self._ensure_track_unlocked(track)
+        if request.max_duration_ms < request.min_duration_ms:
+            raise EditingValidationError(["max_duration_ms 不能小于 min_duration_ms"])
+        style_id = document.settings.default_text_style_id
+        if not style_id:
+            raise EditingValidationError(["工程缺少默认文本样式"])
+        self._find_style(document, style_id)
+
+        deleted_ids: list[str] = []
+        if request.replace:
+            keep = []
+            for item in track.items:
+                if (
+                    item.kind == "text"
+                    and item.text.source_ref is not None
+                    and item.text.source_ref.transcript_id == transcript.id
+                ):
+                    deleted_ids.append(item.id)
+                else:
+                    keep.append(item)
+            track.items = keep
+
+        warnings: list[str] = []
+        created: list[TextItem] = []
+        for segment in transcript.segments:
+            chunks = _split_subtitle_text(segment.text, request.max_chars)
+            if not chunks:
+                continue
+            total_chars = sum(len(chunk) for chunk in chunks) or 1
+            segment_duration = segment.end_ms - segment.start_ms
+            cursor = 0
+            for index, chunk in enumerate(chunks):
+                raw = segment_duration * len(chunk) / total_chars
+                duration = int(
+                    max(
+                        request.min_duration_ms,
+                        min(request.max_duration_ms, round(raw)),
+                    )
+                )
+                remaining = segment_duration - cursor
+                if remaining <= 0:
+                    break
+                if index == len(chunks) - 1:
+                    duration = max(1, remaining)
+                duration = min(duration, remaining)
+                source_start = segment.start_ms + cursor
+                source_end = min(segment.end_ms, source_start + duration)
+                if source_end <= source_start:
+                    break
+                timeline_start = _snap_to_frame(
+                    self._map_source_time(
+                        sequence, transcript.asset_id, source_start
+                    ),
+                    sequence.format.fps,
+                )
+                timeline_end = _snap_to_frame(
+                    self._map_source_time(
+                        sequence, transcript.asset_id, source_end
+                    ),
+                    sequence.format.fps,
+                )
+                frame_ms = max(1, round(1000 / sequence.format.fps))
+                if timeline_end <= timeline_start:
+                    timeline_end = timeline_start + frame_ms
+                now = utc_now_iso()
+                item = TextItem(
+                    id=new_id("itm"),
+                    kind="text",
+                    name=None,
+                    timeline_start_ms=max(0, timeline_start),
+                    duration_ms=timeline_end - timeline_start,
+                    speed=1.0,
+                    enabled=True,
+                    text=TextItemText(
+                        content=chunk,
+                        role="subtitle",
+                        style_id=style_id,
+                        language=transcript.language,
+                        speaker=segment.speaker,
+                        source_ref=TextSourceRef(
+                            transcript_id=transcript.id,
+                            segment_id=segment.id,
+                        ),
+                    ),
+                    linked_group_id=None,
+                    shot_id=None,
+                    effects=[],
+                    provenance=Provenance(
+                        created_by=current_actor(),
+                        rationale="根据转录生成",
+                    ),
+                    created_at=now,
+                    updated_at=now,
+                )
+                created.append(item)
+                cursor += duration + request.gap_ms
+        if not created and not deleted_ids:
+            warnings.append("转录里没有可生成字幕的句段")
+        track.items.extend(created)
+        self._sort_track(track)
+        return transcript, created, deleted_ids, warnings
+
     def generate_subtitles(
         self,
         db,
@@ -253,111 +392,11 @@ class SubtitleMixin:
             )
             if replay:
                 return self._replay_result(loaded, sequence)
-            self._ensure_sequence_unlocked(sequence)
-            transcript = self._find_transcript(
-                loaded.document, request.transcript_id
+            transcript, created, deleted_ids, warnings = (
+                self._generate_subtitle_items(
+                    loaded.document, sequence, request
+                )
             )
-            track = self._resolve_subtitle_track(sequence, request.track_id)
-            self._ensure_track_unlocked(track)
-            if request.max_duration_ms < request.min_duration_ms:
-                raise EditingValidationError(["max_duration_ms 不能小于 min_duration_ms"])
-            style_id = loaded.document.settings.default_text_style_id
-            if not style_id:
-                raise EditingValidationError(["工程缺少默认文本样式"])
-            self._find_style(loaded.document, style_id)
-
-            deleted_ids: list[str] = []
-            if request.replace:
-                keep = []
-                for item in track.items:
-                    if (
-                        item.kind == "text"
-                        and item.text.source_ref is not None
-                        and item.text.source_ref.transcript_id == transcript.id
-                    ):
-                        deleted_ids.append(item.id)
-                    else:
-                        keep.append(item)
-                track.items = keep
-
-            warnings: list[str] = []
-            created: list[TextItem] = []
-            for segment in transcript.segments:
-                chunks = _split_subtitle_text(segment.text, request.max_chars)
-                if not chunks:
-                    continue
-                total_chars = sum(len(chunk) for chunk in chunks) or 1
-                segment_duration = segment.end_ms - segment.start_ms
-                cursor = 0
-                for index, chunk in enumerate(chunks):
-                    raw = segment_duration * len(chunk) / total_chars
-                    duration = int(
-                        max(
-                            request.min_duration_ms,
-                            min(request.max_duration_ms, round(raw)),
-                        )
-                    )
-                    remaining = segment_duration - cursor
-                    if remaining <= 0:
-                        break
-                    if index == len(chunks) - 1:
-                        duration = max(1, remaining)
-                    duration = min(duration, remaining)
-                    source_start = segment.start_ms + cursor
-                    source_end = min(segment.end_ms, source_start + duration)
-                    if source_end <= source_start:
-                        break
-                    timeline_start = _snap_to_frame(
-                        self._map_source_time(
-                            sequence, transcript.asset_id, source_start
-                        ),
-                        sequence.format.fps,
-                    )
-                    timeline_end = _snap_to_frame(
-                        self._map_source_time(
-                            sequence, transcript.asset_id, source_end
-                        ),
-                        sequence.format.fps,
-                    )
-                    frame_ms = max(1, round(1000 / sequence.format.fps))
-                    if timeline_end <= timeline_start:
-                        timeline_end = timeline_start + frame_ms
-                    now = utc_now_iso()
-                    item = TextItem(
-                        id=new_id("itm"),
-                        kind="text",
-                        name=None,
-                        timeline_start_ms=max(0, timeline_start),
-                        duration_ms=timeline_end - timeline_start,
-                        speed=1.0,
-                        enabled=True,
-                        text=TextItemText(
-                            content=chunk,
-                            role="subtitle",
-                            style_id=style_id,
-                            language=transcript.language,
-                            speaker=segment.speaker,
-                            source_ref=TextSourceRef(
-                                transcript_id=transcript.id,
-                                segment_id=segment.id,
-                            ),
-                        ),
-                        linked_group_id=None,
-                        shot_id=None,
-                        effects=[],
-                        provenance=Provenance(
-                            created_by=current_actor(),
-                            rationale="根据转录生成",
-                        ),
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    created.append(item)
-                    cursor += duration + request.gap_ms
-            if not created and not deleted_ids:
-                warnings.append("转录里没有可生成字幕的句段")
-            track.items.extend(created)
-            self._sort_track(track)
             return self._finalize(
                 loaded,
                 sequence=sequence,
@@ -370,6 +409,38 @@ class SubtitleMixin:
                 warnings_extra=warnings,
                 change_extra={"transcript_id": transcript.id},
             )
+
+    def _apply_text_style(self, document, style_id: str, request):
+        style = self._find_style(document, style_id)
+        if request.name is not None:
+            style.name = request.name
+        if request.font is not None:
+            style.font = request.font.model_copy(deep=True)
+        if request.fill is not None:
+            style.fill = request.fill.model_copy(deep=True)
+        if request.stroke is not None:
+            style.stroke = request.stroke.model_copy(deep=True)
+        if request.shadow is not None:
+            style.shadow = request.shadow.model_copy(deep=True)
+        if request.background is not None:
+            style.background = request.background.model_copy(deep=True)
+        if request.position is not None:
+            style.position = request.position.model_copy(deep=True)
+        if request.alignment is not None:
+            style.alignment = request.alignment
+        if request.line_height is not None:
+            style.line_height = request.line_height
+        if request.max_chars_per_line is not None:
+            style.max_chars_per_line = request.max_chars_per_line
+        if request.safe_area is not None:
+            style.safe_area = request.safe_area.model_copy(deep=True)
+        if "animation" in request.model_fields_set:
+            style.animation = (
+                request.animation.model_copy(deep=True)
+                if request.animation is not None
+                else None
+            )
+        return style
 
     def update_text_style(
         self,
@@ -390,34 +461,9 @@ class SubtitleMixin:
                 return self._replay_result(
                     loaded, payload=style.model_dump(mode="json")
                 )
-            if request.name is not None:
-                style.name = request.name
-            if request.font is not None:
-                style.font = request.font.model_copy(deep=True)
-            if request.fill is not None:
-                style.fill = request.fill.model_copy(deep=True)
-            if request.stroke is not None:
-                style.stroke = request.stroke.model_copy(deep=True)
-            if request.shadow is not None:
-                style.shadow = request.shadow.model_copy(deep=True)
-            if request.background is not None:
-                style.background = request.background.model_copy(deep=True)
-            if request.position is not None:
-                style.position = request.position.model_copy(deep=True)
-            if request.alignment is not None:
-                style.alignment = request.alignment
-            if request.line_height is not None:
-                style.line_height = request.line_height
-            if request.max_chars_per_line is not None:
-                style.max_chars_per_line = request.max_chars_per_line
-            if request.safe_area is not None:
-                style.safe_area = request.safe_area.model_copy(deep=True)
-            if "animation" in request.model_fields_set:
-                style.animation = (
-                    request.animation.model_copy(deep=True)
-                    if request.animation is not None
-                    else None
-                )
+            style = self._apply_text_style(
+                loaded.document, style_id, request
+            )
             return self._finalize(
                 loaded,
                 operation="update_text_style",
@@ -440,7 +486,9 @@ class SubtitleMixin:
 
         loaded = self.ensure_document(db, project)
         sequence = self._find_sequence(loaded.document, sequence_id)
-        intervals, warnings = collect_speech_intervals(sequence)
+        intervals, warnings = collect_speech_intervals(
+            sequence, loaded.document
+        )
         return {
             "source": "subtitle",
             "intervals": [

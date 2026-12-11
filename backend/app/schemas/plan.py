@@ -52,6 +52,7 @@ class PlanClipSpec(BaseModel):
     effects: list[EffectSeed] = Field(default_factory=list)
     name: str | None = Field(default=None, max_length=255)
     shot_id: str | None = Field(default=None, max_length=40)
+    beat_id: str | None = Field(default=None, max_length=40)
     fade_in_ms: int = Field(default=0, ge=0)
     fade_out_ms: int = Field(default=0, ge=0)
     audio_envelope: list[AudioEnvelopePoint] | None = None
@@ -69,6 +70,7 @@ class PlanTextSpec(BaseModel):
     transform: ItemTransform | None = None
     effects: list[EffectSeed] = Field(default_factory=list)
     name: str | None = Field(default=None, max_length=255)
+    beat_id: str | None = Field(default=None, max_length=40)
     enabled: bool = True
 
 
@@ -84,6 +86,7 @@ class PlanOverlaySpec(BaseModel):
     transform: ItemTransform | None = None
     effects: list[EffectSeed] = Field(default_factory=list)
     name: str | None = Field(default=None, max_length=255)
+    beat_id: str | None = Field(default=None, max_length=40)
     enabled: bool = True
 
     @model_validator(mode="after")
@@ -117,12 +120,22 @@ class PlanDirectorShotBinding(BaseModel):
     status: BindingStatus = "landed"
 
 
+class PlanDirectorBeatBinding(BaseModel):
+    storyboard_id: str | None = Field(default=None, max_length=40)
+    storyboard_beat_id: str | None = Field(default=None, max_length=40)
+    clip_refs: list[str] = Field(default_factory=list)
+    text_refs: list[str] = Field(default_factory=list)
+    item_refs: list[str] = Field(default_factory=list)
+    status: BindingStatus = "landed"
+
+
 class PlanDirectorBinding(BaseModel):
     session_id: str | None = Field(default=None, max_length=64)
     plan_job_id: str | None = Field(default=None, max_length=64)
     plan_revision: int | None = Field(default=None, ge=1)
     first_cut_at: str | None = None
     shot_map: dict[str, PlanDirectorShotBinding] = Field(default_factory=dict)
+    beat_map: dict[str, PlanDirectorBeatBinding] = Field(default_factory=dict)
     applied_detail_instruction_ids: list[str] = Field(default_factory=list)
 
 

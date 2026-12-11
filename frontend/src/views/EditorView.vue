@@ -8,6 +8,7 @@ import {
   EditPen,
   FullScreen,
   Link,
+  MagicStick,
   Plus,
   QuestionFilled,
   RefreshLeft,
@@ -21,7 +22,8 @@ import {
 import { extractErrorMessage } from '@/api/client'
 import { getSpeechIntervals } from '@/api/editing'
 import { deleteMedia, uploadVideo } from '@/api/projects'
-import type { EditingAsset, SpeechInterval } from '@/types/editing'
+import type { EditingAsset, EditingSequence, SpeechInterval } from '@/types/editing'
+import AgentPanel from '@/components/editor/AgentPanel.vue'
 import AssetPool from '@/components/editor/AssetPool.vue'
 import ClipInspector from '@/components/editor/ClipInspector.vue'
 import EffectInspector from '@/components/editor/EffectInspector.vue'
@@ -37,6 +39,7 @@ import TrackInspector from '@/components/editor/TrackInspector.vue'
 import TranscriptPanel from '@/components/editor/TranscriptPanel.vue'
 import TransitionInspector from '@/components/editor/TransitionInspector.vue'
 import VersionPanel from '@/components/editor/VersionPanel.vue'
+import { useAgentStore } from '@/stores/agent'
 import { useEditingStore } from '@/stores/editing'
 import { formatTimecode, msToPx, pxToMs } from '@/utils/time'
 import { validateVideoFile, MEDIA_ACCEPT } from '@/utils/upload'
@@ -55,15 +58,44 @@ type RightTab =
 const route = useRoute()
 const router = useRouter()
 const store = useEditingStore()
+const agent = useAgentStore()
 
 const projectId = computed(() => String(route.params.projectId ?? ''))
 const project = computed(() => store.project)
 const sequence = computed(() => store.sequence)
+const draftProject = computed(() =>
+  agent.draftProject?.project_id === projectId.value
+    ? agent.draftProject
+    : null,
+)
+const draftHidden = ref(false)
+const draftAvailable = computed(() => Boolean(draftProject.value))
+const draftMode = computed(
+  () => draftAvailable.value && !draftHidden.value,
+)
+const displayProject = computed(() =>
+  draftMode.value ? draftProject.value : project.value,
+)
+const displaySequence = computed(
+  () =>
+    (displayProject.value?.sequences?.[0] ??
+      sequence.value) as EditingSequence,
+)
+const displayAssetsById = computed(() => {
+  const map: Record<string, EditingAsset> = {}
+  for (const asset of displayProject.value?.assets ?? []) map[asset.id] = asset
+  return map
+})
+const displayWarnings = computed(
+  () => displayProject.value?.warnings ?? project.value?.warnings ?? [],
+)
 const selectedItem = computed(() => store.selectedItem)
 const selectedAsset = computed(() => store.selectedAsset)
 const selectedCount = computed(() => store.selectedItemIds.length)
-const fps = computed(() => sequence.value?.format.fps ?? 30)
-const disabled = computed(() => store.saving || store.saveState === 'conflict')
+const fps = computed(() => displaySequence.value?.format.fps ?? 30)
+const disabled = computed(
+  () => store.saving || store.saveState === 'conflict' || draftMode.value,
+)
 
 const selectionLocked = computed(() => {
   const ids = new Set(store.selectedItemIds)
@@ -82,6 +114,7 @@ const leftTab = ref<LeftTab>('assets')
 const rightTab = ref<RightTab>('clip')
 const shortcutsVisible = ref(false)
 const renderVisible = ref(false)
+const agentVisible = ref(false)
 const speechIntervals = ref<SpeechInterval[]>([])
 let speechRequestToken = 0
 
@@ -210,6 +243,56 @@ function flushWorkspace(): void {
 function goBack(): void {
   void router.push({ name: 'project-detail', params: { projectId: projectId.value } })
 }
+
+watch(draftMode, (active) => {
+  if (active) {
+    store.selectItem(null)
+    store.selectTransition(null)
+  }
+})
+
+watch(
+  () => agent.turn?.turn_id,
+  () => {
+    draftHidden.value = false
+  },
+)
+
+watch(
+  () => agent.status,
+  (status, previous) => {
+    if (agent.projectId !== projectId.value) return
+    const result = agent.turn?.result ?? {}
+    const committed = Array.isArray(result.committed_checkpoints)
+      ? result.committed_checkpoints.length
+      : 0
+    if (
+      status === 'completed' &&
+      previous !== 'completed' &&
+      result.stage !== 'storyboard_preview'
+    ) {
+      if (committed === 0) {
+        ElMessage.info('AI 已完成本轮处理，没有产生文档变更。')
+      } else {
+        ElMessage.success(
+          committed > 1
+            ? `AI 已提交 ${committed} 个阶段；每个阶段可用一次撤销。`
+            : 'AI 剪辑已提交；需要回退时可用一次撤销。',
+        )
+        void store.reload()
+      }
+      return
+    }
+    if (
+      status === 'cancelled' &&
+      previous !== 'cancelled' &&
+      committed > 0
+    ) {
+      ElMessage.info('已停止；已提交的阶段保留在正式文档中。')
+      void store.reload()
+    }
+  },
+)
 
 function notifyFailure(): void {
   if (store.saveState !== 'conflict' && store.error) {
@@ -710,6 +793,7 @@ function handleKeydown(event: KeyboardEvent): void {
     return
   }
   if (store.saveState === 'conflict') return
+  if (draftMode.value && event.key !== 'Escape') return
   if (shortcutsVisible.value && event.key !== 'Escape') return
 
   const plain = !event.ctrlKey && !event.metaKey && !event.altKey
@@ -818,6 +902,15 @@ function handleKeydown(event: KeyboardEvent): void {
         </div>
         <div class="head-actions">
           <el-button
+            type="primary"
+            plain
+            title="让 AI 导演定故事板，剪辑在草稿上粗剪"
+            @click="agentVisible = true"
+          >
+            <el-icon><MagicStick /></el-icon>
+            AI 剪辑
+          </el-button>
+          <el-button
             :disabled="disabled || !sequence?.duration_ms"
             title="把当前时间线导出为 MP4"
             @click="renderVisible = true"
@@ -853,6 +946,60 @@ function handleKeydown(event: KeyboardEvent): void {
           </ul>
         </div>
         <el-button size="small" type="primary" @click="handleRefresh">刷新</el-button>
+      </div>
+
+      <div v-if="draftAvailable" class="editor-banner editor-banner--draft">
+        <div v-if="agent.running">
+          <span v-if="draftMode">
+            AI 正在草稿上剪辑（r{{ agent.draftRevision ?? 0 }}）。当前时间线和预览是草稿，正式文档未变。
+          </span>
+          <span v-else>
+            AI 草稿在后台继续更新（r{{ agent.draftRevision ?? 0 }}）；你正在编辑正式文档。
+          </span>
+          <small v-if="draftMode">
+            可以拖动播放头预览；编辑操作已暂时锁定，切回正式文档即可继续手动编辑。
+          </small>
+          <small v-else>切回草稿可以预览 AI 的剪辑结果。</small>
+        </div>
+        <div v-else>
+          <span v-if="draftMode">
+            {{
+              agent.status === 'awaiting_user'
+                ? 'AI 正在等你的回答'
+                : 'AI 草稿已停止但未提交'
+            }}（r{{ agent.draftRevision ?? 0 }}）；当前显示的是草稿。
+          </span>
+          <span v-else>
+            AI 草稿未提交（r{{ agent.draftRevision ?? 0 }}）；你正在编辑正式文档。
+          </span>
+          <small>
+            可以预览或丢弃草稿；丢弃后正式文档保持不变。
+          </small>
+        </div>
+        <div class="draft-banner-actions">
+          <el-button size="small" @click="draftHidden = !draftHidden">
+            {{ draftMode ? '查看正式文档' : '查看 AI 草稿' }}
+          </el-button>
+          <el-button size="small" @click="agentVisible = true">查看 AI 进度</el-button>
+          <el-button
+            v-if="agent.running"
+            size="small"
+            text
+            type="warning"
+            @click="agent.cancel(projectId)"
+          >
+            停止
+          </el-button>
+          <el-button
+            v-else
+            size="small"
+            text
+            type="danger"
+            @click="agent.discardDraft(projectId)"
+          >
+            丢弃草稿
+          </el-button>
+        </div>
       </div>
 
       <div v-if="project.recovered_from" class="editor-banner editor-banner--recover">
@@ -916,11 +1063,11 @@ function handleKeydown(event: KeyboardEvent): void {
             :project-id="projectId"
             :playhead-ms="store.playheadMs"
             :fps="fps"
-            :sequence="sequence"
-            :assets-by-id="store.assetsById"
-            :fonts="project.fonts ?? []"
-            :text-styles="project.text_styles"
-            :default-style-id="project.settings.default_text_style_id ?? null"
+            :sequence="displaySequence"
+            :assets-by-id="displayAssetsById"
+            :fonts="displayProject?.fonts ?? []"
+            :text-styles="displayProject?.text_styles ?? []"
+            :default-style-id="displayProject?.settings.default_text_style_id ?? null"
             @update-playhead="store.setPlayheadQuiet"
             @seek-playhead="store.setPlayhead"
             @show-shortcuts="shortcutsVisible = true"
@@ -1028,7 +1175,7 @@ function handleKeydown(event: KeyboardEvent): void {
                 <el-button
                   size="small"
                   circle
-                  :disabled="disabled"
+                  :disabled="disabled && !draftMode"
                   title="缩小时间线（也可在轨道区使用 Ctrl+滚轮）"
                   @click="zoomOut"
                 >
@@ -1038,7 +1185,7 @@ function handleKeydown(event: KeyboardEvent): void {
                 <el-button
                   size="small"
                   circle
-                  :disabled="disabled"
+                  :disabled="disabled && !draftMode"
                   title="放大时间线（也可在轨道区使用 Ctrl+滚轮）"
                   @click="zoomIn"
                 >
@@ -1046,7 +1193,7 @@ function handleKeydown(event: KeyboardEvent): void {
                 </el-button>
                 <el-button
                   size="small"
-                  :disabled="disabled"
+                  :disabled="disabled && !draftMode"
                   title="让整条时间线适配窗口"
                   @click="fitTimeline"
                 >
@@ -1058,8 +1205,8 @@ function handleKeydown(event: KeyboardEvent): void {
 
             <TimelineCanvas
               :project-id="projectId"
-              :sequence="sequence"
-              :assets-by-id="store.assetsById"
+              :sequence="displaySequence"
+              :assets-by-id="displayAssetsById"
               :transition-catalog="store.transitionCatalog"
               :playhead-ms="store.playheadMs"
               :px-per-second="store.pxPerSecond"
@@ -1067,8 +1214,9 @@ function handleKeydown(event: KeyboardEvent): void {
               :selected-item-id="store.selectedItemId"
               :selected-item-ids="store.selectedItemIds"
               :selected-transition-id="store.selectedTransitionId"
-              :disabled="disabled"
-              :warnings="project.warnings"
+              :disabled="disabled && !draftMode"
+              :readonly="draftMode"
+              :warnings="displayWarnings"
               :speech-intervals="speechIntervals"
               :has-clipboard="store.clipboard.length > 0"
               @select-item="store.selectItem"
@@ -1189,6 +1337,22 @@ function handleKeydown(event: KeyboardEvent): void {
 
     <ShortcutsDialog v-model="shortcutsVisible" />
     <RenderDialog v-model="renderVisible" />
+
+    <el-drawer
+      v-model="agentVisible"
+      title="AI 剪辑"
+      size="460px"
+      append-to-body
+      class="agent-drawer"
+    >
+      <AgentPanel
+        v-if="projectId"
+        :project-id="projectId"
+        :assets-by-id="store.assetsById"
+        :selected-item-ids="store.selectedItemIds"
+        :playhead-ms="store.playheadMs"
+      />
+    </el-drawer>
   </div>
 </template>
 
@@ -1315,6 +1479,29 @@ function handleKeydown(event: KeyboardEvent): void {
   border-color: #f0d3cf;
   color: #a8584d;
   background: #fdf4f2;
+}
+
+.editor-banner--draft {
+  border-color: var(--el-color-primary-light-7);
+  color: var(--el-color-primary-dark-2);
+  background: var(--el-color-primary-light-9);
+}
+
+.editor-banner--draft span {
+  display: block;
+  font-weight: 600;
+}
+
+.editor-banner--draft small {
+  display: block;
+  margin-top: 2px;
+  color: var(--el-text-color-secondary);
+}
+
+.draft-banner-actions {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
 }
 
 .editor-banner--recover {

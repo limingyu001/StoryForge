@@ -13,6 +13,7 @@ from pydantic import (
 
 from app.editing.ids import (
     ASSET_ID_PATTERN,
+    BEAT_ID_PATTERN,
     CHECKPOINT_ID_PATTERN,
     EFFECT_ID_PATTERN,
     FONT_ID_PATTERN,
@@ -32,7 +33,7 @@ from app.editing.ids import (
     new_id,
 )
 
-CURRENT_SCHEMA_VERSION = "1.6"
+CURRENT_SCHEMA_VERSION = "1.7"
 
 AssetId = Annotated[str, StringConstraints(pattern=ASSET_ID_PATTERN)]
 SequenceId = Annotated[str, StringConstraints(pattern=SEQUENCE_ID_PATTERN)]
@@ -41,6 +42,7 @@ ItemId = Annotated[str, StringConstraints(pattern=ITEM_ID_PATTERN)]
 TransactionId = Annotated[str, StringConstraints(pattern=TRANSACTION_ID_PATTERN)]
 StoryboardId = Annotated[str, StringConstraints(pattern=STORYBOARD_ID_PATTERN)]
 ShotId = Annotated[str, StringConstraints(pattern=SHOT_ID_PATTERN)]
+BeatId = Annotated[str, StringConstraints(pattern=BEAT_ID_PATTERN)]
 TextStyleId = Annotated[str, StringConstraints(pattern=TEXT_STYLE_ID_PATTERN)]
 TranscriptId = Annotated[str, StringConstraints(pattern=TRANSCRIPT_ID_PATTERN)]
 SegmentId = Annotated[str, StringConstraints(pattern=TRANSCRIPT_SEGMENT_ID_PATTERN)]
@@ -63,6 +65,8 @@ SourceKind = Literal["uploaded", "generated", "linked", "library"]
 TextRole = Literal["subtitle", "title", "lower_third", "caption", "note"]
 StoryboardStatus = Literal["draft", "approved", "rejected", "archived"]
 ShotStatus = Literal["draft", "approved", "rejected"]
+StoryboardMode = Literal["beats", "shots"]
+NarrativeRole = Literal["hook", "build", "turn", "payoff", "outro"]
 TransitionAlignment = Literal["center", "start", "end"]
 MarkerColor = Literal["yellow", "green", "blue", "red", "purple"]
 EffectParamMode = Literal["static", "keyframes"]
@@ -542,6 +546,7 @@ class ClipItem(EditingModel):
     transform: ItemTransform = Field(default_factory=ItemTransform)
     linked_group_id: LinkedGroupId | None = None
     shot_id: ShotId | None = None
+    beat_id: BeatId | None = None
     effects: list[EffectInstance] = Field(default_factory=list)
     # Audio-only controls. Validation rejects them on non-audio tracks; video
     # clips reach the same behaviour through their linked audio clip.
@@ -565,6 +570,7 @@ class TextItem(EditingModel):
     transform: ItemTransform = Field(default_factory=ItemTransform)
     linked_group_id: LinkedGroupId | None = None
     shot_id: ShotId | None = None
+    beat_id: BeatId | None = None
     effects: list[EffectInstance] = Field(default_factory=list)
     provenance: Provenance = Field(default_factory=Provenance)
     created_at: str
@@ -591,6 +597,7 @@ class OverlayItem(EditingModel):
     fit: Literal["contain", "cover", "original"] = "contain"
     linked_group_id: LinkedGroupId | None = None
     shot_id: ShotId | None = None
+    beat_id: BeatId | None = None
     effects: list[EffectInstance] = Field(default_factory=list)
     provenance: Provenance = Field(default_factory=Provenance)
     created_at: str
@@ -713,16 +720,51 @@ class Shot(EditingModel):
         return self
 
 
+class Beat(EditingModel):
+    """One narrative beat in a beat-mode storyboard.
+
+    A beat describes intent, a hard duration range and content constraints; it
+    deliberately carries no source in/out points or timeline positions. The
+    editor agent decides those when it lands the beat in the draft.
+    """
+
+    id: BeatId
+    order: int = Field(ge=1)
+    purpose: str = Field(min_length=1)
+    narrative_role: NarrativeRole | None = None
+    # Reference duration; only duration_range_ms participates in hard checks.
+    duration_target_ms: int = Field(default=0, ge=0)
+    duration_range_ms: list[int] = Field(default_factory=lambda: [0, 0])
+    preferred_asset_ids: list[AssetId] = Field(default_factory=list)
+    locked_asset_ids: list[AssetId] = Field(default_factory=list)
+    must_include: list[str] = Field(default_factory=list)
+    must_avoid: list[str] = Field(default_factory=list)
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def check_duration_range(self) -> "Beat":
+        if len(self.duration_range_ms) != 2:
+            raise ValueError("duration_range_ms 必须包含两个值")
+        low, high = self.duration_range_ms
+        if low <= 0:
+            raise ValueError("beat duration_range_ms 起点必须大于 0")
+        if low > high:
+            raise ValueError("beat duration_range_ms 起点不能大于终点")
+        return self
+
+
 class Storyboard(EditingModel):
     id: StoryboardId
     name: str = Field(min_length=1, max_length=120)
     revision: int = Field(ge=1)
     status: StoryboardStatus = "draft"
+    mode: StoryboardMode = "shots"
     brief: str = ""
     platform: str = ""
     target_duration_ms: int = Field(ge=0)
     duration_range_ms: list[int] = Field(default_factory=lambda: [0, 0])
     constraints: dict[str, Any] = Field(default_factory=dict)
+    beats: list[Beat] = Field(default_factory=list)
     shots: list[Shot] = Field(default_factory=list)
     approved_by: str | None = None
     approved_at: str | None = None
@@ -733,8 +775,30 @@ class Storyboard(EditingModel):
     def check_duration_range(self) -> "Storyboard":
         if len(self.duration_range_ms) != 2:
             raise ValueError("duration_range_ms 必须包含两个值")
-        if self.duration_range_ms[0] > self.duration_range_ms[1]:
+        low, high = self.duration_range_ms
+        if low > high:
             raise ValueError("duration_range_ms 起点不能大于终点")
+        if self.mode == "beats":
+            if not self.beats:
+                raise ValueError("beats 模式的故事板必须至少包含一个 beat")
+            if self.shots:
+                raise ValueError("beats 模式的故事板不能同时包含 shots")
+            if low <= 0:
+                raise ValueError("beats 模式的故事板必须有有效的 duration_range_ms")
+            orders = [beat.order for beat in self.beats]
+            if sorted(orders) != list(range(1, len(orders) + 1)):
+                raise ValueError("beat order 必须从 1 连续排列")
+            beat_ids = [beat.id for beat in self.beats]
+            if len(set(beat_ids)) != len(beat_ids):
+                raise ValueError("beat id 不能重复")
+            total_min = sum(beat.duration_range_ms[0] for beat in self.beats)
+            total_max = sum(beat.duration_range_ms[1] for beat in self.beats)
+            if total_min > high or total_max < low:
+                raise ValueError(
+                    "各 beat 的时长范围总和与故事板总范围不相交"
+                )
+        elif self.beats:
+            raise ValueError("shots 模式的故事板不能包含 beats")
         return self
 
 

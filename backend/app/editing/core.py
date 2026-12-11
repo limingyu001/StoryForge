@@ -25,6 +25,7 @@ from app.core.exceptions import (
 )
 from app.editing.bootstrap import build_document, sync_assets
 from app.editing.change_log import ChangeLog, diff_documents
+from app.editing.drafts import DraftRegistry
 from app.editing.ids import new_id
 from app.editing.idempotency import IdempotencyLedger
 from app.editing.migrations import migrate_document
@@ -138,6 +139,11 @@ class EditingCore:
         self.idempotency = IdempotencyLedger(storage)
         self.snapshots = SnapshotStore(storage)
         self.workspaces = WorkspaceStore(storage)
+        self.drafts = DraftRegistry(
+            ttl_seconds=getattr(
+                self.config, "editing_draft_ttl_seconds", 1800
+            )
+        )
 
     # --- Actor -----------------------------------------------------------
 
@@ -296,7 +302,7 @@ class EditingCore:
 
         migrated = False
         source_version = document.schema_version
-        if source_version in {"1.0", "1.1", "1.2", "1.3", "1.4"}:
+        if source_version in {"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"}:
             try:
                 if recovered_from is None:
                     self._backup_before_migration(
@@ -951,6 +957,13 @@ class EditingCore:
             shot.id == shot_id
             for storyboard in document.storyboards
             for shot in storyboard.shots
+        )
+
+    def _beat_exists(self, document: EditingDocument, beat_id: str) -> bool:
+        return any(
+            beat.id == beat_id
+            for storyboard in document.storyboards
+            for beat in storyboard.beats
         )
 
     @staticmethod
