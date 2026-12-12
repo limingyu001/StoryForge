@@ -9,7 +9,12 @@ import {
   getProjects,
   uploadVideo as uploadVideoRequest,
 } from '@/api/projects'
-import type { MediaFile, Project, ProjectOrientation } from '@/types/project'
+import type {
+  MediaFile,
+  Project,
+  ProjectAgentMode,
+  ProjectOrientation,
+} from '@/types/project'
 
 export interface CreateProjectResult {
   project: Project
@@ -102,13 +107,18 @@ export const useProjectStore = defineStore('projects', () => {
     name: string,
     orientation: ProjectOrientation,
     filesInput?: File[] | File | null,
+    agentMode?: ProjectAgentMode | null,
   ): Promise<CreateProjectResult> {
     const files = normalizeFiles(filesInput)
     creating.value = true
     uploadProgress.value = 0
 
     try {
-      const project = await createProjectRequest({ name, orientation })
+      const project = await createProjectRequest({
+        name,
+        orientation,
+        agent_mode: agentMode ?? null,
+      })
       let uploadError: string | null = null
 
       if (files.length) {

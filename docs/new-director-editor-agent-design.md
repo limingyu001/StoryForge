@@ -326,7 +326,7 @@ tool：工具结果（已压缩）
 - 或达到最大步数 / token / 墙钟；
 - 或连续两次工具失败且无法修复。
 
-导演按任务类型设步数上限：storyboard 8 步（通常 2–4 步）、shotsList 16 步（通常 6–12 步）、instruction 4 步（通常 1–3 步）。
+导演按任务类型设步数上限：storyboard 8 步（通常 2–4 步）、shotsList 1000 步（实现默认；通常 6–12 步即可完成，大步数用于大量素材逐个 probe 的长清单）、instruction 1000 步（实现默认；大项目里导演可能需要逐个 read_item 确认目标，再发一条指令）。
 
 ### 3.4 导演怎么读素材
 
@@ -409,6 +409,8 @@ instruction 的硬规则：
 - 必须带操作名；操作名必须存在于操作目录。
 - 不能包含“顺便把故事也改了”的隐含操作；要改故事就另出 storyboard/shotsList。
 - 不能要求剪辑做目录之外的操作；做不到就在产出前改成可行操作，或者问用户。
+- 动画用高层操作 `operation="animate"`（`preset` / `in_ms`）：导演只表达“给这些对象加入场动画”，不决定文字用 `text_style.animation` 还是艺术字用 `transform.keyframes`；选择实现是剪辑的职责。
+- 剪辑执行后由编排层按 `expected_outcome` 做结构校验；未达成时进入 EditorFeedback 闭环（见 9.4），同一问题最多 2 轮。
 
 ### 3.8 收到剪辑回问后怎么办
 
@@ -868,6 +870,8 @@ sequenceDiagram
 - `constraints` 至少包含 `preserve_other_items: true`；涉及时间线的操作还要明确是否允许 ripple。
 - `expected_outcome` 用于剪辑写后验证，不是给用户看的说明。
 - 小指令不需要 `stage` 字段；剪辑按操作类型映射到阶段。
+- `operation="animate"` 是高层动画意图：文字/字幕由剪辑写 `update_item.text_style.animation`，艺术字/叠加写 `update_item.transform.keyframes`；`add_effect` 只接受静态参数。
+- 剪辑执行由编排层、而不是导演直接触发；校验失败会带着 `editor.feedback` 回到导演，导演修订 instruction 或 `ask_user`，最多 2 轮。
 
 ### 5.4 产物状态机
 
@@ -1149,7 +1153,7 @@ diff 由程序在草稿变更和 checkpoint 时自动算，不让模型对比新
 
 | 项 | 默认值 |
 | --- | --- |
-| 导演最大步数 | storyboard 8 / shotsList 16 / instruction 4 |
+| 导演最大步数 | storyboard 8 / shotsList 1000 / instruction 1000 |
 | 导演单次输入上限 | 32k token |
 | 导演单次输出上限 | 4k token |
 | 导演 storyboard 任务累计 | 60k token |

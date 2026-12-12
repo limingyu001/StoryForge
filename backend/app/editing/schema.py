@@ -432,8 +432,10 @@ class TextStyleBackground(EditingModel):
 
 
 class TextStylePosition(EditingModel):
+    # Legacy layout anchor. Text items are positioned by ItemTransform.x/y;
+    # x_pct/y_pct stay neutral (50) and only `anchor` is still read.
     x_pct: float = Field(default=50, ge=0, le=100)
-    y_pct: float = Field(default=82, ge=0, le=100)
+    y_pct: float = Field(default=50, ge=0, le=100)
     anchor: Literal["center", "left", "right"] = "center"
 
 

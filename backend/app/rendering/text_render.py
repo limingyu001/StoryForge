@@ -371,8 +371,11 @@ def render_text_layer(
         image = image.copy()
         image.putalpha(alpha)
 
-    anchor_x = style.position.x_pct / 100 * frame_width
-    anchor_y = style.position.y_pct / 100 * frame_height
+    # Text position is item-level now. ``position.anchor`` still selects
+    # which edge of the block sits on the point; x_pct/y_pct are legacy
+    # fields kept neutral by the migration and are not read here.
+    anchor_x = frame_width / 2
+    anchor_y = frame_height / 2
     if style.position.anchor == "left":
         left = anchor_x
     elif style.position.anchor == "right":

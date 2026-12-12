@@ -58,7 +58,7 @@ const draft = reactive<StyleDraft>({
     offset_y_px: 2,
   },
   background: { color: '#000000', opacity: 0, padding_px: 0 },
-  position: { x_pct: 50, y_pct: 82, anchor: 'center' },
+  position: { x_pct: 50, y_pct: 50, anchor: 'center' },
   alignment: 'center',
   line_height: 1.25,
   max_chars_per_line: 18,
@@ -311,8 +311,10 @@ function normalizedStyle(): TextVisualStyle {
   style.background.padding_px = Math.round(
     clamp(finite(style.background.padding_px, 0), 0, 80),
   )
-  style.position.x_pct = clamp(finite(style.position.x_pct, 50), 0, 100)
-  style.position.y_pct = clamp(finite(style.position.y_pct, 82), 0, 100)
+  // Text position lives on the item transform. Keep the legacy style anchor
+  // neutral so shared-style saves cannot move text again.
+  style.position.x_pct = 50
+  style.position.y_pct = 50
   style.line_height = clamp(finite(style.line_height, 1.25), 0.8, 3)
   style.max_chars_per_line = Math.round(
     clamp(finite(style.max_chars_per_line, 18), 1, 1000),
@@ -448,7 +450,6 @@ function scheduleStyleSave(): void {
         stroke: { ...style.stroke },
         shadow: { ...style.shadow },
         background: { ...style.background },
-        position: { ...style.position },
         alignment: style.alignment,
         line_height: style.line_height,
         max_chars_per_line: style.max_chars_per_line,
@@ -690,6 +691,7 @@ async function removeItem(): Promise<void> {
           />
         </el-select>
       </div>
+      <p class="font-hint">角色只决定语义，不改变文字位置。</p>
 
       <div class="text-row">
         <span>独立样式</span>
@@ -943,28 +945,6 @@ async function removeItem(): Promise<void> {
             />
           </label>
           <label>
-            水平定位 %
-            <el-input-number
-              v-model="draft.position.x_pct"
-              size="small"
-              :min="0"
-              :max="100"
-              :controls="false"
-              @change="scheduleStyleSave"
-            />
-          </label>
-          <label>
-            垂直定位 %
-            <el-input-number
-              v-model="draft.position.y_pct"
-              size="small"
-              :min="0"
-              :max="100"
-              :controls="false"
-              @change="scheduleStyleSave"
-            />
-          </label>
-          <label>
             安全宽度 %
             <el-input-number
               v-model="draft.safe_area.width_pct"
@@ -1063,7 +1043,7 @@ async function removeItem(): Promise<void> {
       </div>
       <div v-if="editing.error" class="text-error">{{ editing.error }}</div>
       <p class="text-note">
-        自定义文字默认使用独立样式；关闭后会跟随共享样式。基础属性中的位置是相对排版锚点的偏移。
+        自定义文字默认使用独立样式；关闭后会跟随共享样式。文字位置统一在「基础属性」的 X/Y 里调整（相对画面中心的像素），每条文字独立；样式和角色都不再移动文字。
       </p>
     </div>
   </section>

@@ -23,6 +23,10 @@ from app.editing.schema import (
     TranscriptSegment,
     item_timeline_end_ms,
 )
+from app.editing.text_layout import (
+    default_item_transform,
+    normalize_style_position,
+)
 from app.editing.time import utc_now_iso
 from app.models.analysis import AnalysisDocument, AnalysisRun
 from app.models.project import Project
@@ -357,6 +361,11 @@ class SubtitleMixin:
                             segment_id=segment.id,
                         ),
                     ),
+                    transform=default_item_transform(
+                        "subtitle",
+                        sequence.format.width,
+                        sequence.format.height,
+                    ),
                     linked_group_id=None,
                     shot_id=None,
                     effects=[],
@@ -426,6 +435,7 @@ class SubtitleMixin:
             style.background = request.background.model_copy(deep=True)
         if request.position is not None:
             style.position = request.position.model_copy(deep=True)
+        normalize_style_position(style)
         if request.alignment is not None:
             style.alignment = request.alignment
         if request.line_height is not None:

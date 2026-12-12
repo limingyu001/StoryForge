@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,13 +13,17 @@ import pytest
 
 from app.api.deps import get_asset_catalog, get_asset_importer
 from app.asset_library.catalog import AssetCatalog
-from app.asset_library.client import AssetLibraryClient
+from app.asset_library.client import (
+    IMPORT_DEADLINE_MONOTONIC,
+    AssetLibraryClient,
+)
 from app.asset_library.importer import AssetImporter
 from app.asset_library.installs import InstallRegistry
 from app.asset_library.schemas import LibraryAssetCard, LibrarySearchResult
 from app.core.exceptions import (
     AssetLibraryInvalidContentError,
     AssetLibraryNotFoundError,
+    AssetLibraryTimeoutError,
     AssetLibraryUnavailableError,
     AssetLibraryUnsupportedError,
 )
@@ -394,6 +399,27 @@ def test_client_forwards_uncompressed_content_length() -> None:
     assert status == 200
     assert headers["content-length"] == str(len(body))
     assert data == body
+
+
+def test_client_aborts_when_import_deadline_passed() -> None:
+    called = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(200, content=b"data")
+
+    client = AssetLibraryClient(
+        _client_settings(), transport=httpx.MockTransport(handler)
+    )
+    token = IMPORT_DEADLINE_MONOTONIC.set(time.monotonic() - 1)
+    try:
+        with pytest.raises(AssetLibraryTimeoutError):
+            client.download_content("fonts_test0000001", max_bytes=1024)
+    finally:
+        IMPORT_DEADLINE_MONOTONIC.reset(token)
+
+    assert called is False
 
 
 def test_catalog_search_normalizes_duration_and_tags(tmp_path) -> None:

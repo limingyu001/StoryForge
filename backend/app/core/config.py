@@ -102,14 +102,32 @@ class Settings(BaseSettings):
     agent_editor_temperature: float = Field(default=0.2, ge=0, le=2)
     agent_max_output_tokens: int = Field(default=4096, ge=256, le=32768)
     agent_llm_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    # One online-library import may fan out into several font/component
+    # downloads. The upstream bandwidth is deliberately small, so keep this
+    # generous: it is only a last-resort circuit breaker, not a normal
+    # timeout. The UI already shows ``agent.tool.started`` while it waits.
+    agent_asset_import_timeout_seconds: float = Field(
+        default=1800.0, ge=60, le=7200
+    )
     agent_enable_thinking: bool = False
     # Ask OpenAI-compatible providers for a JSON object where supported. The
     # loop still parses/repairs, because JSON mode guarantees syntax, not the
     # decision schema, and a max_tokens cut can still truncate the object.
     agent_json_mode: bool = True
-    agent_prompt_version: str = "phase1-v1"
-    # Step budgets from the design doc (7.7). Storyboard is the Phase 1 path.
-    agent_director_storyboard_steps: int = Field(default=8, ge=1, le=64)
+    agent_prompt_version: str = "phase4-v1"
+    # Step budgets from the design doc (7.7). Storyboard is the default path;
+    # shotsList needs more probe calls, instruction is a short call.
+    agent_director_storyboard_steps: int = Field(default=12, ge=1, le=64)
+    agent_director_shots_steps: int = Field(default=1000, ge=1, le=2000)
+    agent_director_instruction_steps: int = Field(
+        default=1000, ge=1, le=2000
+    )
+    agent_editor_instruction_steps: int = Field(
+        default=1000, ge=1, le=2000
+    )
+    agent_turn_planner_enabled: bool = True
+    agent_turn_planner_model: str | None = None
+    agent_turn_planner_max_tokens: int = Field(default=800, ge=100, le=4000)
     agent_director_repair_steps: int = Field(default=2, ge=0, le=8)
     # Editing a long storyboard needs many read/write tool calls. 40 was too
     # low in practice; keep a high safety ceiling instead of a tight budget.
@@ -123,6 +141,10 @@ class Settings(BaseSettings):
     agent_max_input_chars: int = Field(
         default=160_000, ge=20_000, le=800_000
     )
+    # Optional model pricing, in USD per 1M tokens. Leave at 0 when the
+    # deployment uses a flat-rate or self-hosted model; cost_usd stays 0.
+    agent_cost_input_per_1m_tokens: float = Field(default=0.0, ge=0)
+    agent_cost_output_per_1m_tokens: float = Field(default=0.0, ge=0)
     # Tests set this to run a turn inline; production always runs background.
     agent_run_inline: bool = False
     agent_event_poll_seconds: float = Field(default=0.4, ge=0.05, le=5)

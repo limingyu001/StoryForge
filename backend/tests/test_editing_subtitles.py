@@ -106,6 +106,11 @@ def test_import_transcript_generate_and_export(
         item.text.source_ref.transcript_id == transcript_id
         for item in generated.created_items
     )
+    assert all(
+        item.transform.y
+        == pytest.approx(0.32 * generated.sequence.format.height)
+        for item in generated.created_items
+    )
     assert generated.sequence is not None
     subtitle_track = next(
         track for track in generated.sequence.tracks if track.type == "subtitle"

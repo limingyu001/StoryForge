@@ -157,6 +157,7 @@ def test_agent_turn_completes_first_cut_and_commit(
     settings = get_settings().model_copy(
         update={
             "agent_run_inline": True,
+            "agent_turn_planner_enabled": False,
             "agent_editor_stage_steps": 6,
             "agent_director_storyboard_steps": 4,
             "agent_editor_repair_rounds": 0,
@@ -271,7 +272,11 @@ def test_agent_message_idempotency_returns_same_turn(
 ) -> None:
     project_id, _ = project_media
     settings = get_settings().model_copy(
-        update={"agent_run_inline": True, "agent_editor_stage_steps": 6}
+        update={
+            "agent_run_inline": True,
+            "agent_turn_planner_enabled": False,
+            "agent_editor_stage_steps": 6,
+        }
     )
     service = _editing_service(storage, editing_config)
     store = AgentStore()
@@ -304,3 +309,135 @@ def test_agent_message_idempotency_returns_same_turn(
         )
         assert duplicate is True
         assert second.id == first.id
+
+def test_duration_request_is_not_post_only() -> None:
+    from app.agent.orchestrator import TurnOrchestrator
+    from editing_helpers import make_document, make_item
+
+    document = make_document(items=[make_item()])
+    orchestrator = TurnOrchestrator.__new__(TurnOrchestrator)
+
+    assert (
+        orchestrator._is_post_only_request(
+            "片段顺序不对，不符合字幕给的顺序。音乐不好听，"
+            "并且时长只有30s，我要的是一分钟的",
+            document,
+        )
+        is False
+    )
+    assert orchestrator._is_post_only_request("换首 BGM", document) is True
+
+
+def test_negated_duration_request_stays_post_only() -> None:
+    from app.agent.orchestrator import TurnOrchestrator
+    from app.agent.stages import plan_post_stages
+    from editing_helpers import make_document, make_item
+
+    document = make_document(items=[make_item()])
+    orchestrator = TurnOrchestrator.__new__(TurnOrchestrator)
+    text = (
+        "删掉最后一个片段，不用保证时长严格60s。"
+        "另外片段顺序应该是先压榨再离心提纯，以及剥果应该在晾晒之前。"
+    )
+    assert orchestrator._is_post_only_request(text, document) is True
+    assert plan_post_stages(user_text=text, constraints={}) == ["fine_cut"]
+
+
+def test_llm_turn_planner_routes_post_request(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+) -> None:
+    from app.agent.llm import LLMResponse
+    from app.agent.orchestrator import TurnOrchestrator
+    from test_agent_tools import _context
+
+    ctx, _, _, _, _ = _context(
+        sqlite_factory, storage, editing_config, project_media, analysis_run
+    )
+
+    class PlannerLLM:
+        def __init__(self) -> None:
+            self.messages: list[dict] = []
+
+        def chat(self, **kwargs) -> LLMResponse:
+            self.messages.append(kwargs)
+            return LLMResponse(
+                content=json.dumps(
+                    {
+                        "mode": "post",
+                        "stages": ["fine_cut"],
+                        "target_duration_ms": None,
+                        "reason": "只删片段和调顺序，不改结构时长",
+                    },
+                    ensure_ascii=False,
+                ),
+                model=kwargs["model"],
+            )
+
+    try:
+        settings = get_settings().model_copy(
+            update={
+                "agent_turn_planner_enabled": True,
+                "agent_turn_planner_model": "planner-model",
+            }
+        )
+        llm = PlannerLLM()
+        orchestrator = TurnOrchestrator.__new__(TurnOrchestrator)
+        orchestrator.settings = settings
+        orchestrator.llm_factory = lambda: llm
+
+        plan = orchestrator._plan_turn(
+            ctx,
+            "删掉最后一个片段，不用保证时长严格60s，"
+            "片段顺序改成先压榨再离心。",
+        )
+
+        assert plan is not None
+        assert plan.mode == "post"
+        assert plan.stages == ["fine_cut"]
+        assert plan.target_duration_ms is None
+        assert llm.messages[0]["model"] == "planner-model"
+        assert "TIMELINE_CONTEXT=" in llm.messages[0]["messages"][1]["content"]
+    finally:
+        ctx.db.close()
+
+
+def test_rebuild_reapplies_storyboard_constraints() -> None:
+    from types import SimpleNamespace
+
+    from app.agent.turn_planner import TurnPlan
+
+    doc = SimpleNamespace(
+        storyboards=[
+            SimpleNamespace(
+                constraints={
+                    "visual": {"look": "暖调"},
+                    "music": {"enabled": True},
+                    "subtitles": {"enabled": True},
+                }
+            )
+        ]
+    )
+    ctx = SimpleNamespace(
+        current_document=lambda: doc,
+        current_sequence=lambda: SimpleNamespace(storyboard_ref=None),
+    )
+    orchestrator = TurnOrchestrator.__new__(TurnOrchestrator)
+    plan = TurnPlan(
+        mode="rebuild",
+        stages=["fine_cut", "audio"],
+        target_duration_ms=60000,
+    )
+
+    assert orchestrator._rebuild_post_stages(
+        ctx, "重剪到60秒，换音乐", plan
+    ) == ["fine_cut", "visual", "audio", "subtitles"]
+    assert orchestrator._rebuild_post_stages(
+        ctx, "重剪到60秒，换音乐，不要字幕", plan
+    ) == ["fine_cut", "visual", "audio"]
+    assert orchestrator._rebuild_post_stages(
+        ctx, "重剪到60秒，换音乐，不要后期", plan
+    ) == ["fine_cut", "audio"]

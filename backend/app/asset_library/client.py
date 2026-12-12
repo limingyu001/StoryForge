@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Iterator
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote
 
@@ -13,11 +15,20 @@ from app.core.exceptions import (
     AssetLibraryInvalidContentError,
     AssetLibraryNotConfiguredError,
     AssetLibraryNotFoundError,
+    AssetLibraryTimeoutError,
     AssetLibraryTooLargeError,
     AssetLibraryUnavailableError,
 )
 
 logger = logging.getLogger(__name__)
+
+# Monotonic wall-clock deadline for one logical import. The agent tool sets it
+# around ``AssetImporter.import_asset``; a single art-text template can fan out
+# into several font downloads, and per-socket httpx timeouts do not bound the
+# total. ``None`` means no deadline (UI-driven imports keep their old behaviour).
+IMPORT_DEADLINE_MONOTONIC: ContextVar[float | None] = ContextVar(
+    "asset_import_deadline_monotonic", default=None
+)
 
 _CONTENT_HEADERS = {
     "content-type",
@@ -55,6 +66,12 @@ class AssetLibraryClient:
     def _ensure_configured(self) -> None:
         if not self.configured:
             raise AssetLibraryNotConfiguredError()
+
+    @staticmethod
+    def _ensure_time_left() -> None:
+        deadline = IMPORT_DEADLINE_MONOTONIC.get()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise AssetLibraryTimeoutError()
 
     def _url(self, path: str) -> str:
         return f"{self.base_url}/{path.lstrip('/')}"
@@ -101,6 +118,7 @@ class AssetLibraryClient:
 
     def _get_json(self, path: str) -> dict[str, Any]:
         self._ensure_configured()
+        self._ensure_time_left()
         try:
             with self._new_client() as client:
                 response = client.get(
@@ -150,6 +168,7 @@ class AssetLibraryClient:
         """
 
         self._ensure_configured()
+        self._ensure_time_left()
         url = self._url(f"/assets/{quote(asset_id)}/content")
         client = self._new_client()
         try:
@@ -187,6 +206,7 @@ class AssetLibraryClient:
         self, asset_id: str, *, max_bytes: int
     ) -> tuple[bytes, dict[str, str]]:
         self._ensure_configured()
+        self._ensure_time_left()
         url = self._url(f"/assets/{quote(asset_id)}/content")
         chunks: list[bytes] = []
         total = 0
@@ -203,6 +223,7 @@ class AssetLibraryClient:
                             "在线素材超过工作台允许的大小"
                         )
                     for chunk in response.iter_bytes():
+                        self._ensure_time_left()
                         total += len(chunk)
                         if total > max_bytes:
                             raise AssetLibraryTooLargeError(
@@ -219,6 +240,7 @@ class AssetLibraryClient:
 
     def download_bytes(self, path: str, *, max_bytes: int) -> bytes:
         self._ensure_configured()
+        self._ensure_time_left()
         url = self._url(path)
         chunks: list[bytes] = []
         total = 0
@@ -235,6 +257,7 @@ class AssetLibraryClient:
                             "在线素材组件超过工作台允许的大小"
                         )
                     for chunk in response.iter_bytes():
+                        self._ensure_time_left()
                         total += len(chunk)
                         if total > max_bytes:
                             raise AssetLibraryTooLargeError(

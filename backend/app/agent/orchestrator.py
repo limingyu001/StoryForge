@@ -20,6 +20,12 @@ from app.agent.errors import (
     AgentError,
     AgentTurnBusyError,
 )
+from app.agent.instruction import (
+    resolve_target_items,
+    snapshot_items,
+    stage_for_operation,
+    verify_instruction_batch,
+)
 from app.agent.llm import LLMClient, build_llm_client
 from app.agent.loops import DirectorLoop, EditorLoop, LoopResult
 from app.agent.models import DirectorJob, DirectorSession
@@ -28,14 +34,23 @@ from app.agent.prompts import (
     director_system_prompt,
     editor_repair_prompt,
     editor_system_prompt,
+    turn_planner_system_prompt,
 )
-from app.agent.stages import plan_post_stages, stage_spec
+from app.agent.stages import (
+    POST_STAGE_ORDER,
+    _negated_stages,
+    plan_post_stages,
+    stage_spec,
+)
+from app.agent.shot_list import compare_applied
 from app.agent.store import AgentStore
 from app.agent.tools import AgentContext
+from app.agent.turn_planner import TurnPlan, plan_turn
 from app.core.config import Settings
 from app.editing.drafts import DraftSession
 from app.editing.schema import (
     item_timeline_duration_ms,
+    item_timeline_end_ms,
     sequence_duration_ms,
 )
 from app.editing.validation import collect_warnings, validate_document
@@ -249,6 +264,9 @@ class TurnOrchestrator:
         except Exception as exc:  # never leave a turn stuck in running
             logger.exception("Agent turn %s failed", turn_id)
             try:
+                # A failed commit leaves the SQLAlchemy session in a broken
+                # transaction; roll back before recording the terminal state.
+                db.rollback()
                 job = db.get(DirectorJob, turn_id)
                 if job is not None:
                     self.store.finish_job(
@@ -357,13 +375,109 @@ class TurnOrchestrator:
                 "user_text": planning_text,
             },
         )
+        project_mode = str(getattr(project, "agent_mode", "") or "").lower()
+        if project_mode in {"storyboard", "shot_list"}:
+            ctx.summary["forced_director_mode"] = project_mode
 
-        # A pure post-production request on an existing timeline ("配个乐",
-        # "调个色", "加字幕") should not re-run the director and rebuild the
-        # cut. This keeps the Phase 2 post stages usable on real projects.
-        if payload.get("mode_hint") != "answer" and self._is_post_only_request(
-            planning_text, ctx.current_document()
+        # Let the LLM decide whether this is a rebuild or a local post pass.
+        # Keyword rules below exist only as a fallback when the planner is
+        # disabled or cannot produce a valid plan. An explicit caller hint for
+        # the Phase 3 paths bypasses planning: the director still decides which
+        # artifact to emit.
+        planned_post_stages: list[str] | None = None
+        post_only_stages: list[str] | None = None
+        turn_plan: TurnPlan | None = None
+        if self._maybe_resume_preview(
+            db, project, session, job, draft, ctx, text, planning_text
         ):
+            return
+        explicit_mode = str(payload.get("mode_hint") or "").lower()
+        if explicit_mode in {"shot_list", "instruction"}:
+            ctx.summary["director_mode_hint"] = explicit_mode
+            planned_post_stages = []
+        elif payload.get("mode_hint") != "answer":
+            turn_plan = self._plan_turn(ctx, planning_text)
+            if turn_plan is not None:
+                self.store.append_event(
+                    db,
+                    job_id=job.id,
+                    event="agent.turn.plan",
+                    payload={
+                        "mode": turn_plan.mode,
+                        "stages": list(turn_plan.stages),
+                        "target_duration_ms": turn_plan.target_duration_ms,
+                        "reason": turn_plan.reason,
+                        "source": "llm",
+                    },
+                    from_state="running",
+                    to_state="running",
+                )
+                ctx.summary["director_mode_hint"] = turn_plan.mode
+                if turn_plan.target_duration_ms:
+                    ctx.summary["planned_target_duration_ms"] = (
+                        turn_plan.target_duration_ms
+                    )
+                if turn_plan.mode == "post":
+                    post_only_stages = list(turn_plan.stages)
+                elif turn_plan.mode in {
+                    "answer",
+                    "shot_list",
+                    "instruction",
+                }:
+                    planned_post_stages = []
+                else:
+                    planned_post_stages = self._rebuild_post_stages(
+                        ctx, planning_text, turn_plan
+                    )
+            elif self._is_post_only_request(
+                planning_text, ctx.current_document()
+            ):
+                post_only_stages = plan_post_stages(
+                    user_text=planning_text, constraints={}
+                )
+                self.store.append_event(
+                    db,
+                    job_id=job.id,
+                    event="agent.turn.plan",
+                    payload={
+                        "mode": "post",
+                        "stages": list(post_only_stages or []),
+                        "target_duration_ms": None,
+                        "reason": "keyword fallback",
+                        "source": "fallback",
+                    },
+                    from_state="running",
+                    to_state="running",
+                )
+            else:
+                self.store.append_event(
+                    db,
+                    job_id=job.id,
+                    event="agent.turn.plan",
+                    payload={
+                        "mode": "rebuild",
+                        "stages": [],
+                        "target_duration_ms": None,
+                        "reason": "keyword fallback",
+                        "source": "fallback",
+                    },
+                    from_state="running",
+                    to_state="running",
+                )
+
+        forced_mode = ctx.summary.get("forced_director_mode")
+        if forced_mode:
+            chosen = str(
+                ctx.summary.get("director_mode_hint") or ""
+            ).lower()
+            # Instruction edits are local and stay allowed in both modes; a
+            # new cut or structural rewrite must follow the project lock.
+            if chosen not in {"instruction", "answer"}:
+                ctx.summary["director_mode_hint"] = forced_mode
+
+        # A pure post-production request on an existing timeline should not
+        # re-run the director and rebuild the cut.
+        if post_only_stages:
             state = {
                 "completed_stages": [],
                 "committed_checkpoints": [],
@@ -371,7 +485,7 @@ class TurnOrchestrator:
                 "warnings": [],
                 "revision": None,
             }
-            post_stages = plan_post_stages(user_text=planning_text, constraints={})
+            post_stages = post_only_stages
             self.store.update_job(
                 db, job, stage=post_stages[0] if post_stages else None
             )
@@ -475,22 +589,45 @@ class TurnOrchestrator:
             return
 
         artifact_data = (director_result.tool_result or {}).get("data") or {}
+        artifact_kind = str(
+            artifact_data.get("artifact_kind")
+            or director_result.tool
+            or "storyboard_beats"
+        )
+        if artifact_kind in {"emit_shots_list", "shot_list"}:
+            artifact_kind = "shot_list"
+        elif artifact_kind in {"emit_instruction", "instruction"}:
+            artifact_kind = "instruction"
+        else:
+            artifact_kind = "storyboard_beats"
         if artifact_data.get("preview_only"):
+            preview_label = {
+                "shot_list": "shotsList",
+                "instruction": "instruction",
+            }.get(artifact_kind, "storyboard")
+            preview_stage = {
+                "shot_list": "shot_list_preview",
+                "instruction": "instruction_preview",
+            }.get(artifact_kind, "storyboard_preview")
             self.store.finish_job(
                 db,
                 job,
                 status="completed",
                 result={
-                    "stage": "storyboard_preview",
+                    "stage": preview_stage,
                     "artifact_id": artifact_data.get("artifact_id"),
-                    "summary": "已产出 storyboard 预览，等待用户确认",
+                    "artifact_kind": artifact_kind,
+                    "summary": f"已产出 {preview_label} 预览，等待用户确认",
                 },
             )
             self.store.append_event(
                 db,
                 job_id=job.id,
                 event="turn.completed",
-                payload={"stage": "storyboard_preview"},
+                payload={
+                    "stage": preview_stage,
+                    "artifact_kind": artifact_kind,
+                },
                 from_state="running",
                 to_state="completed",
             )
@@ -501,6 +638,31 @@ class TurnOrchestrator:
                 replace_draft=True,
             )
             self._discard_safely(project.id, draft.draft_id)
+            return
+
+        if artifact_kind == "shot_list":
+            self._run_shot_list_turn(
+                ctx,
+                db,
+                project,
+                session,
+                job,
+                draft,
+                artifact_data,
+                planning_text,
+            )
+            return
+        if artifact_kind == "instruction":
+            self._run_instruction_turn(
+                ctx,
+                db,
+                project,
+                session,
+                job,
+                draft,
+                artifact_data,
+                planning_text,
+            )
             return
 
         storyboard_payload = artifact_data.get("storyboard") or {}
@@ -540,6 +702,7 @@ class TurnOrchestrator:
             "stages": [],
             "warnings": [],
             "revision": None,
+            "artifact_kind": "storyboard_beats",
         }
 
         editor_result = self._run_editor_stage(ctx, "first_cut", storyboard_id)
@@ -617,8 +780,12 @@ class TurnOrchestrator:
         )
         first_validation = validation
 
-        post_stages = plan_post_stages(
-            user_text=planning_text, constraints=constraints
+        post_stages = (
+            list(planned_post_stages)
+            if planned_post_stages is not None
+            else plan_post_stages(
+                user_text=planning_text, constraints=constraints
+            )
         )
         self.store.append_event(
             db,
@@ -660,8 +827,23 @@ class TurnOrchestrator:
 
     # --- Director / editor ---------------------------------------------
 
-    def _run_director(self, ctx: AgentContext, text: str) -> LoopResult:
+    def _run_director(
+        self,
+        ctx: AgentContext,
+        text: str,
+        *,
+        feedback: str | None = None,
+    ) -> LoopResult:
         box = build_director_toolbox()
+        mode = str(
+            ctx.summary.get("director_mode_hint") or ctx.mode_hint or ""
+        ).lower()
+        if mode == "shot_list":
+            max_steps = self.settings.agent_director_shots_steps
+        elif mode == "instruction":
+            max_steps = self.settings.agent_director_instruction_steps
+        else:
+            max_steps = self.settings.agent_director_storyboard_steps
         loop = DirectorLoop(
             llm=self._llm(),
             store=self.store,
@@ -670,12 +852,14 @@ class TurnOrchestrator:
             temperature=self.settings.agent_director_temperature,
             max_tokens=self.settings.agent_max_output_tokens,
             timeout=self.settings.agent_llm_timeout_seconds,
-            max_steps=self.settings.agent_director_storyboard_steps,
+            max_steps=max_steps,
             history_messages=self.settings.agent_history_messages,
             repair_limit=self.settings.agent_director_repair_steps,
             max_input_chars=self.settings.agent_max_input_chars,
         )
         user_message = self._director_user_message(ctx, box, text)
+        if feedback:
+            user_message += "\n\n" + feedback
         result = loop.run(
             ctx,
             system_prompt=director_system_prompt(
@@ -688,7 +872,18 @@ class TurnOrchestrator:
         while (
             result.status not in {"artifact", "ask", "cancelled"}
             and result.error_code
-            in {"AGENT_STORYBOARD_INVALID", "AGENT_STORYBOARD_HAS_EXACT_TIME"}
+            in {
+                "AGENT_STORYBOARD_INVALID",
+                "AGENT_STORYBOARD_HAS_EXACT_TIME",
+                "AGENT_STORYBOARD_DURATION_MISMATCH",
+                "AGENT_SHOT_LIST_INVALID",
+                "AGENT_SHOT_LIST_DRYRUN_FAILED",
+                "AGENT_INSTRUCTION_TARGET_REQUIRED",
+                "AGENT_INSTRUCTION_TARGET_MISSING",
+                "AGENT_INSTRUCTION_INVALID",
+                "AGENT_OPERATION_NOT_FOUND",
+                "AGENT_PROJECT_MODE_MISMATCH",
+            }
             and attempts < self.settings.agent_director_repair_steps
         ):
             attempts += 1
@@ -712,6 +907,7 @@ class TurnOrchestrator:
         storyboard_id: str | None,
         *,
         previous_report: dict[str, Any] | None = None,
+        max_steps: int | None = None,
     ) -> LoopResult:
         ctx.stage = stage
         spec = stage_spec(stage)
@@ -724,7 +920,7 @@ class TurnOrchestrator:
             temperature=self.settings.agent_editor_temperature,
             max_tokens=self.settings.agent_max_output_tokens,
             timeout=self.settings.agent_llm_timeout_seconds,
-            max_steps=self.settings.agent_editor_stage_steps,
+            max_steps=max_steps or self.settings.agent_editor_stage_steps,
             history_messages=self.settings.agent_history_messages,
             repair_limit=2,
             max_input_chars=self.settings.agent_max_input_chars,
@@ -872,6 +1068,769 @@ class TurnOrchestrator:
             )
         return True
 
+    def _maybe_resume_preview(
+        self,
+        db: Session,
+        project: Project,
+        session,
+        job,
+        draft: DraftSession,
+        ctx: AgentContext,
+        text: str,
+        planning_text: str,
+    ) -> bool:
+        """Run a shotsList preview when the user says "开始剪".
+
+        Preview turns deliberately store the artifact without executing it.
+        The next user message should not ask the director to re-plan an already
+        validated contract; reuse the stored artifact.
+        """
+
+        if not re.search(
+            r"开始剪|就按这个|按这个方案|执行这个方案|可以剪了|继续剪|就这样剪",
+            text,
+        ):
+            return False
+        try:
+            state = json.loads(session.session_state_json or "{}")
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(state, dict) or state.get("current_artifact_kind") != "shot_list":
+            return False
+        artifact_id = state.get("current_artifact_id")
+        if not artifact_id:
+            return False
+        try:
+            artifact = self.store.get_artifact(
+                db, project.id, str(artifact_id)
+            )
+        except Exception:
+            return False
+        if artifact.status != "draft":
+            return False
+        try:
+            shot_list = json.loads(artifact.payload_json or "{}")
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(shot_list, dict) or not shot_list.get("items"):
+            return False
+        self.store.update_artifact(db, artifact, status="issued")
+        self._run_shot_list_turn(
+            ctx,
+            db,
+            project,
+            session,
+            job,
+            draft,
+            {
+                "artifact_id": artifact.id,
+                "artifact_kind": "shot_list",
+                "shot_list": shot_list,
+            },
+            planning_text,
+        )
+        return True
+
+    def _run_shot_list_turn(
+        self,
+        ctx: AgentContext,
+        db: Session,
+        project: Project,
+        session,
+        job,
+        draft: DraftSession,
+        artifact_data: dict[str, Any],
+        user_text: str,
+    ) -> None:
+        artifact_id = artifact_data.get("artifact_id")
+        payload = artifact_data.get("shot_list") or {}
+        if not payload.get("items"):
+            self._fail_turn(
+                db,
+                project,
+                session,
+                job,
+                draft,
+                AgentError(
+                    "shotsList 缺少 items", code="AGENT_SHOT_LIST_INVALID"
+                ),
+            )
+            return
+        ctx.summary["artifact_id"] = artifact_id
+        ctx.summary["artifact_kind"] = "shot_list"
+        ctx.summary["shot_list_artifact_id"] = artifact_id
+        ctx.summary["shot_list"] = payload
+        self._set_artifact_status(db, project, artifact_id, "applying")
+        state: dict[str, Any] = {
+            "completed_stages": [],
+            "committed_checkpoints": [],
+            "stages": [],
+            "warnings": [],
+            "revision": None,
+            "artifact_kind": "shot_list",
+        }
+        editor_result = self._run_editor_stage(ctx, "first_cut", None)
+        self._accumulate_tokens(db, job, editor_result)
+        if editor_result.status == "cancelled":
+            self._cancel_turn(db, project, session, job, draft, state=state)
+            return
+        if editor_result.status not in {"report", "done"}:
+            self._block_editor_failure(
+                db,
+                job,
+                stage="first_cut",
+                artifact_id=artifact_id,
+                result=editor_result,
+                state=state,
+            )
+            return
+
+        validation = self._validate_shot_list_stage(
+            ctx, ctx.summary.get("shot_list") or payload
+        )
+        if validation["issues"]:
+            self._block_draft(
+                db,
+                job,
+                stage="first_cut",
+                artifact_id=artifact_id,
+                validation=validation,
+                state=state,
+            )
+            return
+
+        commit = self._checkpoint_stage(
+            ctx, "first_cut", validation, state, artifact_id=artifact_id
+        )
+        if commit is None:
+            return
+        self._mark_artifact_applied(
+            db,
+            project,
+            artifact_id,
+            report=validation["reconcile"],
+            commit=commit,
+        )
+        self._record_stage(state, "first_cut", validation, commit, editor_result)
+        self.store.append_event(
+            db,
+            job_id=job.id,
+            event="editor.stage.report",
+            payload={
+                "stage": "first_cut",
+                "label": stage_spec("first_cut").label,
+                "summary": (
+                    (editor_result.report or {}).get("summary")
+                    or "shotsList 已严格落地"
+                ),
+                "issues": list((editor_result.report or {}).get("issues") or []),
+                "warnings": list(
+                    (editor_result.report or {}).get("warnings") or []
+                ),
+            },
+            from_state="running",
+            to_state="running",
+        )
+
+        post_stages = plan_post_stages(user_text=user_text, constraints={})
+        self.store.append_event(
+            db,
+            job_id=job.id,
+            event="editor.stage.plan",
+            payload={
+                "first_cut": False,
+                "shot_list": True,
+                "post_stages": list(post_stages),
+                "constraints": {},
+            },
+            from_state="running",
+            to_state="running",
+        )
+        if not self._run_post_stages(
+            ctx,
+            post_stages,
+            None,
+            state,
+            db,
+            project,
+            session,
+            job,
+            draft,
+            artifact_id=artifact_id,
+            previous_report=editor_result.report or {},
+        ):
+            return
+        self._finish_completed(
+            db,
+            project,
+            session,
+            job,
+            draft,
+            storyboard_id=None,
+            first_validation=validation,
+            state=state,
+        )
+
+    def _validate_shot_list_stage(
+        self, ctx: AgentContext, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        document = ctx.current_document()
+        sequence = ctx.current_sequence()
+        issues: list[str] = []
+        warnings: list[str] = []
+        try:
+            warnings.extend(
+                validate_document(
+                    document,
+                    storage=self.editing_service.storage,
+                    expected_project_id=ctx.project.id,
+                )
+            )
+        except Exception as exc:
+            issues.extend(list(getattr(exc, "issues", [str(exc)])))
+        extras = collect_warnings(
+            document, storage=self.editing_service.storage
+        )
+        warnings.extend(item for item in extras if item not in warnings)
+        if sequence is None:
+            issues.append("序列不存在")
+            return {"issues": issues, "warnings": warnings, "reconcile": {}}
+        comparison = compare_applied(payload, document, sequence)
+        issues.extend(comparison.get("issues") or [])
+        warnings.extend(comparison.get("warnings") or [])
+        target = int(payload.get("target_duration_ms") or 0)
+        tolerance = int(payload.get("duration_tolerance_ms") or 0)
+        total = int(comparison.get("total_duration_ms") or 0)
+        if target > 0 and abs(total - target) > tolerance:
+            issues.append(
+                f"shotsList 总时长 {total}ms 与目标 {target}ms 相差 "
+                f"{abs(total - target)}ms，超出容差 {tolerance}ms"
+            )
+        comparison["issues"] = list(issues)
+        comparison["warnings"] = list(warnings)
+        return {
+            "issues": issues,
+            "warnings": warnings,
+            "reconcile": comparison,
+        }
+
+    def _instruction_feedback_text(self, feedback: dict[str, Any]) -> str:
+        issues = "\n".join(
+            f"- {issue}" for issue in (feedback.get("issues") or [])[:10]
+        )
+        return (
+            "\n\n<editor_feedback>\n"
+            "剪辑按你上一条 instruction 执行后没有达成目标。\n"
+            f"问题：\n{issues or '- 目标没有变化'}\n"
+            "请先 read_item / read_timeline_summary 看草稿当前状态，然后二选一：\n"
+            "1) 修正 instruction 后重新 emit_instruction（新 revision）；\n"
+            "2) 目标无法达成或需要用户决定时，调用 ask_user。\n"
+            "不要原样重发同一份 instruction。动画用 operation=\"animate\"，"
+            "由剪辑按对象类型选择文字动画或艺术字关键帧。\n"
+            "</editor_feedback>"
+        )
+
+    def _run_instruction_turn(
+        self,
+        ctx: AgentContext,
+        db: Session,
+        project: Project,
+        session,
+        job,
+        draft: DraftSession,
+        artifact_data: dict[str, Any],
+        user_text: str,
+    ) -> None:
+        artifact_id = artifact_data.get("artifact_id")
+        instruction = artifact_data.get("instruction") or {}
+        batch = (
+            instruction.get("operations")
+            if isinstance(instruction, dict)
+            else None
+        )
+        if (
+            not isinstance(instruction, dict)
+            or (
+                not instruction.get("operation")
+                and not (isinstance(batch, list) and batch)
+            )
+        ):
+            self._fail_turn(
+                db,
+                project,
+                session,
+                job,
+                draft,
+                AgentError(
+                    "instruction 缺少 operation",
+                    code="AGENT_INSTRUCTION_INVALID",
+                ),
+            )
+            return
+        operations = batch if isinstance(batch, list) and batch else []
+        operation = (
+            "batch"
+            if operations
+            else str(instruction.get("operation"))
+        )
+        stage = stage_for_operation(
+            str(
+                (operations[0] or {}).get("operation")
+                if operations
+                else instruction.get("operation")
+            )
+        )
+        ctx.summary["artifact_id"] = artifact_id
+        ctx.summary["artifact_kind"] = "instruction"
+        ctx.summary["instruction"] = instruction
+        self._set_artifact_status(db, project, artifact_id, "applying")
+        state: dict[str, Any] = {
+            "completed_stages": [],
+            "committed_checkpoints": [],
+            "stages": [],
+            "warnings": [],
+            "revision": None,
+            "artifact_kind": "instruction",
+        }
+        self.store.append_event(
+            db,
+            job_id=job.id,
+            event="editor.stage.started",
+            payload={
+                "stage": "instruction",
+                "label": "指令",
+                "goal": instruction.get("goal") or operation,
+                "mapped_stage": stage,
+                "operation": operation,
+                "operation_count": len(operations) or 1,
+                "instruction_id": instruction.get("instruction_id"),
+            },
+            from_state="running",
+            to_state="running",
+        )
+
+        # The instruction is a contract between the director and the editor.
+        # The editor agent implements it (including choosing text animation vs
+        # art-text keyframes); the orchestrator only verifies the result.
+        before = snapshot_items(ctx.current_document())
+        resolved_targets: dict[int, list[str]] = {}
+        try:
+            targets = (
+                [entry for entry in operations if isinstance(entry, dict)]
+                if operations
+                else [instruction]
+            )
+            for index, entry in enumerate(targets):
+                resolved_targets[index] = [
+                    item.id
+                    for item in resolve_target_items(ctx, entry)
+                ]
+        except AgentError:
+            # Target errors are surfaced by the editor/verification below.
+            resolved_targets = {}
+
+        feedback_rounds = 0
+        max_feedback_rounds = 2
+        while True:
+            ctx.summary.pop("shot_list_applied", None)
+            editor_result = self._run_editor_stage(
+                ctx,
+                "instruction",
+                None,
+                max_steps=self.settings.agent_editor_instruction_steps,
+            )
+            self._accumulate_tokens(db, job, editor_result)
+            if editor_result.status == "cancelled":
+                self._cancel_turn(
+                    db, project, session, job, draft, state=state
+                )
+                return
+            if editor_result.status not in {"report", "done"}:
+                self._block_editor_failure(
+                    db,
+                    job,
+                    stage="instruction",
+                    artifact_id=artifact_id,
+                    result=editor_result,
+                    state=state,
+                )
+                return
+
+            after = snapshot_items(ctx.current_document())
+            validation = self._validate_stage(ctx, "instruction", None)
+            verification = verify_instruction_batch(
+                instruction,
+                before,
+                after,
+                resolved_targets=resolved_targets,
+            )
+            report_issues = list(
+                (editor_result.report or {}).get("issues") or []
+            )
+            issues = list(
+                dict.fromkeys(
+                    [
+                        *(validation.get("issues") or []),
+                        *(verification.get("issues") or []),
+                        *report_issues,
+                    ]
+                )
+            )
+            warnings = list(
+                dict.fromkeys(
+                    [
+                        *(validation.get("warnings") or []),
+                        *(verification.get("warnings") or []),
+                        *((editor_result.report or {}).get("warnings") or []),
+                    ]
+                )
+            )
+            validation = {
+                "issues": issues,
+                "warnings": warnings,
+                "reconcile": {
+                    **(validation.get("reconcile") or {}),
+                    "instruction_id": instruction.get("instruction_id"),
+                    "operation": operation,
+                    "verification": verification,
+                    "feedback_rounds": feedback_rounds,
+                },
+            }
+            if not issues:
+                break
+            if feedback_rounds >= max_feedback_rounds:
+                self._block_draft(
+                    db,
+                    job,
+                    stage="instruction",
+                    artifact_id=artifact_id,
+                    validation=validation,
+                    state=state,
+                )
+                return
+
+            feedback_rounds += 1
+            state["feedback_rounds"] = feedback_rounds
+            feedback = {
+                "round": feedback_rounds,
+                "category": "instruction_unmet",
+                "artifact_id": artifact_id,
+                "instruction_id": instruction.get("instruction_id"),
+                "operation": operation,
+                "issues": issues[:10],
+                "warnings": warnings[:10],
+                "target_item_ids": verification.get("target_item_ids") or [],
+                "needs": "revise_artifact",
+            }
+            ctx.summary["instruction_feedback"] = feedback
+            self.store.append_event(
+                db,
+                job_id=job.id,
+                event="editor.feedback",
+                payload=feedback,
+                from_state="running",
+                to_state="running",
+            )
+            logger.info(
+                "Instruction feedback round %s for %s: %s",
+                feedback_rounds,
+                operation,
+                issues[:5],
+            )
+            director_result = self._run_director(
+                ctx,
+                user_text,
+                feedback=self._instruction_feedback_text(feedback),
+            )
+            self._accumulate_tokens(db, job, director_result)
+            if director_result.status == "cancelled":
+                self._cancel_turn(
+                    db, project, session, job, draft, state=state
+                )
+                return
+            if director_result.status == "ask":
+                self.store.update_job(db, job, status="awaiting_user")
+                self.store.update_session_state(
+                    db,
+                    session,
+                    state_patch={
+                        "pending_question": director_result.question or {},
+                        "pending_turn_id": job.id,
+                    },
+                )
+                self.store.finish_job(
+                    db,
+                    job,
+                    status="awaiting_user",
+                    result={
+                        "question": director_result.question or {},
+                        "draft_id": draft.draft_id,
+                    },
+                )
+                self.store.append_event(
+                    db,
+                    job_id=job.id,
+                    event="turn.awaiting_user",
+                    payload={"question": director_result.question or {}},
+                    from_state="running",
+                    to_state="awaiting_user",
+                )
+                return
+            if (
+                director_result.status != "artifact"
+                or director_result.tool != "emit_instruction"
+            ):
+                self._block_draft(
+                    db,
+                    job,
+                    stage="instruction",
+                    artifact_id=artifact_id,
+                    validation={
+                        "issues": [
+                            *issues,
+                            "导演没有给出修订后的 instruction"
+                            f"（{director_result.error_message or director_result.status}）",
+                        ],
+                        "warnings": warnings,
+                        "reconcile": validation["reconcile"],
+                    },
+                    state=state,
+                )
+                return
+            new_data = (
+                (director_result.tool_result or {}).get("data") or {}
+            )
+            if new_data.get("preview_only"):
+                self._block_draft(
+                    db,
+                    job,
+                    stage="instruction",
+                    artifact_id=artifact_id,
+                    validation={
+                        "issues": [
+                            *issues,
+                            "导演反馈的 instruction 是预览模式，不能继续执行",
+                        ],
+                        "warnings": warnings,
+                        "reconcile": validation["reconcile"],
+                    },
+                    state=state,
+                )
+                return
+            new_instruction = new_data.get("instruction") or {}
+            new_batch = (
+                new_instruction.get("operations")
+                if isinstance(new_instruction, dict)
+                else None
+            )
+            if not isinstance(new_instruction, dict) or (
+                not new_instruction.get("operation")
+                and not (isinstance(new_batch, list) and new_batch)
+            ):
+                self._block_draft(
+                    db,
+                    job,
+                    stage="instruction",
+                    artifact_id=artifact_id,
+                    validation={
+                        "issues": [
+                            *issues,
+                            "导演反馈的 instruction 缺少 operation",
+                        ],
+                        "warnings": warnings,
+                        "reconcile": validation["reconcile"],
+                    },
+                    state=state,
+                )
+                return
+            old_artifact_id = artifact_id
+            artifact_id = new_data.get("artifact_id") or artifact_id
+            instruction = new_instruction
+            operations = (
+                new_batch
+                if isinstance(new_batch, list) and new_batch
+                else []
+            )
+            operation = (
+                "batch" if operations else str(instruction.get("operation"))
+            )
+            ctx.summary["instruction"] = instruction
+            ctx.summary["artifact_id"] = artifact_id
+            self._set_artifact_status(
+                db, project, old_artifact_id, "superseded"
+            )
+            self._set_artifact_status(
+                db, project, artifact_id, "applying"
+            )
+            self.store.append_event(
+                db,
+                job_id=job.id,
+                event="director.feedback.revised",
+                payload={
+                    "round": feedback_rounds,
+                    "artifact_id": artifact_id,
+                    "instruction_id": instruction.get("instruction_id"),
+                    "operation": operation,
+                },
+                from_state="running",
+                to_state="running",
+            )
+            # Keep the original before-snapshot: verification is cumulative so
+            # an item already fixed in an earlier round still counts as
+            # changed when the director re-emits it.
+            resolved_targets = {}
+            try:
+                targets = (
+                    [entry for entry in operations if isinstance(entry, dict)]
+                    if operations
+                    else [instruction]
+                )
+                for index, entry in enumerate(targets):
+                    resolved_targets[index] = [
+                        item.id
+                        for item in resolve_target_items(ctx, entry)
+                    ]
+            except AgentError:
+                resolved_targets = {}
+
+        commit = self._checkpoint_stage(
+            ctx, "turn_end", validation, state, artifact_id=artifact_id
+        )
+        if commit is None:
+            return
+        self._mark_artifact_applied(
+            db,
+            project,
+            artifact_id,
+            report=validation["reconcile"],
+            commit=commit,
+        )
+        self._record_stage(
+            state,
+            "instruction",
+            validation,
+            commit,
+            editor_result,
+            checkpoint="turn_end",
+        )
+        self.store.append_event(
+            db,
+            job_id=job.id,
+            event="editor.stage.report",
+            payload={
+                "stage": "instruction",
+                "label": "指令",
+                "summary": (
+                    (editor_result.report or {}).get("summary")
+                    or instruction.get("human_summary")
+                    or f"已执行 {operation}"
+                ),
+                "issues": list(validation.get("issues") or []),
+                "warnings": list(validation.get("warnings") or []),
+            },
+            from_state="running",
+            to_state="running",
+        )
+        self._finish_instruction(
+            db,
+            project,
+            session,
+            job,
+            draft,
+            instruction=instruction,
+            state=state,
+            verification=(
+                validation.get("reconcile", {}).get("verification") or {}
+            ),
+        )
+
+    def _finish_instruction(
+        self,
+        db: Session,
+        project: Project,
+        session,
+        job,
+        draft: DraftSession,
+        *,
+        instruction: dict[str, Any],
+        state: dict[str, Any],
+        verification: dict[str, Any],
+    ) -> None:
+        summary = (
+            instruction.get("human_summary")
+            or instruction.get("goal")
+            or f"已执行 {instruction.get('operation')}"
+        )
+        if state.get("committed_checkpoints"):
+            summary += f"；已提交（revision {state.get('revision')}）"
+        result = {
+            "status": "completed",
+            "completed_stages": list(state["completed_stages"]),
+            "committed_checkpoints": list(state["committed_checkpoints"]),
+            "stages": list(state["stages"]),
+            "revision": state.get("revision"),
+            "draft_id": draft.draft_id,
+            "instruction_id": instruction.get("instruction_id"),
+            "operation": instruction.get("operation"),
+            "verification": verification,
+            "feedback_rounds": state.get("feedback_rounds", 0),
+            "warnings": list(state["warnings"]),
+            "human_summary": summary,
+        }
+        self.store.finish_job(db, job, status="completed", result=result)
+        self.store.append_event(
+            db,
+            job_id=job.id,
+            event="turn.completed",
+            payload={
+                "stages": ["instruction"],
+                "checkpoints": list(state["committed_checkpoints"]),
+                "revision": state.get("revision"),
+                "summary": summary,
+            },
+            from_state="running",
+            to_state="completed",
+        )
+        self.store.add_message(
+            db,
+            session_id=session.id,
+            role="assistant",
+            text=summary,
+            structured={
+                "turn_id": job.id,
+                "instruction_id": instruction.get("instruction_id"),
+                "operation": instruction.get("operation"),
+            },
+        )
+        self.store.update_session_state(
+            db,
+            session,
+            active_draft_id=None,
+            replace_draft=True,
+            state_patch={
+                "last_completed_turn_id": job.id,
+                "last_completed_stages": ["instruction"],
+            },
+        )
+        self._discard_safely(project.id, draft.draft_id)
+
+    def _set_artifact_status(
+        self,
+        db: Session,
+        project: Project,
+        artifact_id: str | None,
+        status: str,
+    ) -> None:
+        if not artifact_id:
+            return
+        try:
+            artifact = self.store.get_artifact(
+                db, project.id, artifact_id
+            )
+            self.store.update_artifact(db, artifact, status=status)
+        except Exception:
+            logger.warning("Could not set artifact status", exc_info=True)
+
     def _current_storyboard(self, ctx: AgentContext):
         document = ctx.current_document()
         sequence = ctx.current_sequence()
@@ -890,6 +1849,126 @@ class TurnOrchestrator:
             for track in sequence.tracks
         )
 
+    def _turn_plan_context(self, ctx: AgentContext) -> dict[str, Any]:
+        document = ctx.current_document()
+        sequence = ctx.current_sequence()
+        tracks: list[dict[str, Any]] = []
+        if sequence is not None:
+            for track in sequence.tracks:
+                if not track.items:
+                    continue
+                tracks.append(
+                    {
+                        "type": track.type,
+                        "name": track.name,
+                        "items": len(track.items),
+                        "end_ms": max(
+                            item_timeline_end_ms(item)
+                            for item in track.items
+                        ),
+                    }
+                )
+        video_items = sorted(
+            (
+                item
+                for track in (
+                    sequence.tracks if sequence is not None else []
+                )
+                if track.type == "video"
+                for item in track.items
+                if item.kind == "clip" and item.enabled
+            ),
+            key=lambda item: item.timeline_start_ms,
+        )
+        video_end = max(
+            (item_timeline_end_ms(item) for item in video_items), default=0
+        )
+        video_gaps: list[dict[str, int]] = []
+        previous_end = 0
+        for item in video_items:
+            if item.timeline_start_ms > previous_end:
+                video_gaps.append(
+                    {
+                        "start_ms": previous_end,
+                        "end_ms": item.timeline_start_ms,
+                    }
+                )
+            previous_end = max(
+                previous_end, item_timeline_end_ms(item)
+            )
+        storyboard = self._current_storyboard(ctx)
+        duration_ms = (
+            sequence_duration_ms(sequence) if sequence is not None else 0
+        )
+        return {
+            "has_timeline": self._has_timeline(document),
+            "duration_ms": duration_ms,
+            "video_end_ms": video_end,
+            "video_tail_gap_ms": max(0, duration_ms - video_end),
+            "video_gaps": video_gaps[:20],
+            "tracks": tracks,
+            "storyboard": (
+                {
+                    "storyboard_id": storyboard.id,
+                    "target_duration_ms": storyboard.target_duration_ms,
+                    "constraints": dict(storyboard.constraints),
+                }
+                if storyboard is not None
+                else None
+            ),
+        }
+
+    def _plan_turn(
+        self, ctx: AgentContext, text: str
+    ) -> TurnPlan | None:
+        if not self.settings.agent_turn_planner_enabled:
+            return None
+        try:
+            llm = self._llm()
+            model = (
+                self.settings.agent_turn_planner_model
+                or self.settings.agent_director_model
+            )
+            context = self._turn_plan_context(ctx)
+            return plan_turn(
+                llm,
+                model=model,
+                system_prompt=turn_planner_system_prompt(),
+                user_message=(
+                    f"USER_REQUEST={text}\n"
+                    "TIMELINE_CONTEXT="
+                    + json.dumps(context, ensure_ascii=False)
+                ),
+                max_tokens=self.settings.agent_turn_planner_max_tokens,
+                timeout=self.settings.agent_llm_timeout_seconds,
+            )
+        except Exception:
+            logger.warning("Turn planner failed; using keyword fallback", exc_info=True)
+            return None
+
+    def _rebuild_post_stages(
+        self, ctx: AgentContext, text: str, plan: TurnPlan
+    ) -> list[str]:
+        """After a rebuild, re-apply constraint-driven stages by default.
+
+        The planner decides the user-visible stages; storyboard constraints
+        (visual look, music, subtitles) still need to be re-applied to the new
+        cut unless the user explicitly negated them.
+        """
+
+        storyboard = self._current_storyboard(ctx)
+        constraints = (
+            dict(storyboard.constraints) if storyboard is not None else {}
+        )
+        constraint_stages = set(
+            plan_post_stages(user_text="", constraints=constraints)
+        )
+        negated = _negated_stages(text)
+        merged = set(plan.stages) | (constraint_stages - negated)
+        if re.search(r"不要后期|不用后期|无需后期|不做后期", text):
+            merged = set(plan.stages)
+        return [stage for stage in POST_STAGE_ORDER if stage in merged]
+
     def _is_post_only_request(self, text: str, document) -> bool:
         if not text.strip() or not self._has_timeline(document):
             return False
@@ -898,7 +1977,14 @@ class TurnOrchestrator:
         # These phrasings ask for a new cut/re-cut, not a post pass.
         if re.search(
             r"粗剪|重新剪|再剪|剪个|剪成|帮我剪|剪出|剪辑成|"
-            r"成片|重新做|做个视频|做一版|重新来",
+            r"成片|重新做|做个视频|做一版|重新来|"
+            r"时长(?:只有|太短|不够|不足)|"
+            r"总时长.{0,8}(?:要|需要|改成|调整到|延长|加长|补到|扩到)|"
+            r"(?:要|需要|改成|调整到|延长到|加到|补到|扩到)"
+            r".{0,6}(?:一分钟|分钟)|"
+            r"太短|不够长|加长|延长|补到|扩到|"
+            r"只有\s*\d+\s*(?:秒|s)|"
+            r"(视频|成片|片子).{0,4}(只有|才)\s*\d+",
             text,
         ):
             return False
@@ -922,10 +2008,32 @@ class TurnOrchestrator:
             for message in history
             if message.text
         )
+        mode = str(
+            ctx.summary.get("director_mode_hint") or ctx.mode_hint or ""
+        ).lower()
+        if mode == "shot_list":
+            next_step = (
+                "本轮是精确镜头表任务：先 probe 候选素材确认 usable_ranges，"
+                "然后调用 emit_shots_list。不要写 beat 故事板。"
+            )
+        elif mode == "instruction":
+            next_step = (
+                "本轮是局部指令任务：先用 read_selection / find_items / "
+                "read_timeline_summary 把指代解析成具体 item_ids 或 time_range，"
+                "然后调用 emit_instruction；解析不了就 ask_user。"
+            )
+        elif mode == "answer":
+            next_step = (
+                "本轮用户可能在提问：用工具确认事实后，用 ask_user 或 done "
+                "回答；不需要修改时间线时不要产出 storyboard。"
+            )
+        else:
+            next_step = "请先判断叙事结构，然后调用 emit_storyboard。"
         return (
             f"用户消息：{text}\n"
             f"最近对话：\n{history_text or '（无）'}\n"
-            f"模式提示：{ctx.mode_hint or '未指定（默认 storyboard）'}\n"
+            f"模式提示：{mode or '未指定（默认 storyboard）'}\n"
+            f"项目模式：{ctx.summary.get('forced_director_mode') or 'auto（导演每轮判断）'}\n"
             f"当前选中：{json.dumps(selection, ensure_ascii=False)}\n"
             f"播放头：{ctx.playhead_ms}\n\n"
             "<data>\n"
@@ -935,7 +2043,7 @@ class TurnOrchestrator:
             f"ASSET_CARDS={_compact(cards)}\n"
             f"TIMELINE={_compact(timeline)}\n"
             "</data>\n\n"
-            "请先判断叙事结构，然后调用 emit_storyboard。"
+            + next_step
         )
 
     def _editor_user_message(
@@ -967,13 +2075,53 @@ class TurnOrchestrator:
             f"PROJECT_BRIEF={_compact(brief)}",
             f"TIMELINE={_compact(timeline)}",
         ]
-        if stage == "first_cut":
+        if stage == "first_cut" and ctx.summary.get("shot_list"):
+            shot_list = ctx.summary.get("shot_list") or {}
+            data_lines.append(
+                "SHOT_LIST="
+                + json.dumps(shot_list, ensure_ascii=False)[:16000]
+            )
+            data_lines.append(
+                "APPLY_SHOTS_LIST_REQUIRED=true；"
+                "调用 apply_shots_list 一次，不得改素材/顺序/源出入点"
+            )
+        elif stage == "first_cut":
             cards = box.call("get_asset_cards", {}, ctx)
             storyboard = box.call(
                 "read_storyboard", {"storyboard_id": storyboard_id}, ctx
             )
             data_lines.append(f"ASSET_CARDS={_compact(cards)}")
             data_lines.append(f"STORYBOARD={_compact(storyboard)}")
+        elif stage == "instruction":
+            instruction = ctx.summary.get("instruction") or {}
+            data_lines.append(
+                "INSTRUCTION="
+                + json.dumps(instruction, ensure_ascii=False)[:12000]
+            )
+            feedback = ctx.summary.get("instruction_feedback")
+            if feedback:
+                data_lines.append(
+                    "INSTRUCTION_FEEDBACK="
+                    + json.dumps(feedback, ensure_ascii=False)[:4000]
+                )
+            target_ids = list(
+                (instruction.get("target") or {}).get("item_ids") or []
+            )
+            if target_ids:
+                targets = []
+                for item_id in target_ids[:20]:
+                    try:
+                        targets.append(
+                            box.call(
+                                "read_item", {"item_id": item_id}, ctx
+                            )
+                        )
+                    except Exception:
+                        continue
+                data_lines.append(
+                    "TARGET_ITEMS="
+                    + json.dumps(targets, ensure_ascii=False)[:12000]
+                )
         else:
             assets = box.call("list_assets", {"limit": 40}, ctx)
             data_lines.append(f"ASSETS={_compact(assets)}")
@@ -1010,6 +2158,7 @@ class TurnOrchestrator:
             "visual": "先 read_capabilities(stage=\"visual\") 看效果目录，再统一画面风格。",
             "audio": "先看 SPEECH_INTERVALS，铺 BGM/SFX 后用 duck_audio 做闪避。",
             "subtitles": "先看 DEPENDENCIES；有转录就 import_transcript + generate_subtitles，否则逐条 add_text。",
+            "instruction": "只执行 INSTRUCTION 里的这一条操作；写后 read_item 读回验证，然后 report_stage。",
         }.get(stage, "开始当前阶段的工作。")
         return (
             f"阶段：{spec.code} {spec.label}（{stage}）。\n"
@@ -1066,6 +2215,27 @@ class TurnOrchestrator:
         reconcile = dict(reconcile)
         reconcile["total_duration_ms"] = sequence_duration_ms(sequence)
         reconcile["target_range_ms"] = list(storyboard.duration_range_ms)
+        video_end = max(
+            (
+                item_timeline_end_ms(item)
+                for track in sequence.tracks
+                if track.type == "video"
+                for item in track.items
+                if item.kind == "clip" and item.enabled
+            ),
+            default=0,
+        )
+        video_target = int(storyboard.target_duration_ms or 0)
+        reconcile["video_end_ms"] = video_end
+        reconcile["video_target_ms"] = video_target
+        reconcile["video_coverage_ok"] = (
+            video_target <= 0 or video_end >= video_target * 0.9
+        )
+        if not reconcile["video_coverage_ok"]:
+            issues.append(
+                f"V1 视频内容只到 {video_end}ms，故事板目标 "
+                f"{video_target}ms；请补足画面，不能用 BGM 单独撑时长"
+            )
         landed = 0
         for beat in reconcile.get("beats") or []:
             beat_id = beat.get("beat_id")
@@ -1081,6 +2251,13 @@ class TurnOrchestrator:
                     f"不在硬范围 [{low}, {high}] 内"
                 )
         reconcile["landed_beats"] = landed
+        orphans = list(reconcile.get("orphan_item_ids") or [])
+        if orphans:
+            issues.append(
+                "存在不属于当前故事板的旧片段："
+                + "、".join(orphans[:8])
+                + "；故事板修订后请先删除旧 beat 的片段再重建"
+            )
         total = reconcile["total_duration_ms"]
         low, high = (storyboard.duration_range_ms + [0, 0])[:2]
         tolerance = max(1000, int(storyboard.target_duration_ms * 0.02))
@@ -1135,8 +2312,8 @@ class TurnOrchestrator:
                 "warnings": warnings,
                 "reconcile": {},
             }
-        if storyboard is None:
-            warnings.append("当前没有故事板，后期阶段只按时间线结构校验")
+        if storyboard is None and stage != "instruction":
+            warnings.append("当前没有故事板，只按时间线结构校验")
 
         reconcile: dict[str, Any] = {
             "total_duration_ms": sequence_duration_ms(sequence),
@@ -1308,11 +2485,20 @@ class TurnOrchestrator:
     def _accumulate_tokens(
         self, db: Session, job, result: LoopResult
     ) -> None:
+        cost = (
+            result.tokens_in
+            / 1_000_000
+            * self.settings.agent_cost_input_per_1m_tokens
+            + result.tokens_out
+            / 1_000_000
+            * self.settings.agent_cost_output_per_1m_tokens
+        )
         self.store.update_job(
             db,
             job,
             tokens_in=int(job.tokens_in or 0) + result.tokens_in,
             tokens_out=int(job.tokens_out or 0) + result.tokens_out,
+            cost_usd=round(float(job.cost_usd or 0.0) + cost, 6),
             attempts=int(job.attempts or 0) + 1,
         )
 
@@ -1331,6 +2517,15 @@ class TurnOrchestrator:
         message = "已停止；未提交的草稿已丢弃"
         if committed:
             message += f"；已完成 {len(committed)} 个 checkpoint"
+        # Drop the draft before the turn becomes terminal. A client that sees
+        # ``cancelled`` must observe a discarded draft on its next read.
+        self.store.update_session_state(
+            db,
+            session,
+            active_draft_id=None,
+            replace_draft=True,
+        )
+        self._discard_safely(project.id, draft.draft_id)
         self.store.finish_job(
             db,
             job,
@@ -1353,13 +2548,6 @@ class TurnOrchestrator:
             from_state="running",
             to_state="cancelled",
         )
-        self.store.update_session_state(
-            db,
-            session,
-            active_draft_id=None,
-            replace_draft=True,
-        )
-        self._discard_safely(project.id, draft.draft_id)
 
     def _fail_turn(
         self, db: Session, project, session, job, draft, exc: Exception
@@ -1404,6 +2592,8 @@ class TurnOrchestrator:
         validation: dict[str, Any],
         commit,
         result: LoopResult,
+        *,
+        checkpoint: str | None = None,
     ) -> dict[str, Any]:
         report = result.report or {}
         committed = bool(commit is not None and commit.committed)
@@ -1411,7 +2601,7 @@ class TurnOrchestrator:
             "stage": stage,
             "label": stage_spec(stage).label,
             "status": "committed" if committed else "skipped",
-            "checkpoint": stage if committed else None,
+            "checkpoint": (checkpoint or stage) if committed else None,
             "summary": str(
                 report.get("summary") or report.get("human_summary") or ""
             )[:500],
@@ -1422,7 +2612,7 @@ class TurnOrchestrator:
         state["stages"].append(entry)
         state["completed_stages"].append(stage)
         if committed:
-            state["committed_checkpoints"].append(stage)
+            state["committed_checkpoints"].append(checkpoint or stage)
             state["revision"] = commit.revision
         for warning in entry["warnings"]:
             if warning not in state["warnings"]:
@@ -1460,6 +2650,34 @@ class TurnOrchestrator:
             )
         except Exception as exc:
             code = getattr(exc, "code", "AGENT_COMMIT_FAILED")
+            conflict = None
+            options = None
+            message = (
+                f"{stage_spec(stage).label}提交冲突或校验失败，"
+                "草稿已保留"
+            )
+            if code == "EDITING_DRAFT_CONFLICT":
+                to_detail = getattr(exc, "to_detail", None)
+                conflict = to_detail() if callable(to_detail) else {}
+                options = [
+                    {
+                        "id": "retry_on_latest",
+                        "label": "基于最新文档重试",
+                        "description": (
+                            "丢弃当前草稿，以正式文档当前版本为基线重新执行"
+                            "本阶段；已提交的阶段不受影响。"
+                        ),
+                    },
+                    {
+                        "id": "discard",
+                        "label": "丢弃草稿",
+                        "description": "保留你在正式文档里的改动，结束本轮。",
+                    },
+                ]
+                message = (
+                    "正式工程在草稿期间被其他编辑修改，草稿未提交；"
+                    "请选择基于最新文档重试或丢弃草稿"
+                )
             self.store.append_event(
                 db,
                 job_id=job.id,
@@ -1468,6 +2686,8 @@ class TurnOrchestrator:
                     "stage": stage,
                     "error": str(exc),
                     "code": code,
+                    "conflict": conflict,
+                    "options": options,
                 },
                 from_state="running",
                 to_state="blocked",
@@ -1483,10 +2703,9 @@ class TurnOrchestrator:
                     "reconcile": validation.get("reconcile") or {},
                 },
                 state=state,
-                message=(
-                    f"{stage_spec(stage).label}提交冲突或校验失败，"
-                    "草稿已保留"
-                ),
+                message=message,
+                conflict=conflict,
+                options=options,
             )
             return None
         if commit.committed:
@@ -1564,6 +2783,8 @@ class TurnOrchestrator:
         validation: dict[str, Any],
         message: str | None = None,
         state: dict[str, Any] | None = None,
+        conflict: dict[str, Any] | None = None,
+        options: list[dict[str, Any]] | None = None,
     ) -> None:
         state = state or {
             "completed_stages": [],
@@ -1579,7 +2800,7 @@ class TurnOrchestrator:
             "reconcile": validation.get("reconcile") or {},
             "stages": list(state["stages"]),
         }
-        if artifact_id and stage == "first_cut":
+        if artifact_id:
             try:
                 artifact = self.store.get_artifact(
                     db, job.project_id, artifact_id
@@ -1610,6 +2831,8 @@ class TurnOrchestrator:
                 "stages": list(state["stages"]),
                 "pending_issues": report["issues"],
                 "warnings": report["warnings"],
+                "conflict": conflict,
+                "options": options,
                 "human_summary": message,
             },
             error_code="AGENT_STAGE_BLOCKED",
@@ -1622,6 +2845,8 @@ class TurnOrchestrator:
             payload={
                 "stage": stage,
                 "issues": report["issues"],
+                "conflict": conflict,
+                "options": options,
                 "completed_stages": list(state["completed_stages"]),
             },
             from_state="running",
@@ -1636,7 +2861,7 @@ class TurnOrchestrator:
         job,
         draft: DraftSession,
         *,
-        storyboard_id: str,
+        storyboard_id: str | None,
         first_validation: dict[str, Any],
         state: dict[str, Any],
     ) -> None:
@@ -1658,11 +2883,16 @@ class TurnOrchestrator:
             if final_sequence is not None
             else int(reconcile.get("total_duration_ms", 0) or 0)
         )
-        if first_cut_done:
+        if first_cut_done and reconcile.get("beats"):
             human_summary = (
                 f"已完成{('、'.join(labels)) or '粗剪'}"
                 f"，{reconcile.get('landed_beats', 0)} 个 beat 落地，"
                 f"总时长 {total_duration / 1000:.1f}s"
+            )
+        elif first_cut_done:
+            human_summary = (
+                f"已完成{('、'.join(labels)) or '粗剪'}"
+                f"，总时长 {total_duration / 1000:.1f}s"
             )
         else:
             human_summary = (
@@ -1681,6 +2911,8 @@ class TurnOrchestrator:
             "revision": state.get("revision"),
             "draft_id": draft.draft_id,
             "storyboard_id": storyboard_id,
+            "artifact_kind": state.get("artifact_kind", "storyboard_beats"),
+            "shot_list_id": reconcile.get("shot_list_id"),
             "beats": reconcile.get("beats", []),
             "total_duration_ms": total_duration,
             "warnings": list(state["warnings"]),

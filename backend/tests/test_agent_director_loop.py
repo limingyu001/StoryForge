@@ -5,6 +5,14 @@ import re
 import threading
 import time
 
+import pytest
+
+from app.agent.director_tools import (
+    _check_storyboard_total,
+    _requested_duration_ms,
+    _strip_existing_beat_ids,
+)
+from app.agent.errors import AgentToolError
 from app.agent.llm import LLMResponse
 from app.agent.orchestrator import TurnOrchestrator
 from app.agent.store import AgentStore
@@ -302,6 +310,7 @@ def _build(
     settings = get_settings().model_copy(
         update={
             "agent_run_inline": inline,
+            "agent_turn_planner_enabled": False,
             "agent_editor_stage_steps": editor_steps,
             "agent_editor_repair_rounds": 0,
         }
@@ -592,3 +601,56 @@ def test_cancel_turn_discards_draft_and_keeps_formal_document(
             assert after == before
     finally:
         orchestrator.shutdown()
+
+def test_storyboard_total_must_cover_target() -> None:
+    with pytest.raises(AgentToolError) as exc:
+        _check_storyboard_total(60_000, 27_500, 27_500)
+    assert exc.value.code == "AGENT_STORYBOARD_DURATION_MISMATCH"
+    assert "60" in exc.value.message
+
+    _check_storyboard_total(6_000, 6_000, 6_000)
+    _check_storyboard_total(60_000, 55_000, 65_000)
+    with pytest.raises(AgentToolError):
+        _check_storyboard_total(55_500, 46_000, 46_000)
+
+
+def test_requested_duration_parser_prefers_minutes() -> None:
+    assert (
+        _requested_duration_ms(
+            "片段顺序不对。音乐不好听，并且时长只有30s，我要的是一分钟的"
+        )
+        == 60_000
+    )
+    assert _requested_duration_ms("剪成30s") == 30_000
+    assert _requested_duration_ms("来一个半分钟的版本") == 30_000
+
+
+def test_new_storyboard_strips_existing_beat_ids() -> None:
+    from types import SimpleNamespace
+
+    from app.schemas.editing import BeatInput
+
+    existing = BeatInput(
+        id="bt_000000000001",
+        order=1,
+        purpose="existing",
+        duration_target_ms=3000,
+        duration_range_ms=[2000, 4000],
+    )
+    fresh = BeatInput(
+        id="bt_000000000002",
+        order=2,
+        purpose="fresh",
+        duration_target_ms=3000,
+        duration_range_ms=[2000, 4000],
+    )
+    document = SimpleNamespace(
+        storyboards=[
+            SimpleNamespace(beats=[SimpleNamespace(id=existing.id)])
+        ]
+    )
+
+    _strip_existing_beat_ids([existing, fresh], document)
+
+    assert existing.id is None
+    assert fresh.id == "bt_000000000002"

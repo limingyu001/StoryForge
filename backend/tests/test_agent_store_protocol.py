@@ -103,6 +103,9 @@ def test_agent_store_session_message_and_events(db_session) -> None:
     store = AgentStore()
     session = store.get_or_create_session(db_session, "project_" + "f" * 12)
     assert session.status == "active"
+    # A session exists before its first turn. An empty-string placeholder
+    # violates the historic FK on Postgres, so it must be NULL.
+    assert session.plan_job_id is None
 
     message = store.add_message(
         db_session,
@@ -157,3 +160,42 @@ def test_agent_store_session_message_and_events(db_session) -> None:
         applied=True,
     )
     assert store.artifact_read(artifact)["status"] == "applied"
+
+def test_recover_interrupted_turns_closes_running_jobs(db_session) -> None:
+    db_session.add(Project(id="project_" + "e" * 12, name="recover"))
+    db_session.commit()
+    store = AgentStore()
+    session = store.get_or_create_session(db_session, "project_" + "e" * 12)
+    job = store.create_job(
+        db_session,
+        project_id=session.project_id,
+        session_id=session.id,
+        input_payload={"text": "剪个 vlog"},
+        model="test",
+        prompt_version="v1",
+        stage="fine_cut",
+    )
+    store.update_job(db_session, job, status="running")
+    store.append_event(
+        db_session,
+        job_id=job.id,
+        event="checkpoint.committed",
+        payload={"stage": "first_cut", "revision": 3},
+    )
+    store.update_session_state(
+        db_session,
+        session,
+        active_draft_id="drf_lost",
+        current_turn_id=job.id,
+    )
+
+    recovered = store.recover_interrupted(db_session)
+    assert recovered == [job.id]
+    db_session.refresh(job)
+    assert job.status == "partial"
+    assert job.error_code == "AGENT_TURN_INTERRUPTED"
+    db_session.refresh(session)
+    assert session.active_draft_id is None
+    assert session.current_turn_id is None
+    events = [event.event for event in store.list_events(db_session, job.id)]
+    assert "turn.interrupted" in events

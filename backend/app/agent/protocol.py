@@ -71,6 +71,57 @@ def decision_response_format() -> dict[str, Any]:
     }
 
 
+
+def turn_plan_response_format() -> dict[str, Any]:
+    """Provider-side schema for the lightweight turn planner."""
+
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "turn_plan",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": [
+                            "rebuild",
+                            "post",
+                            "answer",
+                            "shot_list",
+                            "instruction",
+                        ],
+                    },
+                    "stages": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": [
+                                "fine_cut",
+                                "visual",
+                                "audio",
+                                "subtitles",
+                            ],
+                        },
+                    },
+                    "target_duration_ms": {
+                        "type": ["integer", "null"],
+                    },
+                    "reason": {"type": "string"},
+                },
+                "required": [
+                    "mode",
+                    "stages",
+                    "target_duration_ms",
+                    "reason",
+                ],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
 @dataclass
 class Decision:
     action: str

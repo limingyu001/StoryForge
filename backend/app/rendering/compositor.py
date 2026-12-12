@@ -221,6 +221,9 @@ class TimelineRenderer:
         self.filter_cache: dict[str, list] = {}
         self._effect_specs: dict[str, dict] | None = None
         self.overlay_cache: dict[str, Image.Image] = {}
+        self.overlay_geometry_cache: dict[
+            str, tuple[tuple, Image.Image]
+        ] = {}
         self._font_paths: list[Path] | None = None
         self.rasterizer = ResvgRasterizer(
             binary=(
@@ -730,6 +733,48 @@ class TimelineRenderer:
         self.overlay_cache[item.id] = image
         return image
 
+    def _overlay_layer(self, item: OverlayItem, image: Image.Image, local_ms: float) -> Image.Image:
+        """Cache static overlay geometry; only animate opacity per frame.
+
+        A full-length art-text overlay with a constant scale/position would
+        otherwise resize and recomposite the whole 1080×1920 transparent
+        canvas on every frame. Geometry (x/y/scale/rotation) is cached; when
+        only opacity is keyframed, the per-frame work is one alpha multiply.
+        """
+
+        transform = item.transform
+        animated_geometry = set(transform.keyframes) & {
+            "x",
+            "y",
+            "scale",
+            "rotation",
+        }
+        if animated_geometry:
+            return self._apply_transform(image, transform, local_ms)
+        key = (
+            transform.x,
+            transform.y,
+            transform.scale,
+            transform.rotation,
+            transform.anchor,
+        )
+        cached = self.overlay_geometry_cache.get(item.id)
+        if cached is None or cached[0] != key:
+            geometry_transform = transform.model_copy(deep=True)
+            geometry_transform.opacity = 1.0
+            geometry_transform.keyframes = {
+                prop: frames
+                for prop, frames in geometry_transform.keyframes.items()
+                if prop != "opacity"
+            }
+            cached = (
+                key,
+                self._apply_transform(image, geometry_transform, local_ms),
+            )
+            self.overlay_geometry_cache[item.id] = cached
+        values = evaluate_transform(transform, local_ms)
+        return _scale_alpha(cached[1], _clamp(values["opacity"], 0.0, 1.0))
+
     def overlay_frame(
         self,
         time_ms: float,
@@ -756,10 +801,8 @@ class TimelineRenderer:
             image = self._overlay_image(active)
             if image is None:
                 continue
-            layer = self._apply_transform(
-                image,
-                active.transform,
-                time_ms - active.timeline_start_ms,
+            layer = self._overlay_layer(
+                active, image, time_ms - active.timeline_start_ms
             )
             canvas = composite_layer(canvas, layer, active.blend_mode)
             rendered = True

@@ -38,6 +38,10 @@ from app.editing.schema import (
     Transition,
     item_timeline_duration_ms,
 )
+from app.editing.text_layout import (
+    default_item_transform,
+    normalize_style_position,
+)
 from app.editing.time import utc_now_iso
 from app.models.project import Project
 from app.schemas.plan import (
@@ -304,7 +308,9 @@ class PlanApplyMixin:
                 if spec.audio_envelope is not None and track.type == "audio"
                 else None
             ),
-            provenance=Provenance(created_by=current_actor()),
+            provenance=Provenance(
+                created_by=current_actor(), rationale=spec.rationale
+            ),
             created_at=now,
             updated_at=now,
         )
@@ -333,6 +339,18 @@ class PlanApplyMixin:
         if not content:
             raise EditingValidationError(["字幕内容不能为空"])
 
+        inline_style = None
+        if spec.style is not None:
+            inline_style = spec.style.model_copy(deep=True)
+            normalize_style_position(inline_style)
+        if spec.transform is not None:
+            transform = spec.transform.model_copy(deep=True)
+        else:
+            transform = default_item_transform(
+                spec.role,
+                sequence.format.width,
+                sequence.format.height,
+            )
         item = TextItem(
             id=new_id("itm"),
             kind="text",
@@ -345,24 +363,18 @@ class PlanApplyMixin:
                 content=content,
                 role=spec.role,
                 style_id=style_id,
-                style=(
-                    spec.style.model_copy(deep=True)
-                    if spec.style is not None
-                    else None
-                ),
+                style=inline_style,
                 language=document.settings.language,
                 source_ref=None,
             ),
-            transform=(
-                spec.transform.model_copy(deep=True)
-                if spec.transform is not None
-                else ItemTransform()
-            ),
+            transform=transform,
             linked_group_id=None,
             shot_id=None,
             beat_id=spec.beat_id,
             effects=self._clone_effects(spec.effects, target="text"),
-            provenance=Provenance(created_by=current_actor()),
+            provenance=Provenance(
+                created_by=current_actor(), rationale=spec.rationale
+            ),
             created_at=now,
             updated_at=now,
         )
@@ -421,7 +433,9 @@ class PlanApplyMixin:
             shot_id=None,
             beat_id=spec.beat_id,
             effects=self._clone_effects(spec.effects, target="video"),
-            provenance=Provenance(created_by=current_actor()),
+            provenance=Provenance(
+                created_by=current_actor(), rationale=spec.rationale
+            ),
             created_at=now,
             updated_at=now,
         )
@@ -575,6 +589,11 @@ class PlanApplyMixin:
             "beat_map": beat_map,
             "applied_detail_instruction_ids": list(
                 binding.applied_detail_instruction_ids
+            ),
+            **(
+                {"last_shot_list_id": binding.last_shot_list_id}
+                if binding.last_shot_list_id
+                else {}
             ),
         }
 

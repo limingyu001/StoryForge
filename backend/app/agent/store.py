@@ -90,7 +90,7 @@ class AgentStore:
         session = DirectorSession(
             id=_id("dsn"),
             project_id=project_id,
-            plan_job_id="",
+            plan_job_id=None,
             status="active",
             active_plan_revision=0,
             session_state_json="{}",
@@ -143,6 +143,13 @@ class AgentStore:
         elif current_turn_id is not None:
             session.current_turn_id = current_turn_id
         if state_patch:
+            # Another writer may have updated the state while this instance
+            # was held (for example a preview artifact written by a tool).
+            # Merge into the stored value, not a stale in-memory copy.
+            try:
+                db.refresh(session, attribute_names=["session_state_json"])
+            except Exception:
+                pass
             state = _load(session.session_state_json, {})
             if not isinstance(state, dict):
                 state = {}
@@ -388,6 +395,86 @@ class AgentStore:
             "payload": _load(row.payload_json, {}),
             "at": _iso(row.at),
         }
+
+    # --- Recovery -------------------------------------------------------
+
+    def recover_interrupted(self, db: Session) -> list[str]:
+        """Close turns orphaned by a process restart.
+
+        The orchestrator runs turns in process-local threads and drafts live in
+        process memory. A reload/restart therefore cannot resume a running
+        turn; leaving it ``running`` makes the workbench poll forever. Mark the
+        job terminal here. Committed checkpoints are already in the formal
+        document, so they are preserved and reported.
+        """
+
+        jobs = list(
+            db.scalars(
+                select(DirectorJob).where(
+                    DirectorJob.status.in_(("queued", "running"))
+                )
+            ).all()
+        )
+        recovered: list[str] = []
+        for job in jobs:
+            events = self.list_events(db, job.id, limit=2000)
+            committed = []
+            for event in events:
+                if event.event != "checkpoint.committed":
+                    continue
+                payload = _load(event.payload_json, {})
+                stage = str(payload.get("stage") or "").strip()
+                if stage and stage not in committed:
+                    committed.append(stage)
+            status = "partial" if committed else "failed"
+            if committed:
+                summary = (
+                    "服务重启，任务收尾中断；已提交的 checkpoint 保留："
+                    + "、".join(committed)
+                )
+            else:
+                summary = "服务重启，任务中断；正式文档未变"
+            self.finish_job(
+                db,
+                job,
+                status=status,
+                result={
+                    "status": status,
+                    "completed_stages": committed,
+                    "committed_checkpoints": committed,
+                    "stages": [],
+                    "interrupted": True,
+                    "human_summary": summary,
+                },
+                error_code="AGENT_TURN_INTERRUPTED",
+                error_message=summary,
+            )
+            self.append_event(
+                db,
+                job_id=job.id,
+                event="turn.interrupted",
+                payload={
+                    "human_summary": summary,
+                    "completed_stages": committed,
+                    "committed_checkpoints": committed,
+                },
+                from_state="running",
+                to_state=status,
+            )
+            if job.session_id:
+                session = db.get(DirectorSession, job.session_id)
+                if session is not None:
+                    self.update_session_state(
+                        db,
+                        session,
+                        active_draft_id=None,
+                        replace_draft=True,
+                        current_turn_id=None,
+                        replace_turn=True,
+                        state_patch={"interrupted_turn_id": job.id},
+                    )
+            recovered.append(job.id)
+        return recovered
 
     # --- Artifacts ------------------------------------------------------
 

@@ -66,10 +66,59 @@ STAGE_SPECS: dict[str, StageSpec] = {
         ),
         rules=(
             "每个 beat 写 beat_id；视频素材需要原声时用 link_audio=true。",
+            "add_item 的 clip 素材入出点写 source_in_ms / source_out_ms，"
+            "不要写 source_start_ms / source_end_ms；clip 必须给出点。",
+            "如果 V1/A1 已有旧粗剪片段，先用 delete_item 清空旧视频和原声，"
+            "再按 storyboard 重建；不要在旧片段上直接叠加新片段。",
             "beat 起点由前面 beat 的实际时长累加，不要写死绝对时间。",
             "同类片段一次事务批量落下，避免一步一个片段。",
+            "改 source_in_ms/source_out_ms 前先看 read_window/read_item 里的 "
+            "asset.duration_ms；入点/出点不能超过素材时长，超了就换素材"
+            "或保留原区间。",
+            "reconcile_storyboard 显示所有 beat 已落地、总时长在目标范围内时，"
+            "单个 beat 的小偏差写进 report_stage 的 warnings/issues 即可，"
+            "不要为它反复改素材入出点。",
+            "总时长以 V1 视频内容为准；BGM 不能单独把序列撑到目标时长。"
+            "提交前调用 analyze_timeline_gaps；video_coverage_ok=false 或存在"
+            "internal/lead/tail 空洞时，先补足视频片段/前移片段/延长素材范围，"
+            "再 report_stage。",
         ),
         checkpoint="first_cut",
+    ),
+    "instruction": StageSpec(
+        name="instruction",
+        code="IX",
+        label="指令",
+        goal=(
+            "把导演的 instruction 目标落成草稿：解析目标、选择正确实现、"
+            "执行、读回验证；不顺手改其他片段，不重排故事结构。"
+        ),
+        allowed_operations=(
+            "execute_operations",
+            "add_text",
+            "run_operation",
+            "report_stage",
+        ),
+        rules=(
+            "INSTRUCTION 给出 goal、target、expected_outcome；如果带 operation/"
+            "params，按它执行；不要重新规划故事。",
+            "先读目标片段确认它还在、类型匹配、轨道未锁；再执行操作。",
+            "operation=animate 时按对象类型实现：文字/字幕用 update_item 的 "
+            "text_style.animation；艺术字/叠加用 transform.keyframes。"
+            "add_effect 只支持静态参数，不能做动画。",
+            "写后读回目标，确认 expected_outcome；不要改非目标片段。",
+            "目标不存在、指代有歧义、依赖断了：写进 report_stage 的 issues，"
+            "不要自己猜或扩大修改范围。系统会把问题反馈给导演决定。",
+            "小指令不跑完整阶段；完成后 report_stage，提交由系统做。",
+        ),
+        checkpoint="turn_end",
+    ),
+    "turn_end": StageSpec(
+        name="turn_end",
+        code="E",
+        label="任务收尾",
+        goal="提交本轮尚未提交的草稿变更。",
+        checkpoint="turn_end",
     ),
     "fine_cut": StageSpec(
         name="fine_cut",
@@ -98,6 +147,8 @@ STAGE_SPECS: dict[str, StageSpec] = {
             "变速用 update_item 的 speed（0.25–4.0）；带转场的片段不能直接 split。",
             "read_window 已经给出片段列表；只对真正要改的片段用 read_item，"
             "不要逐条遍历整条时间线，也不要反复读同一个 item。",
+            "结束前调用 analyze_timeline_gaps；存在 internal/lead/tail 空洞"
+            "时先前移片段/延长素材/补片，不要只靠加转场绕过重叠错误。",
             "不要改 beat 顺序、不要改故事板结构。",
         ),
         checkpoint="fine_cut",
@@ -118,18 +169,38 @@ STAGE_SPECS: dict[str, StageSpec] = {
             "add_item",
             "add_track",
             "import_asset",
+            "update_text_style",
         ),
         rules=(
             "先用 read_capabilities(stage=\"visual\") 看效果目录；"
             "add_effect 的 type 必须来自目录。",
+            "改具体字幕/艺术字的字号、位置或动画时，用 update_item 的 "
+            "text_style / position / transform；text_style 是完整快照，"
+            "先 read_item 取当前值再改。只有用户明确说“所有字幕/全部字幕”"
+            "时才用 update_text_style 改共享样式。",
             "效果参数写在 payload.params，结构是 "
-            '{"参数名": {"value": 值}}。',
+            '{"参数名": {"value": 值}}；只支持静态参数，不要写 keyframes。',
+            "文字入场动画用 update_item 的 text_style.animation="
+            '{"preset":"fade","in_ms":300}；艺术字/叠加入场动画用 '
+            "transform.keyframes（如 opacity 0→1）。",
             "构图/透明度优先用 update_item 的 transform / blend_mode，"
             "不要为同一效果叠加多个滤镜。",
+            "transform 只允许 x/y/scale/rotation/opacity/anchor/keyframes，"
+            "值必须是真实数字；动效写 keyframes，"
+            "不要写 pos_x/scale_x 等字段，也不要用 \"?\" 占位。"
+            "x/y 是画面像素，不是比例；移动前看 frame.width_px/height_px，"
+            "上移 10% 画面高度用 y=-0.1*height_px，或显式写 y_pct=-10。"
+            "文字绝对位置用 position={x_pct,y_pct}；不要改 text_style.position，"
+            "role 只表示语义、不定位。"
+            "工具返回 no_change=true 时不要重复同一调用。",
             "叠加素材用 add_item kind=overlay；艺术字用 art_text 模板，"
             "不要用普通字幕代替。",
             "内置效果不够时，search_library(type=\"filters\") 找到后用 "
             "import_asset 导入；叠加/艺术字同理。",
+            "艺术字流程：search_library(type=\"art_text\") → import_asset，"
+            "从返回的 asset.art_text.slots 取槽位 → add_item kind=overlay，"
+            "art_text={template_asset_id: <asset_id>, slots: {...}}；"
+            "改字用 update_item 的 art_text，必须保留 template_asset_id。",
             "不要改片段顺序、出入点和 beat 结构。",
         ),
         checkpoint="visual",
@@ -165,6 +236,9 @@ STAGE_SPECS: dict[str, StageSpec] = {
             "不要靠整体压低 BGM 音量。",
             "先调 gain/fade，最后再 duck_audio；duck_audio 会整体重写包络。",
             "TTS 用 tts 工具，它会把生成的配音作为音频素材放到指定时间。",
+            "BGM/音频不要单独把时间线撑到视频内容之后；"
+            "如果 BGM 比视频长，先在 report_stage 的 issues 说明"
+            "“视频轨只到 X 秒，尾部只有 BGM”，不要默默提交黑屏尾部。",
             "不要改视频片段的结构和出入点。",
         ),
         checkpoint="audio",
@@ -189,11 +263,27 @@ STAGE_SPECS: dict[str, StageSpec] = {
             "先 read_dependencies 看已有转录和文本样式。",
             "有分析转录时用 import_transcript + generate_subtitles；"
             "没有转录时才逐条 add_text。",
+            "字幕阶段不要用 probe_asset 找台词：它只返回分析窗口，"
+            "不会生成字幕。没有转录时对时间线上有台词的素材用 "
+            "import_transcript，再 generate_subtitles；无可识别语音时"
+            "用 add_text 写文案或 report_stage。",
             "只改目标字幕时用 update_item 的 text_style 写独立样式；"
             "text_style 是完整快照，先 read_item 取当前 style 再改，"
             "未写的字段会回到默认值。",
+            "字幕位置用 update_item 的 position={x_pct,y_pct}（绝对百分比），"
+            "不要改 text_style.position；改 role 不会移动字幕。",
             "用户明确说“所有字幕”时才用 update_text_style 改共享样式。",
-            "字幕必须落在字幕轨，不能重叠；不要改片段顺序和出入点。",
+            "字幕必须落在字幕轨；不要改片段顺序和出入点。",
+            "add_text 省略 track_id 会自动选有空位的字幕轨，必要时新建；"
+            "需要同时显示的标题/字幕不要硬塞同一条轨。",
+            "add_text 支持 items 批量；read_window 的 start_ms/end_ms 可直接作为 "
+            "start_ms/end_ms 使用。",
+            "文字过长换行时，优先把 safe_area.width_pct 调大（最多 100），"
+            "再减小 background.padding_px 或字号；不要擅自删句子。"
+            "共享样式用 update_text_style 的 safe_area，单条用 "
+            "update_item 的 text_style.safe_area。"
+            "100% 已经是画面全宽；如果仍然换行，不要再加宽，"
+            "改为缩小字号或把长句拆成多条字幕。",
         ),
         checkpoint="subtitles",
     ),
@@ -241,7 +331,8 @@ _EXCLUSIVE = re.compile(r"(只|仅|只要|只需要)[^，。；,.;\n]{0,6}")
 
 _STAGE_KEYWORDS: dict[str, re.Pattern[str]] = {
     "fine_cut": re.compile(
-        r"精剪|细剪|修剪|出入点|节奏|删停顿|卡点|转场|变速|慢动作|快放|调整切点"
+        r"精剪|细剪|修剪|出入点|节奏|删停顿|卡点|转场|变速|慢动作|快放|调整切点|"
+        r"顺序|排序|重排|调换|交换|前后|位置不对|放错|对不上|不匹配"
     ),
     "visual": re.compile(
         r"滤镜|调个?色|调下色|调一下色|色调|曝光|亮度|对比度|饱和度|"
@@ -252,7 +343,7 @@ _STAGE_KEYWORDS: dict[str, re.Pattern[str]] = {
         r"淡入|淡出|闪避|旁白|配音|TTS|tts|人声|声音|原声|静音"
     ),
     "subtitles": re.compile(
-        r"字幕|转录|台词|文字稿|听写|srt|SRT|双语|逐字稿"
+        r"字幕|转录|台词|文字|花字|文案|标题|听写|srt|SRT|双语|逐字稿"
     ),
 }
 
@@ -265,7 +356,10 @@ _NEGATED_KEYWORDS: dict[str, re.Pattern[str]] = {
         r"不要音乐|不用音乐|不要BGM|不要bgm|别配乐|不要配乐|不配乐|"
         r"不要音效|不用音效|不要声音|不加音乐"
     ),
-    "subtitles": re.compile(r"不要字幕|不用字幕|不加字幕|别加字幕|无需字幕|无字幕"),
+    "subtitles": re.compile(
+        r"不要字幕|不用字幕|不加字幕|别加字幕|无需字幕|无字幕|"
+        r"不要文字|不加文字|别加文字"
+    ),
 }
 
 _POST_STAGE_ALIASES = {

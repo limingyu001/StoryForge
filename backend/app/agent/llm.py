@@ -9,15 +9,44 @@ the loops.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+import certifi
 import httpx
 
 from app.agent.errors import AgentConfigError, AgentLLMError
 from app.agent.protocol import decision_response_format
 from app.core.config import Settings
+
+_CLIENT_LOCK = threading.Lock()
+_SHARED_CLIENT: httpx.Client | None = None
+
+
+def _shared_client() -> httpx.Client:
+    """One HTTP client for all agent calls.
+
+    Creating an ``httpx.Client`` per call is surprisingly expensive on
+    Windows: proxy discovery / the system certificate store can stall for
+    minutes. Use a bundled CA file, skip environment proxies, and reuse the
+    connection pool. Per-request timeouts are still passed to ``post``.
+    """
+
+    global _SHARED_CLIENT
+    with _CLIENT_LOCK:
+        if _SHARED_CLIENT is None:
+            _SHARED_CLIENT = httpx.Client(
+                verify=certifi.where(),
+                trust_env=False,
+                timeout=httpx.Timeout(120.0, connect=10.0),
+                limits=httpx.Limits(
+                    max_connections=20,
+                    max_keepalive_connections=10,
+                ),
+            )
+        return _SHARED_CLIENT
 
 
 @dataclass
@@ -39,6 +68,7 @@ class LLMClient(Protocol):
         temperature: float,
         max_tokens: int,
         timeout: float,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMResponse: ...
 
 
@@ -63,6 +93,7 @@ class OpenAICompatibleClient:
         temperature: float,
         max_tokens: int,
         timeout: float,
+        response_format: dict[str, Any] | None = None,
     ) -> LLMResponse:
         endpoint, api_key = self._config()
         body: dict[str, Any] = {
@@ -86,19 +117,21 @@ class OpenAICompatibleClient:
             request_body = dict(body)
             if modes:
                 if modes[0] == "json_schema":
-                    request_body["response_format"] = decision_response_format()
+                    request_body["response_format"] = (
+                        response_format or decision_response_format()
+                    )
                 else:
                     request_body["response_format"] = {"type": "json_object"}
             try:
-                with httpx.Client(timeout=timeout) as client:
-                    response = client.post(
-                        endpoint,
-                        headers={
-                            "Authorization": f"Bearer {api_key}",
-                            "Content-Type": "application/json",
-                        },
-                        json=request_body,
-                    )
+                response = _shared_client().post(
+                    endpoint,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=request_body,
+                    timeout=timeout,
+                )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc
                 if not transport_retried:

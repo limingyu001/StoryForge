@@ -53,6 +53,7 @@ class PlanClipSpec(BaseModel):
     name: str | None = Field(default=None, max_length=255)
     shot_id: str | None = Field(default=None, max_length=40)
     beat_id: str | None = Field(default=None, max_length=40)
+    rationale: str | None = Field(default=None, max_length=500)
     fade_in_ms: int = Field(default=0, ge=0)
     fade_out_ms: int = Field(default=0, ge=0)
     audio_envelope: list[AudioEnvelopePoint] | None = None
@@ -71,6 +72,7 @@ class PlanTextSpec(BaseModel):
     effects: list[EffectSeed] = Field(default_factory=list)
     name: str | None = Field(default=None, max_length=255)
     beat_id: str | None = Field(default=None, max_length=40)
+    rationale: str | None = Field(default=None, max_length=500)
     enabled: bool = True
 
 
@@ -87,6 +89,7 @@ class PlanOverlaySpec(BaseModel):
     effects: list[EffectSeed] = Field(default_factory=list)
     name: str | None = Field(default=None, max_length=255)
     beat_id: str | None = Field(default=None, max_length=40)
+    rationale: str | None = Field(default=None, max_length=500)
     enabled: bool = True
 
     @model_validator(mode="after")
@@ -137,6 +140,9 @@ class PlanDirectorBinding(BaseModel):
     shot_map: dict[str, PlanDirectorShotBinding] = Field(default_factory=dict)
     beat_map: dict[str, PlanDirectorBeatBinding] = Field(default_factory=dict)
     applied_detail_instruction_ids: list[str] = Field(default_factory=list)
+    # Set when the timeline was built from a shotsList contract. The payload
+    # itself lives in ``director_artifacts``; this is only a pointer.
+    last_shot_list_id: str | None = Field(default=None, max_length=40)
 
 
 class PlanApplyRequest(BaseModel):

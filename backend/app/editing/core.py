@@ -29,6 +29,7 @@ from app.editing.drafts import DraftRegistry
 from app.editing.ids import new_id
 from app.editing.idempotency import IdempotencyLedger
 from app.editing.migrations import migrate_document
+from app.editing.overlap_guard import TRANSACTION_MUTATED_IDS
 from app.editing.projection import find_sequence
 from app.editing.schema import (
     EditingAsset,
@@ -43,6 +44,10 @@ from app.editing.schema import (
 )
 from app.editing.snapshot_store import SnapshotStore
 from app.editing.store import EditingStore
+from app.editing.text_layout import (
+    is_text_position_migrated,
+    migrate_text_positions,
+)
 from app.editing.time import utc_now_iso
 from app.editing.validation import collect_warnings, validate_document
 from app.editing.workspace_store import WorkspaceStore
@@ -302,7 +307,17 @@ class EditingCore:
 
         migrated = False
         source_version = document.schema_version
-        if source_version in {"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"}:
+        needs_schema = source_version in {
+            "1.0",
+            "1.1",
+            "1.2",
+            "1.3",
+            "1.4",
+            "1.5",
+            "1.6",
+        }
+        needs_text_layout = not is_text_position_migrated(document)
+        if needs_schema or needs_text_layout:
             try:
                 if recovered_from is None:
                     self._backup_before_migration(
@@ -316,8 +331,12 @@ class EditingCore:
                         self.storage.editing_backup_path(project.id),
                         source_version,
                     )
-                document = migrate_document(document)
-                migrated = True
+                if needs_schema:
+                    document = migrate_document(document)
+                    migrated = True
+                if needs_text_layout:
+                    document, _ = migrate_text_positions(document)
+                    migrated = True
             except Exception as exc:
                 logger.exception("Schema migration failed for %s", project.id)
                 raise EditingSchemaMigrationFailedError(str(exc)) from exc
@@ -362,11 +381,29 @@ class EditingCore:
         )
         self.store.write(loaded.document, backup_current=backup_current)
 
+        before = loaded.before or {}
+        last_write = loaded.document.meta.last_write
+        last_operation = ""
+        if last_write is not None and isinstance(last_write.result, dict):
+            last_operation = str(last_write.result.get("operation") or "")
         if loaded.migrated:
-            op = "migrate_schema"
-            summary = (
-                f"工程文件迁移到 schema {loaded.document.schema_version}"
-            )
+            if last_operation == "migrate_text_position":
+                op = "migrate_text_position"
+                summary = "文字位置迁移到逐条 transform"
+                if before.get("schema_version") not in {
+                    None,
+                    loaded.document.schema_version,
+                }:
+                    summary += (
+                        f"（同时升级 schema 到 "
+                        f"{loaded.document.schema_version}）"
+                    )
+            else:
+                op = "migrate_schema"
+                summary = (
+                    f"工程文件迁移到 schema "
+                    f"{loaded.document.schema_version}"
+                )
         elif loaded.recovered_from:
             op = "recover"
             summary = f"从 {loaded.recovered_from} 恢复工程文件"
@@ -376,10 +413,8 @@ class EditingCore:
         else:
             op = "sync_assets"
             summary = "同步素材与分析缓存"
-        before = loaded.before or {}
         after = loaded.document.model_dump(mode="json")
         ops, changed = diff_documents(before, after)
-        last_write = loaded.document.meta.last_write
         transaction_id = (
             last_write.transaction_id if last_write is not None else new_id("txn")
         )
@@ -943,13 +978,26 @@ class EditingCore:
     ) -> None:
         start = candidate.timeline_start_ms
         end = item_timeline_end_ms(candidate)
+        transaction_mutated = TRANSACTION_MUTATED_IDS.get()
         for other in track.items:
             if other.id == candidate.id or other.id == ignore_item_id:
                 continue
-            if start < item_timeline_end_ms(other) and other.timeline_start_ms < end:
+            # The transaction may move/delete this item later in the batch;
+            # the final document validation decides whether the batch is valid.
+            if other.id in transaction_mutated:
+                continue
+            other_end = item_timeline_end_ms(other)
+            if start < other_end and other.timeline_start_ms < end:
                 raise EditingItemOverlapError(
                     path=f"/tracks/{track.id}/items/{candidate.id}/timeline_start_ms",
                     current_revision=current_revision,
+                    track_id=track.id,
+                    candidate_item_id=candidate.id,
+                    conflict_item_id=other.id,
+                    conflict_start_ms=other.timeline_start_ms,
+                    conflict_end_ms=other_end,
+                    candidate_start_ms=start,
+                    candidate_end_ms=end,
                 )
 
     def _shot_exists(self, document: EditingDocument, shot_id: str) -> bool:

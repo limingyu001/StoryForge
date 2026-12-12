@@ -19,7 +19,12 @@ from app.editing.schema import (
     EditingItem,
     Storyboard,
     item_timeline_duration_ms,
+    item_timeline_end_ms,
     sequence_duration_ms,
+)
+from app.editing.text_layout import (
+    absolute_position_pct,
+    effective_text_style,
 )
 from app.editing.validation import collect_warnings, validate_document
 from app.models.analysis import AnalysisRun
@@ -120,6 +125,22 @@ def _reconcile(ctx: AgentContext) -> dict[str, Any]:
     result = dict(result)
     result["total_duration_ms"] = sequence_duration_ms(sequence)
     result["target_range_ms"] = list(storyboard.duration_range_ms)
+    video_end = max(
+        (
+            item_timeline_end_ms(item)
+            for track in sequence.tracks
+            if track.type == "video"
+            for item in track.items
+            if item.kind == "clip" and item.enabled
+        ),
+        default=0,
+    )
+    target = int(storyboard.target_duration_ms or 0)
+    result["video_end_ms"] = video_end
+    result["target_duration_ms"] = target
+    result["video_coverage_ok"] = (
+        target <= 0 or video_end >= target * 0.9
+    )
     return result
 
 
@@ -292,6 +313,20 @@ def _search_material(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _probe_asset(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    if ctx.stage == "subtitles":
+        raise AgentToolError(
+            "字幕阶段不要用 probe_asset 找台词；它只返回分析窗口，"
+            "不会生成字幕。",
+            code="AGENT_PROBE_NOT_FOR_SUBTITLES",
+            hint=(
+                "先 read_dependencies 看 transcripts："
+                "已有转录用 generate_subtitles；没有转录就对时间线上有台词的"
+                "素材用 import_transcript，再 generate_subtitles。"
+                "没有可识别语音时直接 add_text 写文案或 report_stage，"
+                "不要重复 probe_asset。"
+            ),
+            retryable=True,
+        )
     asset_id = str(args.get("asset_id") or "")
     asset = _asset_map(ctx).get(asset_id)
     if asset is None:
@@ -328,6 +363,7 @@ def _probe_asset(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
         max_frames=int(args.get("max_frames") or 8),
         duration_ms=_asset_duration(asset),
     )
+    ctx.summary.setdefault("probed_asset_ids", set()).add(asset.id)
     return ok(
         "probe_asset",
         f"{asset.name} 在窗口内有 {len(window.scenes)} 个场景、"
@@ -335,6 +371,103 @@ def _probe_asset(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
         window.model_dump(mode="json"),
         warnings=["内容已截断"] if window.truncated else None,
     )
+
+
+def _frame_info(ctx: AgentContext) -> dict[str, Any]:
+    """Frame size + explicit transform units for the model.
+
+    ``item.transform.x/y`` are pixels on the composition canvas, not a
+    normalized ratio. Models that assume -0.1 means "up 10%" otherwise move
+    the item by a fraction of a pixel. Always return the real frame and
+    ready-to-use examples.
+    """
+
+    sequence = ctx.current_sequence()
+    fmt = getattr(sequence, "format", None)
+    width = int(getattr(fmt, "width", 1920) or 1920)
+    height = int(getattr(fmt, "height", 1080) or 1080)
+    fps = int(getattr(fmt, "fps", 30) or 30)
+    return {
+        "width_px": width,
+        "height_px": height,
+        "fps": fps,
+        "transform_units": "px",
+        "transform_origin": "画面中心；正 x 向右，正 y 向下",
+        "text_position_units": "percent",
+        "text_position_note": (
+            "文字绝对位置用 position={x_pct,y_pct}（0–100）；"
+            "transform_pct 是相对画面中心的偏移，不是绝对位置"
+        ),
+        "examples": {
+            "move_up_10pct": {"y": -round(height * 0.1)},
+            "move_down_10pct": {"y": round(height * 0.1)},
+            "move_right_5pct": {"x": round(width * 0.05)},
+            "percentage_aliases": {"y_pct": -10, "x_pct": 5},
+            "ratio_aliases": {"y_ratio": -0.1, "x_ratio": 0.05},
+            "text_title_top": {"position": {"x_pct": 50, "y_pct": 15}},
+            "text_subtitle_bottom": {
+                "position": {"x_pct": 50, "y_pct": 82}
+            },
+        },
+    }
+
+
+def _transform_percent(ctx: AgentContext, item) -> dict[str, float] | None:
+    transform = getattr(item, "transform", None)
+    if transform is None:
+        return None
+    frame = _frame_info(ctx)
+    width = int(frame["width_px"])
+    height = int(frame["height_px"])
+    return {
+        "x_pct": round(float(transform.x) / width * 100, 2),
+        "y_pct": round(float(transform.y) / height * 100, 2),
+    }
+
+
+def _item_asset_info(ctx: AgentContext, item) -> dict[str, Any] | None:
+    if item.kind != "clip":
+        return None
+    source = getattr(item, "source", None)
+    asset_id = getattr(source, "asset_id", None) or getattr(
+        item, "asset_id", None
+    )
+    if not isinstance(asset_id, str):
+        return None
+    asset = _asset_map(ctx).get(asset_id)
+    if asset is None:
+        return None
+    return {
+        "asset_id": asset.id,
+        "name": asset.name,
+        "duration_ms": _asset_duration(asset),
+    }
+
+
+def _text_position_info(ctx: AgentContext, item) -> dict[str, Any] | None:
+    """Absolute text anchor, distinct from ``transform_pct`` offsets."""
+
+    if item.kind != "text":
+        return None
+    frame = _frame_info(ctx)
+    x_pct, y_pct = absolute_position_pct(
+        item.transform,
+        int(frame["width_px"]),
+        int(frame["height_px"]),
+    )
+    style = effective_text_style(ctx.current_document(), item)
+    return {
+        "x_pct": round(x_pct, 2),
+        "y_pct": round(y_pct, 2),
+        "anchor": getattr(
+            getattr(style, "position", None), "anchor", "center"
+        ),
+        "note": (
+            "绝对锚点（基础值，未计关键帧/动画）；"
+            "改文字位置用 update_item 的 position，"
+            "不是 text_style.position"
+        ),
+    }
 
 
 def _read_timeline_summary(
@@ -371,6 +504,7 @@ def _read_timeline_summary(
         {
             "sequence_id": sequence.id,
             "sequence_revision": sequence.revision,
+            "frame": _frame_info(ctx),
             "total_duration_ms": sequence_duration_ms(sequence),
             "tracks": tracks,
             "item_count": item_count,
@@ -410,12 +544,20 @@ def _read_window(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
         f"{page.total} 个片段",
         {
             "sequence_id": sequence.id,
+            "frame": _frame_info(ctx),
             "page": page.page,
             "total": page.total,
             "has_more": page.has_more,
             "lines": lines,
             "items": [
-                item.model_dump(mode="json")
+                {
+                    **item.model_dump(mode="json"),
+                    **(
+                        {"asset": info}
+                        if (info := _item_asset_info(ctx, item)) is not None
+                        else {}
+                    ),
+                }
                 for track in page.tracks
                 for item in track.items
             ],
@@ -505,7 +647,14 @@ def _read_selection(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
     for item_id in item_ids:
         item = index.get(item_id)
         if item is not None:
-            found.append(_item_read(item))
+            entry = _item_read(item)
+            asset_info = _item_asset_info(ctx, item)
+            if asset_info is not None:
+                entry["asset"] = asset_info
+            position = _text_position_info(ctx, item)
+            if position is not None:
+                entry["text_position_pct"] = position
+            found.append(entry)
     return ok(
         "read_selection",
         f"选中 {len(found)} 个片段，播放头 {ctx.playhead_ms or 0}ms",
@@ -538,6 +687,10 @@ def _item_read(item: EditingItem) -> dict[str, Any]:
         ),
         "speed": getattr(item, "speed", None),
         "text": data.get("text") if item.kind == "text" else None,
+        "art_text": data.get("art_text") if item.kind == "overlay" else None,
+        "fit": getattr(item, "fit", None),
+        "blend_mode": getattr(item, "blend_mode", None),
+        "transform": data.get("transform"),
         "effects": [
             {"effect_id": effect.id, "type": effect.type}
             for effect in getattr(item, "effects", [])
@@ -557,10 +710,19 @@ def _read_item(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
         for track in sequence.tracks:
             for item in track.items:
                 if item.id == item_id:
+                    data = _item_read(item)
+                    data["frame"] = _frame_info(ctx)
+                    data["transform_pct"] = _transform_percent(ctx, item)
+                    asset_info = _item_asset_info(ctx, item)
+                    if asset_info is not None:
+                        data["asset"] = asset_info
+                    position = _text_position_info(ctx, item)
+                    if position is not None:
+                        data["text_position_pct"] = position
                     return ok(
                         "read_item",
                         f"{item.kind} {item.id}",
-                        {"item": _item_read(item), "track_id": track.id},
+                        {"item": data, "track_id": track.id},
                     )
     raise AgentToolError(
         f"片段不存在：{item_id}",
@@ -570,6 +732,16 @@ def _read_item(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _read_storyboard(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
+    artifact_id = args.get("artifact_id")
+    if artifact_id:
+        artifact = ctx.store.get_artifact(
+            ctx.db, ctx.project.id, str(artifact_id)
+        )
+        return ok(
+            "read_storyboard",
+            f"产物 {artifact.kind}（{artifact.status}）",
+            {"artifact": ctx.store.artifact_read(artifact)},
+        )
     storyboard_id = args.get("storyboard_id")
     storyboard = None
     if storyboard_id:
@@ -584,6 +756,31 @@ def _read_storyboard(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
     else:
         storyboard = _current_storyboard(ctx)
     if storyboard is None:
+        # ShotsList and instruction turns have no storyboard object; return the
+        # current artifact instead so the editor can re-read its contract.
+        try:
+            import json
+
+            state = json.loads(ctx.session.session_state_json or "{}")
+        except (TypeError, ValueError):
+            state = {}
+        current_id = (
+            state.get("current_artifact_id")
+            if isinstance(state, dict)
+            else None
+        )
+        if current_id:
+            try:
+                artifact = ctx.store.get_artifact(
+                    ctx.db, ctx.project.id, str(current_id)
+                )
+                return ok(
+                    "read_storyboard",
+                    f"当前产物 {artifact.kind}（{artifact.status}）",
+                    {"artifact": ctx.store.artifact_read(artifact)},
+                )
+            except Exception:
+                pass
         raise AgentToolError(
             "当前没有故事板",
             code="AGENT_STORYBOARD_NOT_FOUND",
@@ -593,6 +790,80 @@ def _read_storyboard(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
         "read_storyboard",
         f"{storyboard.name}（{storyboard.mode}，{storyboard.status}）",
         {"storyboard": _dump(storyboard)},
+    )
+
+
+def _analyze_timeline_gaps(
+    ctx: AgentContext, args: dict[str, Any]
+) -> dict[str, Any]:
+    from app.editing.gaps import analyze_gaps
+
+    sequence = ctx.current_sequence()
+    if sequence is None:
+        raise AgentToolError("工程缺少序列", code="AGENT_NO_SEQUENCE")
+    raw_types = args.get("track_types") or ["video"]
+    if isinstance(raw_types, str):
+        raw_types = [
+            part.strip() for part in raw_types.split(",") if part.strip()
+        ]
+    track_types = [
+        str(value)
+        for value in raw_types
+        if str(value) in {"video", "audio", "subtitle", "overlay"}
+    ] or ["video"]
+    min_gap_ms = max(0, int(args.get("min_gap_ms") or 100))
+    storyboard = _current_storyboard(ctx)
+    default_target = (
+        int(storyboard.target_duration_ms or 0)
+        if storyboard is not None
+        else 0
+    )
+    if default_target <= 0:
+        default_target = sequence_duration_ms(sequence)
+    target_ms = int(args.get("target_duration_ms") or default_target)
+
+    analyses: dict[str, Any] = {}
+    for track_type in track_types:
+        intervals = [
+            (item.timeline_start_ms, item_timeline_end_ms(item))
+            for track in sequence.tracks
+            if track.type == track_type
+            for item in track.items
+            if item.enabled
+        ]
+        analyses[track_type] = analyze_gaps(
+            intervals,
+            target_ms=target_ms,
+            min_gap_ms=min_gap_ms,
+        )
+
+    video = analyses.get("video")
+    if video is not None:
+        gaps = video["gaps"]
+        summary = (
+            f"V1 覆盖到 {video['covered_end_ms'] / 1000:.1f}s / "
+            f"目标 {target_ms / 1000:.1f}s，"
+            f"空洞 {len(gaps)} 段，共 {video['total_gap_ms'] / 1000:.1f}s"
+        )
+    else:
+        summary = f"{len(track_types)} 条轨道的空洞分析"
+    return ok(
+        "analyze_timeline_gaps",
+        summary,
+        {
+            "frame": _frame_info(ctx),
+            "target_duration_ms": target_ms,
+            "min_gap_ms": min_gap_ms,
+            "tracks": analyses,
+            "video_coverage_ok": (
+                bool(video["coverage_ok"]) if video is not None else None
+            ),
+            "video_gaps": video["gaps"] if video is not None else [],
+        },
+        next_hint=(
+            "video_coverage_ok=false 或有 internal/lead 空洞时，先补片段、"
+            "前移后续片段或延长素材范围；不要用 BGM 单独撑时长。"
+        ),
     )
 
 
@@ -615,6 +886,13 @@ def _reconcile_storyboard(
     )
     if deviations:
         summary += f"，{deviations} 个时长偏离目标但可能仍在范围内"
+    if not result.get("video_coverage_ok", True):
+        summary += (
+            f"；但 V1 只到 "
+            f"{result.get('video_end_ms', 0) / 1000:.1f}s，"
+            f"目标 {result.get('target_duration_ms', 0) / 1000:.1f}s，"
+            "不要用 BGM 补时长"
+        )
     return ok("reconcile_storyboard", summary, result)
 
 
@@ -711,6 +989,12 @@ def _editor_capabilities(ctx: AgentContext, stage: str) -> dict[str, Any]:
     return {
         **_EDITOR_CAPABILITIES,
         "stage": inspect_stage(stage),
+        "frame": _frame_info(ctx),
+        "text_position": {
+            "units": "percent",
+            "operation": "add_text / update_item 的 position={x_pct,y_pct}",
+            "note": "绝对位置；role 只表示语义，text_style.position 不定位",
+        },
         "operations": operations,
         "effects": (
             _effect_capabilities() if stage == "visual" else []
@@ -725,6 +1009,10 @@ def _editor_capabilities(ctx: AgentContext, stage: str) -> dict[str, Any]:
                 "role": getattr(style, "role", None),
                 "font_size_px": getattr(style.font, "size_px", None),
                 "font_family": getattr(style.font, "family", None),
+                "line_height": style.line_height,
+                "max_chars_per_line": style.max_chars_per_line,
+                "safe_area": style.safe_area.model_dump(mode="json"),
+                "background": style.background.model_dump(mode="json"),
             }
             for style in document.text_styles
         ]
@@ -756,8 +1044,10 @@ def _list_capabilities(
     )
 
 
-def _analysis_speech_intervals(ctx: AgentContext, sequence) -> list[tuple[int, int]]:
-    from app.editing.speech import intervals_for_segments
+def _analysis_speech_utterances(
+    ctx: AgentContext, sequence
+) -> list[dict[str, Any]]:
+    """Speech rows from analysis for assets currently used on video tracks."""
 
     document = ctx.current_document()
     used_assets = {
@@ -767,7 +1057,7 @@ def _analysis_speech_intervals(ctx: AgentContext, sequence) -> list[tuple[int, i
         for item in track.items
         if item.kind == "clip" and item.enabled
     }
-    intervals: list[tuple[int, int]] = []
+    rows: list[dict[str, Any]] = []
     for asset in document.assets.items:
         if asset.id not in used_assets:
             continue
@@ -779,19 +1069,42 @@ def _analysis_speech_intervals(ctx: AgentContext, sequence) -> list[tuple[int, i
             .get("speech", {})
             .get("utterances", [])
         )
-        segments: list[tuple[int, int]] = []
         for utterance in utterances if isinstance(utterances, list) else []:
             if not isinstance(utterance, dict) or utterance.get("status") != "ok":
                 continue
             span = utterance.get("span") or {}
             start = span.get("start_ms")
             end = span.get("end_ms")
-            if isinstance(start, int) and isinstance(end, int) and end > start:
-                segments.append((start, end))
-        if segments:
-            intervals.extend(
-                intervals_for_segments(sequence, asset.id, segments)
+            if not (
+                isinstance(start, int)
+                and isinstance(end, int)
+                and end > start
+            ):
+                continue
+            rows.append(
+                {
+                    "asset_id": asset.id,
+                    "start_ms": start,
+                    "end_ms": end,
+                    "text": str(utterance.get("text") or "")[:120],
+                }
             )
+    rows.sort(key=lambda row: (row["asset_id"], row["start_ms"]))
+    return rows
+
+
+def _analysis_speech_intervals(ctx: AgentContext, sequence) -> list[tuple[int, int]]:
+    from app.editing.speech import intervals_for_segments
+
+    segments: dict[str, list[tuple[int, int]]] = {}
+    for row in _analysis_speech_utterances(ctx, sequence):
+        segments.setdefault(row["asset_id"], []).append(
+            (row["start_ms"], row["end_ms"])
+        )
+    intervals: list[tuple[int, int]] = []
+    for asset_id, spans in segments.items():
+        if spans:
+            intervals.extend(intervals_for_segments(sequence, asset_id, spans))
     return intervals
 
 
@@ -819,6 +1132,40 @@ def _read_speech_intervals(
     ctx: AgentContext, args: dict[str, Any]
 ) -> dict[str, Any]:
     intervals, warnings = collect_agent_speech_intervals(ctx)
+    sequence = ctx.current_sequence()
+    speech_sources = (
+        _analysis_speech_utterances(ctx, sequence)
+        if sequence is not None
+        else []
+    )
+    document = ctx.current_document()
+    transcripts = [
+        {
+            "transcript_id": transcript.id,
+            "asset_id": transcript.asset_id,
+            "segment_count": len(transcript.segments),
+        }
+        for transcript in document.transcripts
+    ]
+    if ctx.stage == "subtitles":
+        if transcripts:
+            hint = (
+                "已有转录：直接 generate_subtitles；"
+                "不要用 probe_asset 找台词。"
+            )
+        elif speech_sources:
+            hint = (
+                "分析结果里已有台词（见 speech_sources）："
+                "按 asset_id 调用 import_transcript，再 generate_subtitles；"
+                "不要用 probe_asset 找台词。"
+            )
+        else:
+            hint = (
+                "分析结果里没有可识别台词：用 add_text 写文案或 "
+                "report_stage，不要重复 probe_asset。"
+            )
+    else:
+        hint = "用它给 BGM 设置 duck_audio，或检查字幕是否覆盖人声"
     return ok(
         "read_speech_intervals",
         f"{len(intervals)} 段人声区间",
@@ -826,10 +1173,13 @@ def _read_speech_intervals(
             "intervals": [
                 {"start_ms": start, "end_ms": end}
                 for start, end in intervals
-            ]
+            ],
+            "transcripts": transcripts,
+            "speech_sources": speech_sources[:50],
+            "speech_source_total": len(speech_sources),
         },
         warnings=warnings,
-        next_hint="用它给 BGM 设置 duck_audio，或检查字幕是否覆盖人声",
+        next_hint=hint,
     )
 
 
@@ -894,6 +1244,9 @@ def _read_dependencies(
             "name": style.name,
             "role": getattr(style, "role", None),
             "font_size_px": getattr(style.font, "size_px", None),
+            "line_height": style.line_height,
+            "safe_area": style.safe_area.model_dump(mode="json"),
+            "background": style.background.model_dump(mode="json"),
         }
         for style in document.text_styles
     ]
@@ -1039,6 +1392,7 @@ def _describe_operation(
         args.get("name")
         or args.get("operation_id")
         or args.get("operation")
+        or args.get("op")
         or ""
     ).strip()
     spec = operation_registry.get(name)
@@ -1185,9 +1539,41 @@ def register_read_tools(box: Toolbox) -> None:
         ),
         ToolSpec(
             "read_storyboard",
-            "读当前故事板（beats 或 shots）及 revision",
-            {"type": "object", "properties": {"storyboard_id": {"type": "string"}}},
+            "读当前故事板（beats 或 shots）及 revision；也可以传 artifact_id "
+            "读 shotsList / instruction 产物",
+            {
+                "type": "object",
+                "properties": {
+                    "storyboard_id": {"type": "string"},
+                    "artifact_id": {"type": "string"},
+                },
+            },
             _read_storyboard,
+        ),
+        ToolSpec(
+            "analyze_timeline_gaps",
+            "程序化求轨道空洞：覆盖到哪、lead/internal/tail 空洞、"
+            "是否覆盖故事板目标（默认分析 V1）",
+            {
+                "type": "object",
+                "properties": {
+                    "track_types": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": [
+                                "video",
+                                "audio",
+                                "subtitle",
+                                "overlay",
+                            ],
+                        },
+                    },
+                    "target_duration_ms": {"type": "integer"},
+                    "min_gap_ms": {"type": "integer"},
+                },
+            },
+            _analyze_timeline_gaps,
         ),
         ToolSpec(
             "reconcile_storyboard",

@@ -491,7 +491,7 @@ class TextVisualStyle(EditingModel):
 说明：
 
 - `offset_y` 正值向下；和现有 transform 的 y 方向保持一致。
-- 最终位置 = 文字块位置 + 动画 offset + item transform offset。
+- 最终位置 = item transform（相对画面中心） + 动画 offset；文字样式不再提供位置，`position.anchor` 只决定文字块的左/中/右对齐基准。
 - 最终 opacity = item transform opacity × 动画 opacity。
 - 缩放以文字块中心为锚点。
 

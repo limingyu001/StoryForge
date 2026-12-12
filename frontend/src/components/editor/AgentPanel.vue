@@ -113,6 +113,18 @@ function eventText(event: AgentEvent): string {
       return `开始 ${stageText(payload)}`
     case 'editor.stage.report':
       return `${stageText(payload)}阶段报告：${String(payload.summary ?? '完成')}`
+    case 'editor.feedback': {
+      const issues = Array.isArray(payload.issues)
+        ? payload.issues.slice(0, 2).join('；')
+        : ''
+      return `剪辑没有达成导演目标，回到导演修订${
+        issues ? `：${issues}` : ''
+      }`
+    }
+    case 'director.feedback.revised':
+      return `导演已修订方案（第 ${String(payload.round ?? '?')} 轮）`
+    case 'agent.tool.started':
+      return `正在执行 ${String(payload.tool ?? '工具')}…`
     case 'editor.tool': {
       const tool = String(payload.tool ?? '')
       if (payload.ok === false) {
@@ -132,6 +144,14 @@ function eventText(event: AgentEvent): string {
       return `模型输出格式错误，正在要求重试：${String(
         payload.error ?? '',
       )}`
+    case 'agent.llm.started':
+      return `等待模型返回（第 ${String(payload.step ?? '?')} 步）…`
+    case 'agent.llm.completed':
+      return `模型已返回（第 ${String(payload.step ?? '?')} 步，输出 ${String(
+        payload.tokens_out ?? '?',
+      )} tokens）`
+    case 'agent.llm.failed':
+      return `模型调用失败：${String(payload.error ?? '')}`
     case 'draft.updated':
       return `草稿 r${number('draft_revision')} · 新增 ${
         Array.isArray(payload.created_item_ids)
@@ -156,6 +176,8 @@ function eventText(event: AgentEvent): string {
       }校验未通过，草稿未提交`
     case 'turn.cancelled':
       return String(payload.human_summary ?? '已停止')
+    case 'turn.interrupted':
+      return String(payload.human_summary ?? '服务重启，任务已中断')
     case 'user.question':
       return `需要你确认：${String(payload.text ?? '')}`
     default:
