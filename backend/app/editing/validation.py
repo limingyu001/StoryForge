@@ -829,12 +829,12 @@ def _collect_warnings(
                     f"转场 {transition.id} 的素材余量不足，预览/导出将冻结画面"
                 )
 
+        marker_duration = max(
+            (item_timeline_end_ms(item) for _, item in _iter_items(sequence)),
+            default=0,
+        )
         for marker in sequence.markers:
-            duration = max(
-                (item_timeline_end_ms(item) for _, item in _iter_items(sequence)),
-                default=0,
-            )
-            if marker.time_ms > duration:
+            if marker.time_ms > marker_duration:
                 warnings.append(f"标记「{marker.name}」超出序列时长")
 
     return warnings

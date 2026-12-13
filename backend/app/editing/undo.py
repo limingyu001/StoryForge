@@ -86,7 +86,7 @@ class UndoMixin:
                     actor=current_actor(),
                     result={"operation": "undo"},
                 )
-                self.store.write(
+                after = self.store.write(
                     restored,
                     backup_current=True,
                     record_undo=False,
@@ -94,7 +94,6 @@ class UndoMixin:
                 self.store.undo.discard(path)
 
                 before = loaded.document.model_dump(mode="json")
-                after = restored.model_dump(mode="json")
                 ops, changed = diff_documents(before, after)
                 self.change_log.append(
                     project.id,

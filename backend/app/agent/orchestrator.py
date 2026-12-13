@@ -2406,8 +2406,10 @@ class TurnOrchestrator:
             document.sequences[0],
         )
         beat_map: dict[str, dict[str, Any]] = {}
+        item_by_id = {}
         for track in sequence.tracks:
             for item in track.items:
+                item_by_id[item.id] = item
                 beat_id = getattr(item, "beat_id", None)
                 if not beat_id:
                     continue
@@ -2444,10 +2446,9 @@ class TurnOrchestrator:
                     }
                     continue
                 for item_id in entry["clip_item_ids"]:
-                    for track in sequence.tracks:
-                        for item in track.items:
-                            if item.id == item_id:
-                                duration += item_timeline_duration_ms(item)
+                    item = item_by_id.get(item_id)
+                    if item is not None:
+                        duration += item_timeline_duration_ms(item)
                 low, high = beat.duration_range_ms
                 if duration < low or duration > high:
                     entry["status"] = "partial"

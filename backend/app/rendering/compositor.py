@@ -196,6 +196,11 @@ class TimelineRenderer:
             for track in self.sequence.tracks
             for item in track.items
         }
+        self.item_start_ms: dict[str, int] = {
+            item.id: item.timeline_start_ms
+            for track in self.sequence.tracks
+            for item in track.items
+        }
         self.track_item_ids: dict[str, set[str]] = {
             track.id: {item.id for item in track.items}
             for track in self.sequence.tracks
@@ -205,6 +210,12 @@ class TimelineRenderer:
             self.transitions_by_track.setdefault(
                 transition.track_id, []
             ).append(transition)
+        # Precompute the transition handles for every item once. The old
+        # implementation rescanned the whole track for each transition for
+        # every item, which made a 600-clip / 599-transition audio mix spend
+        # seconds in lookups alone. The render-time sequence is immutable, so
+        # this table stays valid for the whole render.
+        self.transition_handles_by_item = self._build_transition_handles()
         self.styles: dict[str, TextVisualStyle] = {
             style.id: style for style in document.text_styles
         }
@@ -879,27 +890,34 @@ class TimelineRenderer:
 
     # --- Audio -----------------------------------------------------------
 
+    def _build_transition_handles(self) -> dict[str, tuple[int, int]]:
+        handles: dict[str, tuple[int, int]] = {}
+        for transitions in self.transitions_by_track.values():
+            for transition in transitions:
+                to_item = self.items_by_id.get(transition.to_item_id)
+                from_item = self.items_by_id.get(transition.from_item_id)
+                to_start = (
+                    to_item.timeline_start_ms
+                    if isinstance(to_item, ClipItem)
+                    else 0
+                )
+                start, end = _transition_window(transition, to_start)
+                if isinstance(to_item, ClipItem):
+                    left, right = handles.get(to_item.id, (0, 0))
+                    handles[to_item.id] = (
+                        max(left, int(round(to_item.timeline_start_ms - start))),
+                        right,
+                    )
+                if isinstance(from_item, ClipItem):
+                    left, right = handles.get(from_item.id, (0, 0))
+                    handles[from_item.id] = (
+                        left,
+                        max(right, int(round(end - item_timeline_end_ms(from_item)))),
+                    )
+        return handles
+
     def transition_handles(self, track: EditingTrack, item: ClipItem) -> tuple[int, int]:
-        left = 0
-        right = 0
-        for transition in self.transitions_by_track.get(track.id, ()):
-            start, end = _transition_window(
-                transition,
-                next(
-                    (
-                        candidate.timeline_start_ms
-                        for candidate in track.items
-                        if isinstance(candidate, ClipItem)
-                        and candidate.id == transition.to_item_id
-                    ),
-                    0,
-                ),
-            )
-            if transition.to_item_id == item.id:
-                left = max(left, int(round(item.timeline_start_ms - start)))
-            if transition.from_item_id == item.id:
-                right = max(right, int(round(end - item_timeline_end_ms(item))))
-        return left, right
+        return self.transition_handles_by_item.get(item.id, (0, 0))
 
     def render_audio(
         self, output_path: Path, duration_ms: int, *, start_ms: int = 0
@@ -926,46 +944,86 @@ class TimelineRenderer:
                 asset = self.assets.get(item.source.asset_id)
                 asset_duration = _asset_duration_ms(asset)
                 left_handle, right_handle = self.transition_handles(track, item)
-                if (
-                    item_timeline_end_ms(item) + right_handle <= start_ms
-                    or max(0, item.timeline_start_ms - left_handle)
-                    >= start_ms + duration_ms
-                ):
+                place_ms = max(0, item.timeline_start_ms - left_handle)
+                span_end_ms = item_timeline_end_ms(item) + right_handle
+                if span_end_ms <= start_ms or place_ms >= start_ms + duration_ms:
                     continue
                 source_start = max(0, item.source.in_ms - left_handle)
                 source_end = item.source.out_ms + right_handle
                 if asset_duration is not None:
                     source_end = min(source_end, asset_duration)
-                decode_duration = max(0, source_end - source_start)
+
+                # Decode only the part of the clip that can reach the export
+                # range. A one-hour BGM used to be decoded in full even for a
+                # five-second partial export. The mapping stays identical:
+                # samples are positioned by source time, so moving the decode
+                # start only shrinks the buffer.
+                clip_start_ms = item.timeline_start_ms
+                item_duration_ms = item_timeline_duration_ms(item)
+                range_start = max(place_ms, start_ms)
+                range_end = min(span_end_ms, start_ms + duration_ms)
+                if range_end <= range_start:
+                    continue
+                edge_margin_ms = 10
+                decode_start = source_start
+                decode_end = source_end
+                if range_start > clip_start_ms:
+                    mapped = source_position_ms(
+                        item,
+                        range_start - clip_start_ms,
+                        item_duration_ms,
+                    )
+                    decode_start = max(
+                        source_start,
+                        int(math.floor(mapped)) - edge_margin_ms,
+                    )
+                if range_end < span_end_ms:
+                    mapped = source_position_ms(
+                        item,
+                        range_end - clip_start_ms,
+                        item_duration_ms,
+                    )
+                    decode_end = min(
+                        source_end,
+                        int(math.ceil(mapped)) + edge_margin_ms,
+                    )
+                if asset_duration is not None:
+                    decode_end = min(decode_end, asset_duration)
+                decode_end = max(decode_start, decode_end)
+                decode_duration = decode_end - decode_start
                 if decode_duration <= 0:
                     continue
                 samples = decode_audio(
                     path,
-                    start_ms=source_start,
+                    start_ms=decode_start,
                     duration_ms=decode_duration,
                     sample_rate=self.sample_rate,
                     config=self.config,
                 )
                 if samples.size == 0:
                     continue
-                place_ms = max(0, item.timeline_start_ms - left_handle)
-                span_ms = max(
+                output_samples = max(
                     0,
-                    item_timeline_end_ms(item) + right_handle - place_ms,
-                )
-                output_samples = int(
-                    round(span_ms / 1000 * self.sample_rate)
+                    int(
+                        round(
+                            (range_end - range_start)
+                            / 1000
+                            * self.sample_rate
+                        )
+                    ),
                 )
                 samples = _audio_timeline_samples(
                     samples,
                     item,
-                    decode_start_ms=source_start,
-                    place_ms=place_ms,
+                    decode_start_ms=decode_start,
+                    place_ms=range_start,
                     output_samples=output_samples,
                     sample_rate=self.sample_rate,
-                    item_duration_ms=item_timeline_duration_ms(item),
+                    item_duration_ms=item_duration_ms,
                 )
-                absolute_offset = int(round(place_ms / 1000 * self.sample_rate))
+                absolute_offset = int(
+                    round(range_start / 1000 * self.sample_rate)
+                )
                 offset = absolute_offset - start_samples
                 skip = max(0, -offset)
                 start_out = max(0, offset)
@@ -995,7 +1053,8 @@ class TimelineRenderer:
                     }:
                         continue
                     start, end = _transition_window(
-                        transition, to_start(track, transition.to_item_id)
+                        transition,
+                        self.item_start_ms.get(transition.to_item_id, 0),
                     )
                     if start >= end:
                         continue

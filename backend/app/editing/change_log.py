@@ -42,6 +42,12 @@ def _diff(
     ops: list[dict[str, Any]],
     changed: list[dict[str, Any]],
 ) -> None:
+    # A large document has thousands of unchanged subtrees. Comparing them
+    # in C (dict/list equality) and skipping recursion avoids building paths
+    # and walking every item for a one-field edit.
+    if before == after:
+        return
+
     if isinstance(before, dict) and isinstance(after, dict):
         for key in sorted(set(before) - set(after)):
             child_path = _join(path, key)
@@ -52,13 +58,21 @@ def _diff(
             ops.append({"op": "add", "path": child_path, "value": after[key]})
             changed.append({"path": child_path, "old": None, "new": after[key]})
         for key in sorted(set(before) & set(after)):
-            _diff(before[key], after[key], _join(path, key), ops, changed)
+            if before[key] != after[key]:
+                _diff(before[key], after[key], _join(path, key), ops, changed)
         return
 
     if isinstance(before, list) and isinstance(after, list):
         common = min(len(before), len(after))
         for index in range(common):
-            _diff(before[index], after[index], _join(path, index), ops, changed)
+            if before[index] != after[index]:
+                _diff(
+                    before[index],
+                    after[index],
+                    _join(path, index),
+                    ops,
+                    changed,
+                )
         for index in range(len(before) - 1, len(after) - 1, -1):
             child_path = _join(path, index)
             ops.append({"op": "remove", "path": child_path})
@@ -219,11 +233,54 @@ class ChangeLog:
         return changed
 
     def latest_revision(self, project_id: str) -> int | None:
-        records = self._read_all(project_id)
-        return records[-1]["revision"] if records else None
+        # The workbench polls this on every project read. Reading and parsing
+        # the whole (rotated) feed costs ~0.2 s once the log is a few MB, so
+        # inspect only the tail of each file. Fall back to the full read when
+        # a tail cannot be parsed (corrupt/HUGE last record).
+        latest: int | None = None
+        for path in self._paths(project_id):
+            if not path.is_file():
+                continue
+            try:
+                if path.stat().st_size == 0:
+                    continue
+            except OSError:
+                continue
+            revision = _tail_revision(path)
+            if revision is None:
+                records = self._read_all(project_id)
+                return records[-1]["revision"] if records else None
+            if latest is None or revision > latest:
+                latest = revision
+        return latest
 
     def all_records(self, project_id: str) -> list[dict[str, Any]]:
         return self._read_all(project_id)
+
+
+_TAIL_READ_BYTES = 1024 * 1024
+
+
+def _tail_revision(path: Path) -> int | None:
+    """Return the newest valid revision in one feed file without reading it all."""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            handle.seek(max(0, size - _TAIL_READ_BYTES))
+            chunk = handle.read()
+    except OSError:
+        return None
+    for line in reversed(chunk.decode("utf-8", errors="ignore").splitlines()):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        revision = record.get("revision") if isinstance(record, dict) else None
+        if isinstance(revision, int):
+            return revision
+    return None
 
 
 def _truncate(value: Any) -> Any:

@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.agent.models import DirectorJob
 from app.agent.operation_registry import operation_registry
@@ -222,20 +223,27 @@ def stream_events(
     _require_project(project_id, db, project_service)
     store.get_job(db, project_id, turn_id)
     poll = max(0.1, orchestrator.settings.agent_event_poll_seconds)
+    cursor = since_seq
+
+    def poll_events():
+        with orchestrator.session_factory() as event_db:
+            job = event_db.get(DirectorJob, turn_id)
+            rows = store.list_events(
+                event_db, turn_id, since_seq=cursor, limit=500
+            )
+            status_value = job.status if job is not None else "failed"
+            return status_value, [store.event_read(row) for row in rows]
 
     async def generator():
-        cursor = since_seq
+        nonlocal cursor
         idle = 0.0
         while True:
             if await request.is_disconnected():
                 break
-            with orchestrator.session_factory() as event_db:
-                job = event_db.get(DirectorJob, turn_id)
-                rows = store.list_events(
-                    event_db, turn_id, since_seq=cursor, limit=500
-                )
-                status = job.status if job is not None else "failed"
-                payloads = [store.event_read(row) for row in rows]
+            # SQLAlchemy is synchronous. Running it directly in this async
+            # generator would block the event loop (and every other request)
+            # for the duration of each poll.
+            status, payloads = await run_in_threadpool(poll_events)
             for item in payloads:
                 cursor = int(item["seq"])
                 yield (

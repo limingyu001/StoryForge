@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
@@ -285,21 +285,36 @@ class EmbeddingService:
         )
 
     def _store_cache(self, prepared: list[tuple[str, str, list[float]]]) -> None:
+        if not prepared:
+            return
         with self.session_factory() as db:
-            for digest, _text, vector in prepared:
-                existing = db.get(
-                    EmbeddingCache,
-                    {"text_sha256": digest, "model": self.model, "dim": self.dim},
-                )
-                if existing is None:
-                    db.add(
-                        EmbeddingCache(
-                            text_sha256=digest,
-                            model=self.model,
-                            dim=self.dim,
-                            embedding=vector,
-                        )
+            # One batched lookup instead of one SELECT per row. A full ingest
+            # can prepare thousands of chunks, and the old per-row db.get()
+            # dominated the cache write.
+            digests = [digest for digest, _text, _vector in prepared]
+            existing = set(
+                db.scalars(
+                    select(EmbeddingCache.text_sha256).where(
+                        EmbeddingCache.text_sha256.in_(digests),
+                        EmbeddingCache.model == self.model,
+                        EmbeddingCache.dim == self.dim,
                     )
+                ).all()
+            )
+            rows = [
+                {
+                    "text_sha256": digest,
+                    "model": self.model,
+                    "dim": self.dim,
+                    "embedding": vector,
+                }
+                for digest, _text, vector in prepared
+                if digest not in existing
+            ]
+            if rows:
+                # Core executemany avoids the ORM unit-of-work overhead for
+                # what is a pure append-only cache table.
+                db.execute(insert(EmbeddingCache), rows)
             try:
                 db.commit()
             except Exception:

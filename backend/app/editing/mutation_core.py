@@ -242,8 +242,8 @@ class MutationCore:
         operation_log: list[str] | None = None,
         payload: dict[str, Any] | None = None,
     ) -> MutationOutcome:
-        after = self.document.model_dump(mode="json")
         if self.compute_diff:
+            after = self.document.model_dump(mode="json")
             ops, changed = diff_documents(before, after)
         else:
             ops, changed = [], []

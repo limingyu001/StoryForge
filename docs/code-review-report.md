@@ -1101,3 +1101,339 @@ def get_analysis_run(run_id: str, db: Session = Depends(get_db), ...):
 - 「491 个测试」与当前 419 passed / 1 skipped 的差异（analysis_engine 测试环境缺 pytest/cv2）。
 - 本机内存容量与预期的最大导出时长；这决定 P1-6、P1-12、P1-13 的优先级。
 - 是否会在任何场景下把本机后端端口暴露给局域网 / 反向代理；若会，P2-18 / P2-19 立即升级为 P0 处理。
+
+---
+
+## 7. 优化记录
+
+> 约束：只改后端性能，不改变 HTTP 接口、`EditingDocument` 结构、数据库表结构。
+
+### O-1（对应 P1-5）预计算转场余量，消除 O(片段 × 转场 × 片段) 查询
+
+**改动文件**
+- `backend/app/rendering/compositor.py`
+
+**改动内容**
+- `TimelineRenderer.__init__` 在建立 `transitions_by_track` 后一次性预计算
+  `transition_handles_by_item: dict[item_id, (left, right)]`；
+- `transition_handles()` 从「每个 item 遍历所有 transition，并在 transition 内线性扫描 track.items 找 to_item」改为直接查表；
+- 渲染期 sequence 是不可变快照，预计算结果在整个 render 内有效，没有缓存失效问题。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_editing_render.py \
+  tests/test_render_range_quality.py tests/test_render_settings.py \
+  tests/test_audio_envelope.py tests/test_editing_effects_transitions.py -q
+```
+结果：`38 passed, 1 warning in 5.65s`。
+
+**性能对比（600 个片段 + 599 个转场）**
+- 优化前：`transition_handles` × 600 = **4168 ms**；
+- 优化后：renderer 初始化（含预计算）**1.26 ms**，`transition_handles` × 600 = **0.052 ms**；
+- 合计约 **4.17 s → 1.3 ms**，且 `render_audio` 每个音频 item 都会调用，收益会随片段数放大。
+
+**行为**
+- 无接口变化；余量计算结果与旧实现一致。对 1200 个片段 / 599 个转场的工程逐 item 比较，
+  新实现与旧嵌套算法的 `(left, right)` 完全一致（0 个 mismatch）；现有渲染/转场测试通过。
+
+---
+
+### O-2（对应 P2-4）批量写入 embedding 缓存，消除逐行 `db.get`
+
+**改动文件**
+- `backend/app/services/embedding_service.py`
+
+**改动内容**
+- `_store_cache` 从「每条 embedding 一次 `db.get` + 一次 `db.add`」改为：
+  1. 一次 `SELECT text_sha256 ... WHERE text_sha256 IN (...)` 批量取已存在 key；
+  2. 用 SQLAlchemy Core `insert(EmbeddingCache)` 执行 executemany，避免 ORM unit-of-work 开销；
+- 仍然保留原来的冲突处理：并发插入导致 `IntegrityError` 时 rollback 并记录 warning。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_embedding_service.py \
+  tests/test_retrieval_service.py tests/test_analysis_service.py \
+  tests/test_analysis_reuse.py -q
+```
+结果：`20 passed, 1 skipped in 4.59s`。
+
+**性能对比（2000 条 1024 维向量，SQLite）**
+- 优化前（逐行 `db.get` + ORM add）：**1.67 s**；
+- 优化后（批量 select + Core executemany）：**0.92 s**；
+- 约 **45%** 提升；查询次数从 2000 次 `SELECT` 降为 1 次。
+
+**行为**
+- 缓存内容、去重语义、冲突回滚行为不变；无接口/表结构变化。
+
+---
+
+### O-3（对应 P1-6，部分）部分导出只解码与导出区间相交的音频片段
+
+**改动文件**
+- `backend/app/rendering/compositor.py`
+
+**改动内容**
+- `render_audio` 先计算每个 clip 与 `[start_ms, start_ms + duration_ms)` 的交集
+  `range_start / range_end`；
+- 若交集没有覆盖 clip 的整个可见区间，则用 `source_position_ms` 把交集边界映射回源时间，只解码这段源区间（前后各留 10 ms 插值余量）；
+- `_audio_timeline_samples` 的 `place_ms` / `output_samples` 改为交集区间，绝对采样偏移也按交集计算；
+- 转场窗口查找改用 `self.item_start_ms` 表，去掉每帧 `to_start()` 的线性扫描。
+
+**范围说明**
+- 本次只解决了「部分导出仍然解码整段 BGM」的问题；完整导出时 `mix` 仍按整条导出时长一次性分配，这一半仍留在 P1-6 未完成项里。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_editing_render.py \
+  tests/test_render_range_quality.py tests/test_render_settings.py \
+  tests/test_audio_envelope.py tests/test_editing_effects_transitions.py \
+  tests/test_media_audio.py -q
+```
+结果：`41 passed, 1 warning in 6.25s`。
+
+**性能对比（60 秒 BGM，导出第 30–32 秒，48 kHz 立体声）**
+- 优化前：`render_audio` **0.308 s**，解码 60 秒音频；
+- 优化后：`render_audio` **0.084 s**，只解码约 2 秒音频；
+- 约 **3.7×** 提升；解码内存从约 23 MB（60 秒 f32 立体声）降到约 0.8 MB（2 秒），1 小时 BGM 的对应比例相同。
+
+**输出一致性**
+- 完整导出 WAV：优化前后 sha256 完全一致（`5267667debc1b214…`）；
+- 部分导出 WAV：优化前后 sha256 完全一致（`381ae4af05288228…`）；
+- 逐采样比较无差异。
+- 额外构造了「两段音频 + 2× 变速 + 淡入淡出 + audio_crossfade 转场」的工程：
+  完整导出第 3–13 秒的采样与直接导出 `start_ms=3000, duration_ms=10000` 的输出
+  **逐采样完全一致（max diff = 0）**，验证了变速/转场/包络下的区间映射。
+
+---
+
+### O-4（对应 P1-4 / P2-3）减少一次整文档 dump、复用已编码字节、diff 跳过未变子树
+
+**改动文件**
+- `backend/app/editing/store.py`
+- `backend/app/editing/core.py`
+- `backend/app/editing/versions.py`
+- `backend/app/editing/undo.py`
+- `backend/app/editing/mutation_core.py`
+- `backend/app/editing/change_log.py`
+
+**改动内容**
+1. `EditingStore.write` 现在返回已经 `model_dump` 的 payload；`_finalize`、`_persist_loaded_if_needed`、`_restore_entry`、`undo` 直接复用它生成 change log，不再对同一文档做第二次 `model_dump`。
+2. `store.write` 只保留 UTF-8 编码后的 bytes（写入文件时直接写 binary），不再先保留 text 再让 `TextIOWrapper` 二次编码。
+3. `MutationCore._outcome` 在 `compute_diff=False`（transaction / plan apply）时不再生成 `after` 文档 dump。
+4. `diff_documents._diff` 在进入子节点前先做 `before == after` 的 C 层比较；相等就跳过整棵子树，不再为未变 item 构造路径和递归。输出与旧算法完全一致。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_editing_changes.py \
+  tests/test_editing_store.py tests/test_editing_service.py \
+  tests/test_editing_undo.py tests/test_editing_versions.py \
+  tests/test_editing_drafts.py tests/test_editing_transactions.py \
+  tests/test_editing_transactions_extended.py -q
+```
+结果：`51 passed, 1 warning in 5.60s`。
+
+另外做了 500 组随机嵌套 JSON 的差分测试：新 `diff_documents` 与旧实现的 `ops` / `changed` 输出逐字节相同。
+
+**性能对比（1.5 MB / 1214 片段文档）**
+- `diff_documents`（只改 1 个字段）：**21–25 ms → ~1 ms**；
+- `add_marker` 正式写入：优化前 3 次采样中位数 **111 ms**；优化后 10 次采样中位数 **85.2 ms**（p90 116.9 ms）；
+- 单次写入约减少 **20–25%**；文档越大、未变片段越多，diff 的收益越明显。
+
+**行为**
+- change log 的 `ops` / `changed` 内容不变；project.json 的字节内容不变（仅去掉了重复的文本编码步骤）；无接口/结构/表变化。
+
+---
+
+### O-5（对应 P2-2）marker 超出时长警告只计算一次序列时长
+
+**改动文件**
+- `backend/app/editing/validation.py`
+
+**改动内容**
+- `_collect_warnings` 中原来在每个 marker 循环内都执行一次
+  `max(item_timeline_end_ms(item) for ...)`；改为在循环外算一次 `marker_duration`，marker 循环只做比较。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_editing_validation.py \
+  tests/test_editing_markers_tracks.py tests/test_editing_changes.py -q
+```
+结果：`15 passed in 0.80s`。
+
+**性能对比（1200 片段 + 1000 marker）**
+- 优化前：marker 时长循环 **341.1 ms**；
+- 优化后：**0.357 ms**；
+- 约 **950×**；完整的 `collect_warnings` 现在约 2.5 ms。
+
+**行为**
+- warning 的数量和文本不变；无接口/结构变化。
+
+---
+
+### O-6（对应 P1-4）用 pydantic-core 序列化 project.json，保持两空格缩进不变
+
+**改动文件**
+- `backend/app/editing/store.py`
+
+**改动内容**
+- `EditingStore.write` 不再调用纯 Python 的 `json.dumps(payload, indent=2)`，改为
+  `document.model_dump_json(indent=2)`（pydantic-core 的 Rust 序列化器）；
+- 增加 `_contains_nonfinite(payload)` 扫描。原因：pydantic 会把 `NaN/Infinity` 序列化成
+  `null`，而旧实现 `allow_nan=False` 会直接失败；保留旧的 fail-fast 语义，避免写出无法读回 float 字段的文档；
+- 仍然先 `model_dump` 一次，因为 change log/diff 需要 dict；输出文本再做 UTF-8 编码。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_editing_store.py \
+  tests/test_editing_changes.py tests/test_editing_service.py \
+  tests/test_editing_undo.py tests/test_editing_versions.py \
+  tests/test_editing_drafts.py tests/test_editing_transactions.py \
+  tests/test_editing_transactions_extended.py -q
+```
+结果：`51 passed, 1 warning in 6.59s`。
+
+**输出一致性**
+- 对 1.53 MB / 1214 片段的真实 project.json，磁盘字节与旧
+  `json.dumps(ensure_ascii=False, indent=2, allow_nan=False) + "\n"` **完全一致**；
+- 因此两空格缩进、字段顺序、UTF-8、Git diff 可读性都不变。
+
+**性能对比**
+- 单独序列化 1.5 MB 文档：`json.dumps(indent=2)` **41.4 ms** → `model_dump_json(indent=2)` **7.8 ms**（约 **5.3×**）；有限值扫描约 5.3 ms；
+- `add_marker` 正式写入：O-4 后的中位数 85.2 ms → 本次 **69.1 ms**（10 次采样，p90 110.3 ms）；
+- 相对最初 111 ms 中位数，累计约 **38%** 降幅。
+
+**行为**
+- project.json 字节不变；异常语义（NaN/Infinity 失败）不变；无接口/结构/表变化。
+
+---
+
+### O-7（对应 P1-10）SSE 轮询的同步 DB 查询移到线程池
+
+**改动文件**
+- `backend/app/api/routes/agent.py`
+
+**改动内容**
+- 把 `stream_events` 里每次轮询的 `event_db.get` / `store.list_events` / `event_read`
+  提取为同步函数 `poll_events`；
+- 在 `async def generator` 中用 `await run_in_threadpool(poll_events)` 调用；
+- `cursor` 提到 `stream_events` 外层作用域，generator 用 `nonlocal` 更新，事件顺序/游标语义不变。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_agent_api.py \
+  tests/test_agent_store_protocol.py -q
+```
+结果：`8 passed, 1 warning in 1.00s`。
+
+**性能对比（模拟每次 DB 查询阻塞 50 ms，共 10 次）**
+- 优化前（在 async generator 里直接 `time.sleep` 模拟同步 DB）：事件循环最大停顿 **504 ms**；
+- 优化后（`run_in_threadpool`）：最大停顿 **29.9 ms**；
+- 事件循环不再被单个 SSE 连接的 DB 查询卡住。
+
+**行为**
+- SSE 事件内容、顺序、`since_seq` 游标和终止条件不变；无接口变化。
+
+---
+
+### O-8（对应 P2-14）`_build_binding` 用 item 索引替代嵌套全表扫描
+
+**改动文件**
+- `backend/app/agent/orchestrator.py`
+
+**改动内容**
+- `_build_binding` 在第一次遍历轨道时同时建立 `item_by_id` 索引；
+- 计算每个 beat 的 clip 时长时，从 `item_by_id.get(item_id)` 直接取 item，不再对每个
+  `clip_item_id` 遍历所有轨道和所有片段。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_agent_orchestrator.py \
+  tests/test_agent_stages.py tests/test_agent_phase3.py -q
+```
+结果：`38 passed in 7.89s`。
+
+**性能对比（500 beat + 600 片段）**
+- 优化前：beat 时长统计的嵌套循环 **31.5 ms**；
+- 优化后：整个 `_build_binding` **0.72 ms**；
+- 约 **44×**，且 beat/片段越多收益越大。
+
+**行为**
+- beat_map 内容、status 判定和返回结构不变；无接口变化。
+
+---
+
+### 本轮批次回归（O-1 ~ O-8）
+
+**全量后端测试**
+```bash
+cd backend
+./.venv/Scripts/python.exe -m pytest tests -q
+```
+结果：`419 passed, 1 skipped, 1 warning in 79.64s`。测试套件总时长受本机 I/O 影响较大（审查基线 78.06s，另一次运行 72.56s），不作为优化指标；各项微基准以上面的单点数据为准。
+
+**改动文件**
+```text
+backend/app/agent/orchestrator.py
+backend/app/api/routes/agent.py
+backend/app/editing/change_log.py
+backend/app/editing/core.py
+backend/app/editing/mutation_core.py
+backend/app/editing/store.py
+backend/app/editing/undo.py
+backend/app/editing/validation.py
+backend/app/editing/versions.py
+backend/app/rendering/compositor.py
+backend/app/services/embedding_service.py
+```
+
+**本轮已优化的审查项**
+
+| 审查项 | 状态 | 优化记录 |
+| --- | --- | --- |
+| P1-4 写入路径 | 部分完成 | O-4、O-6 |
+| P1-5 转场余量 | 完成 | O-1 |
+| P1-6 音频渲染解码 | 部分完成 | O-3 |
+| P1-10 SSE 轮询 | 完成 | O-7 |
+| P2-2 marker warnings | 部分完成 | O-5 |
+| P2-3 diff 全表扫描 | 完成 | O-4 |
+| P2-4 embedding 缓存 N+1 | 完成 | O-2 |
+| P2-14 binding 嵌套扫描 | 完成 | O-8 |
+| P2-16 change-log 读取 | 部分完成 | O-9 |
+
+**未改项与原因**
+- P1-1、P1-2、P1-3、P1-8、P1-11：属于功能/数据一致性 bug，不是纯性能问题；按「只做性能优化」的要求本轮未改。
+- P1-7：前端渲染性能，本轮按「只改后端」未动。
+- P1-9（ffprobe 锁内探测）、P1-12（渲染并发上限）、P1-13（scale 上限）：会改变阻塞/排队/输出行为，需要你确认后再做。
+- P1-6：只完成了「部分导出解码范围」；整段导出时的混音大缓冲仍在，未改。
+- P1-4：写入路径已明显优化；`validate_document(include_warnings=True)` 和读路径仍保留原行为，避免改变 warnings 返回内容。
+- P2-2：只修了 marker 的 O(n²)；写入时仍收集整篇文档 warnings，避免改变接口返回的 warnings。
+
+---
+
+### O-9（对应 P2-16 的 change-log 部分）`latest_revision` 只读日志尾部
+
+**改动文件**
+- `backend/app/editing/change_log.py`
+
+**改动内容**
+- 新增 `_tail_revision`：从文件末尾最多读 1 MB，倒序找第一条可解析的 `revision`；
+- `latest_revision` 对 base + 轮转文件逐个读尾部，取最大的 revision；
+- 空文件直接跳过；尾部无法解析时回退到原来的 `_read_all`，保证损坏日志的兼容性；
+- `GET /editing` 每次都会调用 `latest_revision`，所以这项优化直接影响页面刷新/轮询。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_editing_changes.py \
+  tests/test_editing_service.py tests/test_editing_store.py -q
+```
+结果：`21 passed in 1.54s`。
+
+额外验证了「空 base + 轮转 .1」「base 有数据」「尾部损坏回退」三种情况，revision 结果符合预期。
+
+**性能对比（50,000 条记录 / 7.5 MB changes.jsonl）**
+- 优化前：`latest_revision` **204 ms**；
+- 优化后：**2 ms**；
+- 约 **100×**；轮转文件越多、日志越大收益越明显。
+
+**行为**
+- 返回的 revision 语义不变；损坏日志仍回退到全量读取；无接口变化。

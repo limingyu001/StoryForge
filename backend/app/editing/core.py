@@ -379,7 +379,9 @@ class EditingCore:
         backup_current = (
             loaded.recovered_from is None and not loaded.bootstrapped
         )
-        self.store.write(loaded.document, backup_current=backup_current)
+        written_payload = self.store.write(
+            loaded.document, backup_current=backup_current
+        )
 
         before = loaded.before or {}
         last_write = loaded.document.meta.last_write
@@ -413,7 +415,7 @@ class EditingCore:
         else:
             op = "sync_assets"
             summary = "同步素材与分析缓存"
-        after = loaded.document.model_dump(mode="json")
+        after = written_payload
         ops, changed = diff_documents(before, after)
         transaction_id = (
             last_write.transaction_id if last_write is not None else new_id("txn")
@@ -687,14 +689,13 @@ class EditingCore:
                 warnings.append(warning)
 
         backup_current = loaded.recovered_from is None and not loaded.bootstrapped
-        self.store.write(
+        after = self.store.write(
             document,
             backup_current=backup_current,
             record_undo=backup_current,
         )
 
         before = loaded.before or {}
-        after = document.model_dump(mode="json")
         ops, changed = diff_documents(before, after)
         extras: dict[str, Any] = dict(change_extra or {})
         if sequence is not None:
