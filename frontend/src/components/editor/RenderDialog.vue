@@ -294,11 +294,24 @@ function stopPolling(): void {
 
 function startPolling(jobId: string): void {
   stopPolling()
+  let missing = 0
   pollTimer = window.setInterval(() => {
     void store.pollRenderJob(jobId).then((latest) => {
+      if (!latest) {
+        missing += 1
+        if (missing >= 5) {
+          // The job vanished (backend restart / deleted job). Stop pretending
+          // it is still running and fall back to the server's render list.
+          stopPolling()
+          ElMessage.warning('导出任务已丢失，请刷新导出列表后重试')
+          void store.refreshRenders()
+        }
+        return
+      }
+      missing = 0
       if (
-        latest &&
-        (latest.status === 'completed' || latest.status === 'failed')
+        latest.status === 'completed' ||
+        latest.status === 'failed'
       ) {
         stopPolling()
         if (latest.status === 'completed') ElMessage.success('成片已经生成')
@@ -479,12 +492,23 @@ watch(visible, (value) => {
   syncOutputDefaults()
   coverSeconds.value = Number((store.playheadMs / 1000).toFixed(3))
   void store.refreshRenders().then(() => {
+    // Drop a stale selection from a previous session so the dialog does not
+    // sit forever on "正在导出…" for a job the backend no longer knows.
+    const current = store.currentRender
+    if (
+      current &&
+      !store.renderJobs.some((entry) => entry.job_id === current.job_id)
+    ) {
+      store.currentRender = store.renderJobs[0] ?? null
+    }
     const active = store.renderJobs.find(
       (entry) => entry.status === 'queued' || entry.status === 'running',
     )
     if (active) {
       store.currentRender = active
       startPolling(active.job_id)
+    } else {
+      stopPolling()
     }
   })
 })

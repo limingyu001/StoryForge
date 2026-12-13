@@ -1,10 +1,14 @@
 # Online Asset Library — API 文档（v1）
 
+> **适用范围：外部在线素材库服务，不在本仓库实现。**
+> StoryForge 本仓库只实现服务端只读代理与导入（`backend/app/asset_library/`）。本文保留上游契约，供联调与排查使用；接口是否可用以上游服务为准。
+> 本仓库后端的 API 请以运行后的 `/docs` 为准。
+
 服务前缀：`/api/v1`
 
 - Agent API：只读，使用 `Authorization: Bearer <AGENT_API_KEY>`。
 - Admin API：管理会话（HttpOnly Cookie）+ 写请求 CSRF 头。
-- 完整机器可读契约：`shared/api-contracts/openapi.json`（由 FastAPI 生成）。
+- 机器可读契约由上游服务生成（本仓库不包含 `shared/api-contracts/openapi.json`）。
 - 运行后交互式文档：`/docs`（Swagger UI）与 `/openapi.json`。
 
 ---

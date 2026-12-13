@@ -89,12 +89,17 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 首次启动时会创建：
 
-- `projects`
-- `media_files`
+- `projects`（含 `orientation`、`agent_mode`）
+- `media_files`（视频/音频/图片，含 `content_sha256`）
 - `analysis_runs`
 - `analysis_documents`
 - `analysis_chunks`
 - `embedding_cache`
+- `director_sessions`
+- `director_messages`
+- `director_artifacts`
+- `director_events`
+- `director_jobs`
 - 对应索引、外键、pgvector 扩展与 HNSW 索引
 
 验证：
@@ -117,6 +122,8 @@ CREATE TABLE IF NOT EXISTS projects (
     id          VARCHAR(40)  PRIMARY KEY,
     name        VARCHAR(120) NOT NULL,
     status      VARCHAR(32)  NOT NULL DEFAULT 'created',
+    orientation VARCHAR(16)  NOT NULL DEFAULT 'landscape',
+    agent_mode  VARCHAR(16),
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
@@ -234,13 +241,110 @@ CREATE TABLE IF NOT EXISTS embedding_cache (
     PRIMARY KEY (text_sha256, model, dim)
 );
 
+-- Agent 会话 / 消息 / 产物 / 事件 / turn
+CREATE TABLE IF NOT EXISTS director_sessions (
+    id                    VARCHAR(40) PRIMARY KEY,
+    project_id            VARCHAR(40) NOT NULL,
+    plan_job_id           VARCHAR(64),
+    status                VARCHAR(32) NOT NULL DEFAULT 'active',
+    active_plan_revision  INTEGER     NOT NULL DEFAULT 0,
+    session_state_json    TEXT        NOT NULL DEFAULT '{}',
+    active_draft_id       VARCHAR(64),
+    current_turn_id       VARCHAR(64),
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_director_sessions_project_id ON director_sessions (project_id);
+CREATE INDEX IF NOT EXISTS ix_director_sessions_status ON director_sessions (status);
+
+CREATE TABLE IF NOT EXISTS director_messages (
+    id                  VARCHAR(40) PRIMARY KEY,
+    session_id          VARCHAR(40) NOT NULL,
+    role                VARCHAR(16) NOT NULL,
+    text                TEXT        NOT NULL DEFAULT '',
+    structured_json     TEXT        NOT NULL DEFAULT '{}',
+    artifact_ids_json   TEXT        NOT NULL DEFAULT '[]',
+    client_message_id   VARCHAR(64),
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_director_messages_session_id ON director_messages (session_id);
+CREATE INDEX IF NOT EXISTS ix_director_messages_client ON director_messages (session_id, client_message_id);
+
+CREATE TABLE IF NOT EXISTS director_artifacts (
+    id                      VARCHAR(40) PRIMARY KEY,
+    session_id              VARCHAR(40) NOT NULL,
+    project_id              VARCHAR(40) NOT NULL,
+    kind                    VARCHAR(32) NOT NULL,
+    status                  VARCHAR(24) NOT NULL DEFAULT 'draft',
+    base_plan_revision      INTEGER     NOT NULL DEFAULT 0,
+    base_editing_revision   INTEGER     NOT NULL DEFAULT 0,
+    base_sequence_revision  INTEGER,
+    payload_json            TEXT        NOT NULL DEFAULT '{}',
+    report_json             TEXT,
+    human_summary           VARCHAR(512) NOT NULL DEFAULT '',
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    applied_at              TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS ix_director_artifacts_session_id ON director_artifacts (session_id);
+CREATE INDEX IF NOT EXISTS ix_director_artifacts_project_id ON director_artifacts (project_id);
+CREATE INDEX IF NOT EXISTS ix_director_artifacts_kind ON director_artifacts (kind);
+CREATE INDEX IF NOT EXISTS ix_director_artifacts_status ON director_artifacts (status);
+
+CREATE TABLE IF NOT EXISTS director_events (
+    id              BIGSERIAL   PRIMARY KEY,
+    job_id          VARCHAR(64) NOT NULL,
+    seq             INTEGER     NOT NULL,
+    from_state      VARCHAR(32) NOT NULL DEFAULT '',
+    to_state        VARCHAR(32) NOT NULL DEFAULT '',
+    event           VARCHAR(64) NOT NULL,
+    payload_json    TEXT        NOT NULL DEFAULT '{}',
+    at              TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_director_events_job_id ON director_events (job_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_director_events_job_seq ON director_events (job_id, seq);
+
+CREATE TABLE IF NOT EXISTS director_jobs (
+    id               VARCHAR(40) PRIMARY KEY,
+    project_id       VARCHAR(40) NOT NULL,
+    session_id       VARCHAR(40),
+    status           VARCHAR(24) NOT NULL DEFAULT 'queued',
+    stage            VARCHAR(32),
+    draft_id         VARCHAR(64),
+    input_hash       VARCHAR(64) NOT NULL DEFAULT '',
+    input_json       TEXT        NOT NULL DEFAULT '{}',
+    brief_json       TEXT        NOT NULL DEFAULT '{}',
+    plan_json        TEXT,
+    result_json      TEXT,
+    degraded         BOOLEAN     NOT NULL DEFAULT false,
+    error_code       VARCHAR(64),
+    error_message    TEXT,
+    attempts         INTEGER     NOT NULL DEFAULT 0,
+    repair_count     INTEGER     NOT NULL DEFAULT 0,
+    revision_count   INTEGER     NOT NULL DEFAULT 0,
+    cancel_requested BOOLEAN     NOT NULL DEFAULT false,
+    cost_usd         DOUBLE PRECISION NOT NULL DEFAULT 0,
+    tokens_in        INTEGER     NOT NULL DEFAULT 0,
+    tokens_out       INTEGER     NOT NULL DEFAULT 0,
+    model            VARCHAR(80) NOT NULL DEFAULT '',
+    prompt_version   VARCHAR(32) NOT NULL DEFAULT '',
+    started_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at      TIMESTAMPTZ,
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_director_jobs_project_id ON director_jobs (project_id);
+CREATE INDEX IF NOT EXISTS ix_director_jobs_session_id ON director_jobs (session_id);
+CREATE INDEX IF NOT EXISTS ix_director_jobs_status ON director_jobs (status);
+
 COMMIT;
 ```
+
+> `director_*` 表由 `backend/app/agent/models.py` 定义，没有数据库外键；`init_db` 的 `_ensure_director_columns()` 会为旧库补列（`backend/app/db/init_db.py:175`）。
 
 说明：
 
 - `updated_at` 由 SQLAlchemy 的 `onupdate` 在通过 ORM 更新时刷新，而不是数据库触发器。直接写 SQL 更新时不会自动改动它。
-- `media_files.project_id` 使用级联删除；第一版没有删除项目接口。
+- `media_files.project_id` 使用级联删除；项目删除接口会显式删除分析文档/块/run、媒体行和项目行，再清理项目目录（`backend/app/services/project_service.py:49`、`backend/app/api/routes/projects.py:78`）。
 - 当前不包含 Alembic 迁移。后续开始演进表结构时建议引入迁移工具，而不是继续依赖 `create_all`。
 
 ## 5. 重置开发数据库（仅在本地数据可丢弃时）

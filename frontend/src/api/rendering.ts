@@ -13,7 +13,11 @@ export async function startRender(
   projectId: string,
   payload?: RenderCreatePayload,
 ): Promise<RenderJob> {
-  const { data } = await apiClient.post<RenderJob>(base(projectId), payload ?? {})
+  const { data } = await apiClient.post<RenderJob>(
+    base(projectId),
+    payload ?? {},
+    { timeout: 30_000 },
+  )
   return data
 }
 

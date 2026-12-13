@@ -1,6 +1,8 @@
-# 导演 agent 和剪辑 agent 设计文档
+# 导演 agent 和剪辑 agent 设计文档（历史稿）
 
-> 状态：设计定稿（v2），待实现
+> **归档说明**：本文是旧版设计稿；当前实现已完成，见 [../director-editor-agent.md](../director-editor-agent.md)。下文的“待实现”与实施阶段仅代表写作时状态。
+>
+> 状态：设计定稿（v2），已实现（实现差异见当前文档）
 > 日期：2026-12-10
 > 基线：`EditingDocument` schema 1.6；本文新增 schema 1.7（`beats[]` / `beat_id`），纯追加迁移
 > 旧实现：已于提交 `054afe1` 整体删除；需要对照旧代码时看父提交 `917e96e`

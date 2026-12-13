@@ -1490,7 +1490,16 @@ export const useEditingStore = defineStore('editing', () => {
       if (index >= 0) renderJobs.value[index] = job
       else renderJobs.value = [job, ...renderJobs.value]
       return job
-    } catch {
+    } catch (raw) {
+      const status = (raw as { response?: { status?: number } })?.response?.status
+      if (status === 404) {
+        // The backend restarted or the job was deleted; do not leave the UI
+        // stuck on a job that no longer exists.
+        currentRender.value = null
+        renderJobs.value = renderJobs.value.filter(
+          (entry) => entry.job_id !== jobId,
+        )
+      }
       return null
     }
   }
