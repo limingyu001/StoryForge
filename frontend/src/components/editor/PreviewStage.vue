@@ -1167,4 +1167,174 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause })
     display: none;
   }
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+.preview-stage {
+  --line: var(--bold-ink, #0a0a0a);
+  --panel: var(--bold-panel, #fffdf4);
+  --surface-soft: var(--bold-paper, #f3f0e4);
+  --text: var(--bold-ink, #0a0a0a);
+  --muted: var(--bold-muted, #5f5f57);
+  --faint: #8a877b;
+  --ember: var(--bold-ink, #0a0a0a);
+  --font-display: var(--bold-display, "Unbounded", sans-serif);
+  --font-mono: var(--bold-mono, "Courier New", monospace);
+}
+
+.preview-head {
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.preview-head h2,
+.preview-head h3 {
+  margin: 0;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.preview-badge {
+  padding: 1px 6px;
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+/* 画面区：黑场 */
+.video-stage,
+.preview-frame {
+  background: var(--bold-ink, #0a0a0a);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.frame-hint,
+.frame-empty {
+  color: var(--bold-acid-text, #b3c4ff);
+  font-family: var(--bold-mono, monospace);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.frame-play {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-paper, #f3f0e4);
+}
+
+.playback-error {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* 走带：墨黑条 */
+.transport {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  color: var(--bold-paper, #f3f0e4);
+  background: var(--bold-ink, #0a0a0a);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.transport-play {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-paper, #f3f0e4);
+  cursor: pointer;
+}
+
+.transport-play:disabled {
+  color: #6f6d64;
+  background: #3a3a34;
+  border-color: #6f6d64;
+  cursor: not-allowed;
+}
+
+.transport-time,
+.transport-note {
+  color: var(--bold-paper, #f3f0e4);
+  font-family: var(--bold-mono, monospace);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.transport-note {
+  color: #b3b0a4;
+  font-size: 9px;
+}
+
+.transport-scrub {
+  flex: 1 1 auto;
+  height: 8px;
+  appearance: none;
+  background: #3a3a34;
+  border: 2px solid var(--bold-paper, #f3f0e4);
+  cursor: pointer;
+}
+
+.transport-scrub::-webkit-slider-thumb {
+  width: 12px;
+  height: 18px;
+  appearance: none;
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.transport-scrub::-moz-range-thumb {
+  width: 12px;
+  height: 18px;
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.transport-scrub:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 底部信息 */
+.preview-foot {
+  align-items: center;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 2px solid var(--bold-ink, #0a0a0a);
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.foot-name {
+  color: var(--bold-ink, #0a0a0a);
+  font-weight: 800;
+}
+
+.foot-empty,
+.foot-note {
+  color: var(--bold-muted, #5f5f57);
+}
+
+/* 文字叠加层保持原样，只统一内边距与描边视觉 */
+.text-overlay {
+  --overlay-outline: 0;
+}</style>

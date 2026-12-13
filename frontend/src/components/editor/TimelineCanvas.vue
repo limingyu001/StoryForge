@@ -2348,4 +2348,312 @@ onBeforeUnmount(() => {
   content: '';
   transform: translateX(-50%);
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） =====
+ * 时间线：轨道头墨黑、片段纸白描边、选中整块 acid、播放头 acid。
+ * 只改颜色与描边，所有位置/尺寸计算仍由原有脚本驱动。
+ */
+.timeline-shell {
+  --line: var(--bold-ink, #0a0a0a);
+  --panel: var(--bold-panel, #fffdf4);
+  --surface-soft: var(--bold-paper, #f3f0e4);
+  --text: var(--bold-ink, #0a0a0a);
+  --muted: var(--bold-muted, #5f5f57);
+  --faint: #8a877b;
+  --ember: var(--bold-ink, #0a0a0a);
+  --font-display: var(--bold-display, "Unbounded", sans-serif);
+  --font-mono: var(--bold-mono, "Courier New", monospace);
+
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.timeline-shell--disabled {
+  opacity: 0.6;
+}
+
+/* ---------- 标尺 ---------- */
+.ruler {
+  color: var(--bold-muted, #5f5f57);
+  background: var(--bold-paper, #f3f0e4);
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.ruler-spacer {
+  background: var(--bold-ink, #0a0a0a);
+  border-right: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.tick {
+  background: var(--bold-ink, #0a0a0a);
+}
+
+/* ---------- 轨道头 ---------- */
+.track-heads,
+.track-heads-inner {
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.track-head {
+  color: var(--bold-paper, #f3f0e4);
+  background: var(--bold-ink, #0a0a0a);
+  border-right: 2px solid #2c2c28;
+  border-bottom: 1px solid #2c2c28;
+}
+
+.track-head--locked {
+  color: #8a877b;
+  background: #131311;
+}
+
+.track-name {
+  color: var(--bold-paper, #f3f0e4);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: -0.01em;
+}
+
+.track-type {
+  padding: 0 4px;
+  color: var(--bold-acid-text, #b3c4ff);
+  border: 1px solid #3a3a34;
+  font-family: var(--bold-mono, monospace);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.track-buttons :deep(button),
+.track-head :deep(button) {
+  color: var(--bold-paper, #f3f0e4);
+  background: transparent;
+  border: 1px solid #3a3a34;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.track-head :deep(button:hover) {
+  background: #2c2c28;
+}
+
+/* ---------- 轨道内容 ---------- */
+.timeline-content {
+  background: var(--bold-paper, #f3f0e4);
+}
+
+.lane {
+  background: var(--bold-paper, #f3f0e4);
+  border-bottom: 1px solid #d8d5c8;
+}
+
+.lane--audio {
+  background: #efece0;
+}
+
+.lane--subtitle,
+.lane--overlay {
+  background: #f7f4e9;
+}
+
+.lane--locked,
+.lane--hidden {
+  background: #e7e3d5;
+}
+
+.lane--muted {
+  opacity: 0.65;
+}
+
+.lane--drop-target {
+  background: color-mix(in srgb, var(--bold-acid, #6f8cff) 22%, transparent);
+  box-shadow: inset 0 0 0 2px var(--bold-ink, #0a0a0a);
+}
+
+.lane--drop-invalid {
+  background: color-mix(in srgb, var(--bold-red, #ff3b30) 14%, transparent);
+}
+
+.lane-empty-hint {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+}
+
+/* ---------- 片段 ---------- */
+.clip {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.clip .clip-title {
+  color: var(--bold-ink, #0a0a0a) !important;
+  font-family: var(--bold-body, sans-serif);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.clip .clip-time {
+  color: var(--bold-muted, #5f5f57) !important;
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.clip--audio {
+  color: var(--bold-paper, #f3f0e4);
+  background: #1b1b18;
+}
+
+.clip--audio .clip-title,
+.clip--audio .clip-time {
+  color: var(--bold-acid-text, #b3c4ff) !important;
+}
+
+.clip--selected .clip-title,
+.clip--selected .clip-time {
+  color: var(--bold-acid-ink, #080b20) !important;
+}
+
+.clip--audio .clip-wave {
+  color: var(--bold-acid, #6f8cff);
+  background: var(--bold-acid, #6f8cff);
+}
+
+.clip--text,
+.clip--overlay {
+  background: #efece0;
+}
+
+.clip--image {
+  background: #f3f0e4;
+}
+
+.clip--muted {
+  opacity: 0.55;
+}
+
+.clip--linked {
+  box-shadow: inset 0 -3px 0 var(--bold-acid, #6f8cff);
+}
+
+.clip--selected {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  box-shadow: inset 0 0 0 2px var(--bold-ink, #0a0a0a);
+}
+
+.clip--selected .clip-title,
+.clip--selected .clip-time {
+  color: var(--bold-acid-ink, #080b20);
+}
+
+.clip-handle {
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.clip--selected .clip-handle {
+  background: var(--bold-acid-ink, #080b20);
+}
+
+.clip-warning {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+  font-family: var(--bold-mono, monospace);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.clip-thumb {
+  background: #131311;
+}
+
+.keyframe-dot {
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+/* ---------- 播放头 / 标记 / 转场 ---------- */
+.playhead {
+  width: 2px;
+  background: var(--bold-acid, #6f8cff);
+}
+
+.playhead-grip {
+  width: 12px;
+  height: 12px;
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.marker-lane {
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.marker-dot,
+.marker-dot--red,
+.marker-dot--green,
+.marker-dot--blue,
+.marker-dot--purple {
+  width: 8px;
+  height: 8px;
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.marker-dot--red {
+  background: var(--bold-red, #ff3b30);
+}
+
+.marker-dot--green {
+  background: #d9ff1f;
+}
+
+.marker-dot--blue {
+  background: #6f8cff;
+}
+
+.marker-dot--purple {
+  background: #c9a7ff;
+}
+
+.marker-spacer,
+.speech-spacer {
+  background: var(--bold-ink, #0a0a0a);
+  border-right: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.transition-bar {
+  background: var(--bold-ink, #0a0a0a);
+  border: 2px solid var(--bold-acid, #6f8cff);
+}
+
+.transition-bar--audio {
+  border-color: var(--bold-paper, #f3f0e4);
+}
+
+.transition-bar--selected {
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+}
+
+.speech-band {
+  background: color-mix(in srgb, var(--bold-acid, #6f8cff) 30%, transparent);
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.speech-lane {
+  background: var(--bold-paper, #f3f0e4);
+}
+
+.marquee-box {
+  background: color-mix(in srgb, var(--bold-acid, #6f8cff) 14%, transparent);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}</style>

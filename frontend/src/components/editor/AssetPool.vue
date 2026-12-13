@@ -809,4 +809,252 @@ function handleChange(uploadFile: UploadFile): void {
   line-height: 1.6;
   background: #fbfcfa;
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+.asset-pool {
+  --line: var(--bold-ink, #0a0a0a);
+  --line-strong: var(--bold-ink, #0a0a0a);
+  --panel: var(--bold-panel, #fffdf4);
+  --surface-soft: var(--bold-paper, #f3f0e4);
+  --text: var(--bold-ink, #0a0a0a);
+  --text-soft: #2a2a26;
+  --muted: var(--bold-muted, #5f5f57);
+  --faint: #8a877b;
+  --ember: var(--bold-ink, #0a0a0a);
+  --ember-soft: var(--bold-paper, #f3f0e4);
+  --font-display: var(--bold-display, "Unbounded", sans-serif);
+  --font-mono: var(--bold-mono, "Courier New", monospace);
+}
+
+/* 头部：标题不换行，按钮靠右并可自动折行 */
+.pool-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.pool-head h2 {
+  margin: 0;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.pool-head p {
+  margin: 3px 0 0;
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.pool-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* 模式切换：方块页签 */
+.pool-mode {
+  padding: 2px;
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.pool-mode :deep(button),
+.pool-toggle {
+  padding: 3px 8px;
+  color: var(--bold-muted, #5f5f57);
+  background: transparent;
+  border: 2px solid transparent;
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.pool-mode :deep(button.is-active),
+.pool-mode :deep(.is-active),
+.pool-toggle.is-active {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+}
+
+/* 素材卡 */
+.asset-list {
+  gap: 8px;
+}
+
+.asset-card {
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  transition:
+    transform 0.16s var(--bold-ease, ease),
+    box-shadow 0.16s var(--bold-ease, ease),
+    background-color 0.16s var(--bold-ease, ease);
+}
+
+.asset-card:hover {
+  box-shadow: 4px 4px 0 var(--bold-ink, #0a0a0a);
+  transform: translate(-2px, -2px);
+}
+
+.asset-card--selected {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  box-shadow: inset 0 0 0 2px var(--bold-ink, #0a0a0a);
+}
+
+.asset-card--selected .asset-copy strong,
+.asset-card--selected .asset-copy span,
+.asset-card--selected .asset-time {
+  color: var(--bold-acid-ink, #080b20);
+}
+
+.asset-card--offline {
+  border-style: dashed;
+  opacity: 0.7;
+}
+
+.asset-thumb {
+  background: var(--bold-ink, #0a0a0a);
+  border-right: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.asset-thumb-fallback,
+.asset-thumb-offline {
+  color: var(--bold-acid-text, #b3c4ff);
+  background: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.asset-thumb-play {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-paper, #f3f0e4);
+}
+
+.asset-copy strong {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.asset-copy span,
+.asset-time,
+.asset-note,
+.pool-foot,
+.pool-progress {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.asset-foot {
+  border-top: 1px solid #d8d5c8;
+}
+
+/* 状态胶囊 */
+.asset-status {
+  padding: 1px 5px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.asset-status--ready {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+}
+
+.asset-status--active {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-warn, #ffcf6b);
+}
+
+.asset-status--error {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+}
+
+/* 空态 / 提示 */
+.pool-empty {
+  color: var(--bold-muted, #5f5f57);
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px dashed var(--bold-ink, #0a0a0a);
+}
+
+.empty-mark {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.pool-warnings,
+.asset-note--offline {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-warn, #ffcf6b);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Element Plus 按钮 */
+.asset-pool :deep(.el-button) {
+  min-height: 26px;
+  padding: 0 8px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: none;
+}
+
+.asset-pool :deep(.el-button:hover:not(.is-disabled)) {
+  color: var(--bold-panel, #fffdf4);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.asset-pool :deep(.el-button--primary) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .asset-card {
+    transition: none;
+  }
+}</style>
