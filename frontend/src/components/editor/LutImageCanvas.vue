@@ -459,4 +459,9 @@ onBeforeUnmount(() => {
   display: block;
   pointer-events: none;
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+
+.lut-image-canvas {
+  background: var(--bold-ink, #0a0a0a);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}</style>

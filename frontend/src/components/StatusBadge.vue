@@ -18,53 +18,65 @@ const meta = computed(() => STATUS_META[props.status])
 </template>
 
 <style scoped>
+/* Gether Bold UI：直角胶囊 + 2px 墨边 + 等宽大写
+   状态用「底色 + 描边 + 文字」三重信号，不只靠颜色 */
 .status-pill {
-  --pill-color: #6f7c75;
-  --pill-bg: #f1f5f2;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  color: var(--pill-color);
-  font-family: var(--font-body);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0;
-  line-height: 1.5;
+  gap: 5px;
+  padding: 2px 7px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+  font-family: var(--bold-mono, "Courier New", monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  line-height: 1.6;
   white-space: nowrap;
-  background: var(--pill-bg);
 }
 
 .status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  color: var(--pill-color);
+  width: 5px;
+  height: 5px;
+  flex: 0 0 auto;
+  border-radius: 0;
+  color: currentColor;
   background: currentColor;
 }
 
+/* 素材就绪：主色实心 */
 .status-pill--ready {
-  --pill-color: #527d9e;
-  --pill-bg: #e8f1f8;
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
 }
 
+/* 处理中：琥珀底，强调「进行中」 */
 .status-pill--active {
-  --pill-color: #a97623;
-  --pill-bg: #fdf1dc;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-warn, #ffcf6b);
 }
 
 .status-pill--active .status-dot {
   animation: pulse-dot 2s ease-out infinite;
 }
 
+/* 完成：墨黑底反白 */
 .status-pill--done {
-  --pill-color: #3f7a5c;
-  --pill-bg: #e4f2e9;
+  color: var(--bold-paper, #f3f0e4);
+  background: var(--bold-ink, #0a0a0a);
 }
 
+/* 失败：只用红色 */
 .status-pill--error {
-  --pill-color: #b55f54;
-  --pill-bg: #fbe9e7;
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-pill--active .status-dot {
+    animation: none;
+  }
 }
 </style>

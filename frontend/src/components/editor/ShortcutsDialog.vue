@@ -183,4 +183,57 @@ kbd {
     grid-template-columns: 1fr;
   }
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+
+.shortcut-groups {
+  display: grid;
+  gap: 12px;
+}
+
+.shortcut-group {
+  padding: 10px;
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.shortcut-group h3,
+.shortcut-group h4 {
+  margin: 0 0 8px;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: -0.01em;
+}
+
+.shortcut-list {
+  display: grid;
+  gap: 6px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+  border-bottom: 1px solid #d8d5c8;
+  color: var(--bold-ink, #0a0a0a);
+  font-size: 11px;
+}
+
+.shortcut-row:last-child {
+  border-bottom: 0;
+}
+
+.shortcut-row kbd,
+.shortcut-dot {
+  padding: 1px 6px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}</style>

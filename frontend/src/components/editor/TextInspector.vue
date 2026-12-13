@@ -1354,4 +1354,227 @@ async function removeItem(): Promise<void> {
   font-size: 9px;
   line-height: 1.5;
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+.text-inspector {
+  --line: var(--bold-ink, #0a0a0a);
+  --line-strong: var(--bold-ink, #0a0a0a);
+  --panel: var(--bold-panel, #fffdf4);
+  --surface-soft: var(--bold-paper, #f3f0e4);
+  --text: var(--bold-ink, #0a0a0a);
+  --text-soft: #2a2a26;
+  --muted: var(--bold-muted, #5f5f57);
+  --faint: #8a877b;
+  --ember: var(--bold-ink, #0a0a0a);
+  --ember-soft: var(--bold-paper, #f3f0e4);
+  --font-display: var(--bold-display, "Unbounded", sans-serif);
+  --font-mono: var(--bold-mono, "Courier New", monospace);
+}
+
+.panel-head {
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.panel-head h2,
+.panel-head h3 {
+  margin: 0;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.panel-head p {
+  margin: 3px 0 0;
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* 分组小标题 */
+.style-subhead,
+.animation-head,
+.tts-head,
+.text-meta {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.text-warn,
+.font-warning,
+.tts-error,
+.text-error {
+  padding: 7px 9px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-warn, #ffcf6b);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.text-error,
+.tts-error {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+}
+
+/* 表单行 */
+.text-row {
+  gap: 6px;
+  padding: 6px 0;
+  border-bottom: 1px solid #d8d5c8;
+}
+
+.text-row:last-child {
+  border-bottom: 0;
+}
+
+.text-row > label,
+.text-row > span:first-child {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.style-editor,
+.text-body,
+.tts-panel,
+.animation-panel,
+.font-hint,
+.shared-hint,
+.row-note,
+.text-note,
+.tts-hint,
+.animation-hint {
+  color: var(--bold-muted, #5f5f57);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.style-editor,
+.tts-panel,
+.animation-panel {
+  padding: 10px;
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+/* 颜色 / 动画格子 */
+.color-grid,
+.style-grid,
+.animation-grid {
+  gap: 6px;
+}
+
+.color-grid :deep(button),
+.animation-grid :deep(button),
+.style-grid :deep(button) {
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+}
+
+.color-grid :deep(button.is-active),
+.animation-grid :deep(button.is-active),
+.style-grid :deep(button.is-active) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  box-shadow: inset 0 0 0 2px var(--bold-panel, #fffdf4);
+}
+
+/* TTS 结果 */
+.tts-result,
+.tts-audio {
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.tts-result-meta {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.text-empty {
+  padding: 18px 12px;
+  color: var(--bold-muted, #5f5f57);
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px dashed var(--bold-ink, #0a0a0a);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* Element Plus 控件 */
+.text-inspector :deep(.el-button) {
+  min-height: 28px;
+  padding: 0 10px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: none;
+}
+
+.text-inspector :deep(.el-button:hover:not(.is-disabled)) {
+  color: var(--bold-panel, #fffdf4);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.text-inspector :deep(.el-button--primary) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+}
+
+.text-inspector :deep(.el-input__wrapper),
+.text-inspector :deep(.el-select__wrapper),
+.text-inspector :deep(.el-textarea__inner) {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  box-shadow: none;
+}
+
+.text-inspector :deep(.el-input-number) {
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.text-inspector :deep(.el-slider__runway) {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  height: 8px;
+}
+
+.text-inspector :deep(.el-slider__bar) {
+  background: var(--bold-acid, #6f8cff);
+}
+
+.text-inspector :deep(.el-slider__button) {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+}
+
+.text-inspector :deep(.el-switch__core) {
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.text-inspector :deep(.el-color-picker__trigger) {
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}</style>

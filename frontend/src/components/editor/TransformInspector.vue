@@ -235,4 +235,124 @@ async function resetTransform(): Promise<void> {
   font-size: 9px;
   line-height: 1.5;
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+
+.panel-head,
+.transform-head {
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.panel-head h2,
+.panel-head h3,
+.transform-head h2,
+.transform-head h3 {
+  margin: 0;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.section-title,
+.menu-label,
+.transform-label,
+.subtitle-meta,
+.overlay-hint,
+.overlay-note,
+.transform-hint,
+.version-desc,
+.change-actor,
+.shortcut-note,
+.agent-events {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.transform-rows {
+  display: grid;
+  gap: 0;
+}
+
+.transform-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid #d8d5c8;
+}
+
+.transform-row:last-child {
+  border-bottom: 0;
+}
+
+.transform-row input,
+.transform-row :deep(.el-input__wrapper) {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.keyframe-toggle {
+  padding: 2px 7px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.keyframe-toggle--track {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+}
+
+.keyframe-toggle--here {
+  color: #fff;
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.transform-inspector :deep(.el-button) {
+  min-height: 26px;
+  padding: 0 9px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: none;
+}
+
+.transform-inspector :deep(.el-button:hover:not(.is-disabled)) {
+  color: var(--bold-panel, #fffdf4);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.transform-inspector :deep(.el-button--primary) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+}
+
+.transform-inspector :deep(.el-input__wrapper),
+.transform-inspector :deep(.el-select__wrapper),
+.transform-inspector :deep(.el-textarea__inner),
+.transform-inspector :deep(.el-input-number) {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  box-shadow: none;
+}</style>

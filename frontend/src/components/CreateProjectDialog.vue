@@ -875,4 +875,353 @@ async function submit() {
     justify-content: flex-end;
   }
 }
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+.create-dialog {
+  --line: var(--bold-ink, #0a0a0a);
+  --panel: var(--bold-panel, #fffdf4);
+  --surface-soft: var(--bold-paper, #f3f0e4);
+  --text: var(--bold-ink, #0a0a0a);
+  --muted: var(--bold-muted, #5f5f57);
+  --faint: #8a877b;
+  --ember: var(--bold-ink, #0a0a0a);
+  --ember-soft: var(--bold-paper, #f3f0e4);
+  --font-display: var(--bold-display, "Unbounded", sans-serif);
+  --font-mono: var(--bold-mono, "Courier New", monospace);
+}
+
+.create-dialog :deep(.el-dialog) {
+  border: 3px solid var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+  background: var(--bold-panel, #fffdf4);
+  box-shadow:
+    10px 10px 0 var(--bold-acid, #6f8cff),
+    15px 15px 0 rgb(10 10 10 / 18%);
+}
+
+.create-dialog :deep(.el-dialog__header) {
+  margin: 0;
+  padding: 18px 20px 12px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.create-dialog :deep(.el-dialog__body) {
+  padding: 18px 20px;
+}
+
+.create-dialog :deep(.el-dialog__footer) {
+  padding: 12px 20px 18px;
+  border-top: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.create-dialog :deep(.el-dialog__headerbtn) {
+  top: 14px;
+  right: 14px;
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+}
+
+.create-dialog :deep(.el-dialog__close) {
+  color: var(--bold-ink, #0a0a0a);
+}
+
+/* 头部 */
+.create-header h2,
+.create-header h3 {
+  margin: 0;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+
+.create-header p {
+  margin: 6px 0 0;
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* 表单分段 */
+.form-section {
+  padding: 12px 0;
+  border-bottom: 1px solid #d8d5c8;
+}
+
+.form-section:last-child {
+  border-bottom: 0;
+}
+
+.section-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.step-index {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.required,
+.optional {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.required {
+  color: var(--bold-red, #ff3b30);
+}
+
+.name-input :deep(.el-input__wrapper) {
+  min-height: 42px;
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  box-shadow: none;
+}
+
+.name-input :deep(.el-input__inner) {
+  font-family: var(--bold-body, sans-serif);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* 画幅选择 */
+.orientation-grid {
+  gap: 8px;
+}
+
+.orientation-card {
+  padding: 10px;
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+  cursor: pointer;
+  transition:
+    transform 0.16s var(--bold-ease, ease),
+    box-shadow 0.16s var(--bold-ease, ease),
+    background-color 0.16s var(--bold-ease, ease);
+}
+
+.orientation-card:hover {
+  box-shadow: 4px 4px 0 var(--bold-ink, #0a0a0a);
+  transform: translate(-2px, -2px);
+}
+
+.orientation-card--active {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  box-shadow: inset 0 0 0 2px var(--bold-ink, #0a0a0a);
+}
+
+.orientation-frame {
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+}
+
+.orientation-card--active .orientation-frame {
+  border-color: var(--bold-acid-ink, #080b20);
+}
+
+.orientation-copy strong {
+  color: inherit;
+  font-family: var(--bold-display, sans-serif);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.orientation-copy span {
+  color: inherit;
+  opacity: 0.8;
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+}
+
+.orientation-check {
+  color: var(--bold-acid-ink, #080b20);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+}
+
+/* 上传区 */
+.video-uploader {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px dashed var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+}
+
+.drop-icon {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+}
+
+.drop-title {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.drop-hint {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.upload-progress :deep(.el-progress-bar__outer) {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+}
+
+.upload-progress :deep(.el-progress-bar__inner) {
+  background: var(--bold-acid, #6f8cff) !important;
+}
+
+.progress-copy {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+/* 已选文件 */
+.selected-files-head {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.selected-file {
+  padding: 6px 8px;
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-bottom-width: 0;
+}
+
+.selected-file:last-child {
+  border-bottom-width: 2px;
+}
+
+.file-copy strong {
+  color: var(--bold-ink, #0a0a0a);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.file-type {
+  padding: 1px 5px;
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.remove-file {
+  color: var(--bold-red, #ff3b30);
+  background: transparent;
+  border: 2px solid currentColor;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.remove-file:hover {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+}
+
+.form-error {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* 底部 */
+.footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.footer-note {
+  margin-right: auto;
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.create-form :deep(.el-button) {
+  min-height: 38px;
+  padding: 0 16px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+  font-family: var(--bold-display, sans-serif);
+  font-size: 12px;
+  font-weight: 900;
+  box-shadow: none;
+}
+
+.create-form :deep(.el-button:hover:not(.is-disabled)) {
+  color: var(--bold-panel, #fffdf4);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.create-form :deep(.el-button--primary) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+  box-shadow: 4px 4px 0 var(--bold-ink, #0a0a0a);
+}
+
+.create-form :deep(.el-button--primary:hover:not(.is-disabled)) {
+  color: var(--bold-acid-text, #b3c4ff);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orientation-card {
+    transition: none;
+  }
+}
 </style>

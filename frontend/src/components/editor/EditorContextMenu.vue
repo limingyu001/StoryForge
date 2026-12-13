@@ -188,4 +188,54 @@ kbd {
   margin: 4px 6px;
   background: var(--line);
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+
+.editor-context-menu {
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  box-shadow: 6px 6px 0 var(--bold-ink, #0a0a0a);
+}
+
+.menu-item {
+  color: var(--bold-ink, #0a0a0a);
+  background: transparent;
+  border: 0;
+  font-family: var(--bold-body, sans-serif);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-acid, #6f8cff);
+}
+
+.menu-item--danger {
+  color: var(--bold-red, #ff3b30);
+  font-weight: 800;
+}
+
+.menu-item--danger:hover {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+}
+
+.menu-item--disabled {
+  color: #8a877b;
+  cursor: not-allowed;
+}
+
+.menu-item--disabled:hover {
+  color: #8a877b;
+  background: transparent;
+}
+
+.menu-divider {
+  border-top: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.menu-label {
+  padding: 4px 10px;
+}</style>

@@ -772,4 +772,213 @@ const easingOptions = Object.entries(SPEED_EASING_LABELS).map(
   color: var(--faint);
   font-size: 8px;
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+
+.list-label,
+.history-label,
+.param-label,
+.output-label,
+.audio-section-head,
+.section-head,
+.row-note,
+.board-note,
+.transcript-meta {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.panel-head,
+.filter-head,
+.inspector-head,
+.speed-head,
+.render-current-head {
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.panel-head h2,
+.panel-head h3,
+.filter-head h2,
+.inspector-head h2,
+.speed-head h2,
+.render-current-head h2 {
+  margin: 0;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.empty-mark {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.type-chip,
+.imported-badge,
+.type-badge,
+.shot-order,
+.shot-state,
+.board-status,
+.track-count,
+.offline-tag,
+.preset-chip,
+.speed-mode,
+.cover-mode,
+.output-chip,
+.segment-time,
+.segment-speaker,
+.candidate-time,
+.applied-title {
+  padding: 1px 6px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.6;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.shot-state--approved,
+.board-status--approved,
+.shot-state--landed,
+.speed-mode--active,
+.cover-mode--active,
+.output-chip--active,
+.preset-chip.is-active,
+.type-chip.is-active,
+.imported-badge {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+}
+
+.shot-state--deviation {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-warn, #ffcf6b);
+}
+
+.shot-state--missing,
+.offline-tag {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+}
+
+.speed-modes {
+  display: flex;
+  gap: 0;
+}
+
+.speed-mode {
+  cursor: pointer;
+  border-right-width: 0;
+}
+
+.speed-mode:last-child {
+  border-right-width: 2px;
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.preset-chip {
+  cursor: pointer;
+}
+
+.curve-chart {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.chart-bg {
+  fill: var(--bold-paper, #f3f0e4);
+}
+
+.chart-grid {
+  stroke: #c9c5b6;
+}
+
+.chart-curve {
+  stroke: var(--bold-ink, #0a0a0a);
+  stroke-width: 2;
+}
+
+.chart-point {
+  fill: var(--bold-acid, #6f8cff);
+  stroke: var(--bold-ink, #0a0a0a);
+  stroke-width: 2;
+}
+
+.chart-point--selected {
+  fill: var(--bold-ink, #0a0a0a);
+}
+
+.chart-label,
+.chart-hint,
+.speed-average,
+.speed-duration,
+.speed-unit,
+.base-speed,
+.uniform-speed,
+.point-title {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.point-editor,
+.point-fields,
+.point-row,
+.easing-field {
+  padding: 8px;
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.speed-curve :deep(.el-button) {
+  min-height: 26px;
+  padding: 0 9px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: none;
+}
+
+.speed-curve :deep(.el-button:hover:not(.is-disabled)) {
+  color: var(--bold-panel, #fffdf4);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.speed-curve :deep(.el-button--primary) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+}
+
+.speed-curve :deep(.el-input__wrapper),
+.speed-curve :deep(.el-select__wrapper),
+.speed-curve :deep(.el-textarea__inner),
+.speed-curve :deep(.el-input-number) {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  box-shadow: none;
+}</style>

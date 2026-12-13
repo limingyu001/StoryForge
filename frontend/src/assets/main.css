@@ -1,3 +1,13 @@
+/* 首页 hero 标题用的宽体展示字（可变字体，粗细轴 200-900）。
+   文件在 frontend/public/fonts/，构建时原样拷到站点根路径。 */
+@font-face {
+  font-family: "Unbounded";
+  src: url("/fonts/Unbounded-VF.woff2") format("woff2");
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
   --bg: #f5f7f3;

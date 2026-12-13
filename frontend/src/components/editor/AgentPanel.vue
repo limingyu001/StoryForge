@@ -587,10 +587,121 @@ const beats = computed(() => store.storyboardBeats)
   display: flex;
   gap: 6px;
 }
-</style>
+
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+
+.panel-head,
+.transform-head {
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.panel-head h2,
+.panel-head h3,
+.transform-head h2,
+.transform-head h3 {
+  margin: 0;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.section-title,
+.menu-label,
+.transform-label,
+.subtitle-meta,
+.overlay-hint,
+.overlay-note,
+.transform-hint,
+.version-desc,
+.change-actor,
+.shortcut-note,
+.agent-events {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.agent-drawer {
+  background: var(--bold-panel, #fffdf4);
+  border-left: 3px solid var(--bold-ink, #0a0a0a);
+}
+
+.agent-message {
+  padding: 10px;
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-size: 12px;
+  line-height: 1.75;
+}
+
+.agent-beats {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  border-left: 3px solid var(--bold-acid, #6f8cff);
+}
+
+.agent-panel :deep(button) {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.agent-empty {
+  color: var(--bold-muted, #5f5f57);
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px dashed var(--bold-ink, #0a0a0a);
+  font-size: 12px;
+  text-align: center;
+}
+
+.agent-panel :deep(.el-button) {
+  min-height: 26px;
+  padding: 0 9px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: none;
+}
+
+.agent-panel :deep(.el-button:hover:not(.is-disabled)) {
+  color: var(--bold-panel, #fffdf4);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.agent-panel :deep(.el-button--primary) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+}
+
+.agent-panel :deep(.el-input__wrapper),
+.agent-panel :deep(.el-select__wrapper),
+.agent-panel :deep(.el-textarea__inner),
+.agent-panel :deep(.el-input-number) {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  box-shadow: none;
+}</style>
 
 <style>
 .agent-drawer .el-drawer__body {
+  background: var(--bold-panel, #fffdf4);
   display: flex;
   flex-direction: column;
   min-height: 0;

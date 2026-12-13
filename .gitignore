@@ -80,3 +80,5 @@ materials/
 
 # --- Assistant workspace memory ---
 .workbuddy/
+materials.zip
+backend/.env.example
