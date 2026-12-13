@@ -10,7 +10,6 @@ import type { Project, ProjectStatus } from '@/types/project'
 import { formatBytes, getProjectMediaCount, getProjectMediaSize } from '@/utils/format'
 
 type FilterKey = 'all' | 'draft' | 'ready' | 'active' | 'done'
-type ThemeKey = 'cobalt' | 'coral' | 'mint' | 'lime'
 
 interface FilterEntry {
   key: FilterKey
@@ -26,14 +25,6 @@ const filters: Array<FilterEntry> = [
   { key: 'done', label: '已完成', hint: '分析或剪辑结束' },
 ]
 
-const THEMES: Array<{ key: ThemeKey; label: string; swatch: string }> = [
-  { key: 'cobalt', label: '钴蓝', swatch: '#6f8cff' },
-  { key: 'coral', label: '珊瑚', swatch: '#ff9a7a' },
-  { key: 'mint', label: '薄荷', swatch: '#86f0c8' },
-  { key: 'lime', label: '柠檬', swatch: '#d9ff1f' },
-]
-
-const THEME_STORAGE_KEY = 'storyforge.bold-theme'
 const ACTIVE_STATUSES: ProjectStatus[] = ['analyzing', 'editing', 'rendering']
 const DONE_STATUSES: ProjectStatus[] = ['analyzed', 'completed']
 
@@ -52,28 +43,6 @@ let deleteReturnFocus: HTMLElement | null = null
 /** 站内一次性提示条，替代浮层消息。 */
 const toast = ref<{ text: string; tone: 'ok' | 'bad' } | null>(null)
 let toastTimer: ReturnType<typeof setTimeout> | undefined
-
-function readStoredTheme(): ThemeKey {
-  try {
-    const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
-    const hit = THEMES.find((entry) => entry.key === stored)
-    if (hit) return hit.key
-  } catch {
-    /* localStorage 不可用时安静回退 */
-  }
-  return 'cobalt'
-}
-
-const theme = ref<ThemeKey>(readStoredTheme())
-
-function setTheme(next: ThemeKey) {
-  theme.value = next
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, next)
-  } catch {
-    /* 忽略写入失败 */
-  }
-}
 
 function showToast(text: string, tone: 'ok' | 'bad' = 'ok') {
   toast.value = { text, tone }
@@ -207,7 +176,7 @@ function handleCreated(project: Project) {
 </script>
 
 <template>
-  <div class="home-view" :data-theme="theme">
+  <div class="home-view">
     <header class="sf-topbar">
       <p class="sf-breadcrumb">
         工作区
@@ -216,19 +185,6 @@ function handleCreated(project: Project) {
       </p>
 
       <div class="sf-topbar-right">
-        <div class="sf-theme-switch" role="group" aria-label="主题主色">
-          <button
-            v-for="entry in THEMES"
-            :key="entry.key"
-            type="button"
-            :style="{ background: entry.swatch }"
-            :aria-label="`切换到${entry.label}主色`"
-            :aria-pressed="theme === entry.key"
-            :title="entry.label"
-            @click="setTheme(entry.key)"
-          ></button>
-        </div>
-
         <button
           type="button"
           class="sf-icon-btn"
@@ -488,34 +444,7 @@ function handleCreated(project: Project) {
   --font-display: var(--bold-display);
 }
 
-/* 四套主色：只换 acid 及派生色，ink / paper / panel 不随主题变 */
-.home-view[data-theme="cobalt"] {
-  --bold-acid: #6f8cff;
-  --bold-acid-text: #b3c4ff;
-  --bold-acid-ink: #080b20;
-  --bold-acid-muted: #101838;
-}
-
-.home-view[data-theme="coral"] {
-  --bold-acid: #ff9a7a;
-  --bold-acid-text: #ffb59d;
-  --bold-acid-ink: #2a0d06;
-  --bold-acid-muted: #4a1a10;
-}
-
-.home-view[data-theme="mint"] {
-  --bold-acid: #86f0c8;
-  --bold-acid-text: #a9f7dc;
-  --bold-acid-ink: #062018;
-  --bold-acid-muted: #0d3a2a;
-}
-
-.home-view[data-theme="lime"] {
-  --bold-acid: #d9ff1f;
-  --bold-acid-text: #d9ff1f;
-  --bold-acid-ink: #0a0a0a;
-  --bold-acid-muted: #2f3208;
-}
+/* 四套主色由 MainLayout 的 .app-frame 提供，本页只继承 --bold-acid / -text / -ink / -muted */
 
 .home-view ::selection {
   color: var(--bold-acid-ink);
@@ -565,28 +494,6 @@ function handleCreated(project: Project) {
   display: flex;
   align-items: center;
   gap: 14px;
-}
-
-.sf-theme-switch {
-  display: flex;
-  gap: 6px;
-}
-
-.sf-theme-switch button {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 2px solid var(--bold-ink);
-  transition: transform 0.14s var(--bold-ease);
-}
-
-.sf-theme-switch button:hover {
-  transform: translate(-1px, -1px);
-}
-
-.sf-theme-switch button[aria-pressed="true"] {
-  outline: 3px solid var(--bold-ink);
-  outline-offset: 2px;
 }
 
 .sf-icon-btn {
@@ -1544,6 +1451,11 @@ function handleCreated(project: Project) {
   .sf-filterbar {
     overflow-x: auto;
     flex-wrap: nowrap;
+    scrollbar-width: none;
+  }
+
+  .sf-filterbar::-webkit-scrollbar {
+    display: none;
   }
 
   .sf-filterbar-label {
