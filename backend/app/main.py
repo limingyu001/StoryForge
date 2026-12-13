@@ -59,6 +59,18 @@ async def lifespan(app: FastAPI):
     settings.storage_root.mkdir(parents=True, exist_ok=True)
     if settings.auto_create_tables:
         init_db()
+    # A reload/restart kills in-process agent threads and loses drafts. Close
+    # any turn left in running/queued so the workbench does not poll forever.
+    try:
+        from app.agent.store import AgentStore
+        from app.db.session import SessionLocal
+
+        with SessionLocal() as db:
+            recovered = AgentStore().recover_interrupted(db)
+        if recovered:
+            logger.warning("Interrupted agent turns: %s", recovered)
+    except Exception:
+        logger.exception("Could not recover interrupted agent turns")
     # Mark interrupted runs failed and re-enqueue queued ones.
     get_analysis_service().recover_on_startup()
     logger.info("Storage root: %s", settings.storage_root)

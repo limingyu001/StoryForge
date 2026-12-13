@@ -27,8 +27,10 @@ class DirectorSession(Base):
     project_id: Mapped[str] = mapped_column(
         String(40), nullable=False, index=True
     )
-    plan_job_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default="", server_default=""
+    # A session exists before its first turn, so it may not have a plan job
+    # yet. The FK still applies when a real job id is present.
+    plan_job_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, default=None
     )
     status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="active", index=True

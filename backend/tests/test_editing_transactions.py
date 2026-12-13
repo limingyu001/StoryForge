@@ -306,3 +306,116 @@ def test_transaction_add_copies_speed_and_effects_with_new_ids(
     assert len(item["effects"]) == 1
     assert item["effects"][0]["id"] != "fx_000000000001"
     assert item["effects"][0]["type"] == "mono"
+
+def test_transaction_allows_temporary_overlap_resolved_later(
+    api_client, project_media, analysis_run
+) -> None:
+    project_id, _ = project_media
+    document = _document(api_client, project_id)
+    asset_id = document["assets"][0]["id"]
+    sequence = document["sequences"][0]
+    sequence_id = sequence["id"]
+    base = f"/api/projects/{project_id}/editing/sequences/{sequence_id}/items"
+
+    def add_clip(revision: int, start: int, out_ms: int, key: str) -> dict:
+        response = api_client.post(
+            base,
+            json={
+                "asset_id": asset_id,
+                "timeline_start_ms": start,
+                "source_out_ms": out_ms,
+                "link_audio": False,
+                "expected_revision": revision,
+                "idempotency_key": key,
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    first = add_clip(sequence["revision"], 0, 5000, "temp-overlap-1")
+    second = add_clip(first["revision"], 5000, 3000, "temp-overlap-2")
+    first_id = first["created_item"]["id"]
+    second_id = second["created_item"]["id"]
+
+    response = api_client.post(
+        _tx_url(project_id),
+        json={
+            "operations": [
+                {
+                    "op": "update_item",
+                    "item_id": first_id,
+                    "payload": {"source_out_ms": 7000},
+                },
+                {
+                    "op": "update_item",
+                    "item_id": second_id,
+                    "payload": {"timeline_start_ms": 7000},
+                },
+            ],
+            "expected_revision": second["revision"],
+            "idempotency_key": "temp-overlap-tx",
+        },
+    )
+    assert response.status_code == 200, response.text
+    stored = _document(api_client, project_id)
+    video = next(
+        track
+        for track in stored["sequences"][0]["tracks"]
+        if track["type"] == "video"
+    )
+    items = {item["id"]: item for item in video["items"]}
+    assert items[first_id]["timeline_end_ms"] == 7000
+    assert items[second_id]["timeline_start_ms"] == 7000
+
+
+def test_transaction_overlap_error_reports_conflict_range(
+    api_client, project_media, analysis_run
+) -> None:
+    project_id, _ = project_media
+    document = _document(api_client, project_id)
+    asset_id = document["assets"][0]["id"]
+    sequence = document["sequences"][0]
+    sequence_id = sequence["id"]
+    base = f"/api/projects/{project_id}/editing/sequences/{sequence_id}/items"
+
+    first = api_client.post(
+        base,
+        json={
+            "asset_id": asset_id,
+            "source_out_ms": 5000,
+            "link_audio": False,
+            "expected_revision": sequence["revision"],
+        },
+    ).json()
+    second = api_client.post(
+        base,
+        json={
+            "asset_id": asset_id,
+            "timeline_start_ms": 5000,
+            "source_out_ms": 3000,
+            "link_audio": False,
+            "expected_revision": first["revision"],
+        },
+    ).json()
+
+    response = api_client.post(
+        _tx_url(project_id),
+        json={
+            "operations": [
+                {
+                    "op": "update_item",
+                    "item_id": first["created_item"]["id"],
+                    "payload": {"source_out_ms": 7000},
+                }
+            ],
+            "expected_revision": second["revision"],
+        },
+    )
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "EDITING_ITEM_OVERLAP"
+    assert detail["conflict_item_id"] == second["created_item"]["id"]
+    assert detail["conflict_start_ms"] == 5000
+    assert detail["conflict_end_ms"] == 8000
+    assert detail["candidate_start_ms"] == 0
+    assert detail["candidate_end_ms"] == 7000

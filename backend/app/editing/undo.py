@@ -13,6 +13,7 @@ from app.editing.core import current_actor
 from app.editing.ids import new_id
 from app.editing.migrations import migrate_document
 from app.editing.schema import EditingDocument, LastWrite
+from app.editing.text_layout import migrate_text_positions
 from app.editing.time import utc_now_iso
 from app.editing.validation import validate_document
 from app.models.project import Project
@@ -53,8 +54,8 @@ class UndoMixin:
                     warnings.append("已跳过一条不属于本项目的撤销记录")
                     self.store.undo.discard(path)
                     continue
-                if snapshot.schema_version == "1.0":
-                    snapshot = migrate_document(snapshot)
+                snapshot = migrate_document(snapshot)
+                snapshot, _ = migrate_text_positions(snapshot, stamp=False)
 
                 restored = self._merge_restored(loaded.document, snapshot)
                 # Assets are synced from uploads/analysis outside user

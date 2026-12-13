@@ -25,6 +25,10 @@ from app.editing.schema import (
     TrackState,
     build_default_text_style,
 )
+from app.editing.text_layout import (
+    TEXT_LAYOUT_EXTENSION,
+    text_layout_marker,
+)
 from app.editing.time import utc_now_iso
 from app.models.analysis import AnalysisRun
 from app.models.media_file import MediaFile
@@ -285,7 +289,7 @@ def build_document(
         transcripts=[],
         storyboards=[],
         sequences=[build_default_sequence(settings, now=now)],
-        extensions={},
+        extensions={TEXT_LAYOUT_EXTENSION: text_layout_marker()},
     )
 
 

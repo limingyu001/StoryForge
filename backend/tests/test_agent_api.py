@@ -114,6 +114,7 @@ def _install_orchestrator(api_client, sqlite_factory):
     settings = get_settings().model_copy(
         update={
             "agent_run_inline": True,
+            "agent_turn_planner_enabled": False,
             "agent_editor_stage_steps": 6,
             "agent_editor_repair_rounds": 0,
         }

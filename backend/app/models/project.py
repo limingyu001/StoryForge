@@ -52,6 +52,12 @@ class Project(Base):
         default=ProjectOrientation.LANDSCAPE.value,
         server_default=ProjectOrientation.LANDSCAPE.value,
     )
+    # Optional user lock for the director's authoring mode. ``None`` lets the
+    # director choose between a beat storyboard and a precise shotsList per
+    # turn; when set, the project always uses that mode for new cuts.
+    agent_mode: Mapped[str | None] = mapped_column(
+        String(16), nullable=True, default=None
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

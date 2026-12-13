@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from app.editing.schema import (
     ItemTransform,
     TextStyleShadow,
@@ -212,3 +214,101 @@ def test_two_texts_can_share_the_same_time_on_different_tracks(
     assert len(subtitle_tracks) == 2
     assert subtitle_tracks[0].items[0].id == first.created_item.id
     assert subtitle_tracks[1].items[0].id == second.created_item.id
+
+def test_role_update_does_not_move_existing_text(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    sequence_id = _bootstrap(editing_service, sqlite_factory, project_id)
+    added = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                kind="text",
+                content="不动的位置",
+                role="title",
+                duration_ms=3000,
+                text_style=_custom_style(),
+                transform=ItemTransform(x=120, y=-80, rotation=-8),
+                expected_revision=1,
+            ),
+        ),
+    )
+    item = added.created_item
+    assert item is not None
+    before = item.transform.model_dump()
+
+    updated = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.update_item(
+            db,
+            project,
+            sequence_id,
+            item.id,
+            UpdateItemRequest(
+                role="subtitle",
+                expected_revision=added.sequence.revision,
+            ),
+        ),
+    )
+    changed = updated.updated_items[0]
+    assert changed.text.role == "subtitle"
+    assert changed.transform.model_dump() == before
+
+
+def test_text_creation_defaults_follow_role_only_on_create(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        loaded = editing_service.ensure_document(db, project)
+        sequence_id = loaded.document.sequences[0].id
+        height = loaded.document.sequences[0].format.height
+        revision = loaded.document.sequences[0].revision
+
+    subtitle = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                kind="text",
+                content="默认字幕",
+                role="subtitle",
+                duration_ms=3000,
+                expected_revision=revision,
+            ),
+        ),
+    )
+    assert subtitle.created_item.transform.y == pytest.approx(0.32 * height)
+
+    title = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                kind="text",
+                content="默认标题",
+                role="title",
+                duration_ms=3000,
+                timeline_start_ms=3000,
+                expected_revision=subtitle.sequence.revision,
+            ),
+        ),
+    )
+    assert title.created_item.transform.y == pytest.approx(0)

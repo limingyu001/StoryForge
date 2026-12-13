@@ -48,6 +48,95 @@ class OperationSpec:
 
 _ITEM_ID = {"type": "string"}
 
+_TRANSFORM_SCHEMA = {
+    "type": "object",
+    "description": (
+        "只允许 x/y/scale/rotation/opacity/anchor/keyframes 及显式单位别名 "
+        "x_pct/y_pct（百分比）或 x_ratio/y_ratio（比例）；值必须是真实数字，"
+        "不要用 pos_x/scale_x 等字段，也不要用 \"?\" 占位。"
+        "x/y 是画面像素，不是 0–1 比例；上移 10% 画面高度可写 "
+        "{\"y_pct\": -10} 或 {\"y\": -0.1 * frame.height_px}。"
+    ),
+    "properties": {
+        "x": {
+            "type": "number",
+            "description": "水平位移，单位像素（右为正），不是比例",
+        },
+        "y": {
+            "type": "number",
+            "description": "垂直位移，单位像素（下为正），不是比例",
+        },
+        "x_pct": {
+            "type": "number",
+            "description": "水平位移，画面宽度的百分比（5 = 右移 5%）",
+        },
+        "y_pct": {
+            "type": "number",
+            "description": "垂直位移，画面高度的百分比（-10 = 上移 10%）",
+        },
+        "x_ratio": {
+            "type": "number",
+            "description": "水平位移，画面宽度的比例（0.05 = 右移 5%）",
+        },
+        "y_ratio": {
+            "type": "number",
+            "description": "垂直位移，画面高度的比例（-0.1 = 上移 10%）",
+        },
+        "scale": {"type": "number", "minimum": 0.01, "maximum": 10.0},
+        "rotation": {
+            "type": "number",
+            "minimum": -3600,
+            "maximum": 3600,
+            "description": "旋转角度",
+        },
+        "opacity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "anchor": {
+            "type": "string",
+            "enum": [
+                "center",
+                "top_left",
+                "top_right",
+                "bottom_left",
+                "bottom_right",
+            ],
+        },
+        "keyframes": {
+            "type": "object",
+            "description": (
+                '按属性名给关键帧，例如 '
+                '{"opacity": [{"at_ms": 0, "value": 0}, '
+                '{"at_ms": 300, "value": 1}]}'
+            ),
+        },
+    },
+    "additionalProperties": False,
+}
+
+_TEXT_POSITION_SCHEMA = {
+    "type": "object",
+    "description": (
+        "文字的绝对位置，单位是画面百分比（0–100）："
+        "x_pct=50 为水平居中，y_pct=82 为下三分之一。"
+        "只用于 kind=text；与 transform.x/y 互斥。"
+        "改文字位置优先用这个字段。"
+    ),
+    "properties": {
+        "x_pct": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "文字锚点在画面中的水平百分比",
+        },
+        "y_pct": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "文字锚点在画面中的垂直百分比（82 ≈ 下三分之一）",
+        },
+    },
+    "additionalProperties": False,
+}
+
 
 class OperationRegistry:
     def __init__(self) -> None:
@@ -117,7 +206,8 @@ class OperationRegistry:
         self._add(
             OperationSpec(
                 "add_item",
-                "加片段/字幕/叠加层；clip 必须给 asset_id 和源出入点",
+                "加片段/字幕/叠加层；clip 必须给 asset_id 和 source_in_ms/source_out_ms"
+                "（不要写 source_start_ms/source_end_ms）；文字位置用 position",
                 _obj(
                     kind={
                         "type": "string",
@@ -126,19 +216,29 @@ class OperationRegistry:
                     asset_id={"type": "string"},
                     track_id={"type": "string"},
                     timeline_start_ms={"type": "integer"},
-                    source_in_ms={"type": "integer"},
-                    source_out_ms={"type": "integer"},
-                    duration_ms={"type": "integer"},
+                    source_in_ms={
+                        "type": "integer",
+                        "description": "素材入点；不要写 source_start_ms",
+                    },
+                    source_out_ms={
+                        "type": "integer",
+                        "description": "素材出点；clip 必填，不要写 source_end_ms",
+                    },
+                    duration_ms={
+                        "type": "integer",
+                        "description": "可选；clip 无 source_out_ms 时由入点+时长推导出点",
+                    },
                     beat_id={"type": "string"},
                     content={"type": "string"},
                     role={"type": "string"},
                     style_id={"type": "string"},
+                    position=_TEXT_POSITION_SCHEMA,
                     art_text={"type": "object"},
                     fit={
                         "type": "string",
                         "enum": ["contain", "cover", "original"],
                     },
-                    transform={"type": "object"},
+                    transform=_TRANSFORM_SCHEMA,
                     blend_mode={"type": "string"},
                     effects={"type": "array"},
                     link_audio={"type": "boolean"},
@@ -174,16 +274,26 @@ class OperationRegistry:
         self._add(
             OperationSpec(
                 "update_item",
-                "改片段时间线位置、源出入点、速度、文本、样式、音频包络等",
+                "改片段时间线位置、源出入点、速度、文本、样式、音频包络等；文字绝对位置用 position",
                 _obj(
                     item_id=_ITEM_ID,
                     timeline_start_ms={"type": "integer"},
-                    source_in_ms={"type": "integer"},
-                    source_out_ms={"type": "integer"},
-                    duration_ms={"type": "integer"},
+                    source_in_ms={
+                        "type": "integer",
+                        "description": "素材入点；不要写 source_start_ms",
+                    },
+                    source_out_ms={
+                        "type": "integer",
+                        "description": "素材出点；clip 必填，不要写 source_end_ms",
+                    },
+                    duration_ms={
+                        "type": "integer",
+                        "description": "可选；clip 无 source_out_ms 时由入点+时长推导出点",
+                    },
                     speed={"type": "number", "minimum": 0.25, "maximum": 4.0},
                     speed_curve={"type": "object"},
-                    transform={"type": "object"},
+                    transform=_TRANSFORM_SCHEMA,
+                    position=_TEXT_POSITION_SCHEMA,
                     blend_mode={"type": "string"},
                     enabled={"type": "boolean"},
                     content={"type": "string"},
@@ -205,7 +315,30 @@ class OperationRegistry:
                             "source_out_ms": 7400,
                             "speed": 1.2,
                         },
-                    }
+                    },
+                    {
+                        "op": "update_item",
+                        "payload": {
+                            "item_id": "itm_...",
+                            "transform": {
+                                "scale": 1.05,
+                                "opacity": 0.9,
+                                "keyframes": {
+                                    "opacity": [
+                                        {"at_ms": 0, "value": 0},
+                                        {"at_ms": 300, "value": 1},
+                                    ]
+                                },
+                            },
+                        },
+                    },
+                    {
+                        "op": "update_item",
+                        "payload": {
+                            "item_id": "itm_...",
+                            "position": {"x_pct": 50, "y_pct": 15},
+                        },
+                    },
                 ],
                 errors=["EDITING_ITEM_NOT_FOUND", "EDITING_ITEM_OVERLAP"],
                 recovery="先用 read_item 确认 item id 和当前字段",
@@ -261,13 +394,47 @@ class OperationRegistry:
         )
         self._add(
             OperationSpec(
+                "animate",
+                "给文字/艺术字加入场或出场动画。导演只表达动画意图；"
+                "剪辑按对象类型实现：文字写 text_style.animation，"
+                "艺术字/叠加写 transform.keyframes",
+                _obj(
+                    item_id=_ITEM_ID,
+                    preset={
+                        "type": "string",
+                        "enum": ["fade", "slide_up", "slide_down", "pop"],
+                    },
+                    in_ms={"type": "integer", "minimum": 0, "maximum": 10000},
+                    out_ms={"type": "integer", "minimum": 0, "maximum": 10000},
+                ),
+                category="visual",
+                stage=["visual", "subtitles"],
+                examples=[
+                    {
+                        "op": "animate",
+                        "item_id": "itm_...",
+                        "payload": {"preset": "fade", "in_ms": 300},
+                    }
+                ],
+                recovery="目标不存在时先 read_item；具体实现交给剪辑",
+            )
+        )
+        self._add(
+            OperationSpec(
                 "add_effect",
-                "给片段加效果（type 来自 read_capabilities 的效果目录）",
+                "给片段加效果（type 来自 read_capabilities 的效果目录）；"
+                "只支持静态参数，不要写 keyframes；入场动画用 update_item 的 "
+                "text_style.animation（文字）或 transform.keyframes（叠加/艺术字）",
                 _obj(
                     item_id=_ITEM_ID,
                     type={"type": "string"},
                     enabled={"type": "boolean"},
-                    params={"type": "object"},
+                    params={
+                        "type": "object",
+                        "description": (
+                            '{"参数名":{"value":静态值}}；不支持 keyframes'
+                        ),
+                    },
                 ),
                 category="effect",
                 stage=["visual"],
@@ -375,19 +542,80 @@ class OperationRegistry:
         )
         self._add(
             OperationSpec(
+                "replace_clip_source",
+                "换片段素材/源区间，保留时间线位置、transform、效果和联动音频"
+                "（内部 delete + add）",
+                _obj(
+                    item_id=_ITEM_ID,
+                    asset_id={"type": "string"},
+                    source_in_ms={"type": "integer"},
+                    source_out_ms={"type": "integer"},
+                    timeline_start_ms={"type": "integer"},
+                    speed={"type": "number", "minimum": 0.25, "maximum": 4.0},
+                    link_audio={"type": "boolean"},
+                    preserve_effects={"type": "boolean"},
+                    preserve_transform={"type": "boolean"},
+                ),
+                category="timeline",
+                stage=["first_cut", "fine_cut"],
+                examples=[
+                    {
+                        "op": "replace_clip_source",
+                        "payload": {
+                            "item_id": "itm_...",
+                            "asset_id": "ast_...",
+                            "source_in_ms": 1200,
+                            "source_out_ms": 6400,
+                        },
+                    }
+                ],
+                errors=[
+                    "EDITING_ITEM_NOT_FOUND",
+                    "EDITING_SOURCE_RANGE",
+                    "EDITING_ITEM_OVERLAP",
+                ],
+                recovery=(
+                    "新源区间不能超过素材时长；如果新片段更长会与后一个片段"
+                    "重叠，先移动/修剪后一个片段或缩短出点。"
+                ),
+            )
+        )
+        self._add(
+            OperationSpec(
                 "add_text",
-                "加字幕/标题/叠加文字，或用 item_id + content/style 改文字",
+                "加字幕/标题/叠加文字，或用 item_id + content/style/position 改文字；role 只表示语义，不定位",
                 _obj(
                     content={"type": "string"},
+                    text={"type": "string"},
                     timeline_start_ms={"type": "integer"},
+                    start_ms={"type": "integer"},
+                    end_ms={"type": "integer"},
                     duration_ms={"type": "integer"},
                     track_id={"type": "string"},
                     role={"type": "string"},
                     style_id={"type": "string"},
                     text_style={"type": "object"},
+                    position=_TEXT_POSITION_SCHEMA,
                     beat_id={"type": "string"},
                     item_id={"type": "string"},
+                    items={"type": "array", "items": {"type": "object"}},
                 ),
+                examples=[
+                    {
+                        "content": "顶部标题",
+                        "role": "title",
+                        "start_ms": 0,
+                        "duration_ms": 3000,
+                        "position": {"x_pct": 50, "y_pct": 15},
+                    },
+                    {
+                        "content": "这句字幕",
+                        "role": "subtitle",
+                        "start_ms": 3000,
+                        "end_ms": 6000,
+                        "position": {"x_pct": 50, "y_pct": 82},
+                    },
+                ],
                 category="subtitle",
                 stage=["first_cut", "subtitles", "visual"],
                 errors=["EDITING_TEXT_EMPTY", "EDITING_ITEM_OVERLAP"],
@@ -474,7 +702,7 @@ class OperationRegistry:
         self._add(
             OperationSpec(
                 "update_text_style",
-                "改共享文本样式（字体、字号、颜色、描边、安全区等）",
+                "改共享文本样式（字体、字号、颜色、描边、安全区等）；样式不再控制文字位置",
                 _obj(
                     style_id={"type": "string"},
                     name={"type": "string"},
@@ -483,7 +711,6 @@ class OperationRegistry:
                     stroke={"type": "object"},
                     shadow={"type": "object"},
                     background={"type": "object"},
-                    position={"type": "object"},
                     alignment={"type": "string"},
                     line_height={"type": "number"},
                     max_chars_per_line={"type": "integer"},
@@ -494,7 +721,8 @@ class OperationRegistry:
                 stage=["subtitles", "visual"],
                 errors=["EDITING_STYLE_NOT_FOUND"],
                 recovery="先用 read_dependencies 确认 style_id；"
-                "只改一条字幕时用 update_item 的 text_style",
+                "只改一条字幕时用 update_item 的 text_style；"
+                "改文字位置用 update_item 的 position",
             )
         )
         self._add(

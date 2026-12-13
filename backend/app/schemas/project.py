@@ -7,9 +7,15 @@ from app.models.project import ProjectOrientation, ProjectStatus
 from app.schemas.media import MediaFileRead
 
 
+ProjectAgentMode = Literal["storyboard", "shot_list"]
+
+
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     orientation: Literal["landscape", "portrait", "square"]
+    # Optional, explicit authoring mode. ``None`` keeps the default behavior:
+    # the director decides between storyboard and shotsList each turn.
+    agent_mode: ProjectAgentMode | None = None
 
     @field_validator("name")
     @classmethod
@@ -27,6 +33,7 @@ class ProjectRead(BaseModel):
     name: str
     status: ProjectStatus
     orientation: ProjectOrientation
+    agent_mode: ProjectAgentMode | None = None
     created_at: datetime
     updated_at: datetime
     media_files: list[MediaFileRead] = Field(default_factory=list)

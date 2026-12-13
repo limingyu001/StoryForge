@@ -7,6 +7,7 @@ import { extractErrorMessage } from '@/api/client'
 import { useProjectStore } from '@/stores/projects'
 import type {
   Project,
+  ProjectAgentMode,
   ProjectOrientation,
 } from '@/types/project'
 import { ORIENTATION_LABELS } from '@/types/project'
@@ -22,6 +23,8 @@ const emit = defineEmits<{
 const store = useProjectStore()
 const name = ref('')
 const orientation = ref<ProjectOrientation | ''>('')
+const lockAgentMode = ref(false)
+const agentMode = ref<ProjectAgentMode | ''>('')
 const selectedFiles = ref<File[]>([])
 const formError = ref('')
 const uploadRef = ref<UploadInstance>()
@@ -34,6 +37,23 @@ const orientationOptions: {
   { value: 'landscape', ratio: '16 / 9', hint: '适合横屏播放、电脑和电视' },
   { value: 'portrait', ratio: '9 / 16', hint: '适合手机竖屏、短视频' },
   { value: 'square', ratio: '1 / 1', hint: '适合社交平台方形画幅' },
+]
+
+const agentModeOptions: {
+  value: ProjectAgentMode
+  label: string
+  hint: string
+}[] = [
+  {
+    value: 'storyboard',
+    label: 'Storyboard',
+    hint: '导演只定段落目的、时长和倾向素材，剪辑自由选镜头、定出入点。',
+  },
+  {
+    value: 'shot_list',
+    label: 'ShotsList',
+    hint: '导演逐段指定素材和精确出入点，剪辑严格照单落地，适合按脚本复刻。',
+  },
 ]
 
 const progress = computed(() => store.uploadProgress)
@@ -71,9 +91,18 @@ function resetForm() {
   if (isBusy.value) return
   name.value = ''
   orientation.value = ''
+  lockAgentMode.value = false
+  agentMode.value = ''
   selectedFiles.value = []
   formError.value = ''
   uploadRef.value?.clearFiles()
+}
+
+function toggleAgentModeLock(value: boolean | string | number) {
+  lockAgentMode.value = Boolean(value)
+  if (!lockAgentMode.value) {
+    agentMode.value = ''
+  }
 }
 
 async function submit() {
@@ -92,6 +121,10 @@ async function submit() {
     formError.value = '先选择视频方向，画幅确定后整条时间线都会按它输出'
     return
   }
+  if (lockAgentMode.value && !agentMode.value) {
+    formError.value = '打开了手动模式开关，请选择 Storyboard 或 ShotsList'
+    return
+  }
 
   formError.value = ''
   try {
@@ -99,6 +132,7 @@ async function submit() {
       projectName,
       orientation.value,
       selectedFiles.value,
+      lockAgentMode.value ? agentMode.value || null : null,
     )
     if (result.uploadError) {
       ElMessage.warning(`项目建好了，但部分素材没有传上去：${result.uploadError}`)
@@ -193,6 +227,56 @@ async function submit() {
         <div class="section-label">
           <span class="step-index">3</span>
           <div>
+            <h3>AI 剪辑模式 <span class="optional">可选</span></h3>
+            <p>
+              默认由导演每轮判断用故事板还是精确清单。打开开关后，项目会锁定
+              你选的模式，之后的新剪和重剪都按它执行。
+            </p>
+          </div>
+        </div>
+
+        <div class="mode-switch">
+          <div class="mode-switch-copy">
+            <strong>手动选择模式</strong>
+            <small>适合希望每次都用同一种工作方式的项目。</small>
+          </div>
+          <el-switch
+            :model-value="lockAgentMode"
+            :disabled="isBusy"
+            @update:model-value="toggleAgentModeLock"
+          />
+        </div>
+
+        <div
+          v-if="lockAgentMode"
+          class="agent-mode-grid"
+          role="radiogroup"
+          aria-label="AI 剪辑模式"
+        >
+          <button
+            v-for="option in agentModeOptions"
+            :key="option.value"
+            type="button"
+            class="agent-mode-card"
+            :class="{ 'agent-mode-card--active': agentMode === option.value }"
+            role="radio"
+            :aria-checked="agentMode === option.value"
+            :disabled="isBusy"
+            @click="agentMode = option.value"
+          >
+            <span class="agent-mode-copy">
+              <strong>{{ option.label }}</strong>
+              <small>{{ option.hint }}</small>
+            </span>
+            <span class="orientation-check" aria-hidden="true">✓</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="form-section">
+        <div class="section-label">
+          <span class="step-index">4</span>
+          <div>
             <h3>素材 <span class="optional">可以一次选多个</span></h3>
             <p>拖进来或一次选择多个素材，它们会一起放进这个项目。</p>
           </div>
@@ -267,7 +351,9 @@ async function submit() {
 
     <template #footer>
       <div class="dialog-footer">
-        <p class="footer-note">素材可以稍后再补，视频方向必须现在选。</p>
+        <p class="footer-note">
+          素材可以稍后再补，视频方向必须现在选；AI 模式不选就由导演每轮判断。
+        </p>
         <div class="footer-actions">
           <el-button text :disabled="isBusy" @click="visible = false">取消</el-button>
           <el-button type="primary" :loading="store.creating" :disabled="isBusy" @click="submit">
@@ -456,6 +542,93 @@ async function submit() {
 .orientation-card--active .orientation-check {
   opacity: 1;
   transform: scale(1);
+}
+
+.mode-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+  background: #fbfcfa;
+}
+
+.mode-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mode-switch-copy strong {
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mode-switch-copy small {
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.agent-mode-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.agent-mode-card {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+  text-align: left;
+  background: #fbfcfa;
+  transition:
+    border-color 160ms ease,
+    background 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.agent-mode-card:hover:not(:disabled) {
+  border-color: #cfe3d7;
+  background: #ffffff;
+}
+
+.agent-mode-card--active {
+  border-color: var(--ember);
+  background: var(--ember-soft);
+  box-shadow: 0 0 0 1px var(--ember);
+}
+
+.agent-mode-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.agent-mode-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 14px;
+}
+
+.agent-mode-copy strong {
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.agent-mode-copy small {
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 1.55;
 }
 
 .name-input :deep(.el-input__wrapper) {
@@ -680,6 +853,10 @@ async function submit() {
   }
 
   .orientation-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .agent-mode-grid {
     grid-template-columns: 1fr;
   }
 

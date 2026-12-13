@@ -1,11 +1,11 @@
 # StoryForge 素材库 Manifest 规范：自定义滤镜与转场
 
-> 适用版本：工程 schema `1.3`，素材库 manifest v1
+> 适用版本：工程 schema `1.7`（滤镜/转场字段自 1.3 起未变），素材库 manifest v1
 > 状态：**已实现**。内置滤镜/转场和用户素材库使用同一套 JSON 规范。
 
 ## 1. 设计目标
 
-在线素材库未来会提供大量滤镜和转场。为了避免每个素材都要求改代码，StoryForge 把滤镜和转场定义成**声明式 JSON manifest**：
+在线素材库会提供大量滤镜和转场。为了避免每个素材都要求改代码，StoryForge 把滤镜和转场定义成**声明式 JSON manifest**：
 
 - 滤镜：颜色矩阵 + 通道曲线 + 高斯模糊/锐化 + `.cube` 3D LUT + 安全表达式，由统一的预览/导出渲染器执行；
 - 转场：从固定渲染器原语（叠化/滑动/擦除/缩放）中选择，配置参数和时长范围；
@@ -419,4 +419,4 @@ manifest 只能选择这些原语并配置参数，**不能注入新的渲染代
 - `color_correct` 已从核心效果迁移为内置滤镜 manifest，旧工程的 `color_correct` 效果会直接按新滤镜渲染；
 - 内置滤镜包括 `warm_film`、`mono`、`cool_tone`、`vivid`、`soft_blur`、`sharpen`、`warm_lut`、`color_correct`，全部通过 manifest 加载并进入预览/导出；
 - 旧工程没有滤镜效果时完全不受影响；
-- schema 仍为 `1.3`：滤镜使用现有 `EffectInstance` / `EffectParam`，没有新增持久化字段。
+- 滤镜仍使用现有 `EffectInstance` / `EffectParam`，自 schema `1.3` 起没有新增持久化字段；当前工程 schema 为 `1.7`（后续版本增加的是字体、叠加、音频包络、beat 等，不涉及滤镜结构）。

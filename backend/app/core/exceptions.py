@@ -64,6 +64,21 @@ class AssetLibraryUnavailableError(AssetLibraryError):
         super().__init__(message)
 
 
+class AssetLibraryTimeoutError(AssetLibraryUnavailableError):
+    """The caller's overall import budget ran out mid-download.
+
+    ``httpx`` timeouts are per socket operation, so a slow-drip upstream can
+    feed one chunk every few seconds forever. The agent sets a wall-clock
+    deadline around a whole import; the client checks it between requests and
+    between chunks so one material cannot freeze a turn for minutes.
+    """
+
+    code = "ASSET_LIBRARY_TIMEOUT"
+
+    def __init__(self, message: str = "在线素材库导入超时") -> None:
+        super().__init__(message)
+
+
 class AssetLibraryNotFoundError(AssetLibraryError):
     code = "ASSET_LIBRARY_ASSET_NOT_FOUND"
     http_status = 404
@@ -368,10 +383,24 @@ class EditingItemOverlapError(EditingError):
         *,
         path: str | None = None,
         current_revision: int | None = None,
+        track_id: str | None = None,
+        candidate_item_id: str | None = None,
+        conflict_item_id: str | None = None,
+        conflict_start_ms: int | None = None,
+        conflict_end_ms: int | None = None,
+        candidate_start_ms: int | None = None,
+        candidate_end_ms: int | None = None,
     ) -> None:
         super().__init__(message)
         self.path = path
         self.current_revision = current_revision
+        self.track_id = track_id
+        self.candidate_item_id = candidate_item_id
+        self.conflict_item_id = conflict_item_id
+        self.conflict_start_ms = conflict_start_ms
+        self.conflict_end_ms = conflict_end_ms
+        self.candidate_start_ms = candidate_start_ms
+        self.candidate_end_ms = candidate_end_ms
 
     def to_detail(self) -> dict:
         detail = super().to_detail()
@@ -379,6 +408,17 @@ class EditingItemOverlapError(EditingError):
             detail["path"] = self.path
         if self.current_revision is not None:
             detail["current_revision"] = self.current_revision
+        for key, value in (
+            ("track_id", self.track_id),
+            ("candidate_item_id", self.candidate_item_id),
+            ("conflict_item_id", self.conflict_item_id),
+            ("conflict_start_ms", self.conflict_start_ms),
+            ("conflict_end_ms", self.conflict_end_ms),
+            ("candidate_start_ms", self.candidate_start_ms),
+            ("candidate_end_ms", self.candidate_end_ms),
+        ):
+            if value is not None:
+                detail[key] = value
         return detail
 
 
@@ -392,10 +432,18 @@ class EditingSourceRangeError(EditingError):
         *,
         path: str | None = None,
         current_revision: int | None = None,
+        asset_id: str | None = None,
+        asset_duration_ms: int | None = None,
+        source_in_ms: int | None = None,
+        source_out_ms: int | None = None,
     ) -> None:
         super().__init__(message)
         self.path = path
         self.current_revision = current_revision
+        self.asset_id = asset_id
+        self.asset_duration_ms = asset_duration_ms
+        self.source_in_ms = source_in_ms
+        self.source_out_ms = source_out_ms
 
     def to_detail(self) -> dict:
         detail = super().to_detail()
@@ -403,6 +451,14 @@ class EditingSourceRangeError(EditingError):
             detail["path"] = self.path
         if self.current_revision is not None:
             detail["current_revision"] = self.current_revision
+        for key, value in (
+            ("asset_id", self.asset_id),
+            ("asset_duration_ms", self.asset_duration_ms),
+            ("source_in_ms", self.source_in_ms),
+            ("source_out_ms", self.source_out_ms),
+        ):
+            if value is not None:
+                detail[key] = value
         return detail
 
 

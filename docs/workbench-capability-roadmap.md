@@ -1,9 +1,8 @@
-# 剪辑工作台下一阶段功能补充
+# 剪辑工作台能力清单与契约
 
-> 状态：P0–P3 已完成（音频淡入淡出/包络、对白区间与音频策略、文字动画、原子事务与复制粘贴、素材替换/重连/在线更新、叠加层效果、区间/草稿渲染、音频波形、一键对白闪避）
-> 目标：先完善工作台能力，不设计 Agent 工具
-> 适用：后续接手开发的 Agent / 工程师
-> 前提：Agent 工具必须是工作台稳定能力的薄适配层；本文只描述“人能用、可验证”的工作台能力
+> 状态：P0–P3 已完成（音频淡入淡出/包络、对白区间与音频策略、文字动画、原子事务与复制粘贴、素材替换/重连/在线更新、叠加层效果、区间/草稿渲染、音频波形、一键对白闪避）。
+> 说明：本文是工作台能力与契约记录，不再作为“下一阶段计划”。当前工程 schema 为 `1.7`；下文出现的 `1.5` / `1.6` 是这些能力落地时的历史版本。
+> Agent 工具是工作台能力的薄适配层；Agent 当前实现见 [director-editor-agent.md](director-editor-agent.md)。
 
 ---
 
@@ -50,17 +49,19 @@
 | C2 | 稳定 API + 校验 + 测试，人可稳定使用 |
 | C3 | 原子、幂等、可 dry-run、可审计/一次撤销，Agent 可直接复用 |
 
-### 1.3 主要缺口
+### 1.3 原缺口与当前状态
 
-按对“长视频/纪录片式剪辑”的影响排序：
+以下缺口已在 P0–P3 补齐，保留记录用于说明能力演进：
 
-1. 音频只有静态增益，没有淡入淡出、音量包络、对白区间读模型/音频策略。
-2. 文字有动画字段，但预览/导出没有真正执行。
-3. 叠加层不能加效果。
-4. 没有批量/原子编辑事务；多片段粘贴、复制、套用模板只能逐个调用。
-5. 素材不能替换/重连；在线素材更新后只能重新导入。
-6. 渲染没有区间预览和草稿质量。
-7. 时间线没有音频波形。
+| 原缺口 | 当前状态 |
+| --- | --- |
+| 音频只有静态增益 | 已有淡入淡出、音量包络、对白区间、闪避 |
+| 文字动画只存字段 | 预览/导出共用 `textAnimation.ts` / `text_render.py` |
+| 叠加层不能加效果 | 叠加层复用滤镜/效果链 |
+| 没有原子批量事务 | `transactions` / `batch-move` / `batch-delete` / 复制粘贴 |
+| 素材不能替换/重连 | `PUT /assets/{asset_id}/content`，支持 clamp |
+| 渲染没有区间/草稿质量 | `start_ms/end_ms` 与 `quality=draft|standard|high` |
+| 时间线没有音频波形 | `GET /media/{id}/waveform` + 前端波形绘制 |
 
 ---
 
@@ -87,7 +88,7 @@
 
 ## 3. P0：音频淡入/淡出 + 音量包络
 
-> 状态：已完成（schema 1.6）。公式实现于 `backend/app/rendering/audio_envelope.py`，前端镜像为 `frontend/src/utils/audioEnvelope.ts`；测试见 `backend/tests/test_audio_envelope.py`。
+> 状态：已完成（落地时为 schema 1.6；当前工程 schema 1.7）。公式实现于 `backend/app/rendering/audio_envelope.py`，前端镜像为 `frontend/src/utils/audioEnvelope.ts`；测试见 `backend/tests/test_audio_envelope.py`。
 
 ### 3.1 用户动作
 
@@ -134,7 +135,7 @@ class ClipItem(EditingModel):
 
 Schema：
 
-- `CURRENT_SCHEMA_VERSION` 从 `1.5` 升到 `1.6`。
+- `CURRENT_SCHEMA_VERSION` 从 `1.5` 升到 `1.6`（历史记录；当前为 `1.7`，见 `backend/app/editing/schema.py:36`）。
 - 新增 `migrate_v1_5_to_v1_6()`，只补默认值。
 - 旧工程打开后 `fade_in_ms=0`、`fade_out_ms=0`、`audio_envelope=None`。
 
@@ -458,7 +459,7 @@ class TextVisualStyle(EditingModel):
 兼容：
 
 - 旧工程中的 `animation` 可能是 `{}`/`null`；Pydantic 默认值处理。
-- 不需要 schema 升级，除非要实现严格的旧字段迁移；建议随 P0 一起升到 1.6。
+- 不需要单独升级；这些字段已随 P0 落地时的 schema 1.6 合并（当前 1.7）。
 - `typewriter` 暂不在 P1 范围；后续单独设计。
 
 ### 5.3 动画语义（必须前后端一致）
@@ -491,7 +492,7 @@ class TextVisualStyle(EditingModel):
 说明：
 
 - `offset_y` 正值向下；和现有 transform 的 y 方向保持一致。
-- 最终位置 = 文字块位置 + 动画 offset + item transform offset。
+- 最终位置 = item transform（相对画面中心） + 动画 offset；文字样式不再提供位置，`position.anchor` 只决定文字块的左/中/右对齐基准。
 - 最终 opacity = item transform opacity × 动画 opacity。
 - 缩放以文字块中心为锚点。
 
@@ -835,8 +836,8 @@ POST /api/projects/{project_id}/asset-library/import
 
 ### 10.1 Schema
 
-- 本文 P0/P1 需要的字段合并为 schema `1.6`；
-- `migrate_v1_5_to_v1_6()` 只补默认值；
+- 本文 P0/P1 需要的字段已在 schema `1.6` 合并（当前 `1.7`）；
+- `migrate_v1_5_to_v1_6()` 只补默认值（已完成）；
 - 更新 `test_editing_migration.py` 的版本/ revision 断言；
 - 旧工程打开后行为不变。
 
@@ -879,7 +880,7 @@ POST /api/projects/{project_id}/asset-library/import
 ## 11. 建议实施顺序
 
 ```text
-1. schema 1.6 + AudioEnvelopePoint + ClipItem 字段 + 迁移
+1. schema 1.6 + AudioEnvelopePoint + ClipItem 字段 + 迁移（已完成）
 2. 后端 audio_envelope 公式 + render_audio 接入 + 测试
 3. 前端预览 audioTimeGain + ClipInspector 淡入淡出/包络 UI
 4. 对白区间读模型 + 音频策略明确化 + 测试

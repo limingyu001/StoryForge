@@ -278,6 +278,7 @@ def _build(
     settings = get_settings().model_copy(
         update={
             "agent_run_inline": True,
+            "agent_turn_planner_enabled": False,
             "agent_editor_stage_steps": stage_steps,
             "agent_editor_repair_rounds": 1,
         }
@@ -315,6 +316,9 @@ def test_stage_planner_respects_user_intent_and_constraints() -> None:
         constraints={"music": {"enabled": True}},
     ) == ["subtitles"]
     assert plan_post_stages(user_text="只加字幕") == ["subtitles"]
+    assert plan_post_stages(
+        user_text="再加一点文字说明，现在太单调了"
+    ) == ["subtitles"]
     assert plan_post_stages(user_text="调个色，精剪一下") == [
         "fine_cut",
         "visual",
@@ -523,6 +527,56 @@ class ReadLoopLLM(Phase2LLM):
         )
 
 
+class NoOpWriteLoopLLM(Phase2LLM):
+    """Keeps "succeeding" without changing any document field."""
+
+    def __init__(self) -> None:
+        super().__init__(constraints={"visual": {"look": "暖调"}})
+
+    def _visual(self, messages, model, call):
+        context = "\n".join(message["content"] for message in messages)
+        match = re.search(r"(itm_[a-f0-9]{12}) V1", context)
+        assert match is not None
+        return self._respond(
+            {
+                "action": "tool",
+                "tool": "execute_operations",
+                "arguments": {
+                    "operations": [
+                        {
+                            "op": "update_item",
+                            "payload": {
+                                "item_id": match.group(1),
+                                "enabled": True,
+                            },
+                        }
+                    ]
+                },
+            },
+            model,
+        )
+
+
+class FailRepeatLLM(Phase2LLM):
+    """Keeps failing the same tool with slightly different params."""
+
+    def __init__(self) -> None:
+        super().__init__(constraints={"visual": {"look": "暖调"}})
+
+    def _visual(self, messages, model, call):
+        return self._respond(
+            {
+                "action": "tool",
+                "tool": "run_operation",
+                "arguments": {
+                    "name": "update_text_style",
+                    "params": {"font_size_px": 30 + call},
+                },
+            },
+            model,
+        )
+
+
 class LimitAudioLLM(Phase2LLM):
     def __init__(self) -> None:
         super().__init__(constraints={"music": {"enabled": True}})
@@ -606,6 +660,14 @@ def test_read_only_loop_guard_stops_stage_and_keeps_draft(
         assert result["committed_checkpoints"] == ["first_cut"]
         events = store.list_events(db, job.id)
         assert any(event.event == "agent.loop_guard" for event in events)
+        started = [
+            event for event in events if event.event == "agent.tool.started"
+        ]
+        assert started, "工具执行前应先写入 started 事件"
+        first_tool = next(
+            event for event in events if event.event == "editor.tool"
+        )
+        assert any(event.seq < first_tool.seq for event in started)
         reads = []
         for event in events:
             if event.event == "editor.tool":
@@ -613,6 +675,98 @@ def test_read_only_loop_guard_stops_stage_and_keeps_draft(
                 if payload.get("tool") == "read_item":
                     reads.append(payload)
         assert 4 <= len(reads) < 80
+        draft = service.get_active_draft(project_id)
+        assert draft is not None
+        service.discard_draft(project_id, draft.draft_id)
+
+
+def test_no_change_write_loop_guard_stops_stage(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+) -> None:
+    llm = NoOpWriteLoopLLM()
+    project_id, service, store, orchestrator = _build(
+        sqlite_factory,
+        storage,
+        editing_config,
+        project_media,
+        llm,
+        stage_steps=80,
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        session = store.get_or_create_session(db, project_id)
+        job, _ = orchestrator.start_turn(
+            db, project, session, text="剪个 vlog，调个暖色"
+        )
+        db.refresh(job)
+        assert job.status == "partial", job.error_message
+        result = json.loads(job.result_json)
+        assert result["completed_stages"] == ["first_cut"]
+        assert result["committed_checkpoints"] == ["first_cut"]
+        events = store.list_events(db, job.id)
+        guard = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "agent.loop_guard"
+        ]
+        assert any(item.get("reason") == "no_change" for item in guard)
+        writes = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "editor.tool"
+            and json.loads(event.payload_json).get("tool")
+            == "execute_operations"
+        ]
+        assert 2 <= len(writes) < 80
+        draft = service.get_active_draft(project_id)
+        assert draft is not None
+        service.discard_draft(project_id, draft.draft_id)
+
+
+def test_repeated_tool_failure_stops_stage_early(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+) -> None:
+    llm = FailRepeatLLM()
+    project_id, service, store, orchestrator = _build(
+        sqlite_factory,
+        storage,
+        editing_config,
+        project_media,
+        llm,
+        stage_steps=80,
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        session = store.get_or_create_session(db, project_id)
+        job, _ = orchestrator.start_turn(
+            db, project, session, text="剪个 vlog，调个暖色"
+        )
+        db.refresh(job)
+        assert job.status == "partial", job.error_message
+        result = json.loads(job.result_json)
+        assert result["completed_stages"] == ["first_cut"]
+        events = store.list_events(db, job.id)
+        guard = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "agent.loop_guard"
+        ]
+        assert any(item.get("reason") == "fail_repeat" for item in guard)
+        calls = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "editor.tool"
+            and json.loads(event.payload_json).get("tool") == "run_operation"
+        ]
+        assert 3 <= len(calls) < 20
         draft = service.get_active_draft(project_id)
         assert draft is not None
         service.discard_draft(project_id, draft.draft_id)
@@ -738,3 +892,14 @@ def test_user_says_only_first_cut_skips_post_stages(
         assert "visual" not in llm.stage_calls
         assert "audio" not in llm.stage_calls
         assert "subtitles" not in llm.stage_calls
+
+def test_order_complaint_includes_fine_cut() -> None:
+    stages = plan_post_stages(
+        user_text="片段顺序不对，不符合字幕给的顺序。音乐不好听，"
+        "并且时长只有30s，我要的是一分钟的",
+        constraints={},
+    )
+    assert "fine_cut" in stages
+    assert "audio" in stages
+    assert "subtitles" in stages
+    assert stages == ["fine_cut", "audio", "subtitles"]

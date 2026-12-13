@@ -302,9 +302,18 @@ function textLayerStyle(item: EditingTextItem): CSSProperties {
       ? `${shadow.offset_x_px * scaleFactor}px ${shadow.offset_y_px * scaleFactor}px ${shadow.blur_px * scaleFactor}px ${hexToRgba(shadow.color, shadow.opacity)}`
       : 'none'
   return {
-    left: `${style.position.x_pct}%`,
-    top: `${style.position.y_pct}%`,
+    // Text is positioned by the item transform; the style anchor is only
+    // the block's left/center/right justification reference.
+    left: '50%',
+    top: '50%',
+    // ``max-width`` alone is not enough for an absolutely positioned element
+    // anchored at 50%: shrink-to-fit would only use the remaining 50% of the
+    // frame, so 100% "safe width" still wrapped halfway. ``max-content``
+    // makes the intrinsic text width the basis and lets max-width cap it at
+    // the real frame width.
+    width: 'max-content',
     maxWidth: `${style.safe_area.width_pct}%`,
+    boxSizing: 'border-box',
     transform: `translate(${transform.x * scaleFactor}px, ${(transform.y + animation.offsetY) * scaleFactor}px) ${anchorTransform} rotate(${transform.rotation}deg) scale(${transform.scale * animation.scale})`,
     opacity: String(transform.opacity * animation.opacity),
     color: hexToRgba(style.fill.color, style.fill.opacity),

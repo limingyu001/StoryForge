@@ -379,6 +379,7 @@ def _collect_errors(
 
             previous_end: int | None = None
             previous_start: int | None = None
+            previous_item_id: str | None = None
             for item in track.items:
                 register(item.id, "片段")
                 item_map[item.id] = (track, item)
@@ -392,9 +393,13 @@ def _collect_errors(
                 if previous_start is not None and item.timeline_start_ms < previous_start:
                     errors.append(f"同轨片段必须按 timeline_start_ms 升序：{track.id}")
                 if previous_end is not None and item.timeline_start_ms < previous_end:
-                    errors.append(f"同轨片段重叠：{track.id}")
+                    errors.append(
+                        f"同轨片段重叠：{track.id} "
+                        f"({previous_item_id} 与 {item.id})"
+                    )
                 previous_start = item.timeline_start_ms
                 previous_end = item_timeline_end_ms(item)
+                previous_item_id = item.id
                 if isinstance(item, (ClipItem, TextItem, OverlayItem)):
                     errors.extend(
                         _validate_transform(
@@ -778,12 +783,23 @@ def _collect_warnings(
                             warnings.append(f"字幕 {item.id} 时长低于 0.8 秒")
                         half_safe_x = (100 - style.safe_area.width_pct) / 2
                         half_safe_y = (100 - style.safe_area.height_pct) / 2
+                        position_x = (
+                            50
+                            + item.transform.x
+                            / sequence.format.width
+                            * 100
+                        )
+                        position_y = (
+                            50
+                            + item.transform.y
+                            / sequence.format.height
+                            * 100
+                        )
                         if not (
-                            half_safe_x <= style.position.x_pct <= 100 - half_safe_x
-                            and half_safe_y <= style.position.y_pct <= 100 - half_safe_y
+                            half_safe_x <= position_x <= 100 - half_safe_x
+                            and half_safe_y <= position_y <= 100 - half_safe_y
                         ):
-                            style_label = getattr(style, "id", "独立样式")
-                            warnings.append(f"字幕样式 {style_label} 超出安全区")
+                            warnings.append(f"字幕 {item.id} 超出安全区")
 
         located = {
             item.id: item

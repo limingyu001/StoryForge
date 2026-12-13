@@ -150,18 +150,32 @@ class Toolbox:
         except EditingError as exc:
             code = getattr(exc, "code", "AGENT_EDITING_ERROR")
             hint = "按 issues 修正参数或目标后重试"
+            details = getattr(exc, "details", None) or {}
+            to_detail = getattr(exc, "to_detail", None)
+            if callable(to_detail):
+                details = {**details, **to_detail()}
+            if code == "EDITING_SOURCE_RANGE_EXCEEDED":
+                hint = (
+                    "source_in_ms / source_out_ms 超出素材时长。"
+                    "先看 details.asset_duration_ms，把入点/出点收进 "
+                    "0–asset_duration_ms，或换一个更长的素材；"
+                    "不要重复提交同一个越界区间。"
+                )
             if code == "EDITING_ITEM_OVERLAP":
                 hint = (
                     "目标轨道该时间段已有片段：换时间或换轨道；"
+                    "字幕/标题可省略 track_id 自动新建字幕轨；"
                     "BGM/SFX 不要叠在 A1 原声轨，可省略 track_id 让系统"
                     "自动找空轨/建新轨，或先 add_track。"
+                    "如果这是一次批量事务，注意每个操作都会立即校验："
+                    "先移动/修剪冲突片段腾出空间，再延长或移动当前片段。"
                 )
             error = AgentToolError(
                 getattr(exc, "message", None) or str(exc),
                 code=code,
                 issues=list(getattr(exc, "issues", []) or []),
                 hint=hint,
-                details=getattr(exc, "details", None) or {},
+                details=details,
             )
             return error.to_tool_result(name)
         except ValidationError as exc:

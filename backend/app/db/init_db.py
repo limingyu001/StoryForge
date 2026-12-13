@@ -60,6 +60,12 @@ def _ensure_project_columns() -> None:
                     "orientation VARCHAR(16) NOT NULL DEFAULT 'landscape'"
                 )
             )
+            connection.execute(
+                text(
+                    "ALTER TABLE projects ADD COLUMN IF NOT EXISTS "
+                    "agent_mode VARCHAR(16)"
+                )
+            )
             return
         if engine.dialect.name == "sqlite":
             columns = {
@@ -73,6 +79,13 @@ def _ensure_project_columns() -> None:
                     text(
                         "ALTER TABLE projects ADD COLUMN orientation "
                         "VARCHAR(16) NOT NULL DEFAULT 'landscape'"
+                    )
+                )
+            if "agent_mode" not in columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE projects ADD COLUMN agent_mode "
+                        "VARCHAR(16)"
                     )
                 )
 
@@ -212,6 +225,15 @@ def _ensure_director_columns() -> None:
                 )
 
         if is_postgres:
+            # A session can exist before its first turn, so it may not have a
+            # plan job yet. Older databases declared this NOT NULL and then
+            # failed the FK on the empty-string placeholder.
+            connection.execute(
+                text(
+                    "ALTER TABLE director_sessions "
+                    "ALTER COLUMN plan_job_id DROP NOT NULL"
+                )
+            )
             # Legacy columns were too narrow for structured agent errors.
             for statement in (
                 "ALTER TABLE director_jobs "
@@ -220,6 +242,19 @@ def _ensure_director_columns() -> None:
                 "ALTER COLUMN error_message TYPE TEXT",
             ):
                 connection.execute(text(statement))
+            # The old one-shot director deduplicated completed jobs by
+            # ``input_hash``. The new agent creates a job per user turn and
+            # leaves input_hash empty, so this partial unique index allows only
+            # one completed turn ever. Agent idempotency is handled by
+            # client_message_id instead; drop the obsolete index.
+            try:
+                connection.execute(
+                    text("DROP INDEX IF EXISTS uq_director_completed_hash")
+                )
+            except SQLAlchemyError as error:
+                logger.warning(
+                    "Could not drop legacy completed-hash index: %s", error
+                )
 
         for statement in (
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_director_events_job_seq "

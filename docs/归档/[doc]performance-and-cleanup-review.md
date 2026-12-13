@@ -1,5 +1,7 @@
 # 代码审查、冗余清理与性能优化记录
 
+> **归档说明**：本文是某次优化的历史记录；其中提到的 `agents/director/*` 等模块已被删除。基准数据仅代表当时版本。
+
 > 范围：`backend/app`、`frontend/src`
 > 原则：**不改变原有功能与 API 契约**。所有改动都先确认行为等价，再运行后端全量测试、前端类型检查与构建。
 > 验证结果：后端 `371 passed, 1 skipped`；前端 `npm run type-check`、`npm run build` 通过。

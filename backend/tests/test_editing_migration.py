@@ -56,8 +56,9 @@ def test_p0_document_migrates_to_1_7(
     assert item.fade_in_ms == 0
     assert item.fade_out_ms == 0
     assert item.audio_envelope is None
-    # +7 migrations (1.0→…→1.7), +1 for syncing the project name.
-    assert document.meta.revision == 9
+    # +7 schema migrations (1.0→…→1.7), +1 text-layout data migration,
+    # +1 for syncing the project name.
+    assert document.meta.revision == 10
 
     backups = list(
         storage.editing_dir(project_id).glob("project.json.pre-1.0.*")
@@ -191,4 +192,101 @@ def test_migration_failure_keeps_original(
     assert payload["schema_version"] == "1.0"
     assert list(
         storage.editing_dir(project_id).glob("project.json.pre-1.0.*")
+    )
+
+def test_v1_7_text_layout_migration_runs_on_load(
+    sqlite_factory, storage, project_media, editing_service
+) -> None:
+    from app.editing.schema import (
+        ItemTransform,
+        TextItem,
+        TextItemText,
+        TextStyle,
+        TextStyleFont,
+    )
+
+    project_id, media_id = project_media
+    document = make_document(
+        project_id=project_id,
+        items=[],
+        assets=[
+            make_asset(
+                media_id=media_id,
+                relative_path="source/video.mp4",
+                duration_ms=None,
+                status="missing",
+            )
+        ],
+    )
+    document.schema_version = "1.7"
+    height = document.sequences[0].format.height
+    style = TextStyle(
+        id="sty_000000000001",
+        name="默认字幕",
+        font=TextStyleFont(size_px=40),
+    )
+    style.position.y_pct = 82
+    document.text_styles = [style]
+    document.settings.default_text_style_id = style.id
+    track = next(
+        track
+        for track in document.sequences[0].tracks
+        if track.type == "subtitle"
+    )
+    track.items.append(
+        TextItem(
+            id="itm_000000000001",
+            kind="text",
+            timeline_start_ms=0,
+            duration_ms=2000,
+            text=TextItemText(
+                content="旧字幕",
+                role="subtitle",
+                style_id=style.id,
+            ),
+            transform=ItemTransform(),
+            created_at="2026-12-03T06:30:12.481Z",
+            updated_at="2026-12-03T06:30:12.481Z",
+        )
+    )
+    storage.editing_document_path(project_id).parent.mkdir(
+        parents=True, exist_ok=True
+    )
+    storage.editing_document_path(project_id).write_text(
+        json.dumps(document.model_dump(mode="json"), ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    written = json.loads(
+        storage.editing_document_path(project_id).read_text(encoding="utf-8")
+    )
+    assert written["schema_version"] == "1.7"
+    assert written["extensions"] == {}
+    assert len(written["text_styles"]) == 1
+    assert written["text_styles"][0]["position"]["y_pct"] == 82
+
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        loaded = editing_service.ensure_document(db, project)
+
+    migrated = loaded.document
+    assert migrated.schema_version == "1.7"
+    assert migrated.extensions["text_layout"]["position"] == "item"
+    migrated_style = migrated.text_styles[0]
+    assert migrated_style.position.x_pct == 50
+    assert migrated_style.position.y_pct == 50
+    migrated_item = migrated.sequences[0].tracks[2].items[0]
+    assert migrated_item.transform.y == pytest.approx(0.32 * height)
+    assert list(
+        storage.editing_dir(project_id).glob("project.json.pre-1.7.*")
+    )
+
+    revision = migrated.meta.revision
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        again = editing_service.ensure_document(db, project)
+    assert again.document.meta.revision == revision
+    assert (
+        again.document.sequences[0].tracks[2].items[0].transform.y
+        == pytest.approx(0.32 * height)
     )

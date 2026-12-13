@@ -52,6 +52,10 @@ from app.editing.schema import (
     item_timeline_end_ms,
     speed_curve_area,
 )
+from app.editing.text_layout import (
+    default_item_transform,
+    normalize_style_position,
+)
 from app.editing.time import utc_now_iso
 from app.editing.transition_catalog import (
     default_type_for_track,
@@ -467,6 +471,18 @@ class TimelineMixin:
             sequence, request.track_id, timeline_start, duration
         )
         now = utc_now_iso()
+        inline_style = None
+        if request.text_style is not None:
+            inline_style = request.text_style.model_copy(deep=True)
+            normalize_style_position(inline_style)
+        if request.transform is not None:
+            transform = request.transform.model_copy(deep=True)
+        else:
+            transform = default_item_transform(
+                request.role,
+                sequence.format.width,
+                sequence.format.height,
+            )
         item = TextItem(
             id=new_id("itm"),
             kind="text",
@@ -479,21 +495,13 @@ class TimelineMixin:
                 content=content,
                 role=request.role,
                 style_id=style_id,
-                style=(
-                    request.text_style.model_copy(deep=True)
-                    if request.text_style is not None
-                    else None
-                ),
+                style=inline_style,
                 language=request.language
                 or loaded.document.settings.language,
                 speaker=request.speaker,
                 source_ref=None,
             ),
-            transform=(
-                request.transform.model_copy(deep=True)
-                if request.transform is not None
-                else ItemTransform()
-            ),
+            transform=transform,
             linked_group_id=None,
             shot_id=None,
             beat_id=request.beat_id,
@@ -596,11 +604,12 @@ class TimelineMixin:
                 self._find_style(loaded.document, request.style_id)
             candidate.text.style_id = request.style_id
         if "text_style" in request.model_fields_set:
-            candidate.text.style = (
-                request.text_style.model_copy(deep=True)
-                if request.text_style is not None
-                else None
-            )
+            if request.text_style is not None:
+                inline_style = request.text_style.model_copy(deep=True)
+                normalize_style_position(inline_style)
+                candidate.text.style = inline_style
+            else:
+                candidate.text.style = None
         if request.role is not None:
             candidate.text.role = request.role
         if "speaker" in request.model_fields_set:
@@ -800,15 +809,25 @@ class TimelineMixin:
         if known_duration is not None:
             if new_in > known_duration:
                 raise EditingSourceRangeError(
-                    "素材入点超出素材时长",
+                    f"素材入点 {new_in}ms 超出素材时长 "
+                    f"{known_duration}ms",
                     path=f"/tracks/{track.id}/items/{item.id}/source_in_ms",
                     current_revision=sequence.revision,
+                    asset_id=asset.id,
+                    asset_duration_ms=known_duration,
+                    source_in_ms=new_in,
+                    source_out_ms=new_out,
                 )
             if new_out > known_duration:
                 raise EditingSourceRangeError(
-                    "素材出点超出素材时长",
+                    f"素材出点 {new_out}ms 超出素材时长 "
+                    f"{known_duration}ms",
                     path=f"/tracks/{track.id}/items/{item.id}/source_out_ms",
                     current_revision=sequence.revision,
+                    asset_id=asset.id,
+                    asset_duration_ms=known_duration,
+                    source_in_ms=new_in,
+                    source_out_ms=new_out,
                 )
         if request.shot_id is not None and not self._shot_exists(
             loaded.document, request.shot_id
@@ -904,7 +923,15 @@ class TimelineMixin:
                 if other_candidate.source.out_ms <= other_candidate.source.in_ms:
                     raise EditingTimeRangeError("联动片段素材范围非法")
                 if known_duration is not None and other_candidate.source.out_ms > known_duration:
-                    raise EditingSourceRangeError("联动片段素材出点超出素材时长")
+                    raise EditingSourceRangeError(
+                        f"联动片段素材出点 "
+                        f"{other_candidate.source.out_ms}ms 超出素材时长 "
+                        f"{known_duration}ms",
+                        asset_id=asset.id,
+                        asset_duration_ms=known_duration,
+                        source_in_ms=other_candidate.source.in_ms,
+                        source_out_ms=other_candidate.source.out_ms,
+                    )
                 other_duration = item_timeline_duration_ms(other_candidate)
                 if other_duration < frame_ms:
                     raise EditingTimeRangeError("联动片段时长至少需要 1 帧")
@@ -1444,6 +1471,13 @@ class TimelineMixin:
                                 f"{current[2]}/timeline_start_ms"
                             ),
                             current_revision=sequence.revision,
+                            track_id=track.id,
+                            candidate_item_id=current[2],
+                            conflict_item_id=previous[2],
+                            candidate_start_ms=current[0],
+                            candidate_end_ms=current[1],
+                            conflict_start_ms=previous[0],
+                            conflict_end_ms=previous[1],
                         )
 
             now = utc_now_iso()
@@ -2349,17 +2383,25 @@ class TimelineMixin:
         in_ms = source_in if source_in is not None else 0
         if known is not None and in_ms > known:
             raise EditingSourceRangeError(
-                "素材入点超出素材时长",
+                f"素材入点 {in_ms}ms 超出素材时长 {known}ms",
                 path=f"/tracks/{track_id}/items/source_in_ms",
                 current_revision=revision,
+                asset_id=asset.id,
+                asset_duration_ms=known,
+                source_in_ms=in_ms,
+                source_out_ms=source_out,
             )
         if source_out is not None:
             out_ms = source_out
             if known is not None and out_ms > known:
                 raise EditingSourceRangeError(
-                    "素材出点超出素材时长",
+                    f"素材出点 {out_ms}ms 超出素材时长 {known}ms",
                     path=f"/tracks/{track_id}/items/source_out_ms",
                     current_revision=revision,
+                    asset_id=asset.id,
+                    asset_duration_ms=known,
+                    source_in_ms=in_ms,
+                    source_out_ms=out_ms,
                 )
         elif known is not None:
             out_ms = known

@@ -18,11 +18,15 @@ export interface MediaFile {
 
 export type ProjectOrientation = 'landscape' | 'portrait' | 'square'
 
+/** How the director authors a new cut. ``null`` lets it decide per turn. */
+export type ProjectAgentMode = 'storyboard' | 'shot_list'
+
 export interface Project {
   id: string
   name: string
   status: ProjectStatus
   orientation: ProjectOrientation
+  agent_mode: ProjectAgentMode | null
   created_at: string
   updated_at: string
   media_files: MediaFile[]
@@ -31,6 +35,12 @@ export interface Project {
 export interface ProjectCreatePayload {
   name: string
   orientation: ProjectOrientation
+  agent_mode?: ProjectAgentMode | null
+}
+
+export const AGENT_MODE_LABELS: Record<ProjectAgentMode, string> = {
+  storyboard: 'Storyboard',
+  shot_list: 'ShotsList',
 }
 
 export const ORIENTATION_LABELS: Record<ProjectOrientation, string> = {

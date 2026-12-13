@@ -36,6 +36,7 @@ class ProjectService:
             name=payload.name,
             status=ProjectStatus.CREATED.value,
             orientation=payload.orientation,
+            agent_mode=payload.agent_mode,
         )
         try:
             db.add(project)

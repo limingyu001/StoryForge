@@ -474,6 +474,13 @@ class DraftMixin:
         loaded = self.ensure_document(db, project)
         formal = loaded.document
         draft.document.assets = formal.assets.model_copy(deep=True)
+        # Fonts can be imported together with an art-text template (or as a
+        # standalone library asset). The draft must see them before it can
+        # render/validate the overlay, and the later checkpoint must not drop
+        # them from the formal document.
+        draft.document.fonts = [
+            font.model_copy(deep=True) for font in formal.fonts
+        ]
         draft.base_editing_revision = formal.meta.revision
         draft.base_assets_revision = formal.assets.revision
         formal_sequence = next(
@@ -595,9 +602,13 @@ class DraftMixin:
                 )
 
             candidate = draft.document.model_copy(deep=True)
-            # Uploads/analysis sync happen outside the turn. Keep the current
-            # asset pool so a checkpoint never drops a newly uploaded file.
+            # Uploads/analysis/font imports happen outside the turn. Keep the
+            # current asset and font pools so a checkpoint never drops a newly
+            # imported file/font.
             candidate.assets = formal.assets.model_copy(deep=True)
+            candidate.fonts = [
+                font.model_copy(deep=True) for font in formal.fonts
+            ]
 
             if _content_payload(candidate) == _content_payload(formal):
                 draft.document = candidate

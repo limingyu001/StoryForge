@@ -23,6 +23,7 @@ from app.editing.core import (
     current_actor,
 )
 from app.editing.mutation_core import MutationCore
+from app.editing.overlap_guard import TRANSACTION_MUTATED_IDS
 from app.editing.validation import collect_warnings, validate_document
 from app.schemas.editing import (
     AddEffectRequest,
@@ -42,6 +43,29 @@ from app.schemas.editing import (
 
 _DELETE_MODES = {"lift", "ripple"}
 _RIPPLE_SCOPES = {"linked", "track", "all_tracks"}
+
+# Operations that can change an item's occupied interval (or remove it). A
+# transaction is allowed to pass through a temporary overlap as long as these
+# later operations resolve it before the final document validation.
+_TIMING_MUTATIONS = {
+    "update_item",
+    "delete_item",
+    "move_item_to_track",
+    "split_item",
+}
+
+
+def _transaction_mutated_item_ids(
+    operations: list[TransactionOperation],
+) -> frozenset[str]:
+    ids: set[str] = set()
+    for operation in operations:
+        if operation.op not in _TIMING_MUTATIONS:
+            continue
+        item_id = operation.item_id or operation.payload.get("item_id")
+        if isinstance(item_id, str) and item_id:
+            ids.add(item_id)
+    return frozenset(ids)
 
 
 class TransactionMixin:
@@ -160,6 +184,9 @@ class TransactionMixin:
     ) -> TransactionBuffer:
         buffer = TransactionBuffer()
         token = TRANSACTION_BUFFER.set(buffer)
+        overlap_token = TRANSACTION_MUTATED_IDS.set(
+            _transaction_mutated_item_ids(operations)
+        )
         local_ids: dict[str, str] = {}
         try:
             for index, operation in enumerate(operations, start=1):
@@ -172,6 +199,7 @@ class TransactionMixin:
                     buffer=buffer,
                 )
         finally:
+            TRANSACTION_MUTATED_IDS.reset(overlap_token)
             TRANSACTION_BUFFER.reset(token)
         return buffer
 

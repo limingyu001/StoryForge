@@ -104,6 +104,9 @@ class BaseLoop:
         self._guard_nudges: set[str] = set()
         self._successful_writes = 0
         self._final_report_attempted = False
+        self._emit_fail_streak = 0
+        self._emit_signatures: list[str] = []
+        self._fail_signatures: list[str] = []
 
     def run(
         self,
@@ -125,6 +128,18 @@ class BaseLoop:
                 result.error_code = "AGENT_CANCELLED"
                 result.error_message = "用户已取消"
                 return result
+            self.store.append_event(
+                ctx.db,
+                job_id=ctx.job.id,
+                event="agent.llm.started",
+                payload={
+                    "stage": ctx.stage,
+                    "step": step,
+                    "model": self.model,
+                },
+                from_state="running",
+                to_state="running",
+            )
             try:
                 response = self.llm.chat(
                     model=self.model,
@@ -134,9 +149,35 @@ class BaseLoop:
                     timeout=self.timeout,
                 )
             except AgentLLMError as exc:
+                self.store.append_event(
+                    ctx.db,
+                    job_id=ctx.job.id,
+                    event="agent.llm.failed",
+                    payload={
+                        "stage": ctx.stage,
+                        "step": step,
+                        "error": exc.message,
+                    },
+                    from_state="running",
+                    to_state="running",
+                )
                 result.error_code = exc.code
                 result.error_message = exc.message
                 return result
+            self.store.append_event(
+                ctx.db,
+                job_id=ctx.job.id,
+                event="agent.llm.completed",
+                payload={
+                    "stage": ctx.stage,
+                    "step": step,
+                    "tokens_in": response.tokens_in,
+                    "tokens_out": response.tokens_out,
+                    "finish_reason": response.finish_reason,
+                },
+                from_state="running",
+                to_state="running",
+            )
             result.tokens_in += response.tokens_in
             result.tokens_out += response.tokens_out
             result.content = response.content
@@ -190,12 +231,15 @@ class BaseLoop:
                 emit_result = self._handle_emit(ctx, decision, result)
                 if emit_result is not None:
                     return emit_result
+                if self._check_emit_guard(ctx, decision, result):
+                    return result
                 messages.append(
                     {
                         "role": "user",
                         "content": (
                             f"{decision.tool} 未通过校验："
-                            f"{result.error_message or '参数错误'}。请修正后重试。"
+                            f"{result.error_message or '参数错误'}。"
+                            "请只修改导致错误的部分后重发；不要原样重复。"
                         ),
                     }
                 )
@@ -233,6 +277,21 @@ class BaseLoop:
         result: LoopResult,
     ) -> bool:
         tool = decision.tool or ""
+        # Some tools (notably online asset downloads) can take a while. Emit a
+        # start event before running them so the workbench shows what is
+        # happening instead of freezing on the previous step count.
+        self.store.append_event(
+            ctx.db,
+            job_id=ctx.job.id,
+            event="agent.tool.started",
+            payload={
+                "stage": ctx.stage,
+                "tool": tool,
+                "arguments": _shrink(decision.arguments),
+            },
+            from_state="running",
+            to_state="running",
+        )
         tool_result = self.box.call(tool, decision.arguments, ctx)
         result.tool = tool
         result.tool_result = tool_result
@@ -398,8 +457,15 @@ class BaseLoop:
         spec = self.box.get(decision.tool)
         tool_result = result.tool_result or {}
         ok_value = bool(tool_result.get("ok"))
+        data = (
+            tool_result.get("data")
+            if isinstance(tool_result.get("data"), dict)
+            else {}
+        )
+        no_change = bool(data.get("no_change"))
         made_progress = (
             ok_value
+            and not no_change
             and spec is not None
             and spec.category not in {"read", "catalog", "validate"}
         )
@@ -408,9 +474,26 @@ class BaseLoop:
             self._read_streak = 0
             self._signature_history.clear()
             self._guard_nudges.clear()
+            self._fail_signatures.clear()
             return False
 
         self._read_streak += 1
+        fail_repeat = 0
+        if not ok_value:
+            error = tool_result.get("error") or {}
+            failure = json.dumps(
+                [
+                    decision.tool,
+                    error.get("code") or "",
+                    error.get("message") or "",
+                ],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            self._fail_signatures.append(failure)
+            if len(self._fail_signatures) > 30:
+                del self._fail_signatures[:-30]
+            fail_repeat = self._fail_signatures[-20:].count(failure)
         signature = json.dumps(
             [decision.tool, decision.arguments],
             ensure_ascii=False,
@@ -424,18 +507,32 @@ class BaseLoop:
         repeat = self._signature_history.count(signature)
 
         nudge: tuple[str, str] | None = None
-        if self._read_streak >= 30 and "read_streak" not in self._guard_nudges:
+        if (
+            no_change
+            and repeat >= 2
+            and "no_change" not in self._guard_nudges
+        ):
             nudge = (
-                "read_streak",
-                f"你已经连续 {self._read_streak} 次只读调用，没有产生新变更。"
-                "不要继续逐条读取；基于已有结果立即写草稿，"
-                "或调用 report_stage 结束当前阶段。",
+                "no_change",
+                f"{decision.tool} 已经连续 {repeat} 次返回成功，"
+                "但草稿没有任何实际字段变化（只有 updated_at 被刷新）。"
+                "这说明参数没有生效，常见原因是字段名不对或用了 \"?\" 占位。"
+                "请改用真实字段和值；不要重复同一调用。",
             )
-        elif repeat >= 4 and "repeat" not in self._guard_nudges:
+        elif repeat >= 3 and "repeat" not in self._guard_nudges:
             nudge = (
                 "repeat",
                 f"你已经用相同参数重复调用 {decision.tool} {repeat} 次，"
-                "结果不会变化。请停止重复读取，直接做决策或 report_stage。",
+                "结果不会变化。请停止重复调用，直接做决策或 report_stage。",
+            )
+        elif fail_repeat >= 3 and "fail_repeat" not in self._guard_nudges:
+            error = tool_result.get("error") or {}
+            nudge = (
+                "fail_repeat",
+                f"{decision.tool} 已经 {fail_repeat} 次返回同一错误："
+                f"{error.get('message') or '参数错误'}。"
+                "不要再重复这个调用；按 hint 换参数/换工具，"
+                "做不到就 report_stage。",
             )
         if nudge:
             key, text = nudge
@@ -461,16 +558,101 @@ class BaseLoop:
                 to_state="running",
             )
 
-        if self._read_streak >= 50 or repeat >= 8:
+        recent = self._signature_history[-30:]
+        low_novelty = len(recent) >= 30 and len(set(recent)) <= 6
+        if repeat >= 6 or fail_repeat >= 4 or (
+            self._read_streak >= 60 and low_novelty
+        ):
             result.status = "failed"
             result.error_code = "AGENT_TOOL_LOOP"
-            result.error_message = (
-                "检测到剪辑在重复读取或反复提交无效调用"
-                f"（连续 {self._read_streak} 次），已停止本阶段；"
-                "草稿已保留，可以继续预览或丢弃。"
-            )
+            if fail_repeat >= 4:
+                error = tool_result.get("error") or {}
+                result.error_message = (
+                    f"{decision.tool} 连续 {fail_repeat} 次返回同一错误："
+                    f"{error.get('message') or '参数错误'}。"
+                    "已停止本阶段；草稿已保留，可以继续预览或丢弃。"
+                )
+            else:
+                result.error_message = (
+                    "检测到重复读取或反复提交相同调用"
+                    f"（该调用出现 {repeat} 次，连续 {self._read_streak} 次"
+                    "没有产生有效变更），已停止本阶段；"
+                    "草稿已保留，可以继续预览或丢弃。"
+                )
             return True
         return False
+
+    def _check_emit_guard(
+        self,
+        ctx: AgentContext,
+        decision: Decision,
+        result: LoopResult,
+    ) -> bool:
+        """Stop a director that keeps re-emitting the same invalid artifact.
+
+        ``_check_loop_guard`` only runs after ``tool`` decisions; an invalid
+        ``emit_storyboard`` / ``emit_shots_list`` never produced a tool result,
+        so without this guard a long ``agent_director_shots_steps`` budget lets
+        the model repeat the same rejection hundreds of times.
+        """
+
+        signature = json.dumps(
+            [decision.tool, decision.arguments],
+            ensure_ascii=False,
+            sort_keys=True,
+            default=str,
+            separators=(",", ":"),
+        )
+        self._emit_signatures.append(signature)
+        if len(self._emit_signatures) > 30:
+            del self._emit_signatures[:-30]
+        self._emit_fail_streak += 1
+        repeat = self._emit_signatures.count(signature)
+
+        if repeat < 3 and self._emit_fail_streak < 8:
+            return False
+
+        last_error = result.error_message or "参数错误"
+        result.error_code = "AGENT_ARTIFACT_LOOP"
+        result.error_message = (
+            f"{decision.tool} 连续 {self._emit_fail_streak} 次未通过校验"
+            f"（相同参数重复 {repeat} 次）。最后一次错误：{last_error}。"
+            "已停止本轮，避免继续消耗预算。"
+        )
+        if self.role == "director":
+            # The director often reaches this point because the material cannot
+            # meet the requested duration. Let the user decide instead of
+            # failing the whole turn or asking the model again.
+            result.status = "ask"
+            result.question = {
+                "text": (
+                    "这个方案连续多次没有通过校验，最后一次错误："
+                    f"{last_error}。接下来怎么处理？"
+                ),
+                "options": [
+                    {"id": "shorten", "label": "按现有素材缩短目标时长"},
+                    {"id": "add_material", "label": "我补充素材后再试"},
+                    {"id": "stop", "label": "先停止本轮"},
+                ],
+                "reason": "artifact_loop",
+            }
+        else:
+            result.status = "failed"
+        self.store.append_event(
+            ctx.db,
+            job_id=ctx.job.id,
+            event="agent.loop_guard",
+            payload={
+                "stage": ctx.stage,
+                "tool": decision.tool,
+                "emit_fail_streak": self._emit_fail_streak,
+                "repeat": repeat,
+                "reason": "emit_repeat",
+            },
+            from_state="running",
+            to_state="running",
+        )
+        return True
 
     def _handle_emit(
         self,

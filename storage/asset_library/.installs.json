@@ -27,6 +27,24 @@
         "filters/golden_hour_lut.json",
         "luts/golden_hour.cube"
       ]
+    },
+    "detail_crisp": {
+      "library_asset_id": "filters_6bcf603e2338",
+      "version": "1.0.0",
+      "sha256": "5c52cc627afd2b01d4c451cd8e2bfdd0fbdb75ec893134dbab565f31607d6731",
+      "installed_at": "2026-12-12T09:00:14.419Z",
+      "files": [
+        "filters/detail_crisp.json"
+      ]
+    },
+    "dream_halo": {
+      "library_asset_id": "filters_554c35a8cfaf",
+      "version": "1.0.0",
+      "sha256": "d4a2ce808b4f81cf7f41dc441641960cafe5cd86e1af54d64b786db9b65dc83e",
+      "installed_at": "2026-12-12T09:00:16.388Z",
+      "files": [
+        "filters/dream_halo.json"
+      ]
     }
   },
   "transitions": {

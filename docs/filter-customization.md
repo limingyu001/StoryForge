@@ -1,6 +1,6 @@
 # StoryForge 滤镜与自定义表达式说明
 
-> 适用版本：工程 schema `1.3`
+> 适用版本：工程 schema `1.7`（滤镜字段自 1.3 起未变）
 > 状态：素材库滤镜 manifest 已实现，见 [asset-library-manifests.md](asset-library-manifests.md)。
 > 本文说明当前渲染方式和表达式能力。`color_correct` 已迁移为内置滤镜，和旧工程兼容。
 
