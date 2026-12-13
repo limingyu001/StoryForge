@@ -226,6 +226,9 @@ onBeforeUnmount(() => {
   --bold-mono: "Courier New", ui-monospace, SFMono-Regular, Menlo, monospace;
   --bold-aside: 264px;
   --bold-shadow-sm: 4px 4px 0 var(--bold-ink);
+
+  /* 让页面内的 Element Plus 组件（开关、复选、滑杆）跟着主题主色走 */
+  --el-color-primary: var(--bold-acid);
   --bold-shadow-md: 8px 8px 0 var(--bold-ink);
 
   display: grid;
@@ -679,3 +682,162 @@ a.sf-nav-link:hover {
   }
 }
 </style>
+
+<style>
+/*
+ * Element Plus 全局造型统一：这些浮层会被 teleport 到 body，
+ * 页面级 scoped 样式够不到，只能在壳层用一段全局样式收口。
+ */
+:root {
+  --el-border-radius-base: 0;
+  --el-border-radius-small: 0;
+  --el-border-radius-round: 0;
+}
+
+.el-message {
+  border: 2px solid #0a0a0a;
+  border-radius: 0 !important;
+  background: #fffdf4;
+  box-shadow: 4px 4px 0 #0a0a0a;
+}
+
+.el-message__content {
+  color: #0a0a0a;
+  font-weight: 800;
+}
+
+.el-message-box {
+  padding: 20px;
+  border: 3px solid #0a0a0a;
+  border-radius: 0 !important;
+  background: #fffdf4;
+  box-shadow: 10px 10px 0 #0a0a0a;
+}
+
+.el-message-box__title {
+  font-family: "Unbounded", "Arial Black", "Noto Sans SC", sans-serif;
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.el-message-box__content {
+  color: #5f5f57;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.el-message-box__btns .el-button {
+  border: 2px solid #0a0a0a;
+  border-radius: 0 !important;
+  font-weight: 800;
+}
+
+.el-message-box__btns .el-button--primary {
+  color: #080b20;
+  background: #6f8cff;
+  border-color: #0a0a0a;
+}
+
+.el-overlay {
+  background-color: rgb(10 10 10 / 55%);
+  backdrop-filter: blur(4px);
+}
+
+.el-dialog {
+  border: 3px solid #0a0a0a;
+  border-radius: 0 !important;
+  background: #fffdf4;
+  box-shadow: 10px 10px 0 #0a0a0a;
+}
+
+.el-dialog__header {
+  padding-bottom: 12px;
+  border-bottom: 2px solid #0a0a0a;
+}
+
+.el-dialog__title {
+  font-family: "Unbounded", "Arial Black", "Noto Sans SC", sans-serif;
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.el-dialog__body {
+  color: #0a0a0a;
+}
+
+.el-dialog__footer {
+  padding-top: 12px;
+  border-top: 2px solid #0a0a0a;
+}
+
+.el-dialog .el-button,
+.el-drawer .el-button,
+.el-popper .el-button {
+  border: 2px solid #0a0a0a;
+  border-radius: 0 !important;
+  font-weight: 800;
+}
+
+.el-select-dropdown,
+.el-dropdown-menu,
+.el-popper.is-light {
+  border: 2px solid #0a0a0a;
+  border-radius: 0 !important;
+  background: #fffdf4;
+  box-shadow: 4px 4px 0 #0a0a0a;
+}
+
+.el-select-dropdown__item,
+.el-dropdown-menu__item {
+  border-radius: 0;
+  font-weight: 600;
+}
+
+.el-select-dropdown__item.is-hovering,
+.el-dropdown-menu__item:not(.is-disabled):hover {
+  color: #0a0a0a;
+  background: #f3f0e4;
+}
+
+.el-select-dropdown__item.is-selected {
+  color: #0a0a0a;
+  background: #6f8cff;
+  font-weight: 800;
+}
+
+.el-tag,
+.el-input__wrapper,
+.el-textarea__inner,
+.el-switch__core,
+.el-switch__action,
+.el-checkbox__inner,
+.el-radio__inner,
+.el-slider__runway,
+.el-slider__bar,
+.el-slider__button {
+  border-radius: 0 !important;
+}
+
+.el-switch__core,
+.el-checkbox__inner,
+.el-radio__inner,
+.el-slider__button {
+  border: 2px solid #0a0a0a;
+}
+
+.el-switch.is-checked .el-switch__core,
+.el-checkbox__input.is-checked .el-checkbox__inner,
+.el-radio__input.is-checked .el-radio__inner,
+.el-slider__bar {
+  background-color: var(--bold-acid, #6f8cff);
+  border-color: #0a0a0a;
+}
+
+.el-popper.is-light .el-popper__arrow::before {
+  border: 2px solid #0a0a0a;
+  background: #fffdf4;
+}
+</style>
+
