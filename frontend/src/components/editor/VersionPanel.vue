@@ -358,4 +358,151 @@ async function removeCheckpoint(id: string): Promise<void> {
   font-size: 9px;
   background: #fdf4f2;
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+
+.panel-head,
+.transform-head {
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.panel-head h2,
+.panel-head h3,
+.transform-head h2,
+.transform-head h3 {
+  margin: 0;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.section-title,
+.menu-label,
+.transform-label,
+.subtitle-meta,
+.overlay-hint,
+.overlay-note,
+.transform-hint,
+.version-desc,
+.change-actor,
+.shortcut-note,
+.agent-events {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.version-row,
+.checkpoint-row,
+.change-row {
+  padding: 7px 8px;
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-bottom-width: 0;
+  font-size: 11px;
+}
+
+.version-row:last-child,
+.checkpoint-row:last-child,
+.change-row:last-child {
+  border-bottom-width: 2px;
+}
+
+.change-rev {
+  padding: 1px 5px;
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.change-summary,
+.version-desc-text {
+  color: var(--bold-ink, #0a0a0a);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.version-create {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.version-copy,
+.advanced-toggle {
+  color: var(--bold-ink, #0a0a0a);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid var(--bold-acid, #6f8cff);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.change-block,
+.checkpoint-block {
+  padding: 8px;
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.version-empty {
+  color: var(--bold-muted, #5f5f57);
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px dashed var(--bold-ink, #0a0a0a);
+  font-size: 12px;
+  text-align: center;
+}
+
+.version-error {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.version-panel :deep(.el-button) {
+  min-height: 26px;
+  padding: 0 9px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: none;
+}
+
+.version-panel :deep(.el-button:hover:not(.is-disabled)) {
+  color: var(--bold-panel, #fffdf4);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.version-panel :deep(.el-button--primary) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+}
+
+.version-panel :deep(.el-input__wrapper),
+.version-panel :deep(.el-select__wrapper),
+.version-panel :deep(.el-textarea__inner),
+.version-panel :deep(.el-input-number) {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  box-shadow: none;
+}</style>

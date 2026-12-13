@@ -194,4 +194,33 @@ function tooltip(item: AgentDraftItem): string {
   font-size: 12px;
   color: var(--el-text-color-placeholder);
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+
+.draft-preview {
+  padding: 8px;
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.draft-row {
+  padding: 6px 8px;
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-bottom-width: 0;
+  font-family: var(--bold-mono, monospace);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.draft-row:last-child {
+  border-bottom-width: 2px;
+}
+
+.draft-item {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}</style>
