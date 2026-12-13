@@ -751,6 +751,40 @@ a.sf-nav-link:hover {
   box-shadow: 10px 10px 0 #0a0a0a;
 }
 
+/* main.css 的 .sf-dialog.el-dialog 带模糊投影，用更高优先级的三段选择器压回硬阴影 */
+.el-overlay .sf-dialog.el-dialog {
+  border: 3px solid #0a0a0a !important;
+  border-radius: 0 !important;
+  background: #fffdf4;
+  box-shadow:
+    10px 10px 0 #6f8cff,
+    15px 15px 0 rgb(10 10 10 / 18%) !important;
+}
+
+.sf-dialog.el-dialog .el-dialog__header {
+  margin: 0;
+  padding: 18px 20px 12px;
+  border-bottom: 2px solid #0a0a0a;
+}
+
+.sf-dialog.el-dialog .el-dialog__body {
+  padding: 18px 20px;
+}
+
+.sf-dialog.el-dialog .el-dialog__footer {
+  padding: 12px 20px 18px;
+  border-top: 2px solid #0a0a0a;
+}
+
+.sf-dialog.el-dialog .el-dialog__headerbtn {
+  top: 14px;
+  right: 14px;
+  width: 26px;
+  height: 26px;
+  border: 2px solid #0a0a0a;
+  border-radius: 0;
+}
+
 .el-dialog__header {
   padding-bottom: 12px;
   border-bottom: 2px solid #0a0a0a;

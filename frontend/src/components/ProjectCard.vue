@@ -296,4 +296,145 @@ const coverVariant = computed(() => {
     font-size: 17px;
   }
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+.project-card {
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  border-radius: 0;
+  box-shadow: 4px 4px 0 var(--bold-ink, #0a0a0a);
+  transition:
+    transform 0.18s var(--bold-ease, ease),
+    box-shadow 0.18s var(--bold-ease, ease);
+}
+
+.project-card:hover {
+  border-color: var(--bold-ink, #0a0a0a);
+  box-shadow: 7px 7px 0 var(--bold-ink, #0a0a0a);
+  transform: translate(-3px, -3px);
+}
+
+.project-card:focus-visible {
+  outline: 3px solid var(--bold-acid, #6f8cff);
+  outline-offset: 3px;
+}
+
+/* 封面：黑场 + 主色文字，四个变体统一（一屏一主色） */
+.cover,
+.cover--1,
+.cover--2,
+.cover--3 {
+  --cover-bg: var(--bold-ink, #0a0a0a);
+  --cover-ink: var(--bold-acid-text, #b3c4ff);
+  padding: 12px 14px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.format-chip {
+  padding: 2px 6px;
+  color: var(--bold-acid-text, #b3c4ff);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 0;
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.card-delete {
+  width: 22px;
+  height: 22px;
+  color: var(--bold-acid-text, #b3c4ff);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 0;
+  opacity: 0.7;
+}
+
+.card-delete:hover {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+  border-color: #fff;
+  opacity: 1;
+}
+
+.play-circle {
+  width: 52px;
+  height: 52px;
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-paper, #f3f0e4);
+  border-radius: 0;
+}
+
+.project-card:hover .play-circle {
+  transform: translate(-50%, -50%);
+}
+
+.play-circle svg {
+  width: 32px;
+  height: 32px;
+}
+
+.file-name,
+.media-count {
+  color: var(--bold-acid-text, #b3c4ff);
+  font-family: var(--bold-mono, monospace);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  opacity: 1;
+}
+
+.card-body {
+  padding: 14px 16px 12px;
+}
+
+.card-title {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 17px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.card-meta {
+  margin-top: 6px;
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+.card-footer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.card-date {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+.card-open {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.project-card:hover .card-open {
+  gap: 5px;
+  color: var(--bold-ink, #0a0a0a);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-card,
+  .play-circle {
+    transition: none;
+  }
+}</style>
