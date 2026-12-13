@@ -31,9 +31,25 @@ cd backend
 `backend/analysis_engine/tests` 需要 `cv2`，但 `backend/.venv` 中没有安装，且
 `analysis_engine/.venv` 中没有 `pytest`。因此本报告把 **419 passed / 1 skipped** 作为回归基线，后续优化按这个基线执行。若 491 包含 analysis_engine 的用例，需要单独在 analysis_engine 的运行环境中执行。
 
+### 0.1.1 部署前提（2026-12-13 修正）
+
+根据项目负责人确认：
+
+- **渲染完全在本机执行**；本机同时运行前端和后端。
+- **2 核 2G 服务器只负责在线素材库**，不运行本项目的 FastAPI、渲染器、SQLite/PostgreSQL、向量检索或分析引擎。
+- 因此本报告里所有「2G 服务器 OOM」「2 核服务器争抢」的推理已按本机场景重写；本报告的耗时数据来自本地开发机，不代表素材库服务器。
+
+这次修正带来的等级调整：
+
+- 原 P0-1（未鉴权）→ **P2-18**：单机单用户下不构成现实攻击面，但端口一旦被反向代理 / 内网穿透 / 局域网暴露，立刻升级为 P0。
+- 原 P0-2（run_id 未按项目隔离）→ **P2-19**：同样是单机场景的纵深防御项，未来多用户或对外暴露时升级为 P0。
+- 原 P0-3（scale=10 可能 OOM）→ **P1-13**：本机内存通常更大，但 8 GB 笔记本、多轨关键帧、4K 输出仍有 OOM/长时间卡死风险。
+
+**当前按此部署前提没有 P0 级问题。**
+
 ### 0.2 性能基准方法
 
-使用临时 SQLite + 临时 storage，构造 1.5 MB / 1214 个片段 / 20 个素材的合法工程文档，测量：
+在本机开发环境（Windows、SQLite、临时 storage）构造 1.5 MB / 1214 个片段 / 20 个素材的合法工程文档，测量：
 
 | 操作 | 耗时 |
 | --- | --- |
@@ -53,137 +69,13 @@ cd backend
 
 ## 1. P0（会崩 / 会丢数据 / 安全漏洞）
 
-### P0-1 所有 API 都没有鉴权，且没有项目级资源鉴权
+**按 2026-12-13 确认的部署前提（渲染与前后端全部在本机，2C2G 只跑在线素材库），当前无 P0。**
 
-**位置**
-- `backend/app/main.py:221-234`（`app.include_router(...)` 全部路由）
-- `backend/app/api/deps.py`（没有 `HTTPBearer` / API-Key / 登录依赖）
-- `backend/app/api/routes/agent.py:332-418`（草稿读取接口没有 `_require_project`）
-- `backend/start-dev.bat:63`（开发服务器绑定 `127.0.0.1`）
-- `README.md:27`（明确写着「未实现：多用户/登录/权限」）
+原 P0 条目已按新前提降级并保留在本报告其他章节：
 
-**问题**
-
-所有路由都以 `project_id` 为路径参数直接访问，没有身份校验：
-
-```python
-# main.py
-app.include_router(projects.router, prefix=settings.api_prefix)
-app.include_router(editing.router, prefix=settings.api_prefix)
-...
-app.include_router(agent.router, prefix=settings.api_prefix)
-app.include_router(analysis.router, prefix=settings.api_prefix)
-```
-
-`CORS` 只限制浏览器来源，不能阻止 curl / 脚本直接调用。任何能访问后端端口的人都可以：
-
-- `GET /api/projects` 枚举全部项目；
-- `GET /api/projects/{id}/editing` 读取全部时间线和素材；
-- `GET /api/projects/{id}/media/{media_id}/content` 下载原始视频；
-- `DELETE /api/projects/{id}` 删除整个项目；
-- `POST /api/projects/{id}/agent/sessions/.../messages` 消耗 LLM 费用并修改工程；
-- `POST /api/projects/{id}/analysis/start-all` 触发本地 VAD / Ced.cpp 计算。
-
-当前开发脚本绑定 `127.0.0.1`，风险暂时被限制在本机；但一旦按部署计划把后端放到服务器上（即使只放素材库），这就是一条完整的未授权数据访问链。因此按「安全漏洞」记为 P0。
-
-**修复建议**
-
-1. 增加一个全局鉴权依赖（静态 API Token 或已有的用户体系），并在 `include_router` 时统一挂载；`/health` 可显式豁免。
-2. 所有 `project_id` 路由都在依赖中校验「当前身份拥有该项目」，不要只依赖随机 ID。
-3. 草稿读取接口（`get_draft` / `get_draft_project` / `get_draft_brief` / `get_draft_timeline`）补 `_require_project`。
-4. 如果产品定位就是「仅本机单用户」，至少：
-   - 启动参数强制 `--host 127.0.0.1`；
-   - 在 README 和部署脚本中明确禁止对外绑定；
-   - 在网关层做来源限制。
-   这条需要你确认产品边界后再决定「加鉴权」还是「强制本机」。
-
-**验证**
-
-- 无 Token 请求 `GET /api/projects` 返回 401；
-- 带错误 Token 返回 401；
-- 带正确 Token 访问自己的项目返回 200，访问他人项目返回 404/403；
-- 现有 419 个用例在测试环境注入测试身份后仍通过。
-
----
-
-### P0-2 分析结果接口只按 `run_id` 查找，没有按项目隔离（IDOR）
-
-**位置**
-- `backend/app/api/routes/analysis.py:130-138`（`get_analysis_run`）
-- `backend/app/api/routes/analysis.py:152-179`（`get_analysis_detail` / `get_analysis_overall`）
-- `backend/app/api/routes/analysis.py:182-193`（`reindex_analysis`）
-- `backend/app/services/analysis_service.py:239-243`（`get_run` 只做 `db.get`）
-
-**问题**
-
-这些路由都没有 `project_id`，也没有从 `run` 反查项目并校验权限：
-
-```python
-@router.get("/analysis/runs/{run_id}", response_model=AnalysisRunRead)
-def get_analysis_run(run_id: str, db: Session = Depends(get_db), ...):
-    run = analysis_service.get_run(db, run_id)
-    return _to_run_read(run, _media_name(db, run.media_id))
-```
-
-`get_analysis_detail` 会返回完整 `analysis_detail.json`（场景、台词、画面描述、关键瞬间）；`reindex_analysis` 允许对任意 run 触发重建索引。即使将来只加了 P0-1 的全局 Token，只要拿到（或猜到）一个 run_id，就能跨项目读取/重算别人的分析结果。ID 是 `run_` + 12 位随机 hex，猜中概率不高，但会通过日志、分享链接、截图等方式泄露。
-
-**修复建议**
-
-- 路由改成 `GET /projects/{project_id}/analysis/runs/{run_id}`，或保留旧路径但在处理前查询 `run.project_id` 并要求请求方有该项目的访问权限；
-- `reindex` 同理；
-- 在 `AnalysisService.get_run` 增加可选 `project_id` 参数，避免以后继续漏。
-
-**验证**
-
-- 用项目 A 的 `run_id` 从项目 B 的路径访问返回 404；
-- 未授权身份访问返回 401/403；
-- 正常项目内的分析详情、重索引行为不变。
-
----
-
-### P0-3 渲染器允许 `scale` 到 10，单帧可分配约 0.8 GB 图像，2G 服务器会 OOM
-
-**位置**
-- `backend/app/editing/schema.py:271-276`（`ItemTransform.scale` 上限 `10.0`）
-- `backend/app/rendering/compositor.py:148-163`（`_zoom_image`）
-- `backend/app/rendering/compositor.py:374-391`（`_apply_transform` 缩放分支）
-
-**问题**
-
-```python
-class ItemTransform(EditingModel):
-    ...
-    scale: float = Field(default=1.0, ge=0.01, le=10.0)
-```
-
-```python
-def _zoom_image(image, scale, width, height):
-    resized = image.resize(
-        (max(1, int(width * scale)), max(1, int(height * scale))),
-        Image.Resampling.BICUBIC,
-    )
-    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    ...
-```
-
-当 `scale = 10`、输出 1920×1080 时，`resized` 是 19200×10800 RGBA：
-
-```text
-19200 × 10800 × 4 bytes ≈ 829 MB（单层、单帧）
-```
-
-这还没有算旋转分支的 `expand=True`、`canvas`、PIL 内部临时缓冲和多个视频轨同时渲染。只要有一个片段带 `scale: 10` 的关键帧（模型/用户都可能写出来），导出线程就会在 `Image.new` / `resize` 处触发 `MemoryError`，Linux 上更可能先被 OOM killer 杀掉整个后端进程。这不是「渲染失败」级别的错误，而是会连带影响素材库服务的崩溃。
-
-**修复建议**
-
-- 渲染层对实际图像尺寸设硬上限：例如 `min(width * scale, 2 * width)`，超出部分用裁剪/降采样替代；或者先把源图缩到目标分辨率，再在目标画布上做 scale，而不是先放大整图。
-- `scale` 的 schema 上限可保留（剪辑语义），但渲染器必须有独立的资源上限。
-- 旋转分支同理：先按目标画布大小预缩放，再旋转。
-
-**验证**
-
-- 构造 `scale=10` 的片段导出 1 帧，进程 RSS 峰值不超过设定值（例如 300 MB），不抛 `MemoryError`；
-- 正常 `scale=1.0/1.5` 的导出画面与现有测试一致。
+- 未鉴权 API → P2-18（本机端口若被暴露则升回 P0）
+- 分析结果 run_id 未按项目隔离 → P2-19（未来多用户 / 暴露端口时升回 P0）
+- 渲染 scale=10 的 OOM 风险 → P1-13（本机内存 / 性能问题）
 
 ---
 
@@ -444,7 +336,7 @@ samples = decode_audio(
 )
 ```
 
-1. 混音缓冲固定为「导出区间时长 × 48 kHz × 2 声道 × float32」：1 小时 = 1.38 GB，30 分钟 = 691 MB。2G 服务器上加上解码缓冲会直接 OOM。
+1. 混音缓冲固定为「导出区间时长 × 48 kHz × 2 声道 × float32」：1 小时 = 1.38 GB，30 分钟 = 691 MB。本机 8–16 GB 内存下，整段解码 + 复制 + 混音缓冲会占用数 GB，长 BGM 的部分导出仍有 OOM / swap 风险。
 2. `decode_duration = source_end - source_start` 是整个 clip 的源区间。即使只导出中间 5 秒，只要一个 BGM clip 覆盖整条时间线，也会把整段 1 小时音频解码到内存：
    - `decode_audio` 的 `capture_output=True` 先拿到完整 `bytes`；
    - `np.frombuffer(...).astype(..., copy=True)` 再复制一份；
@@ -456,7 +348,7 @@ samples = decode_audio(
 - `render_audio` 接受 `start_ms/end_ms`，对每个 clip 计算与导出区间的交集，只解码交集 + 余量；
 - 混音缓冲改为按块（例如 5–10 秒）流式写入 WAV，而不是一次性 `np.zeros(total_samples)`；
 - `decode_audio` 改为流式读取（Popen + 分块 `read`），或至少对「整段 BGM」设置长度上限并分块处理；
-- 如果导出确实在本机执行，建议限制为单任务并给出内存预算。
+- 导出既然在本机执行，建议限制为单任务并给出内存预算。
 
 **验证**
 
@@ -613,7 +505,7 @@ async def generator():
         await asyncio.sleep(poll)
 ```
 
-`asyncio` 生成器运行在事件循环线程里，但 `event_db.get` / `list_events` 是同步阻塞 I/O。每个 SSE 连接每 0.4 秒阻塞一次事件循环（默认 `agent_event_poll_seconds=0.4`）。多个前端连接时，所有 HTTP 请求都会排队等这些查询；在 2 核服务器上会明显放大尾延迟。
+`asyncio` 生成器运行在事件循环线程里，但 `event_db.get` / `list_events` 是同步阻塞 I/O。每个 SSE 连接每 0.4 秒阻塞一次事件循环（默认 `agent_event_poll_seconds=0.4`）。多个前端连接时，所有 HTTP 请求都会排队等这些查询；在本机上也会放大尾延迟，只是单用户场景影响较小。
 
 **修复建议**
 
@@ -668,7 +560,7 @@ operations = _parse_operations([
 
 ---
 
-### P1-12 渲染任务没有并发上限，2 核 2G 上两个导出就能打满内存
+### P1-12 渲染任务没有并发上限，连续提交多个导出会争抢本机内存/CPU
 
 **位置**
 - `backend/app/rendering/service.py:51-176`（`RenderService.start` 每次 `threading.Thread(...).start()`）
@@ -680,7 +572,7 @@ operations = _parse_operations([
 
 - 视频帧 RGBA 画布 1920×1080×4 ≈ 8 MB/帧，每帧多个中间图层；
 - 音频混音缓冲可达数百 MB；
-- 两个线程 + ffmpeg 子进程在 2 核 2G 上很容易 OOM，且 CPU 争抢会让两个任务都变慢。
+- 两个线程 + ffmpeg 子进程在本机上会争抢内存/CPU；低内存笔记本上很容易 OOM，即使内存足够，两个导出也会互相拖慢。
 
 **修复建议**
 
@@ -694,6 +586,52 @@ operations = _parse_operations([
 - 连续提交 3 个渲染，最多 1 个 `running`，其余 `queued`；
 - RSS 峰值不超过设定预算；
 - 现有渲染任务状态测试通过。
+
+---
+
+### P1-13（原 P0-3）渲染器允许 `scale` 到 10，单帧可分配约 0.8 GB 图像
+
+**位置**
+- `backend/app/editing/schema.py:271-276`（`ItemTransform.scale` 上限 `10.0`）
+- `backend/app/rendering/compositor.py:148-163`（`_zoom_image`）
+- `backend/app/rendering/compositor.py:374-391`（`_apply_transform` 缩放分支）
+
+**问题**
+
+```python
+class ItemTransform(EditingModel):
+    ...
+    scale: float = Field(default=1.0, ge=0.01, le=10.0)
+```
+
+```python
+def _zoom_image(image, scale, width, height):
+    resized = image.resize(
+        (max(1, int(width * scale)), max(1, int(height * scale))),
+        Image.Resampling.BICUBIC,
+    )
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ...
+```
+
+当 `scale = 10`、输出 1920×1080 时，`resized` 是 19200×10800 RGBA：
+
+```text
+19200 × 10800 × 4 bytes ≈ 829 MB（单层、单帧）
+```
+
+这还没有算旋转分支的 `expand=True`、`canvas`、PIL 内部临时缓冲和多个视频轨同时渲染。渲染在本机执行：8 GB 内存的笔记本上，多轨同时带高 scale 关键帧就可能触发 `MemoryError`；16 GB 以上机器内存通常够，但 19200×10800 的 bicubic resize 本身非常慢，导出会卡住。只要有一个片段带 `scale: 10` 的关键帧（模型/用户都可能写出来），这仍然是一个需要处理的本机稳定性 / 性能问题，因此记为 **P1**。
+
+**修复建议**
+
+- 渲染层对实际图像尺寸设硬上限：例如 `min(width * scale, 2 * width)`，超出部分用裁剪/降采样替代；或者先把源图缩到目标分辨率，再在目标画布上做 scale，而不是先放大整图。
+- `scale` 的 schema 上限可保留（剪辑语义），但渲染器必须有独立的资源上限。
+- 旋转分支同理：先按目标画布大小预缩放，再旋转。
+
+**验证**
+
+- 构造 `scale=10` 的片段导出 1 帧，进程 RSS 峰值不超过设定值（例如 300 MB），不抛 `MemoryError`；
+- 正常 `scale=1.0/1.5` 的导出画面与现有测试一致。
 
 ---
 
@@ -767,7 +705,7 @@ if isinstance(before, list) and isinstance(after, list):
 - `backend/app/api/routes/analysis.py:297-303`（每个 asset 一次 `_active_run` + 一次 `get_document_payload`）
 - `backend/app/services/embedding_service.py:287-310`（每个文本一次 `db.get`）
 
-**问题**：50 个素材的 cards 接口会产生 100+ 次 SQL；一次 ingest 2000 个 chunk 的 embedding cache 写入会产生约 2000 次 `SELECT`。在 2 核服务器上，这些都会放大延迟。
+**问题**：50 个素材的 cards 接口会产生 100+ 次 SQL；一次 ingest 2000 个 chunk 的 embedding cache 写入会产生约 2000 次 `SELECT`。在本机低配环境下，这些都会放大延迟。
 
 **修复建议**：
 - 批量查询 `AnalysisRun`（按 media_id in ...）和 `AnalysisDocument`；
@@ -1027,6 +965,94 @@ for key, value in params.items():
 
 ---
 
+### P2-18（原 P0-1）所有 API 都没有鉴权，且没有项目级资源鉴权
+
+**位置**
+- `backend/app/main.py:221-234`（`app.include_router(...)` 全部路由）
+- `backend/app/api/deps.py`（没有 `HTTPBearer` / API-Key / 登录依赖）
+- `backend/app/api/routes/agent.py:332-418`（草稿读取接口没有 `_require_project`）
+- `backend/start-dev.bat:63`（开发服务器绑定 `127.0.0.1`）
+- `README.md:27`（明确写着「未实现：多用户/登录/权限」）
+
+**问题**
+
+所有路由都以 `project_id` 为路径参数直接访问，没有身份校验：
+
+```python
+# main.py
+app.include_router(projects.router, prefix=settings.api_prefix)
+app.include_router(editing.router, prefix=settings.api_prefix)
+...
+app.include_router(agent.router, prefix=settings.api_prefix)
+app.include_router(analysis.router, prefix=settings.api_prefix)
+```
+
+`CORS` 只限制浏览器来源，不能阻止 curl / 脚本直接调用。任何能访问后端端口的人都可以：
+
+- `GET /api/projects` 枚举全部项目；
+- `GET /api/projects/{id}/editing` 读取全部时间线和素材；
+- `GET /api/projects/{id}/media/{media_id}/content` 下载原始视频；
+- `DELETE /api/projects/{id}` 删除整个项目；
+- `POST /api/projects/{id}/agent/sessions/.../messages` 消耗 LLM 费用并修改工程；
+- `POST /api/projects/{id}/analysis/start-all` 触发本地 VAD / Ced.cpp 计算。
+
+当前开发脚本绑定 `127.0.0.1`，且按已确认的部署前提，前端、后端、渲染都在本机运行；单机单用户下这属于「已知设计限制」，记为 **P2**。但端口一旦被反向代理、内网穿透、局域网暴露，或者未来支持多用户，这就是一条完整的未授权数据访问链，应立即升级为 **P0**。
+
+**修复建议**
+
+1. 增加一个全局鉴权依赖（静态 API Token 或已有的用户体系），并在 `include_router` 时统一挂载；`/health` 可显式豁免。
+2. 所有 `project_id` 路由都在依赖中校验「当前身份拥有该项目」，不要只依赖随机 ID。
+3. 草稿读取接口（`get_draft` / `get_draft_project` / `get_draft_brief` / `get_draft_timeline`）补 `_require_project`。
+4. 既然部署前提就是「仅本机单用户」，至少：
+   - 启动参数强制 `--host 127.0.0.1`；
+   - 在 README 和部署脚本中明确禁止对外绑定；
+   - 在网关层做来源限制。
+   这条按当前前提执行「强制本机 + 文档化」即可；若以后要暴露端口，再补全局 Token。
+
+**验证**
+
+- 无 Token 请求 `GET /api/projects` 返回 401；
+- 带错误 Token 返回 401；
+- 带正确 Token 访问自己的项目返回 200，访问他人项目返回 404/403；
+- 现有 419 个用例在测试环境注入测试身份后仍通过。
+
+---
+
+### P2-19（原 P0-2）分析结果接口只按 `run_id` 查找，没有按项目隔离（IDOR）
+
+**位置**
+- `backend/app/api/routes/analysis.py:130-138`（`get_analysis_run`）
+- `backend/app/api/routes/analysis.py:152-179`（`get_analysis_detail` / `get_analysis_overall`）
+- `backend/app/api/routes/analysis.py:182-193`（`reindex_analysis`）
+- `backend/app/services/analysis_service.py:239-243`（`get_run` 只做 `db.get`）
+
+**问题**
+
+这些路由都没有 `project_id`，也没有从 `run` 反查项目并校验权限：
+
+```python
+@router.get("/analysis/runs/{run_id}", response_model=AnalysisRunRead)
+def get_analysis_run(run_id: str, db: Session = Depends(get_db), ...):
+    run = analysis_service.get_run(db, run_id)
+    return _to_run_read(run, _media_name(db, run.media_id))
+```
+
+`get_analysis_detail` 会返回完整 `analysis_detail.json`（场景、台词、画面描述、关键瞬间）；`reindex_analysis` 允许对任意 run 触发重建索引。单机单用户下这不会形成现实攻击面，因此降级为 **P2（纵深防御）**。但如果未来支持多用户，或者本机端口被局域网/反向代理暴露，只要拿到（或猜到）一个 run_id，就能跨项目读取/重算别人的分析结果。ID 是 `run_` + 12 位随机 hex，猜中概率不高，但会通过日志、分享链接、截图等方式泄露。
+
+**修复建议**
+
+- 路由改成 `GET /projects/{project_id}/analysis/runs/{run_id}`，或保留旧路径但在处理前查询 `run.project_id` 并要求请求方有该项目的访问权限；
+- `reindex` 同理；
+- 在 `AnalysisService.get_run` 增加可选 `project_id` 参数，避免以后继续漏。
+
+**验证**
+
+- 用项目 A 的 `run_id` 从项目 B 的路径访问返回 404；
+- 未授权身份访问返回 401/403；
+- 正常项目内的分析详情、重索引行为不变。
+
+---
+
 ## 4. 已确认没有问题的安全点
 
 以下项目已逐项检查，未发现可利用问题，记录在此以免重复审查：
@@ -1042,9 +1068,9 @@ for key, value in params.items():
 
 ## 5. 后续优化顺序建议
 
-1. 先处理 P0：鉴权/项目隔离（P0-1、P0-2），以及渲染 scale 上限（P0-3）。这三项都需要你先确认产品边界。
-2. 再处理会直接导致功能失败或数据不一致的 P1：P1-1、P1-2、P1-3、P1-8（前端修剪）、P1-11。
-3. 然后做有测量数据的性能优化：P1-4（写入路径）、P1-5（转场余量）、P1-6（音频混入内存）、P1-7（前端重渲染）、P1-9（ffprobe 锁内探测）、P1-10（SSE）。
+1. 当前按本机部署前提没有 P0；P2-18 / P2-19 只在对外暴露端口或引入多用户时升级处理。
+2. 先处理会直接导致功能失败或数据不一致的 P1：P1-1、P1-2、P1-3、P1-8（前端修剪）、P1-11、P1-13（scale 上限）。
+3. 然后做有测量数据的性能优化：P1-4（写入路径）、P1-5（转场余量）、P1-6（音频混入内存）、P1-7（前端重渲染）、P1-9（ffprobe 锁内探测）、P1-10（SSE）、P1-12（本机渲染并发）。
 4. 最后按 P2 清理重复代码、长函数、N+1 和幂等缺口。
 
 每项优化按任务要求单独提交：改一个点 → 跑相关测试 → 把改动文件、审查编号、测试命令/结果、性能前后对比追加到本文件。
@@ -1055,15 +1081,13 @@ for key, value in params.items():
 
 | 严重程度 | 数量 |
 | --- | --- |
-| P0 | 3 |
-| P1 | 12 |
-| P2 | 17 |
+| P0 | 0 |
+| P1 | 13 |
+| P2 | 19 |
 
-**P0 清单**
+**P0 清单（当前无）**
 
-1. P0-1 所有 API 都没有鉴权，且没有项目级资源鉴权
-2. P0-2 分析结果接口只按 `run_id` 查找，没有按项目隔离（IDOR）
-3. P0-3 渲染器允许 `scale` 到 10，单帧可分配约 0.8 GB 图像，2G 服务器会 OOM
+按 2026-12-13 的部署前提，当前无 P0。原 P0-1 → P2-18，原 P0-2 → P2-19，原 P0-3 → P1-13。
 
 **已复现的问题**
 
@@ -1075,5 +1099,5 @@ for key, value in params.items():
 **尚未覆盖/需要确认**
 
 - 「491 个测试」与当前 419 passed / 1 skipped 的差异（analysis_engine 测试环境缺 pytest/cv2）。
-- 2 核 2G 服务器是否会执行渲染与本地分析；这决定 P0-3、P1-6、P1-12 的优先级。
-- 后端是否只在本机访问；这决定 P0-1 是「必须加鉴权」还是「强制本机 + 文档化」。
+- 本机内存容量与预期的最大导出时长；这决定 P1-6、P1-12、P1-13 的优先级。
+- 是否会在任何场景下把本机后端端口暴露给局域网 / 反向代理；若会，P2-18 / P2-19 立即升级为 P0 处理。
