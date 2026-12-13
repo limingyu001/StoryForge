@@ -1251,4 +1251,237 @@ const kindLabel = computed(() => {
   line-height: 1.6;
   background: #fbfcfa;
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+
+.list-label,
+.history-label,
+.param-label,
+.output-label,
+.audio-section-head,
+.section-head,
+.row-note,
+.board-note,
+.transcript-meta {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.panel-head,
+.filter-head,
+.inspector-head,
+.speed-head,
+.render-current-head {
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.panel-head h2,
+.panel-head h3,
+.filter-head h2,
+.inspector-head h2,
+.speed-head h2,
+.render-current-head h2 {
+  margin: 0;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.empty-mark {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.type-chip,
+.imported-badge,
+.type-badge,
+.shot-order,
+.shot-state,
+.board-status,
+.track-count,
+.offline-tag,
+.preset-chip,
+.speed-mode,
+.cover-mode,
+.output-chip,
+.segment-time,
+.segment-speaker,
+.candidate-time,
+.applied-title {
+  padding: 1px 6px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.6;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.shot-state--approved,
+.board-status--approved,
+.shot-state--landed,
+.speed-mode--active,
+.cover-mode--active,
+.output-chip--active,
+.preset-chip.is-active,
+.type-chip.is-active,
+.imported-badge {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+}
+
+.shot-state--deviation {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-warn, #ffcf6b);
+}
+
+.shot-state--missing,
+.offline-tag {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+}
+
+.inspector-row {
+  padding: 6px 0;
+  border-bottom: 1px solid #d8d5c8;
+}
+
+.inspector-row:last-child {
+  border-bottom: 0;
+}
+
+.asset-label {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.edit-field,
+.edit-number,
+.edit-timecode,
+.edit-unit,
+.blend-select,
+.easing-select {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.edit-field:focus,
+.edit-number:focus,
+.edit-timecode:focus {
+  outline: none;
+  box-shadow: inset 0 -3px 0 var(--bold-acid, #6f8cff);
+}
+
+.inspector-actions,
+.inspector-foot,
+.inspector-link,
+.audio-section-hint,
+.envelope-note,
+.inspector-hint {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.envelope-editor,
+.duck-panel {
+  padding: 8px;
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.envelope-head-row,
+.duck-head,
+.envelope-head,
+.envelope-gain,
+.envelope-number,
+.envelope-actions {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.envelope-chart,
+.chart-guide {
+  background: var(--bold-paper, #f3f0e4);
+  border-color: #c9c5b6;
+}
+
+.chart-polyline {
+  stroke: var(--bold-ink, #0a0a0a);
+}
+
+.chart-dot {
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.envelope-remove {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.inspector-empty, .envelope-empty {
+  color: var(--bold-muted, #5f5f57);
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px dashed var(--bold-ink, #0a0a0a);
+  font-size: 12px;
+  text-align: center;
+}
+
+.clip-inspector :deep(.el-button) {
+  min-height: 26px;
+  padding: 0 9px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: none;
+}
+
+.clip-inspector :deep(.el-button:hover:not(.is-disabled)) {
+  color: var(--bold-panel, #fffdf4);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.clip-inspector :deep(.el-button--primary) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+}
+
+.clip-inspector :deep(.el-input__wrapper),
+.clip-inspector :deep(.el-select__wrapper),
+.clip-inspector :deep(.el-textarea__inner),
+.clip-inspector :deep(.el-input-number) {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  box-shadow: none;
+}</style>

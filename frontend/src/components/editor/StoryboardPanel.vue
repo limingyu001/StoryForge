@@ -682,4 +682,225 @@ async function runValidate(): Promise<void> {
   font-size: 9px;
   background: #fbfcfa;
 }
-</style>
+/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
+
+.list-label,
+.history-label,
+.param-label,
+.output-label,
+.audio-section-head,
+.section-head,
+.row-note,
+.board-note,
+.transcript-meta {
+  color: var(--bold-muted, #5f5f57);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.panel-head,
+.filter-head,
+.inspector-head,
+.speed-head,
+.render-current-head {
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.panel-head h2,
+.panel-head h3,
+.filter-head h2,
+.inspector-head h2,
+.speed-head h2,
+.render-current-head h2 {
+  margin: 0;
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.empty-mark {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.type-chip,
+.imported-badge,
+.type-badge,
+.shot-order,
+.shot-state,
+.board-status,
+.track-count,
+.offline-tag,
+.preset-chip,
+.speed-mode,
+.cover-mode,
+.output-chip,
+.segment-time,
+.segment-speaker,
+.candidate-time,
+.applied-title {
+  padding: 1px 6px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.6;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.shot-state--approved,
+.board-status--approved,
+.shot-state--landed,
+.speed-mode--active,
+.cover-mode--active,
+.output-chip--active,
+.preset-chip.is-active,
+.type-chip.is-active,
+.imported-badge {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+}
+
+.shot-state--deviation {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-warn, #ffcf6b);
+}
+
+.shot-state--missing,
+.offline-tag {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+}
+
+.shot-card {
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  transition:
+    transform 0.16s var(--bold-ease, ease),
+    box-shadow 0.16s var(--bold-ease, ease),
+    background-color 0.16s var(--bold-ease, ease);
+}
+
+.shot-card:hover {
+  box-shadow: 4px 4px 0 var(--bold-ink, #0a0a0a);
+  transform: translate(-2px, -2px);
+}
+
+.shot-card--selected {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  box-shadow: inset 0 0 0 2px var(--bold-ink, #0a0a0a);
+}
+
+.candidate-row {
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  transition:
+    transform 0.16s var(--bold-ease, ease),
+    box-shadow 0.16s var(--bold-ease, ease),
+    background-color 0.16s var(--bold-ease, ease);
+}
+
+.candidate-row:hover {
+  box-shadow: 4px 4px 0 var(--bold-ink, #0a0a0a);
+  transform: translate(-2px, -2px);
+}
+
+.shot-head,
+.shot-copy strong {
+  color: var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-display, sans-serif);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.shot-copy span,
+.candidate-reason,
+.reconcile-foot {
+  color: var(--bold-muted, #5f5f57);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.shot-form,
+.candidate-list {
+  padding: 8px;
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.storyboard-panel :deep(button) {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.storyboard-panel :deep(.add-shot) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+}
+
+.board-warn, .board-alert, .board-note--stale {
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-warn, #ffcf6b);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.board-empty, .candidate-empty {
+  color: var(--bold-muted, #5f5f57);
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px dashed var(--bold-ink, #0a0a0a);
+  font-size: 12px;
+  text-align: center;
+}
+
+.storyboard-panel :deep(.el-button) {
+  min-height: 26px;
+  padding: 0 9px;
+  color: var(--bold-ink, #0a0a0a);
+  background: var(--bold-panel, #fffdf4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-body, sans-serif);
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: none;
+}
+
+.storyboard-panel :deep(.el-button:hover:not(.is-disabled)) {
+  color: var(--bold-panel, #fffdf4);
+  background: var(--bold-ink, #0a0a0a);
+}
+
+.storyboard-panel :deep(.el-button--primary) {
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border-color: var(--bold-ink, #0a0a0a);
+}
+
+.storyboard-panel :deep(.el-input__wrapper),
+.storyboard-panel :deep(.el-select__wrapper),
+.storyboard-panel :deep(.el-textarea__inner),
+.storyboard-panel :deep(.el-input-number) {
+  background: var(--bold-paper, #f3f0e4);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  box-shadow: none;
+}</style>
