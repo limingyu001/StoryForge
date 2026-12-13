@@ -28,6 +28,7 @@ from app.editing.change_log import ChangeLog, diff_documents
 from app.editing.drafts import DraftRegistry
 from app.editing.ids import new_id
 from app.editing.idempotency import IdempotencyLedger
+from app.editing.media_probe import PROBE_BACKGROUND
 from app.editing.migrations import migrate_document
 from app.editing.overlap_guard import TRANSACTION_MUTATED_IDS
 from app.editing.projection import find_sequence
@@ -437,7 +438,14 @@ class EditingCore:
 
     def ensure_document(self, db: Session, project: Project) -> LoadedDocument:
         with self.store.lock(project.id):
-            loaded = self._load_or_bootstrap_locked(db, project)
+            # Read-only loads must not hold the project lock while ffprobe
+            # runs. Missing durations are filled by a background probe and
+            # picked up on the next read.
+            token = PROBE_BACKGROUND.set(True)
+            try:
+                loaded = self._load_or_bootstrap_locked(db, project)
+            finally:
+                PROBE_BACKGROUND.reset(token)
             self._persist_loaded_if_needed(loaded)
             return loaded
 

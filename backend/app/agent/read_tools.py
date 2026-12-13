@@ -27,7 +27,7 @@ from app.editing.text_layout import (
     effective_text_style,
 )
 from app.editing.validation import collect_warnings, validate_document
-from app.models.analysis import AnalysisRun
+from app.models.analysis import AnalysisDocument, AnalysisRun
 from app.services.analysis_window import build_asset_card, slice_analysis_window
 
 _DEFAULT_CARD_CHARS = 200
@@ -94,6 +94,76 @@ def _analysis_payload(
         )
     )
     return row.payload if row is not None and isinstance(row.payload, dict) else None
+
+
+def _batch_analysis_payloads(
+    ctx: AgentContext, assets: list[EditingAsset], kind: str
+) -> dict[str, dict[str, Any] | None]:
+    """Resolve active runs and analysis payloads for many assets with 2 queries."""
+    explicit_ids = {
+        asset.analysis.run_id
+        for asset in assets
+        if asset.analysis.run_id
+    }
+    runs_by_id: dict[str, AnalysisRun] = {}
+    if explicit_ids:
+        runs_by_id = {
+            run.id: run
+            for run in ctx.db.scalars(
+                select(AnalysisRun).where(
+                    AnalysisRun.id.in_(explicit_ids)
+                )
+            ).all()
+            if run.project_id == ctx.project.id
+        }
+
+    media_ids = {
+        asset.source.media_id
+        for asset in assets
+        if asset.source.media_id
+        and asset.analysis.run_id not in runs_by_id
+    }
+    runs_by_media: dict[str, AnalysisRun] = {}
+    if media_ids:
+        rows = ctx.db.scalars(
+            select(AnalysisRun)
+            .where(
+                AnalysisRun.project_id == ctx.project.id,
+                AnalysisRun.media_id.in_(media_ids),
+                AnalysisRun.is_active.is_(True),
+            )
+            .order_by(AnalysisRun.created_at.desc())
+        ).all()
+        for run in rows:
+            runs_by_media.setdefault(run.media_id, run)
+
+    resolved: dict[str, AnalysisRun] = {}
+    for asset in assets:
+        run = runs_by_id.get(asset.analysis.run_id or "")
+        if run is None and asset.source.media_id:
+            run = runs_by_media.get(asset.source.media_id)
+        if run is not None:
+            resolved[asset.id] = run
+
+    payload_by_run: dict[str, dict[str, Any]] = {}
+    run_ids = {run.id for run in resolved.values()}
+    if run_ids:
+        for row in ctx.db.scalars(
+            select(AnalysisDocument).where(
+                AnalysisDocument.run_id.in_(run_ids),
+                AnalysisDocument.kind == kind,
+            )
+        ).all():
+            if isinstance(row.payload, dict):
+                payload_by_run[row.run_id] = row.payload
+    return {
+        asset.id: (
+            payload_by_run.get(resolved[asset.id].id)
+            if asset.id in resolved
+            else None
+        )
+        for asset in assets
+    }
 
 
 def _current_storyboard(ctx: AgentContext) -> Storyboard | None:
@@ -234,14 +304,24 @@ def _get_asset_cards(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
         selected = list(document.assets.items)
     max_chars = int(args.get("max_chars") or _DEFAULT_CARD_CHARS)
     limit = 50
+    window = selected[:limit]
+    payloads: dict[str, dict[str, Any] | None] | None
+    try:
+        payloads = _batch_analysis_payloads(ctx, window, "overall")
+    except Exception:
+        # Keep the old per-asset failure reporting if the batch query fails.
+        payloads = None
     cards = []
     failures = []
-    for asset in selected[:limit]:
+    for asset in window:
         overall = None
-        try:
-            overall = _analysis_payload(ctx, asset, "overall")
-        except Exception as exc:  # analysis is optional for audio/image
-            failures.append(f"{asset.id}: {exc}")
+        if payloads is not None:
+            overall = payloads.get(asset.id)
+        else:
+            try:
+                overall = _analysis_payload(ctx, asset, "overall")
+            except Exception as exc:  # analysis is optional for audio/image
+                failures.append(f"{asset.id}: {exc}")
         card = build_asset_card(asset, overall, max_chars=max_chars)
         if overall is not None:
             card.analysis_status = "ready"

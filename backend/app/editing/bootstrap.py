@@ -83,10 +83,24 @@ def _analysis_status(run: AnalysisRun | None) -> str:
     return "missing"
 
 
-def _probe_duration_ms(path: Path | None, ffprobe_bin: str | None) -> int | None:
+def _probe_duration_ms(
+    path: Path | None,
+    ffprobe_bin: str | None,
+    *,
+    can_background: bool = True,
+) -> int | None:
     if path is None or not path.is_file():
         return None
     # One ffprobe implementation for bootstrap, waveform and asset probing.
+    # Read-only document loads must not hold the project lock while a slow
+    # video probe runs; they schedule a background probe and use the cached
+    # value on the next load. Audio probes are small and stay synchronous so
+    # an upload's duration is visible immediately.
+    from app.editing.media_probe import PROBE_BACKGROUND, probe_media_file_async
+
+    if can_background and PROBE_BACKGROUND.get():
+        probe = probe_media_file_async(path, ffprobe_bin)
+        return probe.duration_ms if probe is not None else None
     return probe_media_file(path, ffprobe_bin).duration_ms
 
 
@@ -140,7 +154,11 @@ def _asset_from_media(
     else:
         media_type = "video"
     if duration_ms is None and media_type not in {"image", "art_text"}:
-        duration_ms = _probe_duration_ms(media_path, ffprobe_bin)
+        duration_ms = _probe_duration_ms(
+            media_path,
+            ffprobe_bin,
+            can_background=media_type == "video",
+        )
     image_width, image_height = (
         _probe_image_size(media_path)
         if media_type in {"image", "art_text"}
@@ -318,7 +336,9 @@ def _refresh_asset(
         analysis_duration_ms = None
         has_audio = True
         if asset.source.probe is None or asset.source.probe.duration_ms is None:
-            probe_duration_ms = _probe_duration_ms(media_path, ffprobe_bin)
+            probe_duration_ms = _probe_duration_ms(
+                media_path, ffprobe_bin, can_background=False
+            )
         else:
             probe_duration_ms = asset.source.probe.duration_ms
     elif probe_duration_ms is None:

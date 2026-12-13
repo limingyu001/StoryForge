@@ -178,9 +178,21 @@ class ChangeLog:
         current_revision: int,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
-        records = self._read_all(project_id)
         if since_revision >= current_revision:
             return []
+        records: list[dict[str, Any]] | None = None
+        if since_revision > 0:
+            # The common case is "give me changes since the revision I already
+            # have". If the newest tail reaches back to (or before) that
+            # revision, older files cannot contain anything newer, so we can
+            # avoid parsing the whole rotated feed.
+            records = self._tail_records(project_id)
+            if records:
+                revisions = [record["revision"] for record in records]
+                if min(revisions) > since_revision:
+                    records = None
+        if records is None:
+            records = self._read_all(project_id)
         available = [record for record in records if record["revision"] > since_revision]
         if since_revision == 0:
             # Asking for the whole feed is safe even when the log starts after
@@ -193,6 +205,39 @@ class ChangeLog:
         if available[0]["revision"] > since_revision + 1:
             raise EditingChangeFeedGapError()
         return available[:limit]
+
+    def _tail_records(self, project_id: str) -> list[dict[str, Any]]:
+        """Parse the newest feed tail; callers verify it covers their window."""
+        for path in self._paths(project_id):
+            if not path.is_file():
+                continue
+            try:
+                size = path.stat().st_size
+                if size == 0:
+                    continue
+                with path.open("rb") as handle:
+                    handle.seek(max(0, size - _TAIL_READ_BYTES))
+                    chunk = handle.read()
+            except OSError:
+                return []
+            records: list[dict[str, Any]] = []
+            seen: set[int] = set()
+            for line in chunk.decode("utf-8", errors="ignore").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                revision = record.get("revision") if isinstance(record, dict) else None
+                if not isinstance(revision, int) or revision in seen:
+                    continue
+                seen.add(revision)
+                records.append(record)
+            records.sort(key=lambda item: item["revision"])
+            if records:
+                return records
+        return []
 
     def changed_for_conflict(
         self,

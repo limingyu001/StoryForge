@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import queue
 import re
 import threading
 import traceback
@@ -16,6 +18,7 @@ from app.rendering.jobs import RenderJobStore
 from app.storage.local import LocalStorageService
 
 AUDIO_BITRATE_KBPS = 192
+logger = logging.getLogger(__name__)
 
 
 def default_video_bitrate_kbps(width: int, height: int, fps: int) -> int:
@@ -46,6 +49,12 @@ class RenderService:
         self.config = config
         self.jobs = RenderJobStore(storage)
         self.active: set[str] = set()
+        # Rendering is CPU/memory heavy. A single worker serializes jobs so a
+        # double-click or several projects cannot start multiple 1080p
+        # renders at once; queued jobs still report as ``queued``.
+        self._queue: queue.Queue = queue.Queue()
+        self._queued: set[str] = set()
+        self._worker: threading.Thread | None = None
         self.lock = threading.Lock()
 
     def start(
@@ -150,30 +159,50 @@ class RenderService:
             project_id, job_id, document.model_dump(mode="json")
         )
         self.jobs.write_status(project_id, status)
+        output_spec = {
+            "width": out_width,
+            "height": out_height,
+            "fps": out_fps,
+            "video_bitrate_kbps": out_bitrate,
+            "start_ms": range_start,
+            "end_ms": range_end,
+        }
         with self.lock:
-            self.active.add(job_id)
-        thread = threading.Thread(
-            target=self._run,
-            args=(
-                project_id,
-                job_id,
-                document,
-                status,
-                cover,
-                {
-                    "width": out_width,
-                    "height": out_height,
-                    "fps": out_fps,
-                    "video_bitrate_kbps": out_bitrate,
-                    "start_ms": range_start,
-                    "end_ms": range_end,
-                },
-            ),
-            name=f"render-{job_id}",
-            daemon=True,
+            self._queued.add(job_id)
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(
+                    target=self._worker_loop,
+                    name="render-worker",
+                    daemon=True,
+                )
+                self._worker.start()
+        self._queue.put(
+            (project_id, job_id, document, status, cover, output_spec)
         )
-        thread.start()
         return status
+
+    def _worker_loop(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is None:
+                    return
+                project_id, job_id, document, status, cover, output_spec = item
+                with self.lock:
+                    self._queued.discard(job_id)
+                    self.active.add(job_id)
+                self._run(
+                    project_id,
+                    job_id,
+                    document,
+                    status,
+                    cover,
+                    output_spec,
+                )
+            except Exception:
+                logger.exception("Render worker failed")
+            finally:
+                self._queue.task_done()
 
     def _run(
         self,
@@ -324,10 +353,17 @@ class RenderService:
 
     def list_jobs(self, project_id: str) -> list[dict[str, Any]]:
         statuses = self.jobs.list_statuses(project_id)
+        with self.lock:
+            active = set(self.active)
+            queued = set(self._queued)
         changed = False
         for status in statuses:
             job_id = status.get("job_id", "")
-            if status.get("status") in {"queued", "running"} and job_id not in self.active:
+            if (
+                status.get("status") in {"queued", "running"}
+                and job_id not in active
+                and job_id not in queued
+            ):
                 status["status"] = "failed"
                 status["message"] = "服务重启导致渲染中断"
                 status["error"] = "render interrupted"
@@ -337,10 +373,12 @@ class RenderService:
 
     def get_job(self, project_id: str, job_id: str) -> dict[str, Any] | None:
         status = self.jobs.read_status(project_id, job_id)
+        with self.lock:
+            pending = job_id in self.active or job_id in self._queued
         if (
             status is not None
             and status.get("status") in {"queued", "running"}
-            and job_id not in self.active
+            and not pending
         ):
             status["status"] = "failed"
             status["message"] = "服务重启导致渲染中断"

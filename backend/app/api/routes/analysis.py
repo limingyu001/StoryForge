@@ -257,6 +257,49 @@ def _active_run(db: Session, project_id: str, asset) -> AnalysisRun | None:
     )
 
 
+def _batch_active_runs(db: Session, project_id: str, assets: list) -> dict[str, AnalysisRun]:
+    """Resolve the active run for many assets with two queries."""
+    explicit_ids = {
+        asset.analysis.run_id for asset in assets if asset.analysis.run_id
+    }
+    runs_by_id: dict[str, AnalysisRun] = {}
+    if explicit_ids:
+        runs_by_id = {
+            run.id: run
+            for run in db.scalars(
+                select(AnalysisRun).where(AnalysisRun.id.in_(explicit_ids))
+            ).all()
+            if run.project_id == project_id
+        }
+    media_ids = {
+        asset.source.media_id
+        for asset in assets
+        if asset.source.media_id
+        and asset.analysis.run_id not in runs_by_id
+    }
+    runs_by_media: dict[str, AnalysisRun] = {}
+    if media_ids:
+        rows = db.scalars(
+            select(AnalysisRun)
+            .where(
+                AnalysisRun.project_id == project_id,
+                AnalysisRun.media_id.in_(media_ids),
+                AnalysisRun.is_active.is_(True),
+            )
+            .order_by(AnalysisRun.created_at.desc())
+        ).all()
+        for run in rows:
+            runs_by_media.setdefault(run.media_id, run)
+    resolved: dict[str, AnalysisRun] = {}
+    for asset in assets:
+        run = runs_by_id.get(asset.analysis.run_id or "")
+        if run is None and asset.source.media_id:
+            run = runs_by_media.get(asset.source.media_id)
+        if run is not None:
+            resolved[asset.id] = run
+    return resolved
+
+
 @router.get(
     "/projects/{project_id}/assets/cards",
     response_model=AssetCardsRead,
@@ -293,14 +336,17 @@ def get_asset_cards(
         selected = assets
 
     omitted = max(0, len(selected) - 50)
+    window = selected[:50]
+    runs = _batch_active_runs(db, project_id, window)
+    payloads = analysis_service.get_document_payloads(
+        db, {run.id for run in runs.values()}, "overall"
+    )
     cards = []
-    for asset in selected[:50]:
+    for asset in window:
         overall = None
-        run = _active_run(db, project_id, asset)
+        run = runs.get(asset.id)
         if run is not None:
-            overall = analysis_service.get_document_payload(
-                db, run.id, "overall"
-            )
+            overall = payloads.get(run.id)
         card = build_asset_card(asset, overall, max_chars=max_chars)
         if overall is not None:
             card.analysis_status = "ready"

@@ -41,6 +41,10 @@ from app.rendering.svg_raster import ResvgRasterizer
 from app.rendering.text_render import TextBlock, render_text_block, render_text_layer
 
 ProgressCallback = Callable[[float, str], None]
+# Audio is mixed in fixed-size blocks and written incrementally, so a long
+# export never needs a full-timeline float32 mix buffer.
+AUDIO_RENDER_BLOCK_SECONDS = 30
+AUDIO_DECODE_MARGIN_MS = 10
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -148,6 +152,21 @@ def _scale_alpha(image: Image.Image, opacity: float) -> Image.Image:
 def _zoom_image(image: Image.Image, scale: float, width: int, height: int) -> Image.Image:
     if abs(scale - 1.0) < 0.001:
         return image
+    if scale > 1.0:
+        # Magnifying and then cropping to the canvas is equivalent (and
+        # pixel-identical with bicubic here) to cropping the source region
+        # first and resizing it to the canvas. The latter never allocates an
+        # image larger than the output, which matters at scale 4-10.
+        crop_width = max(1, int(round(image.width / scale)))
+        crop_height = max(1, int(round(image.height / scale)))
+        left = max(0, (image.width - crop_width) // 2)
+        top = max(0, (image.height - crop_height) // 2)
+        cropped = image.crop(
+            (left, top, left + crop_width, top + crop_height)
+        )
+        return cropped.resize(
+            (width, height), Image.Resampling.BICUBIC
+        )
     resized = image.resize(
         (max(1, int(width * scale)), max(1, int(height * scale))),
         Image.Resampling.BICUBIC,
@@ -206,9 +225,16 @@ class TimelineRenderer:
             for track in self.sequence.tracks
         }
         self.transitions_by_track: dict[str, list[Any]] = {}
+        self.transitions_by_item: dict[str, list[Any]] = {}
         for transition in self.sequence.transitions:
             self.transitions_by_track.setdefault(
                 transition.track_id, []
+            ).append(transition)
+            self.transitions_by_item.setdefault(
+                transition.from_item_id, []
+            ).append(transition)
+            self.transitions_by_item.setdefault(
+                transition.to_item_id, []
             ).append(transition)
         # Precompute the transition handles for every item once. The old
         # implementation rescanned the whole track for each transition for
@@ -933,7 +959,11 @@ class TimelineRenderer:
             1, int(round(duration_ms / 1000 * self.sample_rate))
         )
         start_samples = int(round(start_ms / 1000 * self.sample_rate))
-        mix = np.zeros((total_samples, 2), dtype=np.float32)
+        block_samples = max(1, self.sample_rate * AUDIO_RENDER_BLOCK_SECONDS)
+
+        # Resolve the immutable per-item render state once. The block loop below
+        # only re-decodes the source range that intersects each output block.
+        entries: list[tuple] = []
         for track in tracks:
             for item in track.items:
                 if not isinstance(item, ClipItem) or not item.enabled:
@@ -952,138 +982,181 @@ class TimelineRenderer:
                 source_end = item.source.out_ms + right_handle
                 if asset_duration is not None:
                     source_end = min(source_end, asset_duration)
-
-                # Decode only the part of the clip that can reach the export
-                # range. A one-hour BGM used to be decoded in full even for a
-                # five-second partial export. The mapping stays identical:
-                # samples are positioned by source time, so moving the decode
-                # start only shrinks the buffer.
-                clip_start_ms = item.timeline_start_ms
-                item_duration_ms = item_timeline_duration_ms(item)
-                range_start = max(place_ms, start_ms)
-                range_end = min(span_end_ms, start_ms + duration_ms)
-                if range_end <= range_start:
-                    continue
-                edge_margin_ms = 10
-                decode_start = source_start
-                decode_end = source_end
-                if range_start > clip_start_ms:
-                    mapped = source_position_ms(
+                entries.append(
+                    (
+                        track,
                         item,
-                        range_start - clip_start_ms,
-                        item_duration_ms,
-                    )
-                    decode_start = max(
+                        path,
+                        asset_duration,
+                        place_ms,
+                        span_end_ms,
                         source_start,
-                        int(math.floor(mapped)) - edge_margin_ms,
-                    )
-                if range_end < span_end_ms:
-                    mapped = source_position_ms(
-                        item,
-                        range_end - clip_start_ms,
-                        item_duration_ms,
-                    )
-                    decode_end = min(
                         source_end,
-                        int(math.ceil(mapped)) + edge_margin_ms,
+                        item_timeline_duration_ms(item),
                     )
-                if asset_duration is not None:
-                    decode_end = min(decode_end, asset_duration)
-                decode_end = max(decode_start, decode_end)
-                decode_duration = decode_end - decode_start
-                if decode_duration <= 0:
-                    continue
-                samples = decode_audio(
-                    path,
-                    start_ms=decode_start,
-                    duration_ms=decode_duration,
-                    sample_rate=self.sample_rate,
-                    config=self.config,
-                )
-                if samples.size == 0:
-                    continue
-                output_samples = max(
-                    0,
-                    int(
-                        round(
-                            (range_end - range_start)
-                            / 1000
-                            * self.sample_rate
-                        )
-                    ),
-                )
-                samples = _audio_timeline_samples(
-                    samples,
-                    item,
-                    decode_start_ms=decode_start,
-                    place_ms=range_start,
-                    output_samples=output_samples,
-                    sample_rate=self.sample_rate,
-                    item_duration_ms=item_duration_ms,
-                )
-                absolute_offset = int(
-                    round(range_start / 1000 * self.sample_rate)
-                )
-                offset = absolute_offset - start_samples
-                skip = max(0, -offset)
-                start_out = max(0, offset)
-                length = min(
-                    max(0, samples.shape[0] - skip),
-                    total_samples - start_out,
-                )
-                if length <= 0:
-                    continue
-                samples = samples[skip : skip + length]
-                gain = _effect_number(item, "audio_gain", "gain_db", 0.0)
-                base_gain = _clamp(10 ** (gain / 20), 0, 1)
-                envelope = np.full(length, base_gain, dtype=np.float32)
-                times = (
-                    np.arange(
-                        absolute_offset + skip,
-                        absolute_offset + skip + length,
-                        dtype=np.float64,
-                    )
-                    / self.sample_rate
-                    * 1000
-                )
-                for transition in self.transitions_by_track.get(track.id, ()):
-                    if item.id not in {
-                        transition.from_item_id,
-                        transition.to_item_id,
-                    }:
-                        continue
-                    start, end = _transition_window(
-                        transition,
-                        self.item_start_ms.get(transition.to_item_id, 0),
-                    )
-                    if start >= end:
-                        continue
-                    curve = str(transition.params.get("curve", "equal_power"))
-                    progress = np.clip((times - start) / max(1, end - start), 0, 1)
-                    if curve == "equal_power":
-                        factors = np.sqrt(progress) if item.id == transition.to_item_id else np.sqrt(1 - progress)
-                    else:
-                        factors = progress if item.id == transition.to_item_id else 1 - progress
-                    in_window = (times >= start) & (times < end)
-                    envelope = np.where(in_window, envelope * factors, envelope)
-                # Fade + envelope use clip-local time. Transition handles may
-                # push local_ms outside 0..duration; the helper clamps there.
-                local_ms = times - item.timeline_start_ms
-                envelope = envelope * audio_gain_factor_array(
-                    item, local_ms
-                ).astype(np.float32)
-                envelope = np.clip(envelope, 0.0, 1.0)
-                mix[start_out : start_out + length] += (
-                    samples * envelope[:, None]
                 )
 
-        audio = np.clip(mix, -1.0, 1.0)
-        pcm = (audio * 32767.0).astype("<i2")
         with wave.open(str(output_path), "wb") as handle:
             handle.setnchannels(2)
             handle.setsampwidth(2)
             handle.setframerate(self.sample_rate)
-            handle.writeframes(pcm.tobytes())
+            for block_start in range(0, total_samples, block_samples):
+                block_len = min(block_samples, total_samples - block_start)
+                mix = np.zeros((block_len, 2), dtype=np.float32)
+                block_start_ms = (
+                    start_ms
+                    + block_start * 1000.0 / self.sample_rate
+                )
+                block_end_ms = (
+                    start_ms
+                    + (block_start + block_len) * 1000.0 / self.sample_rate
+                )
+                for (
+                    track,
+                    item,
+                    path,
+                    asset_duration,
+                    place_ms,
+                    span_end_ms,
+                    source_start,
+                    source_end,
+                    item_duration_ms,
+                ) in entries:
+                    range_start = max(place_ms, block_start_ms)
+                    range_end = min(span_end_ms, block_end_ms)
+                    if range_end <= range_start:
+                        continue
+
+                    decode_start = source_start
+                    decode_end = source_end
+                    if range_start > item.timeline_start_ms:
+                        mapped = source_position_ms(
+                            item,
+                            range_start - item.timeline_start_ms,
+                            item_duration_ms,
+                        )
+                        decode_start = max(
+                            source_start,
+                            int(math.floor(mapped)) - AUDIO_DECODE_MARGIN_MS,
+                        )
+                    if range_end < span_end_ms:
+                        mapped = source_position_ms(
+                            item,
+                            range_end - item.timeline_start_ms,
+                            item_duration_ms,
+                        )
+                        decode_end = min(
+                            source_end,
+                            int(math.ceil(mapped)) + AUDIO_DECODE_MARGIN_MS,
+                        )
+                    if asset_duration is not None:
+                        decode_end = min(decode_end, asset_duration)
+                    decode_end = max(decode_start, decode_end)
+                    decode_duration = decode_end - decode_start
+                    if decode_duration <= 0:
+                        continue
+                    samples = decode_audio(
+                        path,
+                        start_ms=decode_start,
+                        duration_ms=decode_duration,
+                        sample_rate=self.sample_rate,
+                        config=self.config,
+                    )
+                    if samples.size == 0:
+                        continue
+                    output_samples = max(
+                        0,
+                        int(
+                            round(
+                                (range_end - range_start)
+                                / 1000
+                                * self.sample_rate
+                            )
+                        ),
+                    )
+                    samples = _audio_timeline_samples(
+                        samples,
+                        item,
+                        decode_start_ms=decode_start,
+                        place_ms=range_start,
+                        output_samples=output_samples,
+                        sample_rate=self.sample_rate,
+                        item_duration_ms=item_duration_ms,
+                    )
+                    absolute_offset = int(
+                        round(range_start / 1000 * self.sample_rate)
+                    )
+                    offset = absolute_offset - start_samples - block_start
+                    skip = max(0, -offset)
+                    start_out = max(0, offset)
+                    length = min(
+                        max(0, samples.shape[0] - skip),
+                        block_len - start_out,
+                    )
+                    if length <= 0:
+                        continue
+                    samples = samples[skip : skip + length]
+                    gain = _effect_number(item, "audio_gain", "gain_db", 0.0)
+                    base_gain = _clamp(10 ** (gain / 20), 0, 1)
+                    envelope = np.full(length, base_gain, dtype=np.float32)
+                    times = (
+                        np.arange(
+                            absolute_offset + skip,
+                            absolute_offset + skip + length,
+                            dtype=np.float64,
+                        )
+                        / self.sample_rate
+                        * 1000
+                    )
+                    for transition in self.transitions_by_item.get(item.id, ()):
+                        transition_start, transition_end = _transition_window(
+                            transition,
+                            self.item_start_ms.get(
+                                transition.to_item_id, 0
+                            ),
+                        )
+                        if transition_start >= transition_end:
+                            continue
+                        curve = str(
+                            transition.params.get("curve", "equal_power")
+                        )
+                        progress = np.clip(
+                            (times - transition_start)
+                            / max(1, transition_end - transition_start),
+                            0,
+                            1,
+                        )
+                        if curve == "equal_power":
+                            factors = (
+                                np.sqrt(progress)
+                                if item.id == transition.to_item_id
+                                else np.sqrt(1 - progress)
+                            )
+                        else:
+                            factors = (
+                                progress
+                                if item.id == transition.to_item_id
+                                else 1 - progress
+                            )
+                        in_window = (
+                            (times >= transition_start)
+                            & (times < transition_end)
+                        )
+                        envelope = np.where(
+                            in_window, envelope * factors, envelope
+                        )
+                    local_ms = times - item.timeline_start_ms
+                    envelope = envelope * audio_gain_factor_array(
+                        item, local_ms
+                    ).astype(np.float32)
+                    envelope = np.clip(envelope, 0.0, 1.0)
+                    mix[start_out : start_out + length] += (
+                        samples * envelope[:, None]
+                    )
+
+                audio = np.clip(mix, -1.0, 1.0)
+                pcm = (audio * 32767.0).astype("<i2")
+                handle.writeframes(pcm.tobytes())
         return True
 
     # --- Render loop -----------------------------------------------------

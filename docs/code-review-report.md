@@ -1180,7 +1180,7 @@ def get_analysis_run(run_id: str, db: Session = Depends(get_db), ...):
 - 转场窗口查找改用 `self.item_start_ms` 表，去掉每帧 `to_start()` 的线性扫描。
 
 **范围说明**
-- 本次只解决了「部分导出仍然解码整段 BGM」的问题；完整导出时 `mix` 仍按整条导出时长一次性分配，这一半仍留在 P1-6 未完成项里。
+- 本次只解决了「部分导出仍然解码整段 BGM」的问题；完整导出时 `mix` 仍按整条导出时长一次性分配。该剩余部分已在后续 O-11 中改为 30 秒块混音，P1-6 现已完成。
 
 **测试**
 ```bash
@@ -1362,54 +1362,6 @@ def get_analysis_run(run_id: str, db: Session = Depends(get_db), ...):
 
 ---
 
-### 本轮批次回归（O-1 ~ O-8）
-
-**全量后端测试**
-```bash
-cd backend
-./.venv/Scripts/python.exe -m pytest tests -q
-```
-结果：`419 passed, 1 skipped, 1 warning in 79.64s`。测试套件总时长受本机 I/O 影响较大（审查基线 78.06s，另一次运行 72.56s），不作为优化指标；各项微基准以上面的单点数据为准。
-
-**改动文件**
-```text
-backend/app/agent/orchestrator.py
-backend/app/api/routes/agent.py
-backend/app/editing/change_log.py
-backend/app/editing/core.py
-backend/app/editing/mutation_core.py
-backend/app/editing/store.py
-backend/app/editing/undo.py
-backend/app/editing/validation.py
-backend/app/editing/versions.py
-backend/app/rendering/compositor.py
-backend/app/services/embedding_service.py
-```
-
-**本轮已优化的审查项**
-
-| 审查项 | 状态 | 优化记录 |
-| --- | --- | --- |
-| P1-4 写入路径 | 部分完成 | O-4、O-6 |
-| P1-5 转场余量 | 完成 | O-1 |
-| P1-6 音频渲染解码 | 部分完成 | O-3 |
-| P1-10 SSE 轮询 | 完成 | O-7 |
-| P2-2 marker warnings | 部分完成 | O-5 |
-| P2-3 diff 全表扫描 | 完成 | O-4 |
-| P2-4 embedding 缓存 N+1 | 完成 | O-2 |
-| P2-14 binding 嵌套扫描 | 完成 | O-8 |
-| P2-16 change-log 读取 | 部分完成 | O-9 |
-
-**未改项与原因**
-- P1-1、P1-2、P1-3、P1-8、P1-11：属于功能/数据一致性 bug，不是纯性能问题；按「只做性能优化」的要求本轮未改。
-- P1-7：前端渲染性能，本轮按「只改后端」未动。
-- P1-9（ffprobe 锁内探测）、P1-12（渲染并发上限）、P1-13（scale 上限）：会改变阻塞/排队/输出行为，需要你确认后再做。
-- P1-6：只完成了「部分导出解码范围」；整段导出时的混音大缓冲仍在，未改。
-- P1-4：写入路径已明显优化；`validate_document(include_warnings=True)` 和读路径仍保留原行为，避免改变 warnings 返回内容。
-- P2-2：只修了 marker 的 O(n²)；写入时仍收集整篇文档 warnings，避免改变接口返回的 warnings。
-
----
-
 ### O-9（对应 P2-16 的 change-log 部分）`latest_revision` 只读日志尾部
 
 **改动文件**
@@ -1437,3 +1389,304 @@ backend/app/services/embedding_service.py
 
 **行为**
 - 返回的 revision 语义不变；损坏日志仍回退到全量读取；无接口变化。
+
+---
+
+### O-10（对应 P2-16 的 `/changes` 部分）`read_since` 的近期变更只解析日志尾部
+
+**改动文件**
+- `backend/app/editing/change_log.py`
+
+**改动内容**
+- 新增 `_tail_records`：从最新非空文件尾部最多读 1 MB，解析成记录；
+- `read_since` 在 `since_revision > 0` 时先看尾部：
+  - 若尾部最小 revision <= `since_revision`，说明所有更新的记录都在尾部，
+    直接过滤并保留原有的 gap 检查；
+  - 否则说明需要的窗口跨到了更早的文件，回退到原来的 `_read_all` 全量读取，
+    行为和 gap 检测完全不变；
+- `since_revision == 0`（请求完整 feed）仍然走全量读取，避免改变首屏语义。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_editing_changes.py \
+  tests/test_editing_service.py tests/test_editing_versions.py -q
+```
+结果：`14 passed in 2.11s`。
+
+**性能对比（50,000 条记录 / 7.5 MB changes.jsonl）**
+- `since=49990`（最近 10 条）：**186.9 ms → 36.8 ms**；
+- `since=49000`（最近 1000 条，limit=100）：**186.9 ms → 22.6 ms**；
+- `since=10`（窗口跨全文件）：仍为 186.9 ms，走全量回退，行为不变。
+
+**行为**
+- 返回记录、排序、limit、`EditingChangeFeedGapError` 语义不变；无接口变化。
+
+---
+
+### O-11（对应 P1-6，完成项）`render_audio` 改为 30 秒块混音、按块写 WAV
+
+**改动文件**
+- `backend/app/rendering/compositor.py`
+
+**改动内容**
+- 预解析所有音频 item 的路径、余量、源区间等不变状态；
+- 输出按 `AUDIO_RENDER_BLOCK_SECONDS = 30` 秒分块：
+  - 每块分配 `block_len × 2` 的 float32 混音缓冲；
+  - 每个 item 只解码与当前块相交的源区间（沿用 O-3 的映射与 10 ms 余量）；
+  - 淡入淡出/包络/转场都按绝对采样时间计算，结果与整条混音一致；
+  - 每块立即 `np.clip` → int16 → 写入 WAV，不再保留整条时间线的 mix 数组；
+- 新增 `transitions_by_item` 索引，避免每个块对每个 item 扫描整轨转场。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_editing_render.py \
+  tests/test_render_range_quality.py tests/test_render_settings.py \
+  tests/test_audio_envelope.py tests/test_editing_effects_transitions.py \
+  tests/test_media_audio.py -q
+```
+结果：`41 passed, 1 warning in 6.51s`。
+
+**输出一致性**
+- 60 秒 BGM 完整导出：与改写前 sha256 完全一致（`5267667debc1b214…`）；
+- 60 秒 BGM 第 30–32 秒导出：与改写前 sha256 完全一致（`381ae4af05288228…`）；
+- 「2× 变速 + 淡入淡出 + audio_crossfade」场景：完整/部分导出均与改写前逐字节一致。
+
+**性能对比（600 秒 BGM 完整导出，48 kHz 立体声）**
+- 峰值 RSS：**2490.8 MB → 238.7 MB**（约 **10.4×** 下降）；
+- 耗时：**4.54 s → 4.66 s**（约 2.6% 的额外解码启动开销）；
+- 内存不再随导出时长线性增长，只与 30 秒块大小有关。
+
+**行为**
+- WAV 输出逐字节一致；`render_audio` 签名/返回值不变；无接口/结构/表变化。
+
+---
+
+### O-12（对应 P2-4，完成项）素材卡批量解析 run/document
+
+**改动文件**
+- `backend/app/agent/read_tools.py`
+- `backend/app/api/routes/analysis.py`
+- `backend/app/services/analysis_service.py`
+
+**改动内容**
+- 新增 `_batch_analysis_payloads` / `_batch_active_runs`：
+  - 先批量查显式 `asset.analysis.run_id`；
+  - 再按 `media_id IN (...)` 批量查 active run（按 `created_at` 倒序取第一条）；
+  - 最后按 `run_id IN (...)` 批量查 `AnalysisDocument`；
+- `get_asset_cards`（agent 读工具和 HTTP 路由）从「每个 asset 2 次查询」改为固定 2 次查询；
+- agent 读工具在批量查询失败时回退原来的逐 asset 逻辑，保留 failures 信息；
+- `AnalysisService` 新增 `get_document_payloads` 批量读取方法。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_agent_tools.py \
+  tests/test_agent_orchestrator.py tests/test_analysis_assets_api.py \
+  tests/test_agent_stages.py -q
+```
+结果：`51 passed, 1 warning in 8.26s`。
+
+**性能对比（50 个 asset，每个都有 active run + overall document）**
+- 优化前：逐 asset 解析 payload **42.39 ms**，约 100 次 SQL；
+- 优化后：批量解析 **3.10 ms**，固定 2 次 SQL；
+- 约 **13.7×**。
+
+**行为**
+- run 选择规则不变（显式 run_id 优先，否则取 active run）；卡片内容和省略数量不变；
+- 无接口/结构/表变化。
+
+---
+
+### O-13（对应 P1-9，部分）ffprobe 失败结果短 TTL 负缓存
+
+**改动文件**
+- `backend/app/editing/media_probe.py`
+
+**改动内容**
+- `probe_media_file` 增加进程内负缓存：
+  - key = `(path, st_mtime_ns, st_size, ffprobe_bin)`；
+  - 只缓存「空结果」（duration/fps/width/height/has_audio 全为空）的失败探测，TTL 60 秒；
+  - 成功探测不缓存（结果已经写进 document，正常不会重复探测）；
+  - 文件 mtime/size 变化会自然失效；最多 512 条，按时间淘汰；
+  - 缓存项返回 `model_copy(deep=True)`，避免调用方修改缓存对象。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_asset_replace.py \
+  tests/test_asset_library.py tests/test_media_audio.py \
+  tests/test_media_delete.py tests/test_analysis_assets_api.py \
+  tests/test_analysis_service.py -q
+```
+结果：`44 passed, 1 warning in 31.81s`。
+
+**性能对比（模拟 ffprobe 每次耗时 500 ms 且失败）**
+- 优化前：连续两次探测 **2 × 500 ms = 1000 ms**；
+- 优化后：第一次 500 ms，第二次 **0.22 ms**（缓存命中）；
+- 修改文件 mtime 后下一次会重新探测（500 ms），失效逻辑正常。
+
+**行为/范围**
+- 只影响失败探测的重复调用；成功探测路径不变；无接口变化。
+- P1-9 仍为部分完成：第一次探测仍在项目锁内、最长 60 秒；本次只减少同一失败素材的重复阻塞。
+
+---
+
+### O-14（对应 P1-12）渲染任务改为单 worker 队列
+
+**改动文件**
+- `backend/app/rendering/service.py`
+
+**改动内容**
+- `RenderService` 增加一个进程内 `queue.Queue` 和单个 daemon worker；
+- `start` 只写 snapshot/status（`queued`）并投递任务，不再为每个请求启动线程；
+- worker 串行执行 `_run`，因此同时最多 1 个渲染；
+- `_queued` 集合区分「排队中」和「重启后遗留」：
+  - `list_jobs` / `get_job` 不会再把仍在内存队列里的任务误标为 failed；
+  - 进程重启后 `_queued` 为空，遗留的 queued/running 仍按原逻辑标记 failed。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_editing_render.py \
+  tests/test_render_range_quality.py tests/test_render_settings.py -q
+```
+结果：`20 passed, 1 warning in 3.74s`。
+
+**并发验证（两个各 0.2 s 的模拟渲染任务）**
+- 总耗时 **0.46 s**，最大并发 **1**，两个任务最终都 completed；
+- 排队中的任务调用 `list_jobs` 仍返回 `queued`，不会被误判为中断。
+
+**行为**
+- HTTP 接口不变；`POST /renders` 仍返回 202 和 `queued` 状态，只是现在会按队列串行执行；
+- 低内存机器不会因为同时点两次导出而同时跑两个 1080p 渲染。
+
+---
+
+### O-15（对应 P1-13）放大变换改为「先裁剪源图、再缩放到输出尺寸」
+
+**改动文件**
+- `backend/app/rendering/compositor.py`
+
+**改动内容**
+- `_zoom_image` 在 `scale > 1` 时不再创建 `W*scale × H*scale` 的大图：
+  - 直接裁剪源图中心 `W/scale × H/scale` 区域；
+  - 再 resize 到输出画布 `W × H`；
+- `scale <= 1` 的缩小分支保持原实现。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_editing_render.py \
+  tests/test_render_range_quality.py tests/test_render_settings.py \
+  tests/test_editing_effects_transitions.py -q
+```
+结果：`24 passed, 1 warning in 4.34s`。
+
+**输出一致性/性能（1920×1080 RGBA）**
+| scale | 旧实现 | 新实现 | 像素差 |
+| --- | --- | --- | --- |
+| 1.5× | 84 ms | 26 ms | maxdiff 0 |
+| 2× | 134 ms | 23 ms | maxdiff 0 |
+| 4× | 469 ms | 19 ms | maxdiff 0 |
+| 10× | 触发 PIL `DecompressionBombError` | 16 ms | 正常输出 |
+
+- 1.5×/2×/4× 与旧实现**逐像素完全一致**；
+- 10× 不再分配 19200×10800 RGBA（约 829 MB），也不会触发 PIL 的像素上限；
+- 峰值内存不再随 scale 放大，只与输出画布大小相关。
+
+**行为**
+- 正常 scale 的输出逐像素不变；scale 10 从「报错/崩溃」变为可正常渲染；无接口/结构变化。
+
+---
+
+### O-16（对应 P1-9，完成读路径）读工程时把视频 ffprobe 移到后台线程
+
+**改动文件**
+- `backend/app/editing/media_probe.py`
+- `backend/app/editing/bootstrap.py`
+- `backend/app/editing/core.py`
+
+**改动内容**
+- `media_probe` 增加 `PROBE_BACKGROUND` ContextVar、`probe_media_file_async`、成功/失败双 TTL 缓存（成功 300 s、失败 60 s）和 in-flight 去重；
+- `ensure_document` 在持有项目锁期间设置 `PROBE_BACKGROUND=True`：
+  - 视频缺时长时不再同步等 ffprobe，而是投递 daemon 线程并立即返回；
+  - 下一次读取会从缓存拿到结果，写入 document 并正常 bump revision；
+- 音频探测仍保持同步（文件小、测试/上传后需要立即得到时长）；
+- 写路径（`add_item` 等）仍保持同步探测，避免在时长未知时按默认 5 秒建片段。
+
+**测试**
+```bash
+./.venv/Scripts/python.exe -m pytest tests/test_media_audio.py \
+  tests/test_editing_bootstrap.py tests/test_project_agent_mode.py -q
+```
+结果：`12 passed, 1 warning in 1.86s`。
+
+**性能对比（模拟 ffprobe 每次 500 ms 的视频素材）**
+- 优化前：第一次 `GET /editing` 在项目锁内等待 **≥500 ms**（真实坏文件最长 60 s）；
+- 优化后：第一次 `ensure_document` **6.7 ms**，后台探测 1 次；第二次读取 **8.7 ms** 并拿到 `duration_ms=12345`；
+- 读路径不再被 ffprobe 阻塞；同一文件的并发读取通过 in-flight 去重只探测一次。
+
+**行为**
+- 视频上传后的第一次读取可能暂时显示时长未知，下一次读取补齐；音频不受影响；
+- 写路径仍同步探测以保证入点/出点准确；无接口/结构/表变化。
+
+---
+
+### 本轮批次回归（O-1 ~ O-16）
+
+**全量后端测试**
+```bash
+cd backend
+./.venv/Scripts/python.exe -m pytest tests -q
+```
+结果：`419 passed, 1 skipped, 1 warning in 75.49s`。测试套件总时长受本机 I/O 影响较大（审查基线 78.06s，另几次运行 72.56s / 74.79s / 77.42s / 78.81s / 79.30s / 79.64s），不作为优化指标；各项微基准以上面的单点数据为准。
+
+**改动文件**
+```text
+backend/app/agent/orchestrator.py
+backend/app/agent/read_tools.py
+backend/app/api/routes/agent.py
+backend/app/api/routes/analysis.py
+backend/app/editing/bootstrap.py
+backend/app/editing/change_log.py
+backend/app/editing/core.py
+backend/app/editing/media_probe.py
+backend/app/editing/mutation_core.py
+backend/app/editing/store.py
+backend/app/editing/undo.py
+backend/app/editing/validation.py
+backend/app/editing/versions.py
+backend/app/rendering/compositor.py
+backend/app/rendering/service.py
+backend/app/services/analysis_service.py
+backend/app/services/embedding_service.py
+```
+
+**本轮已优化的审查项**
+
+| 审查项 | 状态 | 优化记录 |
+| --- | --- | --- |
+| P1-4 写入路径 | 部分完成 | O-4、O-6 |
+| P1-5 转场余量 | 完成 | O-1 |
+| P1-6 音频渲染内存/解码 | 完成 | O-3、O-11 |
+| P1-9 ffprobe 锁内探测 | 完成（读路径） | O-13、O-16（读路径后台化；写路径仍同步） |
+| P1-10 SSE 轮询 | 完成 | O-7 |
+| P1-12 渲染并发上限 | 完成 | O-14 |
+| P1-13 scale 极端值 | 完成 | O-15 |
+| P2-2 marker warnings | 部分完成 | O-5 |
+| P2-3 diff 全表扫描 | 部分完成 | O-4（仅跳过未变子树；数组按下标对齐的问题仍在） |
+| P2-4 素材卡/embedding N+1 | 完成 | O-2、O-12 |
+| P2-14 binding/读工具扫描 | 部分完成 | O-8（binding 部分；`_read_item` / `_find_items` 线性扫描仍在） |
+| P2-16 change-log/读路径 | 部分完成 | O-9、O-10（change-log；读路径未改） |
+
+合计：**7 项完成**（P1-5、P1-6、P1-9 读路径、P1-10、P1-12、P1-13、P2-4），**5 项部分完成**（P1-4、P2-2、P2-3、P2-14、P2-16），共 16 条优化记录。
+
+**未改项与原因**
+- P1-1、P1-2、P1-3、P1-8、P1-11：属于功能/数据一致性 bug，不是纯性能问题；按「只做性能优化」的要求本轮未改。
+- P1-7：前端渲染性能，本轮按「只改后端」未动。
+- P1-9：读路径已在 O-13 + O-16 完成；写路径仍同步探测以保证片段时长准确。
+- P1-6：已在 O-3 + O-11 完成，部分导出和完整导出的解码/混音内存都已按区间/块限制。
+- P1-4：写入路径已明显优化；`validate_document(include_warnings=True)` 和读路径仍保留原行为，避免改变 warnings 返回内容。
+- P2-2：只修了 marker 的 O(n²)；写入时仍收集整篇文档 warnings，避免改变接口返回的 warnings。
+- P2-3：diff 已跳过未变子树，但数组仍按下标比较；头部插入/删除片段时仍会生成大量 ops。
+- P2-4：已在 O-2 + O-12 完成（embedding 缓存 + 素材卡）。
+- P2-14：`_build_binding` 已修；`_read_item` / `_find_items` 等读工具仍是线性扫描，未改。
+- P2-16：change log 的 `latest_revision` / 近期 `read_since` 已优化；`ensure_document` 读路径仍做整文档 dump + 全量校验。
+
+---

@@ -355,6 +355,24 @@ class AnalysisService:
         )
         return document.payload if document is not None else None
 
+    def get_document_payloads(
+        self, db: Session, run_ids: set[str], kind: str
+    ) -> dict[str, dict[str, Any]]:
+        """Batch variant of :meth:`get_document_payload` for card lists."""
+        if not run_ids:
+            return {}
+        rows = db.scalars(
+            select(AnalysisDocument).where(
+                AnalysisDocument.run_id.in_(run_ids),
+                AnalysisDocument.kind == kind,
+            )
+        ).all()
+        return {
+            row.run_id: row.payload
+            for row in rows
+            if isinstance(row.payload, dict)
+        }
+
     # --- start / reindex --------------------------------------------------
 
     def start_analysis(
