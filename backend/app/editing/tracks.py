@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from app.core.exceptions import EditingValidationError
+from app.editing.core import current_actor
 from app.editing.schema import EditingItem
+from app.editing.time import utc_now_iso
 from app.schemas.editing import AddTrackRequest, MoveToTrackRequest
 from app.models.project import Project
 
@@ -152,28 +154,44 @@ class TrackMixin:
                 message="目标轨道类型不匹配",
             )
 
-        candidate = item.model_copy(deep=True)
-        candidate.timeline_start_ms = (
+        new_start = (
             request.timeline_start_ms
             if request.timeline_start_ms is not None
             else item.timeline_start_ms
         )
-        self._assert_no_overlap(
-            target,
-            candidate,
-            ignore_item_id=item.id if target.id == source_track.id else None,
-            current_revision=sequence.revision,
-        )
+        delta = new_start - item.timeline_start_ms
+        moves = [(target, item, new_start)]
+        if delta and item.linked_group_id:
+            group = self._find_group(sequence, item.linked_group_id)
+            for member_id in group.item_ids:
+                if member_id == item.id:
+                    continue
+                member_track, member = self._find_item(sequence, member_id)
+                self._ensure_track_unlocked(member_track)
+                start = member.timeline_start_ms + delta
+                if start < 0:
+                    raise EditingValidationError(["联动片段起点不能为负"])
+                moves.append((member_track, member, start))
+
+        for track, moved, start in moves:
+            self._assert_no_overlap(
+                track,
+                moved.model_copy(update={"timeline_start_ms": start}),
+                ignore_item_id=moved.id,
+                current_revision=sequence.revision,
+            )
 
         if target.id != source_track.id:
             source_track.items = [
                 entry for entry in source_track.items if entry.id != item.id
             ]
             target.items.append(item)
-        item.timeline_start_ms = candidate.timeline_start_ms
-        self._sort_track(source_track)
-        if target.id != source_track.id:
-            self._sort_track(target)
+        now = utc_now_iso()
+        for track, moved, start in moves:
+            moved.timeline_start_ms = start
+            moved.updated_at = now
+            moved.provenance.updated_by = current_actor()
+            self._sort_track(track)
         return self._finalize(
             loaded,
             sequence=sequence,
@@ -181,7 +199,7 @@ class TrackMixin:
             operation="move_item_to_track",
             summary=f"移动片段 {item.id} 到 {target.name}",
             idempotency_key=request.idempotency_key,
-            updated_items=[item],
+            updated_items=[moved for _, moved, _ in moves],
             change_extra={
                 "item_id": item.id,
                 "from_track_id": source_track.id,

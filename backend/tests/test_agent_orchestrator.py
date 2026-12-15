@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import Future
 from types import SimpleNamespace
 
+import pytest
+
+from app.agent.errors import AgentTurnBusyError
 from app.agent.llm import LLMResponse
 from app.agent.orchestrator import TurnOrchestrator
 from app.agent.store import AgentStore
@@ -280,6 +284,7 @@ def test_agent_message_idempotency_returns_same_turn(
     )
     service = _editing_service(storage, editing_config)
     store = AgentStore()
+    llm = ScriptedLLM()
     orchestrator = TurnOrchestrator(
         settings=settings,
         editing_service=service,
@@ -287,7 +292,7 @@ def test_agent_message_idempotency_returns_same_turn(
         retrieval_service=StubRetrieval(),
         session_factory=sqlite_factory,
         store=store,
-        llm_factory=lambda: ScriptedLLM(),
+        llm_factory=lambda: llm,
     )
     with sqlite_factory() as db:
         project = db.get(Project, project_id)
@@ -300,6 +305,7 @@ def test_agent_message_idempotency_returns_same_turn(
             client_message_id="same-client-id",
         )
         assert duplicate is False
+        assert first.status == "completed", first.error_message
         second, duplicate = orchestrator.start_turn(
             db,
             project,
@@ -309,6 +315,37 @@ def test_agent_message_idempotency_returns_same_turn(
         )
         assert duplicate is True
         assert second.id == first.id
+        third, duplicate = orchestrator.start_turn(
+            db, project, session, text="再剪一次", client_message_id="next-id"
+        )
+        assert duplicate is False
+        assert third.id != first.id
+
+
+def test_background_turn_keeps_project_busy_until_worker_finishes(
+    sqlite_factory, project_media, editing_service, monkeypatch
+) -> None:
+    project_id, _ = project_media
+    orchestrator = TurnOrchestrator(
+        settings=get_settings().model_copy(update={"agent_run_inline": False}),
+        editing_service=editing_service,
+        session_factory=sqlite_factory,
+        llm_factory=ScriptedLLM,
+    )
+    pending, next_job = Future(), Future()
+    jobs = iter((pending, next_job))
+    monkeypatch.setattr(orchestrator._executor, "submit", lambda fn, job_id: next(jobs))
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        session = orchestrator.store.get_or_create_session(db, project_id)
+        first, _ = orchestrator.start_turn(db, project, session, text="第一条消息")
+        with pytest.raises(AgentTurnBusyError):
+            orchestrator.start_turn(db, project, session, text="任务仍在执行")
+        pending.cancel()
+        second, _ = orchestrator.start_turn(db, project, session, text="下一条消息")
+        assert second.id != first.id
+        next_job.set_result(None)
+
 
 def test_duration_request_is_not_post_only() -> None:
     from app.agent.orchestrator import TurnOrchestrator

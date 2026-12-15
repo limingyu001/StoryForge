@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import pytest
+
+from app.core.exceptions import EditingTimeRangeError
 from app.models.project import Project
 from app.schemas.editing import AddClipRequest
 from app.schemas.plan import (
@@ -107,6 +110,32 @@ def _request(
         idempotency_key="plan-apply-1",
         dry_run=dry_run,
     )
+
+
+def test_zero_duration_clip_rejected_for_add_and_plan(
+    sqlite_factory, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id, revision, video_id, _, _ = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    fields = dict(asset_id=asset_id, timeline_start_ms=0, source_out_ms=1, speed=4.0)
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        with pytest.raises(EditingTimeRangeError):
+            editing_service.add_item(
+                db, project, sequence_id, AddClipRequest(**fields, expected_revision=revision)
+            )
+        request = PlanApplyRequest(
+            tracks=[PlanTrackSpec(key="v", type="video", track_id=video_id)],
+            clips=[PlanClipSpec(local_id="tiny", track="v", **fields)],
+            expected_revision=revision,
+            dry_run=True,
+        )
+        result = editing_service.apply_plan(db, project, request)
+        assert result.payload["valid"] is False
+        assert any("时长" in issue for issue in result.payload["issues"])
+        assert editing_service.ensure_document(db, project).document.sequences[0].revision == revision
 
 
 def test_apply_plan_is_one_revision_and_one_undo(

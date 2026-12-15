@@ -32,6 +32,7 @@ from app.schemas.editing import (
     AddTransitionRequest,
     LinkGroupRequest,
     MoveToTrackRequest,
+    ReplaceClipSourceRequest,
     SplitClipRequest,
     TransactionOperation,
     TransactionRequest,
@@ -48,6 +49,7 @@ _RIPPLE_SCOPES = {"linked", "track", "all_tracks"}
 # transaction is allowed to pass through a temporary overlap as long as these
 # later operations resolve it before the final document validation.
 _TIMING_MUTATIONS = {
+    "replace_clip_source",
     "update_item",
     "delete_item",
     "move_item_to_track",
@@ -230,6 +232,23 @@ class TransactionMixin:
                 needs_expected_revision=True,
             )
             result = self._apply_add_item(loaded, sequence, request)
+            if operation.local_id:
+                self._register_alias(
+                    local_ids, operation.local_id, result.created_items, index
+                )
+            _record(buffer, op, result)
+            return
+
+        if op == "replace_clip_source":
+            item_id = self._require_id(operation.item_id, local_ids, index, op)
+            request = self._parse_operation(
+                ReplaceClipSourceRequest,
+                operation.payload,
+                index=index,
+                label=op,
+                needs_expected_revision=False,
+            )
+            result = self._apply_replace_clip_source(loaded, sequence, item_id, request)
             if operation.local_id:
                 self._register_alias(
                     local_ids, operation.local_id, result.created_items, index

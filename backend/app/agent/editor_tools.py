@@ -2007,108 +2007,28 @@ def _replace_clip_source(
             "replace_clip_source 需要 item_id",
             code="AGENT_INVALID_ARGUMENT",
         )
-    found = None
-    for sequence in ctx.current_document().sequences:
-        for track in sequence.tracks:
-            for item in track.items:
-                if item.id == item_id:
-                    found = (track, item)
-                    break
-            if found:
-                break
-        if found:
-            break
-    if found is None:
-        raise AgentToolError(
-            f"片段不存在：{item_id}",
-            code="AGENT_ITEM_NOT_FOUND",
-            retryable=True,
-        )
-    track, item = found
+    _, item = _find_clip(ctx, item_id)
     if item.kind != "clip":
         raise AgentToolError(
             "replace_clip_source 只适用于 clip 片段",
             code="AGENT_OPERATION_UNSUPPORTED",
             retryable=False,
         )
-    asset_id = str(args.get("asset_id") or item.source.asset_id)
-    source_in = int(
-        args.get("source_in_ms")
-        if args.get("source_in_ms") is not None
-        else item.source.in_ms
-    )
-    source_out = int(
-        args.get("source_out_ms")
-        if args.get("source_out_ms") is not None
-        else item.source.out_ms
-    )
-    timeline_start = int(
-        args.get("timeline_start_ms")
-        if args.get("timeline_start_ms") is not None
-        else item.timeline_start_ms
-    )
-    speed = float(args.get("speed") or item.speed)
-    preserve_effects = args.get("preserve_effects", True) is not False
-    preserve_transform = args.get("preserve_transform", True) is not False
-    preserve_linked = args.get("link_audio")
-    if preserve_linked is None:
-        preserve_linked = item.linked_group_id is not None
-
-    effects = (
-        [
-            {
-                "type": effect.type,
-                "enabled": effect.enabled,
-                "params": effect.model_dump(mode="json").get("params", {}),
-            }
-            for effect in item.effects
-        ]
-        if preserve_effects
-        else []
-    )
-    payload: dict[str, Any] = {
-        "kind": "clip",
-        "asset_id": asset_id,
-        "track_id": track.id,
-        "timeline_start_ms": timeline_start,
-        "source_in_ms": source_in,
-        "source_out_ms": source_out,
-        "speed": speed,
-        "name": item.name,
-        "beat_id": getattr(item, "beat_id", None),
-        "shot_id": getattr(item, "shot_id", None),
-        "rationale": f"replace_clip_source:{item_id}",
-        "link_audio": bool(preserve_linked) and track.type == "video",
-        "effects": effects,
-    }
-    if preserve_transform:
-        payload["transform"] = item.transform.model_dump(mode="json")
-    if track.type == "audio":
-        payload["fade_in_ms"] = getattr(item, "fade_in_ms", 0)
-        payload["fade_out_ms"] = getattr(item, "fade_out_ms", 0)
-        envelope = getattr(item, "audio_envelope", None)
-        if envelope:
-            payload["audio_envelope"] = [
-                point.model_dump(mode="json") for point in envelope
-            ]
     operations = _parse_operations(
-        [
-            {
-                "op": "delete_item",
-                "item_id": item_id,
-                "payload": {"mode": "lift"},
-            },
-            {"op": "add_item", "local_id": "replacement", "payload": payload},
-        ]
+        [{"op": "replace_clip_source", "item_id": item_id, "payload": args}]
     )
     result = _execute(ctx, operations, tool="run_operation")
+    data = result["data"]
+    replacement_id = data["created_item_ids"][0]
+    _, replacement = _find_clip(ctx, replacement_id)
+    source = replacement.source
     result["summary"] = (
-        f"已用 {asset_id} 的 {source_in}–{source_out}ms 替换片段 "
-        f"{item_id}，保留时间线位置、效果和联动"
+        f"已用 {source.asset_id} 的 {source.in_ms}–{source.out_ms}ms "
+        f"替换片段 {item_id}，新片段为 {replacement_id}"
     )
-    result.setdefault("data", {})["replaced_item_id"] = item_id
-    result["data"]["preserved_effects"] = len(effects)
-    result["data"]["preserved_linked_audio"] = bool(payload["link_audio"])
+    data["replaced_item_id"] = item_id
+    data["preserved_effects"] = len(replacement.effects)
+    data["preserved_linked_audio"] = replacement.linked_group_id is not None
     return result
 
 
