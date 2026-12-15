@@ -9,6 +9,7 @@ from app.agent.llm import LLMResponse
 from app.agent.orchestrator import TurnOrchestrator
 from app.agent.store import AgentStore
 from app.core.config import get_settings
+from app.editing.schema import AssetProbe
 from app.editing.service import EditingService
 from app.models import Project
 from app.schemas.editing import (
@@ -1435,6 +1436,38 @@ def test_replace_clip_source_preserves_effects_and_link(
         )
         assert effect["ok"], effect
 
+        audio_id = added["data"]["created_item_ids"][1]
+        video_track = next(t for t in ctx.current_sequence().tracks if t.type == "video")
+        audio_settings = {
+            "fade_in_ms": 300,
+            "fade_out_ms": 500,
+            "audio_envelope": [
+                {"at_ms": 0, "gain_db": -6},
+                {"at_ms": 2000, "gain_db": -12},
+            ],
+        }
+        service.apply_draft_operations(
+            project_id, draft.draft_id,
+            [
+                TransactionOperation(op="update_item", item_id=audio_id, payload=audio_settings),
+                TransactionOperation(
+                    op="add_item", local_id="next",
+                    payload={
+                        "asset_id": asset.id, "timeline_start_ms": 4000,
+                        "source_in_ms": 1000, "source_out_ms": 4000,
+                        "link_audio": False,
+                    },
+                ),
+                TransactionOperation(
+                    op="add_transition",
+                    payload={
+                        "track_id": video_track.id, "from_item_id": item_id,
+                        "to_item_id": "next", "type": "cross_dissolve", "duration_ms": 500,
+                    },
+                ),
+            ],
+        )
+        original_transition = ctx.current_sequence().transitions[0]
         replaced = editor.call(
             "run_operation",
             {
@@ -1456,7 +1489,7 @@ def test_replace_clip_source_preserves_effects_and_link(
             if track.type == "video"
             for item in track.items
         ]
-        assert len(clips) == 1
+        assert len(clips) == 2
         replacement = clips[0]
         assert replacement.id != item_id
         assert replacement.source.in_ms == 1000
@@ -1465,6 +1498,62 @@ def test_replace_clip_source_preserves_effects_and_link(
         assert replacement.effects[0].type == "warm_film"
         assert replacement.linked_group_id is not None
         assert len(sequence.linked_groups) == 1
+        audio = next(t for t in sequence.tracks if t.type == "audio").items[0]
+        assert audio.fade_in_ms == 300 and audio.fade_out_ms == 500
+        assert [(p.at_ms, p.gain_db) for p in audio.audio_envelope] == [(0, -6), (2000, -12)]
+        assert sequence.transitions == [
+            original_transition.model_copy(update={"from_item_id": replacement.id})
+        ]
+        before = draft.document.model_dump()
+        invalid = editor.call(
+            "run_operation",
+            {"name": "replace_clip_source", "params": {
+                "item_id": replacement.id, "source_out_ms": 3000,
+            }},
+            ctx,
+        )
+        assert not invalid["ok"]
+        assert draft.document.model_dump() == before
+    finally:
+        ctx.db.close()
+
+
+def test_replace_silent_source_requires_explicit_unlink(
+    sqlite_factory, storage, editing_config, project_media, analysis_run
+) -> None:
+    ctx, service, _, project_id, draft = _context(
+        sqlite_factory, storage, editing_config, project_media, analysis_run
+    )
+    try:
+        asset = draft.document.assets.items[0]
+        added = service.apply_draft_operations(
+            project_id, draft.draft_id,
+            [TransactionOperation(
+                op="add_item", payload={"asset_id": asset.id, "source_out_ms": 3000}
+            )],
+        )
+        video, audio = added.created_items
+        silent = asset.model_copy(deep=True)
+        silent.id = "ast_abcdef123456"
+        silent.source.probe = AssetProbe(has_audio=False)
+        draft.document.assets.items.append(silent)
+        editor = build_editor_toolbox("fine_cut")
+        params = {"item_id": video.id, "asset_id": silent.id}
+        before = draft.document.model_dump()
+        rejected = editor.call(
+            "run_operation", {"name": "replace_clip_source", "params": params}, ctx
+        )
+        assert not rejected["ok"]
+        assert draft.document.model_dump() == before
+        accepted = editor.call(
+            "run_operation",
+            {"name": "replace_clip_source", "params": {**params, "link_audio": False}},
+            ctx,
+        )
+        assert accepted["ok"], accepted
+        assert not accepted["data"]["preserved_linked_audio"]
+        assert audio.id in accepted["data"]["deleted_item_ids"]
+        assert not ctx.current_sequence().linked_groups
     finally:
         ctx.db.close()
 

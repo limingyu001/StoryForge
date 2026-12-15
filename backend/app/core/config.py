@@ -203,9 +203,14 @@ class Settings(BaseSettings):
     def normalize_asset_library_base_url(cls, value: str) -> str:
         return value.strip().rstrip("/")
 
+    @field_validator("analysis_python", mode="after")
+    @classmethod
+    def analysis_interpreter_path(cls, value: Path) -> Path:
+        # Resolving the venv symlink would launch the base interpreter instead.
+        return BACKEND_DIR / value
+
     @field_validator(
         "analysis_engine_root",
-        "analysis_python",
         "analysis_config",
         "analysis_api_keys_file",
         mode="after",

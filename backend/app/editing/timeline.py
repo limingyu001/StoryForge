@@ -72,6 +72,7 @@ from app.schemas.editing import (
     BatchDeleteRequest,
     BatchMoveRequest,
     LinkGroupRequest,
+    ReplaceClipSourceRequest,
     SplitClipRequest,
     UpdateEffectRequest,
     UpdateItemRequest,
@@ -260,7 +261,103 @@ class TimelineMixin:
             change_extra={"item_id": item.id},
         )
 
-    def _add_clip_locked(self, loaded, sequence, request: AddItemRequest):
+    def _apply_replace_clip_source(
+        self, loaded, sequence, item_id: str, request: ReplaceClipSourceRequest
+    ):
+        """Replace clips on the transaction candidate, keeping existing cut references."""
+        track, original = self._find_item(sequence, item_id)
+        self._ensure_track_unlocked(track)
+        if original.kind != "clip":
+            raise EditingValidationError(["只能替换视频或音频片段"])
+        audio_track = None
+        audio = None
+        group = None
+        if original.linked_group_id:
+            if track.type != "video":
+                raise EditingLinkedGroupInvalidError("请从联动组的视频片段替换素材")
+            group = self._find_group(sequence, original.linked_group_id)
+            audio_id = next(member for member in group.item_ids if member != item_id)
+            audio_track, audio = self._find_item(sequence, audio_id)
+            self._ensure_track_unlocked(audio_track)
+
+        link_audio = request.link_audio
+        if link_audio is None:
+            link_audio = group is not None
+        start = request.timeline_start_ms
+        add = AddItemRequest(
+            asset_id=request.asset_id or original.source.asset_id,
+            track_id=track.id,
+            timeline_start_ms=original.timeline_start_ms if start is None else start,
+            source_in_ms=(
+                original.source.in_ms if request.source_in_ms is None else request.source_in_ms
+            ),
+            source_out_ms=request.source_out_ms or original.source.out_ms,
+            speed=request.speed or original.speed,
+            speed_curve=original.speed_curve,
+            blend_mode=original.blend_mode,
+            enabled=original.enabled,
+            name=original.name,
+            beat_id=original.beat_id,
+            shot_id=original.shot_id,
+            link_audio=link_audio and track.type == "video",
+            expected_revision=sequence.revision,
+        )
+        track.items.remove(original)
+        replaced = [original]
+        audio_offset = 0
+        if group is not None:
+            audio_offset = audio.timeline_start_ms - original.timeline_start_ms
+            audio_track.items.remove(audio)
+            replaced.append(audio)
+            sequence.linked_groups.remove(group)
+
+        result = self._add_clip_locked(
+            loaded,
+            sequence,
+            add,
+            audio_track=audio_track,
+            audio_offset_ms=audio_offset,
+            deleted_item_ids=[item.id for item in replaced],
+        )
+        if audio is not None and link_audio and len(result.created_items) < 2:
+            raise EditingLinkedGroupInvalidError("新素材没有音轨，无法保留联动音频")
+        remap: dict[str, str] = {}
+        # Explicit link/unlink requests can add or remove the second (audio) item.
+        for old, new in zip(replaced, result.created_items):
+            remap[old.id] = new.id
+            new.enabled = old.enabled
+            duration = item_timeline_duration_ms(new)
+            if request.preserve_transform:
+                new.transform = normalize_transform(old.transform, duration)
+            if request.preserve_effects:
+                new.effects = old.effects
+            if old is audio or track.type == "audio":
+                new.fade_in_ms = old.fade_in_ms
+                new.fade_out_ms = old.fade_out_ms
+                new.audio_envelope = old.audio_envelope
+                fit_audio_controls(new, duration)
+
+        # Final document validation rejects any cut the new timing invalidates.
+        for transition in sequence.transitions:
+            if transition.from_item_id in remap:
+                transition.from_item_id = remap[transition.from_item_id]
+            if transition.to_item_id in remap:
+                transition.to_item_id = remap[transition.to_item_id]
+        for marker in sequence.markers:
+            if marker.item_id in remap:
+                marker.item_id = remap[marker.item_id]
+        return result
+
+    def _add_clip_locked(
+        self,
+        loaded,
+        sequence,
+        request: AddItemRequest,
+        *,
+        audio_track: EditingTrack | None = None,
+        audio_offset_ms: int = 0,
+        deleted_item_ids: list[str] | None = None,
+    ):
         asset = self._find_asset(loaded.document, request.asset_id or "")
         track_type = "audio" if asset.type == "audio" else "video"
         if request.shot_id and not self._shot_exists(loaded.document, request.shot_id):
@@ -292,6 +389,8 @@ class TimelineMixin:
         item_duration = int(
             ((source_out - source_in) / max(0.1, speed * area)) + 0.5
         )
+        if item_duration <= 0:
+            raise EditingTimeRangeError("变速后的片段时长必须大于 0 毫秒")
         if request.timeline_start_ms is not None:
             timeline_start = request.timeline_start_ms
         elif request.track_id is not None:
@@ -374,8 +473,11 @@ class TimelineMixin:
             ):
                 warnings.append("视频素材没有音轨，未创建联动音频")
             else:
-                audio_track = self._audio_track(
-                    sequence, timeline_start, item_duration
+                audio_start = timeline_start + audio_offset_ms
+                if audio_start < 0:
+                    raise EditingTimeRangeError("联动音频起点不能为负")
+                audio_track = audio_track or self._audio_track(
+                    sequence, audio_start, item_duration
                 )
                 self._ensure_track_unlocked(audio_track)
                 group_id = new_id("lnk")
@@ -383,7 +485,7 @@ class TimelineMixin:
                     id=new_id("itm"),
                     kind="clip",
                     name=request.name,
-                    timeline_start_ms=timeline_start,
+                    timeline_start_ms=audio_start,
                     speed=speed,
                     speed_curve=(
                         request.speed_curve.model_copy(deep=True)
@@ -429,6 +531,7 @@ class TimelineMixin:
             summary=f"添加片段 {item.id}",
             idempotency_key=request.idempotency_key,
             created_items=created,
+            deleted_item_ids=deleted_item_ids,
             warnings_extra=warnings,
             change_extra={"item_id": item.id},
         )
@@ -1064,7 +1167,7 @@ class TimelineMixin:
             linked_group_id=None,
             shot_id=None,
             beat_id=item.beat_id,
-            effects=list(item.effects),
+            effects=self._clone_effects(item.effects, target="text"),
             provenance=Provenance(created_by=current_actor()),
             created_at=now,
             updated_at=now,
@@ -1226,7 +1329,7 @@ class TimelineMixin:
             linked_group_id=new_group_id,
             shot_id=item.shot_id if track.type == "video" else None,
             beat_id=item.beat_id,
-            effects=list(item.effects),
+            effects=self._clone_effects(item.effects, target=track.type),
             fade_in_ms=right_fades[0],
             fade_out_ms=right_fades[1],
             audio_envelope=right_envelope,

@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import pytest
 
-from app.core.exceptions import EditingValidationError
+from app.core.exceptions import (
+    EditingItemOverlapError,
+    EditingTrackLockedError,
+    EditingValidationError,
+)
 from app.models.project import Project
 from app.schemas.editing import (
     AddClipRequest,
     AddItemRequest,
     AddTrackRequest,
     MoveToTrackRequest,
+    UpdateTrackRequest,
 )
 
 from test_editing_service import _call
@@ -277,6 +282,54 @@ def test_move_item_to_other_track(
     moved = next(track for track in tracks if track.type == "video" and track.index == 1)
     assert all(item.id != added.created_item.id for item in source.items)
     assert any(item.id == added.created_item.id for item in moved.items)
+
+def test_linked_move_checks_partner_before_changing_tracks(
+    sqlite_factory, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id = _bootstrap(editing_service, sqlite_factory, project_id)
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        added = editing_service.add_item(
+            db, project, sequence_id,
+            AddItemRequest(asset_id=asset_id, source_out_ms=3000, expected_revision=1),
+        )
+        video, audio = added.created_items
+        first_audio = next(t for t in added.sequence.tracks if t.type == "audio")
+        editing_service.add_item(
+            db, project, sequence_id,
+            AddItemRequest(asset_id=asset_id, source_out_ms=3000, expected_revision=2),
+        )
+        tracks = editing_service.add_track(
+            db, project, sequence_id, AddTrackRequest(type="video", expected_revision=3)
+        ).sequence.tracks
+        target = next(t for t in tracks if t.type == "video" and t.index == 1)
+
+        def move(start, revision):
+            return editing_service.move_item_to_track(
+                db, project, sequence_id, video.id,
+                MoveToTrackRequest(
+                    track_id=target.id, timeline_start_ms=start, expected_revision=revision
+                ),
+            )
+
+        with pytest.raises(EditingItemOverlapError):
+            move(3000, 4)
+        moved = move(7000, 4)
+        assert {i.id: i.timeline_start_ms for i in moved.updated_items} == {
+            video.id: 7000, audio.id: 7000,
+        }
+        editing_service.update_track(
+            db, project, sequence_id, first_audio.id,
+            UpdateTrackRequest(state={"locked": True}, expected_revision=5),
+        )
+        with pytest.raises(EditingTrackLockedError):
+            move(8000, 6)
+        sequence = editing_service.ensure_document(db, project).document.sequences[0]
+        assert sequence.revision == 6
+        video_track = next(t for t in sequence.tracks if t.id == target.id)
+        assert video_track.items[0].timeline_start_ms == 7000
+
 
 def test_move_linked_audio_to_another_audio_track(
     sqlite_factory, storage, project_media, analysis_run, editing_service

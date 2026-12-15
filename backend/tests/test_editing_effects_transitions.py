@@ -12,6 +12,7 @@ from app.schemas.editing import (
     AddEffectRequest,
     AddItemRequest,
     AddTransitionRequest,
+    SplitClipRequest,
     UpdateEffectRequest,
     UpdateTransitionRequest,
 )
@@ -33,6 +34,50 @@ def _bootstrap(service, session_factory, project_id):
             document.sequences[0].id,
             document.sequences[0].revision,
         )
+
+
+@pytest.mark.parametrize("kind", ["clip", "text"])
+def test_split_clones_effects_for_independent_edits(
+    sqlite_factory, project_media, analysis_run, editing_service, kind
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id, revision = _bootstrap(editing_service, sqlite_factory, project_id)
+    fields = (
+        {"asset_id": asset_id, "source_out_ms": 4000}
+        if kind == "clip" else {"content": "字幕", "duration_ms": 4000}
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        added = editing_service.add_item(
+            db, project, sequence_id,
+            AddItemRequest(
+                kind=kind, expected_revision=revision, **fields,
+                effects=[{"type": "opacity", "params": {"opacity": {"value": 0.8}}}],
+            ),
+        )
+        original = added.created_items[0]
+        if kind == "clip":
+            editing_service.add_effect(
+                db, project, sequence_id, added.created_items[1].id,
+                AddEffectRequest(type="audio_gain", expected_revision=revision + 1),
+            )
+            revision += 1
+        split = editing_service.split_item(
+            db, project, sequence_id, original.id,
+            SplitClipRequest(at_ms=2000, expected_revision=revision + 1),
+        )
+        assert split.updated_items[0].effects[0].id == original.effects[0].id
+        for left, right in zip(split.updated_items, split.created_items, strict=True):
+            assert left.effects[0].id != right.effects[0].id
+            assert left.effects[0].params == right.effects[0].params
+        right = split.created_items[0]
+        changed = editing_service.update_effect(
+            db, project, sequence_id, right.id, right.effects[0].id,
+            UpdateEffectRequest(enabled=False, expected_revision=split.sequence.revision),
+        )
+        items = {i.id: i for track in changed.sequence.tracks for i in track.items}
+        assert items[original.id].effects[0].enabled
+        assert not items[right.id].effects[0].enabled
 
 
 def test_effect_catalog_static_params_and_keyframe_rejection(

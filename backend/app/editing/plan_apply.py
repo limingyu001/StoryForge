@@ -314,9 +314,10 @@ class PlanApplyMixin:
             created_at=now,
             updated_at=now,
         )
-        item.transform = normalize_transform(
-            item.transform, item_timeline_duration_ms(item)
-        )
+        duration = item_timeline_duration_ms(item)
+        if duration <= 0:
+            raise EditingTimeRangeError("变速后的片段时长必须大于 0 毫秒")
+        item.transform = normalize_transform(item.transform, duration)
         self._assert_no_overlap(
             track, item, current_revision=sequence.revision
         )

@@ -115,12 +115,14 @@ class TurnOrchestrator:
         if not self.settings.agent_enabled:
             raise AgentConfigError("agent 功能未启用")
         self._ensure_llm_ready()
+        project_id = project.id
         with self._lock:
-            if project.id in self._active:
+            if project_id in self._active:
                 raise AgentTurnBusyError(
                     "AI 正在剪辑，请稍候或先停止"
                 )
-            self._active.add(project.id)
+            self._active.add(project_id)
+        handed_off = False
         try:
             message = None
             if client_message_id:
@@ -176,13 +178,18 @@ class TurnOrchestrator:
             if self.settings.agent_run_inline:
                 self._run_job(job.id)
             else:
-                self._executor.submit(self._run_job, job.id)
+                future = self._executor.submit(self._run_job, job.id)
+                future.add_done_callback(lambda _: self._release_project(project_id))
+                handed_off = True
             db.refresh(job)
             return job, False
-        except Exception:
-            with self._lock:
-                self._active.discard(project.id)
-            raise
+        finally:
+            if not handed_off:
+                self._release_project(project_id)
+
+    def _release_project(self, project_id: str) -> None:
+        with self._lock:
+            self._active.discard(project_id)
 
     def cancel(self, db: Session, project: Project, turn_id: str) -> None:
         job = self.store.get_job(db, project.id, turn_id)
@@ -304,9 +311,6 @@ class TurnOrchestrator:
                 logger.exception("Could not mark turn %s failed", turn_id)
         finally:
             db.close()
-            if project_id is not None:
-                with self._lock:
-                    self._active.discard(project_id)
 
     def _execute(
         self, db: Session, project: Project, session, job

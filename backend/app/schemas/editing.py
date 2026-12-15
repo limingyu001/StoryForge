@@ -203,8 +203,20 @@ class UpdateItemRequest(BaseModel):
 UpdateClipRequest = UpdateItemRequest
 
 
+class ReplaceClipSourceRequest(BaseModel):
+    asset_id: str | None = Field(default=None, min_length=1, max_length=40)
+    source_in_ms: int | None = Field(default=None, ge=0)
+    source_out_ms: int | None = Field(default=None, gt=0)
+    timeline_start_ms: int | None = Field(default=None, ge=0)
+    speed: float | None = Field(default=None, ge=0.25, le=4.0)
+    link_audio: bool | None = None
+    preserve_effects: bool = True
+    preserve_transform: bool = True
+
+
 TransactionOp = Literal[
     "add_item",
+    "replace_clip_source",
     "update_item",
     "delete_item",
     "add_effect",

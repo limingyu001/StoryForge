@@ -5,7 +5,7 @@ import re
 import shutil
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from fastapi import UploadFile
 
@@ -151,14 +151,7 @@ class LocalStorageService:
             (logs_dir / f"analysis-{run_id}.log").unlink(missing_ok=True)
 
     def get_media_path(self, project_id: str, relative_path: str) -> Path:
-        project_dir = self._project_dir(project_id)
-        candidate = Path(relative_path)
-        if candidate.is_absolute():
-            raise StorageError("素材路径无效")
-
-        resolved = (project_dir / candidate).resolve()
-        if project_dir not in resolved.parents:
-            raise StorageError("素材路径越界")
+        resolved = self.resolve_project_relative_path(project_id, relative_path)
         if not resolved.is_file():
             raise StorageError("素材文件不存在")
         return resolved
@@ -347,7 +340,7 @@ class LocalStorageService:
         """
         project_dir = self._project_dir(project_id)
         candidate = Path(relative_path)
-        if not relative_path or candidate.is_absolute():
+        if not relative_path or candidate.is_absolute() or PureWindowsPath(relative_path).anchor:
             raise StorageError("分析文件路径无效")
         resolved = (project_dir / candidate).resolve()
         if resolved != project_dir and project_dir not in resolved.parents:
@@ -443,7 +436,7 @@ class LocalStorageService:
     def resolve_editing_relative_path(self, project_id: str, relative_path: str) -> Path:
         """Resolve a path relative to editing/ and keep it inside that folder."""
         editing_dir = self.editing_dir(project_id).resolve()
-        if not relative_path or "\\" in relative_path:
+        if not relative_path or "\\" in relative_path or PureWindowsPath(relative_path).drive:
             raise StorageError("工程文件路径无效")
         candidate = Path(relative_path)
         if candidate.is_absolute():
@@ -460,7 +453,7 @@ class LocalStorageService:
         online without exposing filesystem paths through the API.
         """
         project_dir = self._project_dir(project_id)
-        if not relative_path:
+        if not relative_path or PureWindowsPath(relative_path).anchor:
             raise StorageError("素材路径无效")
         candidate = Path(relative_path)
         if candidate.is_absolute():

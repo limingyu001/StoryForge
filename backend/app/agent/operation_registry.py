@@ -543,8 +543,7 @@ class OperationRegistry:
         self._add(
             OperationSpec(
                 "replace_clip_source",
-                "换片段素材/源区间，保留时间线位置、transform、效果和联动音频"
-                "（内部 delete + add）",
+                "替换片段素材/源区间，默认保留位置、变换、效果、联动音频和转场",
                 _obj(
                     item_id=_ITEM_ID,
                     asset_id={"type": "string"},
