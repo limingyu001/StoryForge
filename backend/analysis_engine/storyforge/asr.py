@@ -209,30 +209,33 @@ def build_utterances(
     vad_ranges: list[TimeSpan],
     output_dir: Path,
     config: SpeechConfig,
+    *,
+    cut_points_ms: tuple[int, ...] = (),
 ) -> list[Utterance]:
     with wave.open(str(audio.file), "rb") as reader:
         rate = reader.getframerate()
         total = reader.getnframes()
     upper = min(audio.span.end_ms, audio.span.start_ms + round(total * 1000 / rate))
-    ranges = _clamp_ranges(vad_ranges, audio.span.start_ms, upper)
-    grouped = _groups(ranges, config.merge_gap_ms)
-
-    pieces: list[tuple[TimeSpan, list[TimeSpan]]] = []
-    for group in grouped:
-        pieces.extend(_split_group(group, config.max_utterance_ms))
+    boundaries = [audio.span.start_ms, *sorted({
+        point for point in cut_points_ms if audio.span.start_ms < point < upper
+    }), upper]
+    pieces: list[tuple[TimeSpan, list[TimeSpan], int, int]] = []
+    for lower, section_end in zip(boundaries, boundaries[1:]):
+        ranges = _clamp_ranges(vad_ranges, lower, section_end)
+        for group in _groups(ranges, config.merge_gap_ms):
+            for span, source_spans in _split_group(group, config.max_utterance_ms):
+                if span.end_ms - span.start_ms >= config.min_utterance_ms:
+                    pieces.append((span, source_spans, lower, section_end))
     pieces.sort(key=lambda item: (item[0].start_ms, item[0].end_ms))
-    pieces = [
-        item for item in pieces if item[0].end_ms - item[0].start_ms >= config.min_utterance_ms
-    ]
 
     utterances: list[Utterance] = []
-    for index, (span, source_spans) in enumerate(pieces):
+    for index, (span, source_spans, section_start, section_end) in enumerate(pieces):
         previous_end = pieces[index - 1][0].end_ms if index > 0 else audio.span.start_ms
         next_start = pieces[index + 1][0].start_ms if index + 1 < len(pieces) else upper
-        lower = max(audio.span.start_ms, span.start_ms - config.padding_ms)
+        lower = max(section_start, span.start_ms - config.padding_ms)
         if index > 0:
             lower = max(lower, (previous_end + span.start_ms) // 2)
-        upper_bound = min(upper, span.end_ms + config.padding_ms)
+        upper_bound = min(section_end, span.end_ms + config.padding_ms)
         if index + 1 < len(pieces):
             upper_bound = min(upper_bound, (span.end_ms + next_start) // 2)
         asr_span = TimeSpan(lower, max(lower, upper_bound))
@@ -276,12 +279,16 @@ def transcribe(
     output_dir: Path,
     config: SpeechConfig,
     api_keys: ApiKeys,
+    *,
+    cut_points_ms: tuple[int, ...] = (),
 ) -> SpeechResult:
     language = config.language
     if not vad_ranges:
         return SpeechResult(False, [], [], "", language, "ok", [])
 
-    utterances = build_utterances(audio, vad_ranges, output_dir, config)
+    utterances = build_utterances(
+        audio, vad_ranges, output_dir, config, cut_points_ms=cut_points_ms
+    )
     if not utterances:
         return SpeechResult(
             True,

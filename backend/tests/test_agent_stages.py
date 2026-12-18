@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 
+import pytest
+
 from app.agent.llm import LLMResponse
 from app.agent.orchestrator import TurnOrchestrator
 from app.agent.stages import plan_post_stages
@@ -400,6 +402,61 @@ def test_post_stages_run_in_order_and_checkpoint_each(
         ) == -12
         assert subtitle.items
         assert loaded.document.transcripts
+
+
+@pytest.mark.parametrize("recognition_status", ["ok", "partial"])
+def test_timeline_asr_generates_and_commits_subtitles_without_llm_guessing(
+    sqlite_factory, storage, editing_config, project_media, analysis_run,
+    recognition_status,
+) -> None:
+    from app.services.timeline_subtitles import TimelineSubtitleCue, TimelineSubtitleResult
+
+    llm = Phase2LLM(constraints={"subtitles": {"enabled": True}})
+    project_id, service, store, orchestrator = _build(
+        sqlite_factory, storage, editing_config, project_media, llm
+    )
+    cues = [TimelineSubtitleCue(100, 1200, "成片第一句"), TimelineSubtitleCue(1400, 2100, "成片第二句")]
+
+    class FakeTimelineASR:
+        def transcribe(self, document, sequence_id, *, cancelled):
+            assert not cancelled()
+            sequence = document.sequences[0]
+            assert sequence.id == sequence_id
+            assert any(track.items for track in sequence.tracks if track.type == "audio")
+            return TimelineSubtitleResult(
+                cues, 15000, recognition_status, "zh-CN",
+                ["1 个句段识别失败"] if recognition_status == "partial" else [],
+            )
+
+    orchestrator.timeline_subtitle_service = FakeTimelineASR()
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        session = store.get_or_create_session(db, project_id)
+        job, _ = orchestrator.start_turn(db, project, session, text="剪掉废话，添加字幕")
+        db.refresh(job)
+        assert job.status == ("completed" if recognition_status == "ok" else "partial"), job.error_message
+        result = json.loads(job.result_json)
+        assert "subtitles" in result["committed_checkpoints"]
+        assert "subtitles" not in llm.stage_calls
+        sequence = service.ensure_document(db, project).document.sequences[0]
+        captions = [item for track in sequence.tracks if track.type == "subtitle" for item in track.items]
+        assert [(item.timeline_start_ms, item.timeline_start_ms + item.duration_ms, item.text.content) for item in captions] == [(cue.start_ms, cue.end_ms, cue.text) for cue in cues]
+        if recognition_status == "partial":
+            assert "1 个句段识别失败" in result["warnings"]
+        else:
+            before_video = next(track for track in sequence.tracks if track.type == "video")
+            before_audio = next(track for track in sequence.tracks if track.type == "audio")
+            director_calls = llm.director_calls
+            second, _ = orchestrator.start_turn(
+                db, project, session, text="保留现有剪辑，只重新生成口播字幕"
+            )
+            db.refresh(second)
+            assert second.status == "completed", second.error_message
+            assert json.loads(second.result_json)["completed_stages"] == ["subtitles"]
+            assert llm.director_calls == director_calls
+            sequence = service.ensure_document(db, project).document.sequences[0]
+            assert next(track for track in sequence.tracks if track.type == "video") == before_video
+            assert next(track for track in sequence.tracks if track.type == "audio") == before_audio
 
 
 def test_post_only_request_skips_director_and_preserves_cut(

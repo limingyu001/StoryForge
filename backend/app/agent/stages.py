@@ -248,7 +248,7 @@ STAGE_SPECS: dict[str, StageSpec] = {
         code="S5",
         label="字幕",
         goal=(
-            "导入或复用转录，生成字幕，调整样式与时间对齐；"
+            "根据剪后音轨转录生成字幕，或调整现有字幕的样式；"
             "字幕不重叠、跟语音区间对齐。"
         ),
         allowed_operations=(
@@ -260,6 +260,8 @@ STAGE_SPECS: dict[str, StageSpec] = {
             "delete_item",
         ),
         rules=(
+            "自动口播字幕由系统先对最终音轨做 VAD/ASR 并按时间线生成；"
+            "样式和文案编辑阶段只处理用户明确要求的文字或样式。",
             "先 read_dependencies 看已有转录和文本样式。",
             "有分析转录时用 import_transcript + generate_subtitles；"
             "没有转录时才逐条 add_text。",

@@ -13,7 +13,7 @@ from typing import Any, Callable
 from sqlalchemy.orm import Session
 
 from app.agent.director_tools import build_director_toolbox
-from app.agent.editor_tools import build_editor_toolbox
+from app.agent.editor_tools import _announce_draft, build_editor_toolbox
 from app.agent.errors import (
     AgentCancelled,
     AgentConfigError,
@@ -47,6 +47,7 @@ from app.agent.store import AgentStore
 from app.agent.tools import AgentContext
 from app.agent.turn_planner import TurnPlan, plan_turn
 from app.core.config import Settings
+from app.core.exceptions import EditingError
 from app.editing.drafts import DraftSession
 from app.editing.schema import (
     item_timeline_duration_ms,
@@ -55,6 +56,7 @@ from app.editing.schema import (
 )
 from app.editing.validation import collect_warnings, validate_document
 from app.models.project import Project
+from app.services.timeline_subtitles import TimelineSubtitleCancelled, TimelineSubtitleError
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +82,7 @@ class TurnOrchestrator:
         retrieval_service=None,
         asset_importer=None,
         tts_service=None,
+        timeline_subtitle_service=None,
         session_factory,
         store: AgentStore | None = None,
         llm_factory: Callable[[], LLMClient | None] | None = None,
@@ -91,6 +94,7 @@ class TurnOrchestrator:
         self.retrieval_service = retrieval_service
         self.asset_importer = asset_importer
         self.tts_service = tts_service
+        self.timeline_subtitle_service = timeline_subtitle_service
         self.session_factory = session_factory
         self.store = store or AgentStore()
         self.llm_factory = llm_factory
@@ -399,6 +403,30 @@ class TurnOrchestrator:
         if explicit_mode in {"shot_list", "instruction"}:
             ctx.summary["director_mode_hint"] = explicit_mode
             planned_post_stages = []
+        elif (
+            explicit_mode != "answer"
+            and self.timeline_subtitle_service is not None
+            and re.search(r"(?:只|仅|单独)(?:重新)?(?:生成|重做|添加|加上?)(?:口播|对白)?字幕", planning_text)
+            and ctx.current_sequence() is not None
+            and any(
+                item.kind == "clip" and item.enabled
+                for track in ctx.current_sequence().tracks
+                if track.type in {"audio", "video"}
+                for item in track.items
+            )
+        ):
+            # Explicitly asking for a subtitle-only rebuild of an existing edit
+            # must not send it through the director to recut the footage.
+            post_only_stages = ["subtitles"]
+            ctx.summary["force_timeline_subtitles"] = True
+            self.store.append_event(
+                db, job_id=job.id, event="agent.turn.plan",
+                payload={
+                    "mode": "post", "stages": post_only_stages,
+                    "target_duration_ms": None, "reason": "用户明确要求仅重新生成字幕",
+                    "source": "explicit",
+                }, from_state="running", to_state="running",
+            )
         elif payload.get("mode_hint") != "answer":
             turn_plan = self._plan_turn(ctx, planning_text)
             if turn_plan is not None:
@@ -709,6 +737,12 @@ class TurnOrchestrator:
             "artifact_kind": "storyboard_beats",
         }
 
+        post_stages = (
+            list(planned_post_stages)
+            if planned_post_stages is not None
+            else plan_post_stages(user_text=planning_text, constraints=constraints)
+        )
+        ctx.summary["defer_dialogue_subtitles"] = "subtitles" in post_stages
         editor_result = self._run_editor_stage(ctx, "first_cut", storyboard_id)
         self._accumulate_tokens(db, job, editor_result)
         if editor_result.status == "cancelled":
@@ -784,13 +818,6 @@ class TurnOrchestrator:
         )
         first_validation = validation
 
-        post_stages = (
-            list(planned_post_stages)
-            if planned_post_stages is not None
-            else plan_post_stages(
-                user_text=planning_text, constraints=constraints
-            )
-        )
         self.store.append_event(
             db,
             job_id=job.id,
@@ -914,6 +941,8 @@ class TurnOrchestrator:
         max_steps: int | None = None,
     ) -> LoopResult:
         ctx.stage = stage
+        if stage == "subtitles" and self._needs_timeline_subtitles(ctx):
+            return self._run_timeline_subtitles_stage(ctx, storyboard_id)
         spec = stage_spec(stage)
         box = build_editor_toolbox(stage)
         loop = EditorLoop(
@@ -991,6 +1020,96 @@ class TurnOrchestrator:
             )
         return result
 
+    def _needs_timeline_subtitles(self, ctx: AgentContext) -> bool:
+        if self.timeline_subtitle_service is None:
+            return False
+        if ctx.summary.get("force_timeline_subtitles"):
+            return True
+        text = str(ctx.summary.get("user_text") or "")
+        # A title, or a change to the appearance of existing captions, still
+        # uses the usual editing tools. Dialogue generation uses actual audio.
+        if re.search(r"标题|花字|艺术字", text) and not re.search(r"字幕|台词|口播|听写|转录", text):
+            return False
+        if re.search(
+            r"(?:添加|加上?|生成|重做|重新识别|重新转录|补齐|补上|修复|同步|对齐).{0,8}字幕"
+            r"|字幕.{0,8}(?:错位|对不上|不同步|对齐|同步|重做|重新生成|漏|缺失)",
+            text,
+        ):
+            return True
+        if re.search(
+            r"(?:删除|去掉|移除|清空|取消|隐藏)(?:所有|全部|现有|原有|这条|该条|这段|的)?字幕", text,
+        ):
+            return False
+        if ctx.summary.get("defer_dialogue_subtitles"):
+            return True
+        return not bool(re.search(r"样式|字体|字号|颜色|描边|背景|位置|动画|放大|缩小|翻译|错别字|改成", text))
+
+    def _run_timeline_subtitles_stage(self, ctx: AgentContext, storyboard_id: str | None) -> LoopResult:
+        draft = ctx.require_draft()
+        revision = draft.draft_revision
+        self.store.append_event(
+            ctx.db, job_id=ctx.job.id, event="editor.stage.started",
+            payload={
+                "stage": "subtitles", "label": "字幕", "goal": "剪后音轨重新 VAD/ASR 转录",
+                "storyboard_id": storyboard_id,
+            }, from_state="running", to_state="running",
+        )
+        self.store.append_event(
+            ctx.db, job_id=ctx.job.id, event="agent.tool.started",
+            payload={"stage": "subtitles", "tool": "transcribe_timeline", "arguments": {}},
+            from_state="running", to_state="running",
+        )
+
+        def cancelled() -> bool:
+            draft.touch()
+            return self._turn_cancel_requested(ctx)
+
+        try:
+            recognition = self.timeline_subtitle_service.transcribe(
+                draft.document, draft.sequence_id, cancelled=cancelled,
+            )
+            if cancelled():
+                return LoopResult(status="cancelled")
+            if recognition.status == "unavailable" or (recognition.status == "partial" and not recognition.cues):
+                return LoopResult(
+                    status="failed", error_code="AGENT_TIMELINE_ASR_FAILED",
+                    error_message="剪后原声转录未取得可用字幕：" + "；".join(recognition.warnings),
+                )
+            has_old_dialogue = any(
+                item.kind == "text" and item.text.role == "subtitle"
+                for track in ctx.current_sequence().tracks
+                for item in track.items
+            )
+            if recognition.cues or has_old_dialogue:
+                mutation = self.editing_service.replace_draft_timeline_subtitles(
+                    ctx.project.id, draft.draft_id, recognition,
+                    expected_draft_revision=revision,
+                )
+                _announce_draft(ctx, mutation)
+        except TimelineSubtitleCancelled:
+            return LoopResult(status="cancelled")
+        except TimelineSubtitleError as error:
+            return LoopResult(status="failed", error_code="AGENT_TIMELINE_ASR_FAILED", error_message=str(error))
+        except EditingError as error:
+            return LoopResult(status="failed", error_code=error.code, error_message=error.message)
+
+        summary = f"按剪后音轨生成 {len(recognition.cues)} 条字幕"
+        self.store.append_event(
+            ctx.db, job_id=ctx.job.id, event="editor.tool",
+            payload={
+                "tool": "transcribe_timeline", "executed_tool": "transcribe_timeline",
+                "ok": True, "summary": summary, "status": recognition.status,
+                "timebase": "timeline_ms", "duration_ms": recognition.duration_ms,
+                "cue_ranges": [[cue.start_ms, cue.end_ms] for cue in recognition.cues],
+                "warnings": list(recognition.warnings),
+            }, from_state="running", to_state="running",
+        )
+        return LoopResult(status="report", report={
+            "stage": "subtitles", "summary": summary,
+            "warnings": list(recognition.warnings),
+            "timeline_asr_partial": recognition.status == "partial",
+        })
+
     def _run_post_stages(
         self,
         ctx: AgentContext,
@@ -1037,6 +1156,11 @@ class TurnOrchestrator:
                 )
                 return False
             validation = self._validate_stage(ctx, stage, storyboard_id)
+            report = editor_result.report or {}
+            if "timeline_asr_partial" in report:
+                for warning in report.get("warnings") or []:
+                    if warning not in validation["warnings"]:
+                        validation["warnings"].append(warning)
             if validation["issues"]:
                 self._block_draft(
                     db,
@@ -1070,6 +1194,17 @@ class TurnOrchestrator:
                 from_state="running",
                 to_state="running",
             )
+            if report.get("timeline_asr_partial"):
+                self._block_draft(
+                    db, job, stage=stage, artifact_id=artifact_id, state=state,
+                    validation={
+                        "issues": ["剪后音轨存在未识别成功的语音句段"],
+                        "warnings": list(validation["warnings"]),
+                        "reconcile": {},
+                    },
+                    message="已提交识别成功的字幕，其余语音句段待重新转录或人工校对",
+                )
+                return False
         return True
 
     def _maybe_resume_preview(
@@ -1173,6 +1308,8 @@ class TurnOrchestrator:
             "revision": None,
             "artifact_kind": "shot_list",
         }
+        post_stages = plan_post_stages(user_text=user_text, constraints={})
+        ctx.summary["defer_dialogue_subtitles"] = "subtitles" in post_stages
         editor_result = self._run_editor_stage(ctx, "first_cut", None)
         self._accumulate_tokens(db, job, editor_result)
         if editor_result.status == "cancelled":
@@ -1236,7 +1373,6 @@ class TurnOrchestrator:
             to_state="running",
         )
 
-        post_stages = plan_post_stages(user_text=user_text, constraints={})
         self.store.append_event(
             db,
             job_id=job.id,
@@ -2079,6 +2215,13 @@ class TurnOrchestrator:
             f"PROJECT_BRIEF={_compact(brief)}",
             f"TIMELINE={_compact(timeline)}",
         ]
+        if stage in {"first_cut", "fine_cut"} and ctx.summary.get(
+            "defer_dialogue_subtitles"
+        ):
+            data_lines.append(
+                "本轮已安排单独的字幕阶段；本阶段只完成剪辑，"
+                "口播字幕等时间线确定后生成。"
+            )
         if stage == "first_cut" and ctx.summary.get("shot_list"):
             shot_list = ctx.summary.get("shot_list") or {}
             data_lines.append(

@@ -6,6 +6,7 @@ import subprocess
 import time
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -22,6 +23,7 @@ from app.models.media_file import MediaFile
 from app.models.project import Project
 from app.rendering.compositor import TimelineRenderer
 from app.rendering.service import RenderService
+from app.services.timeline_subtitles import TimelineSubtitleService
 from app.schemas.editing import AddItemRequest
 from editing_helpers import (
     NOW,
@@ -136,6 +138,57 @@ def test_render_audio_range_offsets_samples(storage, editing_config) -> None:
     assert renderer.render_audio(speech, 1000, start_ms=1000) is True
     assert _rms(silence) < 0.02
     assert _rms(speech) > 0.1
+
+
+def test_timeline_subtitle_service_recognizes_rendered_audio_and_cut_points(
+    storage, editing_config, monkeypatch, tmp_path
+) -> None:
+    storage.create_project_structure(PROJECT_ID)
+    _make_split_silence_wav(storage.project_dir(PROJECT_ID) / "source" / "audio.wav")
+    asset = EditingAsset(
+        id="ast_" + "1" * 12, type="audio", name="audio.wav",
+        source=AssetSource(
+            kind="uploaded", relative_path="source/audio.wav",
+            probe=AssetProbe(duration_ms=2000, has_audio=True),
+        ),
+        created_at=NOW, updated_at=NOW,
+    )
+    document = make_document(assets=[asset], items=[])
+    sequence = document.sequences[0]
+    track = next(track for track in sequence.tracks if track.type == "audio")
+    # Reorder the tone and silence. Recognition must receive the edited order.
+    track.items = [
+        ClipItem(id="itm_" + "2" * 12, timeline_start_ms=0,
+                 source=ClipSource(asset_id=asset.id, in_ms=1000, out_ms=2000), created_at=NOW, updated_at=NOW),
+        ClipItem(id="itm_" + "3" * 12, timeline_start_ms=1000,
+                 source=ClipSource(asset_id=asset.id, in_ms=0, out_ms=1000), created_at=NOW, updated_at=NOW),
+    ]
+    config = SimpleNamespace(**vars(editing_config), analysis_python=tmp_path / "python",
+                             analysis_engine_root=tmp_path, analysis_config=tmp_path / "config.json",
+                             analysis_timeout_seconds=30)
+    service = TimelineSubtitleService(storage, config)
+    original_run = service._run
+
+    def run(command, *, cancelled, error):
+        if "--timeline-audio" not in command:
+            return original_run(command, cancelled=cancelled, error=error)
+        wav_path = Path(command[command.index("--timeline-audio") + 1])
+        cuts_path = Path(command[command.index("--cut-points") + 1])
+        assert json.loads(cuts_path.read_text(encoding="utf-8")) == [1000]
+        with wave.open(str(wav_path), "rb") as handle:
+            assert handle.getframerate() == 16000 and handle.getnchannels() == 1
+            samples = np.frombuffer(handle.readframes(handle.getnframes()), dtype="<i2").astype(float)
+        assert np.std(samples[:14000]) > 1000
+        assert np.std(samples[18000:]) < 20
+        (wav_path.parent / "timeline_subtitles.json").write_text(json.dumps({
+            "duration_ms": 2000, "status": "ok", "has_speech": True, "warnings": [], "language": "zh-CN",
+            "segments": [{"start_ms": 50, "end_ms": 950, "text": "剪后音轨", "status": "ok"}],
+        }), encoding="utf-8")
+
+    monkeypatch.setattr(service, "_run", run)
+    result = service.transcribe(document, sequence.id, cancelled=lambda: False)
+    assert result.status == "ok"
+    assert [(cue.start_ms, cue.end_ms, cue.text) for cue in result.cues] == [(50, 950, "剪后音轨")]
 
 
 def test_range_draft_render_produces_short_small_output(

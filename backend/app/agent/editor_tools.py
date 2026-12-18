@@ -871,6 +871,17 @@ def _resolve_text_positions(
         payload["transform"] = transform
 
 
+def _require_subtitle_stage(ctx: AgentContext) -> None:
+    if ctx.stage in {"first_cut", "fine_cut"} and ctx.summary.get(
+        "defer_dialogue_subtitles"
+    ):
+        raise AgentToolError(
+            "本轮已安排字幕阶段，口播字幕须在剪辑完成后生成",
+            code="AGENT_SUBTITLES_DEFERRED",
+            hint="继续处理视频和原声，完成本阶段后调用 report_stage。",
+        )
+
+
 def _execute(
     ctx: AgentContext,
     operations: list[TransactionOperation],
@@ -879,6 +890,12 @@ def _execute(
 ) -> dict[str, Any]:
     for operation in operations:
         _validate_transform_payload(operation.op, operation.payload)
+        if (
+            operation.op == "add_item"
+            and operation.payload.get("kind") == "text"
+            and operation.payload.get("role", "subtitle") == "subtitle"
+        ):
+            _require_subtitle_stage(ctx)
     unit_warnings = _transform_ratio_warnings(ctx, operations)
     _convert_transform_units(ctx, operations)
     _resolve_text_positions(ctx, operations)
@@ -1474,6 +1491,7 @@ def _import_transcript(
 def _generate_subtitles(
     ctx: AgentContext, args: dict[str, Any]
 ) -> dict[str, Any]:
+    _require_subtitle_stage(ctx)
     transcript_id = str(args.get("transcript_id") or "").strip()
     if not transcript_id:
         raise AgentToolError(

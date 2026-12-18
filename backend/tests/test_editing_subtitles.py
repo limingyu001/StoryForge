@@ -5,6 +5,7 @@ import pytest
 from app.core.exceptions import EditingAnalysisNotReadyError
 from app.models.project import Project
 from app.schemas.editing import (
+    AddItemRequest,
     GenerateSubtitlesRequest,
     ImportTranscriptRequest,
     UpdateItemRequest,
@@ -162,6 +163,62 @@ def test_import_transcript_generate_and_export(
         ),
     )
     assert style_update.payload["max_chars_per_line"] == 3
+
+
+def test_subtitles_skip_transcript_chunks_cut_out_of_the_timeline(
+    sqlite_factory, project_media, analysis_run, analysis_detail, editing_service
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id, track_id, _, seq_revision = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        imported = editing_service.import_transcript(
+            db, project, asset_id, ImportTranscriptRequest()
+        )
+        first = editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_in_ms=1000,
+                source_out_ms=3000,
+                timeline_start_ms=0,
+                link_audio=False,
+                expected_revision=seq_revision,
+            ),
+        )
+        second = editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_in_ms=5000,
+                source_out_ms=5500,
+                timeline_start_ms=2000,
+                link_audio=False,
+                expected_revision=first.sequence.revision,
+            ),
+        )
+        generated = editing_service.generate_subtitles(
+            db,
+            project,
+            sequence_id,
+            GenerateSubtitlesRequest(
+                transcript_id=imported.payload["id"],
+                track_id=track_id,
+                expected_revision=second.sequence.revision,
+            ),
+        )
+
+    assert [
+        (item.text.content, item.timeline_start_ms, item.duration_ms)
+        for item in generated.created_items
+    ] == [("这是第一句。", 0, 2000)]
+    assert any("跳过 1 条" in warning for warning in generated.warnings)
 
 
 def test_import_transcript_without_analysis_conflicts(

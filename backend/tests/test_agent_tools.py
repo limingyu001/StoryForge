@@ -1241,6 +1241,48 @@ def test_add_track_tool_creates_track(
         ctx.db.close()
 
 
+def test_rough_cut_defers_dialogue_when_subtitles_are_scheduled(
+    sqlite_factory, storage, editing_config, project_media, analysis_run
+) -> None:
+    ctx, _, _, _, _ = _context(
+        sqlite_factory, storage, editing_config, project_media, analysis_run
+    )
+    try:
+        ctx.summary["defer_dialogue_subtitles"] = True
+        box = build_editor_toolbox("first_cut")
+        subtitle = {"text": "粗剪里猜测的台词", "start_ms": 0, "end_ms": 5000}
+        draft = ctx.require_draft()
+        revision = draft.draft_revision
+        results = (
+            box.call("add_text", {"items": [subtitle]}, ctx),
+            box.call(
+                "execute_operations",
+                {"operations": [
+                    {
+                        "op": "add_item",
+                        "payload": {
+                            "kind": "text",
+                            "content": subtitle["text"],
+                            "duration_ms": 5000,
+                        },
+                    },
+                ]},
+                ctx,
+            ),
+            box.call("generate_subtitles", {"transcript_id": "trs_example"}, ctx),
+        )
+        assert all(
+            result["error"]["code"] == "AGENT_SUBTITLES_DEFERRED"
+            for result in results
+        )
+        assert draft.draft_revision == revision
+
+        title = box.call("add_text", {**subtitle, "text": "片头", "role": "title"}, ctx)
+        assert title["ok"], title
+    finally:
+        ctx.db.close()
+
+
 def test_add_text_creates_new_subtitle_tracks_and_accepts_aliases(
     sqlite_factory,
     storage,

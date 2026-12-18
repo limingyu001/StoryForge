@@ -132,6 +132,15 @@ class SpeechConfig:
 
 
 @dataclass(frozen=True)
+class TimelineSubtitleConfig:
+    min_silence_ms: int = 96
+    min_speech_ms: int = 160
+    merge_gap_ms: int = 64
+    max_utterance_ms: int = 6000
+    padding_ms: int = 60
+
+
+@dataclass(frozen=True)
 class AggregationConfig:
     model: str
     output_language: str = "zh"
@@ -171,6 +180,7 @@ class Config:
     output: OutputConfig
     api_keys: ApiKeys
     api_keys_path: Path
+    timeline_subtitles: TimelineSubtitleConfig = TimelineSubtitleConfig()
 
 
 def _resolve_tool(value: str, base: Path) -> str:
@@ -234,6 +244,13 @@ def _validate(config: Config) -> None:
         raise RuntimeError("speech.endpoint must be an HTTP(S) URL")
     if config.speech.max_requests < 0:
         raise RuntimeError("speech.max_requests must be >= 0")
+    for name, minimum in (
+        ("min_silence_ms", 1), ("min_speech_ms", 1), ("max_utterance_ms", 1),
+        ("merge_gap_ms", 0), ("padding_ms", 0),
+    ):
+        value = getattr(config.timeline_subtitles, name)
+        if type(value) is not int or value < minimum:
+            raise RuntimeError(f"timeline_subtitles.{name} must be an integer >= {minimum}")
     if not 0 <= config.aggregation.temperature < 2:
         raise RuntimeError("aggregation.temperature must be >= 0 and < 2")
     if config.output.search_index_max_bytes < 1024:
@@ -273,6 +290,7 @@ def load_config(path: Path) -> Config:
         output=OutputConfig(**values.get("output", {})),
         api_keys=load_api_keys(api_keys_path),
         api_keys_path=api_keys_path,
+        timeline_subtitles=TimelineSubtitleConfig(**values.get("timeline_subtitles", {})),
     )
     _validate(config)
     return config

@@ -871,8 +871,12 @@ class TimelineRenderer:
         return path if path.is_file() else None
 
     def text_frame(self, time_ms: float) -> Image.Image | None:
-        canvas = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
-        rendered = False
+        # Text transforms, animation offsets and font sizes are authored in
+        # sequence pixels. Compose in that space before scaling to an export
+        # resolution so a lower-resolution export keeps subtitles on-screen.
+        text_width = self.sequence.format.width
+        text_height = self.sequence.format.height
+        canvas = None
         tracks = sorted(
             (
                 track
@@ -888,14 +892,16 @@ class TimelineRenderer:
             style = self.text_style(item)
             if style is None:
                 continue
+            if canvas is None:
+                canvas = Image.new("RGBA", (text_width, text_height), (0, 0, 0, 0))
             font_path = self.font_path_for_style(style)
             block = self.text_blocks.get(item.id)
             if block is None:
                 block = render_text_block(
                     item,
                     style,
-                    self.width,
-                    self.height,
+                    text_width,
+                    text_height,
                     font_path=font_path,
                     default_font_path=self.default_font_path,
                 )
@@ -903,16 +909,19 @@ class TimelineRenderer:
             layer = render_text_layer(
                 item,
                 style,
-                self.width,
-                self.height,
+                text_width,
+                text_height,
                 time_ms - item.timeline_start_ms,
                 block,
                 font_path=font_path,
                 default_font_path=self.default_font_path,
             )
             canvas = Image.alpha_composite(canvas, layer)
-            rendered = True
-        return canvas if rendered else None
+        if canvas is None:
+            return None
+        if canvas.size != (self.width, self.height):
+            canvas = canvas.resize((self.width, self.height), Image.Resampling.LANCZOS)
+        return canvas
 
     # --- Audio -----------------------------------------------------------
 

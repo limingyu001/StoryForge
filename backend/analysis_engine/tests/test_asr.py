@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 from storyforge.asr import MimoASRClient, build_utterances, transcribe
 from storyforge.config import load_config
-from storyforge.contracts import TimeSpan, Track
+from storyforge.contracts import SpeechResult, TimeSpan, Track, Utterance
 from storyforge.keys import ApiKeys
+from storyforge.timeline_subtitles import transcribe_timeline
 from tests.test_core import ROOT
 
 
@@ -56,6 +57,39 @@ class UtteranceTests(unittest.TestCase):
         )
         self.assertEqual(len(utterances), 2)
         self.assertLessEqual(utterances[0].asr_span.end_ms, utterances[1].asr_span.start_ms)
+
+    def test_timeline_cut_keeps_speech_and_asr_padding_separate(self):
+        utterances = build_utterances(
+            self.audio,
+            [TimeSpan(1000, 3000)],
+            self.root,
+            self.config,
+            cut_points_ms=(2000,),
+        )
+        self.assertEqual([item.span for item in utterances], [TimeSpan(1000, 2000), TimeSpan(2000, 3000)])
+        self.assertEqual(utterances[0].asr_span.end_ms, 2000)
+        self.assertEqual(utterances[1].asr_span.start_ms, 2000)
+
+    def test_timeline_transcription_reports_invalid_language_tags_as_partial(self):
+        config = load_config(ROOT / "config.json")
+        ranges = [TimeSpan(1000, 2000), TimeSpan(3000, 4000)]
+        recognized = SpeechResult(
+            True, ranges, [
+                Utterance("uttr_0001", ranges[0], "<chinese>你好", "auto", "ok"),
+                Utterance("uttr_0002", ranges[1], "<chinese> <chinese>", "auto", "ok"),
+            ], "", "auto", "ok", [],
+        )
+        with patch("storyforge.timeline_subtitles.detect_speech_silero", return_value=ranges) as vad, patch(
+            "storyforge.timeline_subtitles.transcribe", return_value=recognized
+        ) as asr:
+            path = transcribe_timeline(self.audio_path, self.root, config, (2400,))
+        self.assertEqual(vad.call_args.args[1].min_silence_ms, 96)
+        self.assertEqual(asr.call_args.args[3].merge_gap_ms, 64)
+        self.assertEqual(asr.call_args.kwargs["cut_points_ms"], (2400,))
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual([item["text"] for item in payload["segments"]], ["你好", ""])
+        self.assertEqual(payload["segments"][1]["status"], "empty")
 
     def test_long_speech_is_split(self):
         path = self.root / "long.wav"

@@ -301,9 +301,35 @@ class SubtitleMixin:
 
         warnings: list[str] = []
         created: list[TextItem] = []
+        media_clips = [
+            item
+            for track in sequence.tracks
+            if track.type in {"video", "audio"}
+            for item in track.items
+            if item.kind == "clip" and item.enabled
+        ]
+        source_clips = sorted(
+            (item for item in media_clips if item.source.asset_id == transcript.asset_id),
+            key=lambda item: item.timeline_start_ms,
+        )
+        skipped = 0
         for segment in transcript.segments:
             chunks = _split_subtitle_text(segment.text, request.max_chars)
             if not chunks:
+                continue
+            # A transcript segment has no word timing at a cut boundary.
+            # Only place it where one retained clip contains the whole segment.
+            clip = next(
+                (
+                    item
+                    for item in source_clips
+                    if item.source.in_ms <= segment.start_ms
+                    and segment.end_ms <= item.source.out_ms
+                ),
+                None,
+            )
+            if clip is None and media_clips:
+                skipped += 1
                 continue
             total_chars = sum(len(chunk) for chunk in chunks) or 1
             segment_duration = segment.end_ms - segment.start_ms
@@ -326,21 +352,24 @@ class SubtitleMixin:
                 source_end = min(segment.end_ms, source_start + duration)
                 if source_end <= source_start:
                     break
-                timeline_start = _snap_to_frame(
-                    self._map_source_time(
-                        sequence, transcript.asset_id, source_start
-                    ),
-                    sequence.format.fps,
-                )
-                timeline_end = _snap_to_frame(
-                    self._map_source_time(
-                        sequence, transcript.asset_id, source_end
-                    ),
-                    sequence.format.fps,
-                )
-                frame_ms = max(1, round(1000 / sequence.format.fps))
+                cursor += duration + request.gap_ms
+                start, end = source_start, source_end
+                if clip is not None:
+                    start = clip.timeline_start_ms + round(
+                        timeline_local_ms(clip, source_start)
+                    )
+                    end = clip.timeline_start_ms + round(
+                        timeline_local_ms(clip, source_end)
+                    )
+                timeline_start = _snap_to_frame(start, sequence.format.fps)
+                timeline_end = _snap_to_frame(end, sequence.format.fps)
+                if clip is not None:
+                    timeline_start = max(timeline_start, clip.timeline_start_ms)
+                    timeline_end = min(timeline_end, item_timeline_end_ms(clip))
+                elif timeline_end <= timeline_start:
+                    timeline_end = timeline_start + max(1, round(1000 / sequence.format.fps))
                 if timeline_end <= timeline_start:
-                    timeline_end = timeline_start + frame_ms
+                    continue
                 now = utc_now_iso()
                 item = TextItem(
                     id=new_id("itm"),
@@ -377,12 +406,69 @@ class SubtitleMixin:
                     updated_at=now,
                 )
                 created.append(item)
-                cursor += duration + request.gap_ms
+        if skipped:
+            warnings.append(f"跳过 {skipped} 条转录句段，保留片段未包含完整台词")
         if not created and not deleted_ids:
             warnings.append("转录里没有可生成字幕的句段")
         track.items.extend(created)
         self._sort_track(track)
         return transcript, created, deleted_ids, warnings
+
+    def _replace_timeline_subtitle_items(self, document, sequence, cues, language):
+        """Use the recognition intervals directly; never remap or split their text by time."""
+        self._ensure_sequence_unlocked(sequence)
+        style_id = document.settings.default_text_style_id
+        if not style_id:
+            raise EditingValidationError(["工程缺少默认文本样式"])
+        self._find_style(document, style_id)
+        deleted_ids = []
+        for track in sequence.tracks:
+            if track.type != "subtitle":
+                continue
+            dialogue = [
+                item for item in track.items
+                if item.kind == "text" and item.text.role == "subtitle"
+            ]
+            if dialogue:
+                self._ensure_track_unlocked(track)
+                ids = {item.id for item in dialogue}
+                track.items = [item for item in track.items if item.id not in ids]
+                deleted_ids.extend(item.id for item in dialogue)
+
+        created: list[TextItem] = []
+        if not cues:
+            return created, deleted_ids
+        target = next((
+            track for track in sequence.tracks
+            if track.type == "subtitle" and not track.state.locked
+            and not track.state.hidden and not track.items
+        ), None)
+        if target is None:
+            target = self._create_track(sequence, "subtitle")
+
+        previous_end = 0
+        for cue in cues:
+            if cue.start_ms < previous_end or cue.end_ms <= cue.start_ms or not cue.text.strip():
+                raise EditingValidationError(["剪后字幕时间戳无效或重叠"])
+            previous_end = cue.end_ms
+            now = utc_now_iso()
+            item = TextItem(
+                id=new_id("itm"), timeline_start_ms=cue.start_ms,
+                duration_ms=cue.end_ms - cue.start_ms,
+                text=TextItemText(
+                    content=cue.text, role="subtitle", style_id=style_id,
+                    language=language if language != "auto" else document.settings.language,
+                ),
+                transform=default_item_transform(
+                    "subtitle", sequence.format.width, sequence.format.height,
+                ),
+                provenance=Provenance(created_by=current_actor(), rationale="剪后时间线 VAD/ASR"),
+                created_at=now, updated_at=now,
+            )
+            target.items.append(item)
+            created.append(item)
+        self._sort_track(target)
+        return created, deleted_ids
 
     def generate_subtitles(
         self,
@@ -547,22 +633,6 @@ class SubtitleMixin:
             "warnings": warnings,
             "filename": f"{sequence.name}.srt",
         }
-
-    @staticmethod
-    def _map_source_time(sequence, asset_id: str, source_ms: int) -> int:
-        for track in sequence.tracks:
-            if track.type != "video":
-                continue
-            for item in sorted(
-                track.items, key=lambda entry: entry.timeline_start_ms
-            ):
-                if item.kind != "clip" or item.source.asset_id != asset_id:
-                    continue
-                if item.source.in_ms <= source_ms <= item.source.out_ms:
-                    return item.timeline_start_ms + round(
-                        timeline_local_ms(item, source_ms)
-                    )
-        return source_ms
 
 
 def asset_analysis_language(document, asset_id: str) -> str:

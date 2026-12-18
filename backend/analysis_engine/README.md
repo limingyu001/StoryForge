@@ -76,6 +76,8 @@ copy api_keys.example.json api_keys.json
 
 `--frames-only` 是独立抽帧模式：只做画面分段、变化检测和抽帧，不抽音频、不调用任何模型，输出 `outputs/<视频名>_frames/frames/` + `frames_manifest.json`。
 
+`--timeline-audio <wav>` 用于精剪后的字幕生成，输入是 16 kHz 单声道 PCM16 WAV。可通过 `--cut-points <json>` 指定成片毫秒剪辑点。输出 `timeline_subtitles.json` 记录原声语音段在成片时间线上的文本和时间范围。默认最短静音 96 ms、最短语音 160 ms、句段合并间隔 64 ms、最长句段 6000 ms、ASR 留边 60 ms。可在 `config.json` 添加可选的 `timeline_subtitles` 配置覆盖这些参数。原素材分析仍使用 `vad` 和 `speech` 配置。该模式使用 VAD 区间级时间戳，连续语音或识别失败的句段仍需要校对。
+
 ### 4. 校验与检索
 
 ```powershell

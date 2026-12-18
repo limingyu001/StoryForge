@@ -13,6 +13,7 @@ from app.editing.schema import (
 )
 from app.editing.text_layout import migrate_text_positions
 from app.rendering.text_render import render_text_block, render_text_layer
+from app.rendering.compositor import TimelineRenderer
 from editing_helpers import NOW, SUBTITLE_TRACK_ID, make_document
 
 
@@ -147,6 +148,22 @@ def test_inline_style_is_baked_and_keeps_anchor() -> None:
     # an anchor position.
     assert migrated.text_styles[0].position.x_pct == 50
     assert migrated.text_styles[0].position.y_pct == 50
+
+
+def test_subtitle_position_survives_reduced_export_resolution(storage, editing_config) -> None:
+    document, style, item = _text_document()
+    style.position.anchor = "center"
+    item.transform = ItemTransform(y=614.4)
+    renderer = TimelineRenderer(document, project_id=document.project_id, storage=storage, config=editing_config)
+    smaller = TimelineRenderer(document, project_id=document.project_id, storage=storage, config=editing_config, width=540, height=960)
+    original = renderer.text_frame(1000)
+    reduced = smaller.text_frame(1000)
+    assert original is not None and reduced is not None
+    original_box = original.getchannel("A").getbbox()
+    reduced_box = reduced.getchannel("A").getbbox()
+    assert original_box is not None and reduced_box is not None
+    assert reduced.size == (540, 960)
+    assert all(abs(a / 2 - b) <= 4 for a, b in zip(original_box, reduced_box))
 
 
 def test_render_ignores_legacy_style_position() -> None:

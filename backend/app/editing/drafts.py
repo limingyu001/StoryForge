@@ -434,6 +434,29 @@ class DraftMixin:
             draft, outcome, kind="generate_subtitles"
         )
 
+    def replace_draft_timeline_subtitles(
+        self, project_id: str, draft_id: str, recognition, *, expected_draft_revision: int
+    ) -> DraftMutationResult:
+        draft = self.drafts.get(project_id, draft_id)
+        if draft.draft_revision != expected_draft_revision:
+            raise EditingValidationError(["音轨识别期间草稿已变更，需要重新转录"])
+        if any(cue.end_ms > recognition.duration_ms for cue in recognition.cues):
+            raise EditingValidationError(["剪后字幕超出音轨时长"])
+        candidate = draft.document.model_copy(deep=True)
+        sequence = self._find_sequence(candidate, draft.sequence_id)
+        with self.write_as("agent"):
+            created, deleted_ids = self._replace_timeline_subtitle_items(
+                candidate, sequence, recognition.cues, recognition.language
+            )
+        outcome = MutationOutcome(
+            document=candidate,
+            created_items=created,
+            deleted_item_ids=deleted_ids,
+            warnings=list(recognition.warnings),
+            payload={"timebase": "timeline", "recognition_status": recognition.status},
+        )
+        return self._commit_draft_step(draft, outcome, kind="timeline_subtitles")
+
     def update_draft_text_style(
         self,
         project_id: str,

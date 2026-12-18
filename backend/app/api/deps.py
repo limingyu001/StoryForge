@@ -15,6 +15,7 @@ from app.services.media_service import MediaService
 from app.services.project_service import ProjectService
 from app.services.retrieval_service import RetrievalService
 from app.services.tts_service import TTSService
+from app.services.timeline_subtitles import TimelineSubtitleService
 from app.storage.local import LocalStorageService
 
 
@@ -139,6 +140,7 @@ def get_turn_orchestrator():
         retrieval_service=get_retrieval_service(),
         asset_importer=get_asset_importer(),
         tts_service=get_tts_service(),
+        timeline_subtitle_service=TimelineSubtitleService(get_storage_service(), settings),
         session_factory=SessionLocal,
         store=get_agent_store(),
     )
