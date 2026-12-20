@@ -104,6 +104,68 @@ export const useAgentStore = defineStore('agent', () => {
     return created
   }
 
+  async function restore(id: string): Promise<void> {
+    if (!id) return
+    if (projectId.value !== id) reset()
+    projectId.value = id
+    error.value = null
+    try {
+      const existing = await createAgentSession(id)
+      session.value = existing
+      const turnId = existing.current_turn_id
+      if (turnId) {
+        const current = await getAgentTurn(id, turnId)
+        turn.value = current
+        const page = await getAgentEvents(id, turnId, 0)
+        events.value = page.events
+        lastSeq.value = page.events.at(-1)?.seq ?? 0
+        await syncDraft(id, current, page.events)
+        const artifactId = findArtifactId(page.events)
+        if (artifactId) await loadArtifact(id, artifactId)
+        if (current.status === 'awaiting_user') {
+          const question = extractQuestion(current)
+          if (question && !chat.value.some((message) => message.text === question)) {
+            chat.value.push({
+              id: `q-restore-${Date.now()}`,
+              role: 'system',
+              text: question,
+              at: nowIso(),
+            })
+          }
+          busy.value = false
+          starting.value = false
+          stopPolling()
+        } else if (!TERMINAL.has(current.status)) {
+          busy.value = true
+          schedule(id, turnId)
+        } else {
+          busy.value = false
+          starting.value = false
+          stopPolling()
+        }
+      } else if (existing.active_draft_id) {
+        const draft = existing.active_draft_id
+        const [timelineResult, projectResult] = await Promise.allSettled([
+          getDraftTimeline(id, draft),
+          getDraftProject(id, draft),
+        ])
+        if (timelineResult.status === 'fulfilled') {
+          draftTimeline.value = timelineResult.value
+          draftRevision.value = timelineResult.value.draft_revision
+        }
+        if (projectResult.status === 'fulfilled') {
+          draftProject.value = projectResult.value
+        } else if (timelineResult.status === 'rejected') {
+          error.value = 'AI 草稿已过期或已被丢弃，请重新发起。'
+          if (session.value) session.value.active_draft_id = null
+        }
+      }
+    } catch (reason) {
+      // 恢复会话失败不阻塞手动剪辑；只在面板内提示。
+      error.value = extractErrorMessage(reason)
+    }
+  }
+
   async function send(id: string, text: string, context?: {
     itemIds?: string[]
     playheadMs?: number
@@ -173,6 +235,14 @@ export const useAgentStore = defineStore('agent', () => {
       if (eventPage.events.length) {
         events.value = [...events.value, ...eventPage.events].slice(-300)
         lastSeq.value = eventPage.events[eventPage.events.length - 1].seq
+        for (const event of eventPage.events) {
+          if (event.event === 'checkpoint.failed') {
+            const detail = String(event.payload.error ?? event.payload.message ?? '阶段提交失败')
+            error.value = /conflict|冲突/i.test(detail)
+              ? `正式文档已变化，AI 草稿提交冲突（${detail}）。可丢弃草稿或重新发起；系统不会自动合并。`
+              : `AI 阶段提交失败：${detail}`
+          }
+        }
       }
       await syncDraft(id, nextTurn, eventPage.events)
       const artifactId = findArtifactId(eventPage.events)
@@ -267,6 +337,13 @@ export const useAgentStore = defineStore('agent', () => {
     } else {
       // A committed turn discards its draft; the formal timeline takes over.
       draftProject.value = null
+      if (
+        timelineResult.status === 'rejected' &&
+        !['completed', 'cancelled', 'failed'].includes(nextTurn.status)
+      ) {
+        error.value = 'AI 草稿已过期或已被丢弃，请重新发起。'
+        if (session.value) session.value.active_draft_id = null
+      }
     }
   }
 
@@ -359,6 +436,8 @@ export const useAgentStore = defineStore('agent', () => {
     draftId,
     pendingQuestion,
     reset,
+    restore,
+    stopPolling,
     ensureSession,
     send,
     pollTurn,

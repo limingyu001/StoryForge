@@ -21,6 +21,19 @@ export type ProjectOrientation = 'landscape' | 'portrait' | 'square'
 /** How the director authors a new cut. ``null`` lets it decide per turn. */
 export type ProjectAgentMode = 'storyboard' | 'shot_list'
 
+/** Lightweight analysis summary embedded in project responses for the story wall. */
+export interface ProjectAnalysisBrief {
+  title: string
+  one_line_summary: string
+  content_type: string
+  keywords: string[]
+  tone: string[]
+  scene_count: number
+  key_moment_count: number
+  audio_event_count: number
+  analyzed_media_count: number
+}
+
 export interface Project {
   id: string
   name: string
@@ -30,6 +43,7 @@ export interface Project {
   created_at: string
   updated_at: string
   media_files: MediaFile[]
+  analysis?: ProjectAnalysisBrief | null
 }
 
 export interface ProjectCreatePayload {

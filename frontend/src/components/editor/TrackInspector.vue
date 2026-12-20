@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import type { EditingMarker, EditingTrack, EditingTrackState } from '@/types/editing'
@@ -18,18 +19,45 @@ async function toggle(
   if (!ok && editing.error) ElMessage.error(editing.error)
 }
 
-async function renameMarker(marker: EditingMarker): Promise<void> {
-  try {
-    const { value } = await ElMessageBox.prompt('标记名称', '修改标记', {
-      inputValue: marker.name,
-      confirmButtonText: '保存',
-      cancelButtonText: '取消',
-    })
-    if (!value || value === marker.name) return
-    const ok = await editing.updateMarker(marker, { name: value })
-    if (!ok && editing.error) ElMessage.error(editing.error)
-  } catch {
-    // Cancelled.
+const editMarkerId = ref<string | null>(null)
+const editMarkerName = ref('')
+const editMarkerSeconds = ref(0)
+const editMarkerColor = ref<EditingMarker['color']>('yellow')
+const editMarkerNote = ref('')
+
+function startEditMarker(marker: EditingMarker): void {
+  editMarkerId.value = marker.id
+  editMarkerName.value = marker.name
+  editMarkerSeconds.value = Number((marker.time_ms / 1000).toFixed(3))
+  editMarkerColor.value = marker.color
+  editMarkerNote.value = marker.note ?? ''
+}
+
+function cancelEditMarker(): void {
+  editMarkerId.value = null
+}
+
+async function saveMarker(marker: EditingMarker): Promise<void> {
+  const name = editMarkerName.value.trim()
+  const seconds = Number(editMarkerSeconds.value)
+  if (!name) {
+    ElMessage.warning('标记名称不能为空')
+    return
+  }
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    ElMessage.warning('标记时间必须大于等于 0 秒')
+    return
+  }
+  const ok = await editing.updateMarker(marker, {
+    name,
+    time_ms: Math.round(seconds * 1000),
+    color: editMarkerColor.value,
+    note: editMarkerNote.value.trim() || null,
+  })
+  if (ok) {
+    editMarkerId.value = null
+  } else if (editing.error) {
+    ElMessage.error(editing.error)
   }
 }
 
@@ -60,7 +88,7 @@ async function deleteMarker(marker: EditingMarker): Promise<void> {
     <div v-for="track in editing.sequence?.tracks ?? []" :key="track.id" class="track-card">
       <div class="track-title">
         <strong>{{ track.name }}</strong>
-        <span>{{ track.type === 'video' ? '画面' : track.type === 'audio' ? '声音' : '字幕' }}</span>
+        <span>{{ track.type === 'video' ? '画面' : track.type === 'audio' ? '声音' : track.type === 'overlay' ? '叠加' : '字幕' }}</span>
         <span class="track-count">{{ track.items.length }} 段</span>
       </div>
       <div class="track-toggles">
@@ -103,12 +131,50 @@ async function deleteMarker(marker: EditingMarker): Promise<void> {
         class="marker-row"
       >
         <button type="button" class="marker-jump" @click="editing.setPlayhead(marker.time_ms)">
+          <span class="marker-color" :class="`marker-color--${marker.color}`" aria-hidden="true"></span>
           {{ marker.name }} · {{ formatDuration(marker.time_ms) }}
         </button>
-        <el-button size="small" text @click="renameMarker(marker)">改名</el-button>
+        <el-button size="small" text @click="startEditMarker(marker)">编辑</el-button>
         <el-button size="small" text type="danger" @click="deleteMarker(marker)">
           删除
         </el-button>
+        <div v-if="editMarkerId === marker.id" class="marker-edit">
+          <label>
+            <span>名称</span>
+            <el-input v-model="editMarkerName" size="small" maxlength="80" />
+          </label>
+          <label>
+            <span>时间（秒）</span>
+            <el-input-number
+              v-model="editMarkerSeconds"
+              size="small"
+              :min="0"
+              :step="0.1"
+              :precision="3"
+              controls-position="right"
+            />
+          </label>
+          <label>
+            <span>颜色</span>
+            <select v-model="editMarkerColor">
+              <option value="yellow">黄</option>
+              <option value="green">绿</option>
+              <option value="blue">蓝</option>
+              <option value="red">红</option>
+              <option value="purple">紫</option>
+            </select>
+          </label>
+          <label class="marker-edit__note">
+            <span>备注</span>
+            <el-input v-model="editMarkerNote" size="small" placeholder="可选" />
+          </label>
+          <div class="marker-edit__actions">
+            <el-button size="small" @click="cancelEditMarker">取消</el-button>
+            <el-button size="small" type="primary" :loading="editing.saving" @click="saveMarker(marker)">
+              保存
+            </el-button>
+          </div>
+        </div>
       </div>
       <p v-if="!editing.sequence?.markers.length" class="marker-empty">
         还没有标记。播放头放在标尺上按 M 添加。
@@ -464,3 +530,77 @@ async function deleteMarker(marker: EditingMarker): Promise<void> {
   border: 2px solid var(--bold-ink, #0a0a0a);
   box-shadow: none;
 }</style>
+<style scoped>
+.marker-color {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border: 1px solid var(--ink-900);
+  border-radius: 50%;
+  background: var(--note-yellow);
+  vertical-align: middle;
+}
+
+.marker-color--green {
+  background: var(--note-sage);
+}
+
+.marker-color--blue {
+  background: var(--note-sky);
+}
+
+.marker-color--red {
+  background: var(--thread-600);
+}
+
+.marker-color--purple {
+  background: #b9a3cf;
+}
+
+.marker-row {
+  flex-wrap: wrap;
+}
+
+.marker-edit {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px;
+  background: var(--paper-50);
+  border: 1px solid var(--ed-line);
+  border-radius: 4px;
+  flex-basis: 100%;
+}
+
+.marker-edit label {
+  display: grid;
+  gap: 3px;
+  color: var(--ink-500);
+  font-size: 10px;
+}
+
+.marker-edit select {
+  height: 28px;
+  padding: 0 4px;
+  color: var(--ink-900);
+  background: var(--paper-50);
+  border: 1px solid var(--ed-line);
+  border-radius: 3px;
+  font: inherit;
+  font-size: 11px;
+}
+
+.marker-edit__note,
+.marker-edit__actions {
+  grid-column: 1 / -1;
+}
+
+.marker-edit__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+</style>

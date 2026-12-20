@@ -25,7 +25,8 @@ export const useVersionStore = defineStore('versions', () => {
   const error = ref('')
 
   function fail(raw: unknown): false {
-    error.value = parseEditingError(raw).message
+    const parsed = parseEditingError(raw)
+    error.value = editing.handleWriteError(raw) || parsed.message
     return false
   }
 
@@ -154,6 +155,19 @@ export const useVersionStore = defineStore('versions', () => {
       changes.value = result.changes
       error.value = ''
     } catch (raw) {
+      const parsed = parseEditingError(raw)
+      if (parsed.code === 'EDITING_CHANGE_FEED_GAP') {
+        try {
+          await editing.reload()
+          const fresh = await getChanges(editing.projectId, 0, 100)
+          changes.value = fresh.changes
+          error.value = '变更流出现断档，已重新加载工程与最近变更。'
+          return
+        } catch (retry) {
+          fail(retry)
+          return
+        }
+      }
       fail(raw)
     }
   }

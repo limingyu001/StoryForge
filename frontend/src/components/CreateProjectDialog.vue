@@ -1218,10 +1218,168 @@ async function submit() {
   color: var(--bold-acid-text, #b3c4ff);
   background: var(--bold-ink, #0a0a0a);
 }
+</style>
 
-@media (prefers-reduced-motion: reduce) {
+<style scoped>
+/* 分镜墙视觉收敛：纸面对话框，表单保持清晰 */
+.create-dialog :deep(.el-dialog) {
+  background: var(--paper-50) !important;
+  border: 1px solid rgba(35, 28, 22, 0.24) !important;
+  border-radius: 6px !important;
+  box-shadow: var(--shadow-lift) !important;
+}
+
+.create-header h2 {
+  color: var(--ink-900) !important;
+  font-family: var(--font-display) !important;
+  font-size: 26px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.01em !important;
+}
+
+.create-header p:last-child {
+  color: var(--ink-500) !important;
+  font-family: var(--font-body) !important;
+  font-size: 12px !important;
+}
+
+.create-form {
+  gap: 18px !important;
+}
+
+.form-section {
+  gap: 10px !important;
+  padding-top: 14px !important;
+  border-top: 1px dashed var(--ed-line) !important;
+}
+
+.step-index {
+  width: 22px !important;
+  height: 22px !important;
+  color: var(--ink-900) !important;
+  background: var(--note-yellow) !important;
+  border: 1px solid var(--ink-900) !important;
+  border-radius: 50% !important;
+  font-family: var(--font-mono) !important;
+  font-size: 10px !important;
+  font-weight: 700 !important;
+}
+
+.section-label h3 {
+  color: var(--ink-900) !important;
+  font-family: var(--font-body) !important;
+  font-size: 13px !important;
+  font-weight: 700 !important;
+}
+
+.section-label p {
+  color: var(--ink-500) !important;
+  font-size: 11px !important;
+}
+
+.orientation-card,
+.agent-mode-card {
+  background: var(--paper-50) !important;
+  border: 1px solid var(--ed-line) !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+
+.orientation-card:hover:not(:disabled),
+.agent-mode-card:hover:not(:disabled) {
+  background: #fffdf8 !important;
+  border-color: var(--ed-line-strong) !important;
+}
+
+.orientation-card--active,
+.agent-mode-card--active {
+  background: #fbf1d4 !important;
+  border-color: var(--ink-900) !important;
+  box-shadow: 0 0 0 1px var(--ink-900) !important;
+}
+
+.orientation-frame {
+  border-color: var(--ink-700) !important;
+  border-radius: 1px !important;
+  background: var(--paper-100) !important;
+}
+
+.orientation-card--active .orientation-frame {
+  background: var(--note-yellow) !important;
+  border-color: var(--ink-900) !important;
+}
+
+.orientation-check {
+  color: var(--paper-50) !important;
+  background: var(--ink-900) !important;
+  border-color: var(--ink-900) !important;
+}
+
+.mode-switch {
+  background: var(--ed-surface-2) !important;
+  border: 1px solid var(--ed-line) !important;
+  border-radius: 4px !important;
+}
+
+.video-uploader :deep(.el-upload-dragger) {
+  background: var(--paper-100) !important;
+  border: 1px dashed var(--ink-300) !important;
+  border-radius: 4px !important;
+}
+
+.video-uploader :deep(.el-upload-dragger:hover) {
+  background: var(--paper-50) !important;
+  border-color: var(--thread-600) !important;
+}
+
+.selected-file,
+.selected-files {
+  background: var(--paper-50) !important;
+  border-color: var(--ed-line) !important;
+  border-radius: 4px !important;
+}
+
+.file-type {
+  color: var(--ink-900) !important;
+  background: var(--note-sage) !important;
+  border: 1px solid rgba(35, 28, 22, 0.2) !important;
+  border-radius: 2px !important;
+}
+
+.dialog-footer :deep(.el-button--primary) {
+  color: var(--paper-50) !important;
+  background: var(--ink-900) !important;
+  border-color: var(--ink-900) !important;
+  border-radius: 3px !important;
+  box-shadow: none !important;
+}
+
+.dialog-footer :deep(.el-button--primary:hover) {
+  background: var(--thread-600) !important;
+  border-color: var(--thread-600) !important;
+}
+
+.form-error {
+  color: var(--danger) !important;
+  background: var(--thread-100) !important;
+  border: 1px solid rgba(166, 47, 37, 0.35) !important;
+  border-radius: 3px !important;
+}
+
+@media (max-width: 767px) {
+  .orientation-grid {
+    grid-template-columns: 1fr !important;
+  }
+
   .orientation-card {
-    transition: none;
+    flex-direction: row !important;
+    align-items: center !important;
+    text-align: left !important;
+  }
+
+  .orientation-frame {
+    width: 42px !important;
+    height: 34px !important;
   }
 }
 </style>

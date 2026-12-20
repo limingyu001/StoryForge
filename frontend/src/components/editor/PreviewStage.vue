@@ -57,6 +57,7 @@ const emit = defineEmits<{
   (event: 'update-playhead', ms: number): void
   (event: 'seek-playhead', ms: number): void
   (event: 'show-shortcuts'): void
+  (event: 'update:playing', value: boolean): void
 }>()
 
 const playbackError = ref('')
@@ -611,7 +612,11 @@ function activeItemName(item: EditingClipItem | null): string {
   return props.assetsById[item.source.asset_id]?.name ?? '未知素材'
 }
 
-defineExpose({ togglePlayback: toggle, pausePlayback: pause })
+watch(isPlaying, (value) => {
+  emit('update:playing', value)
+})
+
+defineExpose({ togglePlayback: toggle, pausePlayback: pause, isPlaying })
 </script>
 
 <template>

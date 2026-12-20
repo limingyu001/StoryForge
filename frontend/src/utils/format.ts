@@ -40,7 +40,14 @@ export function formatFileExtension(fileName: string): string {
 }
 
 export function getPrimaryVideo(project: Project | null | undefined): MediaFile | undefined {
-  return project?.media_files.find((media) => media.file_type === 'video') ?? project?.media_files[0]
+  const files = project?.media_files ?? []
+  const usable = files.filter((media) => media.file_size > 0)
+  return (
+    usable.find((media) => media.file_type === 'video') ??
+    usable[0] ??
+    files.find((media) => media.file_type === 'video') ??
+    files[0]
+  )
 }
 
 export function getProjectMediaSize(project: Project): number {

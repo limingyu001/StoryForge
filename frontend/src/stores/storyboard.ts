@@ -15,9 +15,11 @@ import {
 } from '@/api/editing'
 import { useEditingStore } from '@/stores/editing'
 import type {
+  BeatInputPayload,
   EditingCandidateRef,
   EditingReconcileResponse,
   EditingShot,
+  StoryboardMode,
   UpdateShotPayload,
   UpdateStoryboardPayload,
 } from '@/types/editing'
@@ -54,7 +56,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
 
   function fail(raw: unknown): false {
     const parsed = parseEditingError(raw)
-    error.value = parsed.message
+    error.value = editing.handleWriteError(raw) || parsed.message
     return false
   }
 
@@ -62,7 +64,16 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     await editing.reload()
   }
 
-  async function create(name = '主故事板', brief = ''): Promise<boolean> {
+  async function create(
+    name = '主故事板',
+    brief = '',
+    options: {
+      mode?: StoryboardMode
+      target_duration_ms?: number
+      duration_range_ms?: [number, number]
+      beats?: BeatInputPayload[]
+    } = {},
+  ): Promise<boolean> {
     if (!editing.project || busy.value) return false
     busy.value = true
     error.value = ''
@@ -71,8 +82,10 @@ export const useStoryboardStore = defineStore('storyboard', () => {
         name,
         brief,
         platform: '',
-        target_duration_ms: 0,
-        duration_range_ms: [0, 0],
+        mode: options.mode ?? 'shots',
+        target_duration_ms: options.target_duration_ms ?? 0,
+        duration_range_ms: options.duration_range_ms ?? [0, 0],
+        ...(options.beats ? { beats: options.beats } : {}),
         expected_revision: editing.project.revision,
         idempotency_key: newKey(),
       })
@@ -85,7 +98,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
-  async function update(patch: UpdateStoryboardPayload): Promise<boolean> {
+  async function update(
+    patch: Omit<UpdateStoryboardPayload, 'expected_revision' | 'idempotency_key'>,
+  ): Promise<boolean> {
     if (!storyboard.value || busy.value) return false
     busy.value = true
     error.value = ''

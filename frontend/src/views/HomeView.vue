@@ -1,1536 +1,520 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { extractErrorMessage } from '@/api/client'
 import CreateProjectDialog from '@/components/CreateProjectDialog.vue'
-import ProjectCard from '@/components/ProjectCard.vue'
+import NewStoryNote from '@/components/story/NewStoryNote.vue'
+import StoryDesk from '@/components/story/StoryDesk.vue'
+import StoryNote from '@/components/story/StoryNote.vue'
+import StoryWallCanvas from '@/components/story/StoryWallCanvas.vue'
+import StoryWallDebugPanel from '@/components/story/StoryWallDebugPanel.vue'
+import StoryWallDebugPlaceholder from '@/components/story/StoryWallDebugPlaceholder.vue'
+import StoryWallOverflow from '@/components/story/StoryWallOverflow.vue'
+import { useStoryWallDebug } from '@/components/story/useStoryWallDebug'
 import { useProjectStore } from '@/stores/projects'
-import type { Project, ProjectStatus } from '@/types/project'
-import { formatBytes, getProjectMediaCount, getProjectMediaSize } from '@/utils/format'
-
-type FilterKey = 'all' | 'draft' | 'ready' | 'active' | 'done'
-
-interface FilterEntry {
-  key: FilterKey
-  label: string
-  hint: string
-}
-
-const filters: Array<FilterEntry> = [
-  { key: 'all', label: '全部', hint: '工作区里的每一个项目' },
-  { key: 'draft', label: '待上传', hint: '建好了，还没放视频' },
-  { key: 'ready', label: '待分析', hint: '视频到位，等待解析' },
-  { key: 'active', label: '处理中', hint: '分析或导出正在跑' },
-  { key: 'done', label: '已完成', hint: '分析或剪辑结束' },
-]
-
-const ACTIVE_STATUSES: ProjectStatus[] = ['analyzing', 'editing', 'rendering']
-const DONE_STATUSES: ProjectStatus[] = ['analyzed', 'completed']
+import type { Project } from '@/types/project'
+import { CORK_TEXTURE_URL } from '@/utils/storyWallAssets'
+import { buildWallMemoTexts, captionText } from '@/utils/storyWallCopy'
+import {
+  fitWallScale,
+  getWallOverflowCount,
+  MAX_WALL_NOTES,
+  pickWallPlan,
+} from '@/utils/storyWallLayouts'
 
 const store = useProjectStore()
 const router = useRouter()
 
 const showCreateDialog = ref(false)
-const searchQuery = ref('')
-const activeFilter = ref<FilterKey>('all')
 
-/** 危险操作走站内粗框弹窗，不用浏览器原生 confirm，也不用默认圆角弹窗。 */
-const pendingDelete = ref<Project | null>(null)
-const deleting = ref(false)
-let deleteReturnFocus: HTMLElement | null = null
+/** 软木板可用区域（已扣掉内边距），用来决定用横版还是竖版构图、以及缩放多少。 */
+const stageEl = ref<HTMLElement | null>(null)
+const stageWidth = ref(0)
+const stageHeight = ref(0)
+let resizeObserver: ResizeObserver | undefined
 
-/** 站内一次性提示条，替代浮层消息。 */
-const toast = ref<{ text: string; tone: 'ok' | 'bad' } | null>(null)
-let toastTimer: ReturnType<typeof setTimeout> | undefined
-
-function showToast(text: string, tone: 'ok' | 'bad' = 'ok') {
-  toast.value = { text, tone }
-  if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => {
-    toast.value = null
-  }, 2800)
+function measure(): void {
+  const el = stageEl.value
+  if (!el) return
+  const style = window.getComputedStyle(el)
+  const paddingX = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight)
+  const paddingY = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom)
+  stageWidth.value = Math.max(0, el.clientWidth - (Number.isFinite(paddingX) ? paddingX : 0))
+  stageHeight.value = Math.max(0, el.clientHeight - (Number.isFinite(paddingY) ? paddingY : 0))
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && pendingDelete.value) {
-    event.preventDefault()
-    cancelDelete()
-  }
-}
+watch(
+  stageEl,
+  (el) => {
+    resizeObserver?.disconnect()
+    resizeObserver = undefined
+    if (!el) return
+    measure()
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => measure())
+      resizeObserver.observe(el)
+    }
+  },
+  { flush: 'post' },
+)
+
+onBeforeUnmount(() => resizeObserver?.disconnect())
 
 onMounted(() => {
   void store.loadProjects()
-  window.addEventListener('keydown', onKeydown)
 })
 
-onUnmounted(() => {
-  window.removeEventListener('keydown', onKeydown)
-  if (toastTimer) clearTimeout(toastTimer)
-})
+const projects = computed(() => store.projects)
+const isEmpty = computed(() => projects.value.length === 0)
+const firstLoading = computed(() => store.loadingProjects && projects.value.length === 0)
 
-const summary = computed(() => {
-  const mediaCount = store.projects.reduce(
-    (total, project) => total + getProjectMediaCount(project),
-    0,
-  )
-  const storageBytes = store.projects.reduce(
-    (total, project) => total + getProjectMediaSize(project),
-    0,
-  )
-  const finished = store.projects.filter((project) =>
-    DONE_STATUSES.includes(project.status),
-  ).length
+/**
+ * debug 预览只改变当前页面拿多少项目去查表和展示：不写 store、不发请求。
+ * 真实加载中 / 加载失败仍由下面的 firstLoading / listError 分支优先处理。
+ */
+const wallDebug = useStoryWallDebug(projects, MAX_WALL_NOTES)
+const debugEnabled = wallDebug.enabled
+const debugSelectedCount = wallDebug.targetCount
+const debugRealCount = wallDebug.realCount
+const debugOptions = wallDebug.options
+const selectDebugCount = wallDebug.select
+const exitDebug = wallDebug.exit
 
-  return [
-    { label: '项目', value: String(store.projects.length), hint: '在工作区里' },
-    { label: '视频', value: String(mediaCount), hint: '已放进项目' },
-    { label: '占用空间', value: formatBytes(storageBytes), hint: '保存在本地' },
-    { label: '已完成', value: String(finished), hint: '分析或剪辑完成' },
-  ]
-})
+/**
+ * 墙上贴哪几张、怎么摆：完全由项目数量查表决定。
+ * 超过已穷举的最大数量时，多出来的项目直接不显示。
+ */
+const plan = computed(() =>
+  pickWallPlan(wallDebug.count.value, stageWidth.value, stageHeight.value),
+)
+const layout = computed(() => plan.value.layout)
+const scale = computed(() => fitWallScale(layout.value, stageWidth.value, stageHeight.value))
+/** 超出版式表上限的真实项目不截断数据，只在桌面留一张小票根提示。 */
+const hiddenProjectCount = computed(() => getWallOverflowCount(wallDebug.count.value))
 
-const filterCounts = computed<Record<FilterKey, number>>(() => {
-  return {
-    all: store.projects.length,
-    draft: store.projects.filter((project) => project.status === 'created').length,
-    ready: store.projects.filter((project) => project.status === 'uploaded').length,
-    active: store.projects.filter((project) => ACTIVE_STATUSES.includes(project.status)).length,
-    done: store.projects.filter((project) => DONE_STATUSES.includes(project.status)).length,
-  }
-})
+/** 画布缩放后实际占多大；外面这层负责居中。 */
+const frameStyle = computed(() => ({
+  width: `${layout.value.width * scale.value}px`,
+  height: `${layout.value.height * scale.value}px`,
+}))
 
-const activeFilterLabel = computed(
-  () => filters.find((entry) => entry.key === activeFilter.value)?.label ?? '全部',
+/** 当前实际挂到墙上的槽位；真实项目不足时 debug 用循环项目，零真实项目时用占位卡。 */
+const visibleSlots = computed(() => wallDebug.slots.value.slice(0, plan.value.shown))
+const visibleProjects = computed(() =>
+  visibleSlots.value
+    .map((slot) => slot.project)
+    .filter((project): project is Project => project !== null),
+)
+const memoTexts = computed(() => buildWallMemoTexts(visibleProjects.value))
+const resolvedCaptions = computed(() =>
+  layout.value.captions.map((caption) => ({
+    ...caption,
+    text: captionText(caption, memoTexts.value),
+  })),
 )
 
-function askDelete(project: Project) {
-  deleteReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  pendingDelete.value = project
-}
-
-function cancelDelete() {
-  if (deleting.value) return
-  pendingDelete.value = null
-  deleteReturnFocus?.focus()
-  deleteReturnFocus = null
-}
-
-async function confirmDelete(): Promise<void> {
-  const project = pendingDelete.value
-  if (!project) return
-  deleting.value = true
-  try {
-    await store.deleteProject(project.id)
-    showToast('项目已删除')
-    pendingDelete.value = null
-    deleteReturnFocus = null
-  } catch (error) {
-    showToast(extractErrorMessage(error) || '删除失败', 'bad')
-  } finally {
-    deleting.value = false
-  }
-}
-
-const filteredProjects = computed(() => {
-  const query = searchQuery.value.trim().toLowerCase()
-
-  return store.projects.filter((project) => {
-    if (!matchesFilter(project, activeFilter.value)) return false
-    if (!query) return true
-
-    return (
-      project.name.toLowerCase().includes(query) ||
-      project.media_files.some((media) => media.file_name.toLowerCase().includes(query))
-    )
-  })
-})
-
-const hasActiveFilters = computed(
-  () => activeFilter.value !== 'all' || searchQuery.value.trim().length > 0,
-)
-
-function matchesFilter(project: Project, filter: FilterKey): boolean {
-  switch (filter) {
-    case 'draft':
-      return project.status === 'created'
-    case 'ready':
-      return project.status === 'uploaded'
-    case 'active':
-      return ACTIVE_STATUSES.includes(project.status)
-    case 'done':
-      return DONE_STATUSES.includes(project.status)
-    default:
-      return true
-  }
-}
-
-function clearFilters() {
-  activeFilter.value = 'all'
-  searchQuery.value = ''
-}
-
-function handleCreated(project: Project) {
+function handleCreated(project: Project): void {
   void router.push({ name: 'project-detail', params: { projectId: project.id } })
 }
 </script>
 
 <template>
-  <div class="home-view">
-    <header class="sf-topbar">
-      <p class="sf-breadcrumb">
-        工作区
-        <span aria-hidden="true">/</span>
-        <b>{{ activeFilterLabel }}</b>
-      </p>
+  <div class="story-wall">
+    <div
+      ref="stageEl"
+      class="wall-stage"
+      :style="{ backgroundImage: `url('${CORK_TEXTURE_URL}')` }"
+    >
+      <p v-if="firstLoading" class="wall-loading" role="status">正在把故事钉上墙…</p>
 
-      <div class="sf-topbar-right">
-        <button
-          type="button"
-          class="sf-icon-btn"
-          :disabled="store.loadingProjects"
-          aria-label="刷新项目列表"
-          title="刷新项目列表"
-          @click="store.loadProjects()"
-        >
-          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path
-              d="M16 10a6 6 0 1 1-1.76-4.24M16 3v4h-4"
-              stroke="currentColor"
-              stroke-width="1.9"
-              stroke-linecap="square"
-            />
-          </svg>
-        </button>
-      </div>
-    </header>
-
-    <main class="sf-content">
-      <section class="sf-hero">
-        <div class="sf-hero-copy">
-          <p class="sf-kicker">VIDEO WORKBENCH</p>
-          <h1 class="sf-hero-title">StoryForge</h1>
-          <p class="sf-hero-lede">
-            上传视频，StoryForge 会帮你读懂画面、声音和对白，把零散的片段整理成可以继续剪的故事。
-          </p>
-          <div class="sf-hero-actions">
-            <button type="button" class="sf-btn sf-btn-ink" @click="showCreateDialog = true">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2.2" />
-              </svg>
-              新建项目
-            </button>
-            <span class="sf-hero-hint">
-              {{ store.hasProjects ? '挑一个项目继续，或者开始新的故事。' : '从一段视频开始就好。' }}
-            </span>
-          </div>
+      <section v-else-if="store.listError && isEmpty" class="wall-fault" role="alert">
+        <span class="wall-fault__mark" aria-hidden="true">!</span>
+        <div class="wall-fault__copy">
+          <strong>故事墙没加载出来</strong>
+          <p>{{ store.listError }}</p>
         </div>
-
-        <div class="sf-hero-meta">
-          <b>{{ summary[0].value }}</b>
-          <span>{{ activeFilter === 'all' ? 'PROJECTS' : activeFilterLabel }}</span>
-        </div>
+        <button type="button" class="wall-fault__retry" @click="store.loadProjects()">重试</button>
       </section>
 
-      <dl class="sf-metrics" aria-label="工作区概览">
-        <div v-for="item in summary" :key="item.label">
-          <dt>{{ item.label }}</dt>
-          <dd>{{ item.value }}</dd>
-          <span class="sf-metric-hint">{{ item.hint }}</span>
-        </div>
-      </dl>
+      <div v-else class="wall-frame" :style="frameStyle">
+        <StoryWallCanvas :layout="layout" :scale="scale" :captions="resolvedCaptions">
+          <template #default="{ boxStyle }">
+            <header
+              v-if="layout.heading"
+              class="wall-heading"
+              :class="{ 'wall-heading--tall': plan.shape === 'tall' }"
+              :style="{ left: `${layout.heading.x}px`, top: `${layout.heading.y}px` }"
+            >
+              <p class="wall-eyebrow">
+                <i class="wall-eyebrow__rule" aria-hidden="true"></i>
+                <span class="wall-eyebrow__tag">STORY WALL</span>
+                <span class="wall-eyebrow__sep" aria-hidden="true">/</span>
+                <span class="wall-eyebrow__cn">导演墙</span>
+              </p>
+              <h1 class="wall-title">
+                故事墙
+                <svg
+                  class="wall-title__brush"
+                  viewBox="0 0 240 20"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <path d="M2 12.6C48 7.6 106 5 164 5.8c30 .4 54-.2 74-2.6.8-.2 1.4.4 1 1.2-2.2 3.4-26 7-56 8-48 1.4-100 1.2-149 4.8-.8.5-1.7-.1-1.4-1.1Z" />
+                  <path class="wall-title__brush-accent" d="M24 17.4c44-2.2 94-2.8 142-1.8" />
+                </svg>
+              </h1>
+              <p class="wall-lede">把镜头、灵感与节拍，钉在同一块板上。</p>
+            </header>
 
-      <section class="sf-projects">
-        <nav class="sf-filterbar" aria-label="项目筛选">
-          <span class="sf-filterbar-label" aria-hidden="true">筛选</span>
-          <button
-            v-for="filter in filters"
-            :key="filter.key"
-            type="button"
-            class="sf-filter-item"
-            :class="{ 'is-active': activeFilter === filter.key }"
-            :aria-pressed="activeFilter === filter.key"
-            :title="filter.hint"
-            @click="activeFilter = filter.key"
-          >
-            <b>{{ filter.label }}</b>
-            <span class="sf-filter-count">{{ filterCounts[filter.key] }}</span>
-          </button>
-        </nav>
-
-        <div class="sf-projects-head">
-          <div>
-            <p class="sf-eyebrow">PROJECTS</p>
-            <h2 class="sf-title">我的项目</h2>
-            <p class="sf-sub">
-              {{ store.projects.length ? `一共 ${store.projects.length} 个项目` : '还没有项目' }}
-            </p>
-          </div>
-
-          <div class="sf-tools">
-            <label class="sf-search">
-              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <circle cx="9" cy="9" r="5.2" stroke="currentColor" stroke-width="1.9" />
-                <path d="m13 13 4 4" stroke="currentColor" stroke-width="1.9" />
-              </svg>
-              <input
-                v-model="searchQuery"
-                type="search"
-                placeholder="搜索项目或视频"
-                aria-label="搜索项目或视频"
+            <div
+              v-for="(slot, index) in visibleSlots"
+              :key="slot.key"
+              class="wall-slot"
+              :style="boxStyle(layout.slots[index])"
+            >
+              <StoryNote v-if="slot.project" :project="slot.project" :spec="layout.slots[index]" />
+              <StoryWallDebugPlaceholder
+                v-else
+                :label="`示例项目 ${String(index + 1).padStart(2, '0')}`"
               />
-              <button
-                v-if="searchQuery"
-                type="button"
-                class="sf-search-clear"
-                aria-label="清空搜索"
-                @click="searchQuery = ''"
-              >
-                ×
-              </button>
-            </label>
-            <span class="sf-result-count">显示 {{ filteredProjects.length }} 个</span>
-          </div>
-        </div>
-
-        <div v-if="store.listError" class="sf-error" role="alert">
-          <span class="sf-error-mark" aria-hidden="true">!</span>
-          <div class="sf-error-copy">
-            <strong>项目列表没加载出来</strong>
-            <p>{{ store.listError }}</p>
-          </div>
-          <button type="button" class="sf-btn sf-btn-sm" @click="store.loadProjects()">重试</button>
-        </div>
-
-        <div v-if="store.loadingProjects && store.projects.length === 0" class="sf-grid">
-          <div v-for="index in 6" :key="index" class="sf-skeleton">
-            <div class="sf-skeleton-poster"></div>
-            <div class="sf-skeleton-body">
-              <span class="sf-skeleton-line sf-skeleton-line--title"></span>
-              <span class="sf-skeleton-line sf-skeleton-line--meta"></span>
             </div>
-          </div>
-        </div>
 
-        <div v-else-if="store.projects.length === 0 && !store.listError" class="sf-empty">
-          <span class="sf-empty-mark" aria-hidden="true">01 / EMPTY</span>
-          <h3>还没有项目</h3>
-          <p>
-            新建一个项目，把第一段视频放进来。<br />
-            它会自动拥有自己的素材、分析和小小的故事空间。
-          </p>
-          <button type="button" class="sf-btn sf-btn-ink" @click="showCreateDialog = true">
-            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2.2" />
-            </svg>
-            新建第一个项目
-          </button>
-        </div>
+            <div class="wall-slot" :style="boxStyle(layout.newNote)">
+              <NewStoryNote :spec="layout.newNote" @create="showCreateDialog = true" />
+            </div>
 
-        <div
-          v-else-if="!store.listError && filteredProjects.length === 0"
-          class="sf-empty sf-empty--tight"
-        >
-          <h3>没有找到匹配的项目</h3>
-          <p>换个关键词，或者看看全部项目。</p>
-          <button type="button" class="sf-btn" @click="clearFilters">看看全部</button>
-        </div>
+          </template>
+        </StoryWallCanvas>
+      </div>
+    </div>
 
-        <div v-else class="sf-grid">
-          <ProjectCard
-            v-for="project in filteredProjects"
-            :key="project.id"
-            :project="project"
-            @delete="askDelete"
-          />
-        </div>
+    <StoryWallDebugPanel
+      :enabled="debugEnabled"
+      :selected-count="debugSelectedCount"
+      :real-count="debugRealCount"
+      :max-notes="MAX_WALL_NOTES"
+      :options="debugOptions"
+      @select="selectDebugCount"
+      @exit="exitDebug"
+    />
 
-        <div v-if="hasActiveFilters && filteredProjects.length > 0" class="sf-footnote">
-          <span>当前筛选出 {{ filteredProjects.length }} 个项目</span>
-          <button type="button" class="sf-link" @click="clearFilters">显示全部</button>
-        </div>
-      </section>
+    <StoryDesk :layout-key="plan.key" :projects="projects" :overflowing="hiddenProjectCount > 0" />
 
-      <footer class="sf-page-footer">
-        <span>StoryForge</span>
-        <p>把零散镜头，整理成你喜欢的样子。</p>
-        <span>本地优先</span>
-      </footer>
-    </main>
+    <div v-if="hiddenProjectCount > 0" class="wall-overflow-slot">
+      <StoryWallOverflow :hidden-count="hiddenProjectCount" />
+    </div>
 
     <CreateProjectDialog v-model="showCreateDialog" @created="handleCreated" />
-
-    <div
-      v-if="pendingDelete"
-      class="sf-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="sf-delete-title"
-      @click.self="cancelDelete"
-    >
-      <div class="sf-modal">
-        <div class="sf-modal-kicker">
-          <span>删除项目</span>
-          <span class="sf-modal-mark" aria-hidden="true">!</span>
-        </div>
-        <h2 id="sf-delete-title">{{ pendingDelete.name }}</h2>
-        <p>项目里的素材、分析结果和剪辑工程都会一起删除，无法恢复。</p>
-        <div class="sf-modal-actions">
-          <button type="button" class="sf-btn" :disabled="deleting" @click="cancelDelete">
-            取消
-          </button>
-          <button
-            type="button"
-            class="sf-btn sf-btn-danger"
-            :disabled="deleting"
-            @click="confirmDelete"
-          >
-            {{ deleting ? '正在删除…' : '删除项目' }}
-          </button>
-        </div>
-        <p class="sf-modal-hint">ESC 关闭 · 点击遮罩关闭</p>
-      </div>
-    </div>
-
-    <div v-if="toast" class="sf-toast" :class="`sf-toast--${toast.tone}`" role="status">
-      {{ toast.text }}
-    </div>
   </div>
 </template>
 
 <style scoped>
-/*
- * Gether Bold UI —— 纸白 / 墨黑 / 单一酸性主色，0 圆角、2px 硬边框、偏移硬阴影。
- * 令牌与组件样式全部内联在本文件，不新增外部样式表、不改全局 CSS。
- */
-.home-view {
-  --bold-ink: #0a0a0a;
-  --bold-paper: #f3f0e4;
-  --bold-panel: #fffdf4;
-  --bold-red: #ff3b30;
-  --bold-muted: #5f5f57;
-  --bold-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --bold-display: "Unbounded", "Arial Black", "Noto Sans SC", "PingFang SC", "Microsoft YaHei",
-    sans-serif;
-  --bold-body: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  --bold-serif: "Noto Serif SC", "Songti SC", "SimSun", serif;
-  --bold-mono: "Courier New", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --bold-content: 1180px;
-  --bold-shadow-sm: 4px 4px 0 var(--bold-ink);
-  --bold-shadow-md: 8px 8px 0 var(--bold-ink);
+.story-wall {
+  /* 桌子高度：矮屏和手机上让位给墙面 */
+  --desk-h: 150px;
 
-  min-height: 100%;
-  color: var(--bold-ink);
-  background: var(--bold-paper);
-  font-family: var(--bold-body);
-  font-size: 14px;
-  line-height: 1.6;
-
-  /* 旧语义变量映射：让 ProjectCard / StatusBadge 自动吃上新皮 */
-  --bg: var(--bold-paper);
-  --panel: var(--bold-panel);
-  --panel-raised: var(--bold-panel);
-  --panel-soft: var(--bold-paper);
-  --surface-soft: var(--bold-paper);
-  --surface-tint: var(--bold-paper);
-  --line: var(--bold-ink);
-  --line-strong: var(--bold-ink);
-  --text: var(--bold-ink);
-  --text-soft: #2a2a26;
-  --muted: var(--bold-muted);
-  --faint: #8a877b;
-  --ember: var(--bold-ink);
-  --ember-bright: var(--bold-ink);
-  --font-display: var(--bold-display);
-}
-
-/* 四套主色由 MainLayout 的 .app-frame 提供，本页只继承 --bold-acid / -text / -ink / -muted */
-
-.home-view ::selection {
-  color: var(--bold-acid-ink);
-  background: var(--bold-acid);
-}
-
-.home-view :deep(a) {
-  color: inherit;
-}
-
-.home-view :deep(button) {
-  font: inherit;
-  cursor: pointer;
-}
-
-/* ---------- 顶栏 ---------- */
-.sf-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 56px;
-  padding: 0 2px;
-  background: var(--bold-paper);
-  border-bottom: 2px solid var(--bold-ink);
-}
-
-.sf-breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--bold-muted);
-  font-family: var(--bold-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.sf-breadcrumb b {
-  color: var(--bold-ink);
-  font-weight: 800;
-}
-
-.sf-topbar-right {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.sf-icon-btn {
-  display: grid;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  place-items: center;
-  color: var(--bold-ink);
-  background: var(--bold-panel);
-  border: 2px solid var(--bold-ink);
-  transition:
-    transform 0.14s var(--bold-ease),
-    box-shadow 0.14s var(--bold-ease),
-    background-color 0.14s var(--bold-ease),
-    color 0.14s var(--bold-ease);
-}
-
-.sf-icon-btn svg {
-  width: 17px;
-  height: 17px;
-}
-
-.sf-icon-btn:hover:not(:disabled) {
-  color: var(--bold-panel);
-  background: var(--bold-ink);
-  box-shadow: 3px 3px 0 var(--bold-acid);
-  transform: translate(-2px, -2px);
-}
-
-.sf-icon-btn:disabled {
-  color: #6f6d64;
-  background: #d8d5c8;
-  border-color: #6f6d64;
-  cursor: not-allowed;
-}
-
-.sf-content {
-  width: min(var(--bold-content), 100%);
-  margin: 0 auto;
-  padding: 30px 0 72px;
-}
-
-/* ---------- Hero ---------- */
-.sf-hero {
   position: relative;
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 32px;
-  margin-bottom: 22px;
-  padding: 38px 38px 34px;
-  background: var(--bold-acid);
-  border: 2px solid var(--bold-ink);
-  box-shadow: var(--bold-shadow-md);
+  height: calc(100vh - var(--topbar-h));
+  height: calc(100dvh - var(--topbar-h));
+  flex-direction: column;
+  /* 桌面道具会探出台面下沿：在这里裁掉，别让它们把整页撑出滚动条（右方、下方的「边边」） */
+  overflow: hidden;
+  overflow: clip;
+  color: var(--ink-900);
 }
 
-.sf-hero::after {
-  content: "";
-  position: absolute;
-  top: 22px;
-  right: 22px;
-  width: 12px;
-  height: 12px;
-  background: var(--bold-ink);
-}
+/* ---------- 软木板 ---------- */
 
-.sf-hero-copy {
-  min-width: 0;
-}
-
-.sf-kicker {
-  display: inline-block;
-  margin: 0 0 14px;
-  padding: 5px 9px;
-  color: var(--bold-acid-text);
-  background: var(--bold-ink);
-  font-family: var(--bold-mono);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-  line-height: 1.2;
-  text-transform: uppercase;
-}
-
-.sf-hero-title {
-  margin: 0;
-  color: var(--bold-acid-ink);
-  font-family: var(--bold-display);
-  font-size: clamp(38px, 4.4vw, 62px);
-  font-weight: 900;
-  line-height: 0.98;
-  letter-spacing: -0.045em;
-}
-
-.sf-hero-lede {
-  max-width: 620px;
-  margin: 16px 0 0;
-  color: var(--bold-acid-muted);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.75;
-}
-
-.sf-hero-actions {
+.wall-stage {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 14px;
-  margin-top: 22px;
-}
-
-.sf-hero-hint {
-  color: var(--bold-acid-muted);
-  font-family: var(--bold-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.sf-hero-meta {
-  flex: 0 0 auto;
-  padding-bottom: 4px;
-  color: var(--bold-acid-muted);
-  text-align: right;
-}
-
-.sf-hero-meta b {
-  display: block;
-  font-family: var(--bold-display);
-  font-size: 56px;
-  font-weight: 900;
-  line-height: 0.9;
-  letter-spacing: -0.04em;
-}
-
-.sf-hero-meta span {
-  display: block;
-  margin-top: 8px;
-  font-family: var(--bold-mono);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-
-/* ---------- 按钮 ---------- */
-.sf-btn {
-  display: inline-flex;
+  min-height: 0;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 42px;
-  padding: 0 18px;
-  color: var(--bold-ink);
-  background: var(--bold-panel);
-  border: 2px solid var(--bold-ink);
-  font-family: var(--bold-display);
-  font-size: 13px;
-  font-weight: 900;
-  letter-spacing: 0.02em;
-  transition:
-    transform 0.16s var(--bold-ease),
-    box-shadow 0.16s var(--bold-ease),
-    background-color 0.16s var(--bold-ease),
-    color 0.16s var(--bold-ease);
+  /* 留一圈余量：便签旋转后探出画布的角不会顶到裁切边 */
+  padding: 26px 30px;
+  overflow: auto;
+  background-color: var(--cork-500);
+  background-repeat: repeat;
+  background-position: center;
+  background-size: 640px 640px;
 }
 
-.sf-btn svg {
-  width: 14px;
-  height: 14px;
+/* 墙面的受光与暗角：盖在纹理之上，不拦截点击。
+   左上打一盏暖光、右上一抹反光、右下压暗，顶栏底下留一道浅浅的棚影。 */
+.wall-stage::before {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background:
+    radial-gradient(ellipse 78% 70% at 18% 4%, rgba(255, 236, 196, 0.36), transparent 58%),
+    radial-gradient(ellipse 56% 52% at 84% 14%, rgba(255, 196, 128, 0.14), transparent 60%),
+    radial-gradient(ellipse 70% 66% at 84% 96%, rgba(34, 18, 6, 0.46), transparent 66%),
+    linear-gradient(180deg, rgba(20, 11, 4, 0.26) 0, rgba(20, 11, 4, 0) 64px);
+  content: "";
+  pointer-events: none;
 }
 
-.sf-btn:hover:not(:disabled) {
-  color: var(--bold-panel);
-  background: var(--bold-ink);
-  box-shadow: 4px 4px 0 var(--bold-acid);
-  transform: translate(-2px, -2px);
+/* 一层很淡的胶片颗粒，让整面墙更有质感 */
+.wall-stage::after {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-image: var(--grain);
+  background-size: 170px 170px;
+  content: "";
+  mix-blend-mode: overlay;
+  opacity: 0.14;
+  pointer-events: none;
 }
 
-.sf-btn:active:not(:disabled) {
-  box-shadow: none;
-  transform: translate(2px, 2px);
+.wall-frame {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  /* 用 margin:auto 居中：画布比可用区域大时仍然能滚到最左边和最上边 */
+  margin: auto;
 }
 
-.sf-btn-ink {
-  color: var(--bold-paper);
-  background: var(--bold-ink);
-  box-shadow: 4px 4px 0 var(--bold-panel);
-}
-
-.sf-btn-ink:hover:not(:disabled) {
-  color: var(--bold-acid-ink);
-  background: var(--bold-paper);
-  box-shadow: 4px 4px 0 var(--bold-ink);
-}
-
-.sf-btn-danger {
-  color: #fff;
-  background: var(--bold-red);
-}
-
-.sf-btn-danger:hover:not(:disabled) {
-  color: var(--bold-paper);
-  background: var(--bold-ink);
-  box-shadow: 4px 4px 0 var(--bold-red);
-}
-
-.sf-btn:disabled {
-  color: #6f6d64;
-  background: #d8d5c8;
-  border-color: #6f6d64;
-  box-shadow: none;
-  cursor: not-allowed;
-  transform: none;
-}
-
-.sf-btn-sm {
-  min-height: 32px;
-  padding: 0 10px;
-  font-family: var(--bold-body);
-  font-size: 11px;
-  font-weight: 800;
-}
-
-.sf-link {
-  padding: 0;
-  color: var(--bold-ink);
-  background: none;
-  border: 0;
-  border-bottom: 2px solid var(--bold-acid);
-  font-family: var(--bold-body);
-  font-size: 11px;
-  font-weight: 800;
-}
-
-.sf-link:hover {
-  background: var(--bold-acid);
-}
-
-/* ---------- 指标 ---------- */
-.sf-metrics {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  margin: 0 0 26px;
-  background: var(--bold-panel);
-  border: 2px solid var(--bold-ink);
-}
-
-.sf-metrics > div {
-  padding: 14px 16px;
-  border-right: 2px solid var(--bold-ink);
-}
-
-.sf-metrics > div:last-child {
-  border-right: 0;
-}
-
-.sf-metrics dt {
-  margin: 0;
-  color: var(--bold-muted);
-  font-family: var(--bold-mono);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.sf-metrics dd {
-  margin: 4px 0 0;
-  font-family: var(--bold-display);
-  font-size: 26px;
-  font-weight: 900;
-  letter-spacing: -0.03em;
-  line-height: 1;
-}
-
-.sf-metric-hint {
-  display: block;
-  margin-top: 6px;
-  color: var(--bold-muted);
-  font-size: 10px;
-}
-
-/* ---------- 筛选条（墨黑横条） ---------- */
-.sf-filterbar {
+/* 超出穷举上限时，留在桌面中央的一张待取票根；在桌面道具之上，不遮挡墙上便签。 */
+.wall-overflow-slot {
+  position: absolute;
+  bottom: 26px;
+  left: 50%;
+  z-index: 3;
   display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  margin-bottom: 26px;
-  background: var(--bold-ink);
-  border: 2px solid var(--bold-ink);
+  justify-content: center;
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
-.sf-filterbar-label {
+.wall-overflow-slot :deep(.story-overflow) {
+  pointer-events: auto;
+}
+
+/* 墙上一个物件的定位槽：位置和层级来自版式表，旋转交给便签自己 */
+.wall-slot {
+  position: absolute;
+  z-index: var(--box-z, 2);
+}
+
+/* ---------- 标题 ---------- */
+
+.wall-heading {
+  position: absolute;
+  z-index: 1;
+  width: max-content;
+  pointer-events: none;
+}
+
+.wall-eyebrow {
   display: flex;
   align-items: center;
-  padding: 0 14px;
-  color: #b3b0a4;
-  border-right: 1px solid #2c2c28;
-  font-family: var(--bold-mono);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
+  gap: 10px;
+  color: rgba(35, 28, 22, 0.7);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.2em;
   text-transform: uppercase;
 }
 
-.sf-filter-item {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 12px 16px;
-  color: #d8d5c8;
-  background: transparent;
-  border: 0;
-  border-right: 1px solid #2c2c28;
-  transition:
-    background-color 0.16s var(--bold-ease),
-    color 0.16s var(--bold-ease);
+.wall-eyebrow__rule {
+  width: 28px;
+  height: 2px;
+  background: var(--thread-600);
+  border-radius: 2px;
+  transform: rotate(-1.5deg);
 }
 
-.sf-filter-item b {
-  font-family: var(--bold-display);
-  font-size: 13px;
-  font-weight: 900;
-  letter-spacing: -0.01em;
-}
-
-.sf-filter-count {
-  font-family: var(--bold-mono);
-  font-size: 11px;
+.wall-eyebrow__tag {
+  color: var(--ink-900);
   font-weight: 700;
-  opacity: 0.8;
+  letter-spacing: 0.24em;
 }
 
-.sf-filter-item:hover {
-  color: var(--bold-ink);
-  background: var(--bold-paper);
+.wall-eyebrow__sep {
+  opacity: 0.4;
 }
 
-.sf-filter-item.is-active {
-  color: var(--bold-ink);
-  background: var(--bold-acid);
+.wall-eyebrow__cn {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.34em;
 }
 
-.sf-filter-item.is-active .sf-filter-count {
-  opacity: 1;
-}
-
-/* ---------- 项目区 ---------- */
-.sf-projects-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 24px;
-  padding-bottom: 14px;
-  border-bottom: 2px solid var(--bold-ink);
-}
-
-.sf-eyebrow {
-  margin: 0 0 8px;
-  color: var(--bold-muted);
-  font-family: var(--bold-mono);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-
-.sf-title {
-  margin: 0;
-  font-family: var(--bold-display);
-  font-size: clamp(24px, 2.6vw, 34px);
+.wall-title {
+  position: relative;
+  display: inline-block;
+  margin-top: 10px;
+  font-family: var(--font-display);
+  font-size: 76px;
   font-weight: 900;
-  letter-spacing: -0.04em;
-  line-height: 1.1;
+  line-height: 0.98;
+  letter-spacing: 0.01em;
+  text-shadow:
+    0 1px 0 rgba(255, 244, 221, 0.36),
+    0 3px 22px rgba(30, 16, 4, 0.26);
 }
 
-.sf-sub {
-  margin: 6px 0 0;
-  color: var(--bold-muted);
+/* 标题下面那道手写的红笔划：一笔带锋的刷痕 + 一道细细的补笔 */
+.wall-title__brush {
+  position: absolute;
+  right: -14px;
+  bottom: -15px;
+  left: -6px;
+  width: calc(100% + 20px);
+  height: 19px;
+  overflow: visible;
+  fill: var(--thread-600);
+  transform: rotate(-1.1deg);
+}
+
+.wall-title__brush-accent {
+  fill: none;
+  stroke: var(--thread-600);
+  stroke-linecap: round;
+  stroke-width: 2.1;
+  opacity: 0.6;
+}
+
+/* 竖版画布窄，标题收小一号，别压到大便签上 */
+.wall-heading--tall .wall-eyebrow {
+  gap: 8px;
+  font-size: 10px;
+}
+
+.wall-heading--tall .wall-eyebrow__rule {
+  width: 22px;
+}
+
+.wall-heading--tall .wall-eyebrow__cn {
   font-size: 12px;
 }
 
-.sf-tools {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding-bottom: 4px;
+.wall-heading--tall .wall-title {
+  margin-top: 8px;
+  font-size: 58px;
 }
 
-.sf-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 42px;
-  padding: 0 10px;
-  background: var(--bold-paper);
-  border: 2px solid var(--bold-ink);
-  transition: box-shadow 0.16s var(--bold-ease);
-}
-
-.sf-search:focus-within {
-  box-shadow: inset 0 -4px 0 var(--bold-acid);
-}
-
-.sf-search svg {
-  width: 15px;
+.wall-heading--tall .wall-title__brush {
+  bottom: -12px;
   height: 15px;
-  flex: 0 0 15px;
-  color: var(--bold-muted);
 }
 
-.sf-search input {
-  width: 190px;
-  padding: 0;
-  color: var(--bold-ink);
-  background: transparent;
-  border: 0;
-  outline: none;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.sf-search input::placeholder {
-  color: #8a877b;
-}
-
-.sf-search input::-webkit-search-cancel-button {
-  display: none;
-}
-
-.sf-search-clear {
-  padding: 0 4px;
-  color: var(--bold-muted);
-  background: none;
-  border: 0;
+.wall-heading--tall .wall-lede {
+  margin-top: 17px;
   font-size: 16px;
-  line-height: 1;
 }
 
-.sf-search-clear:hover {
-  color: var(--bold-ink);
+.wall-lede {
+  margin-top: 25px;
+  color: rgba(35, 28, 22, 0.88);
+  font-family: var(--wall-hand);
+  font-size: 19px;
+  letter-spacing: 0.06em;
+  text-shadow: 0 1px 0 rgba(255, 240, 210, 0.22);
 }
 
-.sf-result-count {
-  color: var(--bold-muted);
-  font-family: var(--bold-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  white-space: nowrap;
-  text-transform: uppercase;
+
+/* ---------- 加载中 / 加载失败 ---------- */
+
+.wall-loading {
+  position: relative;
+  z-index: 1;
+  color: rgba(35, 28, 22, 0.78);
+  font-family: var(--wall-hand);
+  font-size: 18px;
 }
 
-.sf-error {
+.wall-fault {
+  position: relative;
+  z-index: 1;
   display: flex;
+  width: min(560px, 100%);
   align-items: center;
   gap: 14px;
-  margin-top: 18px;
-  padding: 14px 16px;
-  color: var(--bold-ink);
-  background: var(--bold-red);
-  border: 2px solid var(--bold-ink);
+  margin: auto;
+  padding: 20px 22px;
+  background: var(--paper-50);
+  border: 1px solid rgba(35, 28, 22, 0.24);
+  border-radius: 3px;
+  box-shadow: var(--note-shadow-rest);
 }
 
-.sf-error-mark {
+.wall-fault__mark {
   display: grid;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
   place-items: center;
-  color: var(--bold-red);
-  background: var(--bold-ink);
-  font-family: var(--bold-display);
-  font-size: 16px;
-  font-weight: 900;
+  color: var(--paper-50);
+  background: var(--danger);
+  border-radius: 50%;
+  font-family: var(--font-mono);
+  font-weight: 700;
 }
 
-.sf-error-copy {
+.wall-fault__copy {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.sf-error-copy strong {
-  display: block;
-  font-family: var(--bold-display);
+.wall-fault__copy strong {
   font-size: 14px;
-  font-weight: 900;
 }
 
-.sf-error-copy p {
-  margin: 2px 0 0;
+.wall-fault__copy p {
+  margin-top: 2px;
+  color: var(--ink-500);
   font-size: 12px;
-}
-
-.sf-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 22px;
-  margin-top: 22px;
-}
-
-/* ---------- 项目卡：子组件深改（直角 / 2px 黑边 / 硬阴影 / 墨黑封面） ---------- */
-.sf-grid :deep(.project-card) {
-  background: var(--bold-panel);
-  border: 2px solid var(--bold-ink);
-  border-radius: 0;
-  box-shadow: 4px 4px 0 var(--bold-ink);
-  transition:
-    transform 0.18s var(--bold-ease),
-    box-shadow 0.18s var(--bold-ease);
-}
-
-.sf-grid :deep(.project-card:hover) {
-  border-color: var(--bold-ink);
-  box-shadow: 7px 7px 0 var(--bold-ink);
-  transform: translate(-3px, -3px);
-}
-
-.sf-grid :deep(.project-card:focus-visible) {
-  outline: 3px solid var(--bold-acid);
-  outline-offset: 3px;
-}
-
-.sf-grid :deep(.cover) {
-  --cover-bg: var(--bold-ink) !important;
-  --cover-ink: var(--bold-acid-text) !important;
-  padding: 12px 14px;
-  border-bottom: 2px solid var(--bold-ink);
-}
-
-.sf-grid :deep(.format-chip) {
-  padding: 2px 6px;
-  color: var(--bold-acid-text);
-  background: transparent;
-  border: 1px solid currentColor;
-  border-radius: 0;
-  font-family: var(--bold-mono);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.sf-grid :deep(.card-delete) {
-  width: 22px;
-  height: 22px;
-  color: var(--bold-acid-text);
-  background: transparent;
-  border: 1px solid currentColor;
-  border-radius: 0;
-  opacity: 0.7;
-}
-
-.sf-grid :deep(.card-delete:hover) {
-  color: #fff;
-  background: var(--bold-red);
-  border-color: #fff;
-  opacity: 1;
-}
-
-.sf-grid :deep(.play-circle) {
-  width: 52px;
-  height: 52px;
-  color: var(--bold-acid-ink);
-  background: var(--bold-acid);
-  border: 2px solid var(--bold-paper);
-  border-radius: 0;
-}
-
-.sf-grid :deep(.project-card:hover .play-circle) {
-  transform: translate(-50%, -50%);
-}
-
-.sf-grid :deep(.play-circle svg) {
-  width: 32px;
-  height: 32px;
-}
-
-.sf-grid :deep(.file-name),
-.sf-grid :deep(.media-count) {
-  color: var(--bold-acid-text);
-  font-family: var(--bold-mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  opacity: 1;
-}
-
-.sf-grid :deep(.status-pill) {
-  --pill-color: var(--bold-acid-text) !important;
-  --pill-bg: transparent !important;
-  padding: 2px 6px;
-  color: var(--bold-acid-text);
-  border: 1px solid currentColor;
-  border-radius: 0;
-  font-family: var(--bold-mono);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-}
-
-.sf-grid :deep(.status-pill--error) {
-  --pill-color: #ff8b82 !important;
-}
-
-.sf-grid :deep(.status-dot) {
-  width: 5px;
-  height: 5px;
-  border-radius: 0;
-}
-
-.sf-grid :deep(.card-body) {
-  padding: 14px 16px 12px;
-}
-
-.sf-grid :deep(.card-title) {
-  color: var(--bold-ink);
-  font-family: var(--bold-display);
-  font-size: 17px;
-  font-weight: 900;
-  letter-spacing: -0.02em;
-}
-
-.sf-grid :deep(.card-meta) {
-  margin-top: 6px;
-  color: var(--bold-muted);
-  font-family: var(--bold-mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-}
-
-.sf-grid :deep(.card-footer) {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 2px solid var(--bold-ink);
-}
-
-.sf-grid :deep(.card-date) {
-  color: var(--bold-muted);
-  font-family: var(--bold-mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-}
-
-.sf-grid :deep(.card-open) {
-  color: var(--bold-ink);
-  font-family: var(--bold-body);
-  font-size: 11px;
-  font-weight: 800;
-}
-
-.sf-grid :deep(.project-card:hover .card-open) {
-  gap: 5px;
-  color: var(--bold-ink);
-}
-
-/* ---------- 骨架 / 空态 ---------- */
-.sf-skeleton {
-  background: var(--bold-panel);
-  border: 2px solid var(--bold-ink);
-}
-
-.sf-skeleton-poster {
-  aspect-ratio: 16 / 10;
-  background: var(--bold-ink);
-  border-bottom: 2px solid var(--bold-ink);
-  opacity: 0.86;
-}
-
-.sf-skeleton-body {
-  display: grid;
-  gap: 8px;
-  padding: 16px;
-}
-
-.sf-skeleton-line {
-  display: block;
-  height: 10px;
-  background: #d8d5c8;
-}
-
-.sf-skeleton-line--title {
-  width: 62%;
-  height: 14px;
-}
-
-.sf-skeleton-line--meta {
-  width: 38%;
-}
-
-.sf-empty {
-  display: grid;
-  justify-items: start;
-  gap: 12px;
-  margin-top: 22px;
-  padding: 38px 32px;
-  border: 2px dashed var(--bold-ink);
-}
-
-.sf-empty-mark {
-  color: var(--bold-muted);
-  font-family: var(--bold-mono);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-}
-
-.sf-empty h3 {
-  margin: 0;
-  font-family: var(--bold-display);
-  font-size: 26px;
-  font-weight: 900;
-  letter-spacing: -0.03em;
-}
-
-.sf-empty p {
-  margin: 0;
-  max-width: 520px;
-  color: var(--bold-muted);
-  font-size: 13px;
-  line-height: 1.8;
-}
-
-.sf-empty--tight {
-  padding: 28px 24px;
-}
-
-.sf-footnote {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 20px;
-  padding-top: 12px;
-  border-top: 2px solid var(--bold-ink);
-  color: var(--bold-muted);
-  font-family: var(--bold-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.sf-page-footer {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 56px;
-  padding-top: 16px;
-  border-top: 2px solid var(--bold-ink);
-  color: var(--bold-muted);
-  font-family: var(--bold-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.sf-page-footer p {
-  margin: 0;
-  color: var(--bold-ink);
-  font-family: var(--bold-serif);
-  font-size: 12px;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.sf-page-footer span:last-child {
-  margin-left: auto;
-}
-
-/* ---------- 删除弹窗 ---------- */
-.sf-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgb(10 10 10 / 58%);
-  backdrop-filter: blur(7px);
-  animation: sf-fade 0.16s var(--bold-ease) both;
-}
-
-.sf-modal {
-  width: min(480px, 100%);
-  padding: 22px 22px 16px;
-  color: var(--bold-ink);
-  background: var(--bold-panel);
-  border: 3px solid var(--bold-ink);
-  box-shadow:
-    10px 10px 0 var(--bold-acid),
-    15px 15px 0 rgb(10 10 10 / 18%);
-  animation: sf-rise 0.2s var(--bold-ease) both;
-}
-
-.sf-modal-kicker {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 16px;
-  font-family: var(--bold-mono);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-}
-
-.sf-modal-kicker > span:first-child {
-  padding: 5px 8px;
-  color: var(--bold-acid-ink);
-  background: var(--bold-acid);
-  border: 2px solid var(--bold-ink);
-}
-
-.sf-modal-mark {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  place-items: center;
-  color: #fff;
-  background: var(--bold-red);
-  border: 2px solid var(--bold-ink);
-  font-size: 18px;
-  line-height: 1;
-}
-
-.sf-modal h2 {
-  margin: 0 0 10px;
-  font-family: var(--bold-display);
-  font-size: clamp(24px, 4vw, 30px);
-  font-weight: 900;
-  letter-spacing: -0.02em;
-  line-height: 1.08;
   overflow-wrap: anywhere;
 }
 
-.sf-modal p {
-  margin: 0;
-  color: var(--bold-muted);
-  font-size: 13px;
-  line-height: 1.65;
-}
-
-.sf-modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 22px;
-}
-
-.sf-modal-hint {
-  margin-top: 14px !important;
-  font-family: var(--bold-mono);
-  font-size: 9px !important;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-align: right;
-  text-transform: uppercase;
-}
-
-/* ---------- 提示条 ---------- */
-.sf-toast {
-  position: fixed;
-  right: 22px;
-  bottom: 22px;
-  z-index: 1100;
-  padding: 11px 16px;
-  color: var(--bold-acid-ink);
-  background: var(--bold-acid);
-  border: 2px solid var(--bold-ink);
-  box-shadow: 4px 4px 0 var(--bold-ink);
-  font-family: var(--bold-body);
+.wall-fault__retry {
+  display: inline-flex;
+  min-height: 34px;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 0 14px;
+  color: var(--ink-900);
+  background: var(--paper-50);
+  border: 1px solid var(--ink-900);
+  border-radius: 3px;
+  box-shadow: 2px 2px 0 rgba(35, 28, 22, 0.78);
   font-size: 12px;
-  font-weight: 800;
-  animation: sf-rise 0.18s var(--bold-ease) both;
+  font-weight: 700;
 }
 
-.sf-toast--bad {
-  color: #fff;
-  background: var(--bold-red);
+.wall-fault__retry:hover {
+  background: var(--paper-100);
 }
 
-@keyframes sf-fade {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
+/* ---------- 矮屏 / 手机：桌子让位给墙面 ---------- */
 
-@keyframes sf-rise {
-  from {
-    opacity: 0;
-    transform: translateY(10px) scale(0.98);
+@media (max-height: 640px) {
+  .story-wall {
+    --desk-h: 104px;
   }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
+
+  .wall-overflow-slot {
+    bottom: 12px;
   }
 }
 
-/* ---------- 响应式 ---------- */
-@media (max-width: 1240px) {
-  .sf-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 900px) {
-  .sf-topbar {
-    min-height: 48px;
+@media (max-width: 767px) {
+  .story-wall {
+    --desk-h: 92px;
   }
 
-  .sf-content {
-    padding-top: 22px;
+  .wall-stage {
+    padding: 16px 14px;
   }
 
-  .sf-hero {
-    flex-direction: column;
-    align-items: flex-start;
-    padding: 26px 22px;
-  }
-
-  .sf-hero-meta {
-    padding-bottom: 0;
-    text-align: left;
-  }
-
-  .sf-hero-meta b {
-    font-size: 42px;
-  }
-
-  .sf-projects-head {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .sf-tools {
-    width: 100%;
-  }
-
-  .sf-search {
-    flex: 1 1 auto;
-  }
-
-  .sf-search input {
-    width: 100%;
-  }
-}
-
-@media (max-width: 700px) {
-  .sf-filterbar {
-    overflow-x: auto;
-    flex-wrap: nowrap;
-    scrollbar-width: none;
-  }
-
-  .sf-filterbar::-webkit-scrollbar {
-    display: none;
-  }
-
-  .sf-filterbar-label {
-    display: none;
-  }
-
-  .sf-filter-item {
-    flex: 0 0 auto;
-    padding: 10px 13px;
-  }
-}
-
-@media (max-width: 580px) {
-  .sf-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .sf-hero {
-    box-shadow: 4px 4px 0 var(--bold-ink);
-  }
-
-  .sf-hero-title {
-    font-size: 34px;
-  }
-
-  .sf-hero-meta b {
-    font-size: 36px;
-  }
-
-  .sf-metrics > div {
-    border-right: 0;
-    border-bottom: 2px solid var(--bold-ink);
-  }
-
-  .sf-metrics > div:last-child {
-    border-bottom: 0;
-  }
-
-  .sf-page-footer {
-    flex-wrap: wrap;
-  }
-
-  .sf-page-footer span:last-child {
-    width: 100%;
-    margin-left: 0;
-  }
-}
-
-@media print {
-  .sf-topbar,
-  .sf-btn,
-  .sf-icon-btn,
-  .sf-filterbar,
-  .sf-modal-backdrop,
-  .sf-toast {
-    display: none !important;
-  }
-
-  .sf-content {
-    width: 100%;
-    padding: 0;
-  }
-
-  .sf-hero,
-  .sf-metrics,
-  .sf-grid :deep(.project-card) {
-    box-shadow: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .home-view,
-  .home-view :deep(*) {
-    animation: none !important;
-    transition: none !important;
+  .wall-overflow-slot {
+    bottom: 12px;
   }
 }
 </style>

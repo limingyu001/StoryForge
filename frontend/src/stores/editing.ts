@@ -246,6 +246,19 @@ export const useEditingStore = defineStore('editing', () => {
 
   const readOnly = computed(() => saveState.value === 'conflict')
 
+  /** Surface edit-domain errors from any store; conflicts must enter the global read-only state. */
+  function handleWriteError(raw: unknown): string {
+    const parsed = parseEditingError(raw)
+    if (parsed.code === 'EDITING_REVISION_CONFLICT') {
+      conflict.value = parsed
+      error.value = ''
+      saveState.value = 'conflict'
+    } else if (parsed.code === 'EDITING_PROJECT_BUSY') {
+      error.value = parsed.message || '工程正在被占用，请稍后重试'
+    }
+    return parsed.message
+  }
+
   function keyFor(signature: string): string {
     if (pendingKey && pendingKey.signature === signature) {
       return pendingKey.key
@@ -1727,6 +1740,7 @@ export const useEditingStore = defineStore('editing', () => {
     selectedGroup,
     selectedTransition,
     readOnly,
+    handleWriteError,
     loadEditor,
     reload,
     syncAssets,

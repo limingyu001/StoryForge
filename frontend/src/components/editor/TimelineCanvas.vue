@@ -240,7 +240,7 @@ function waveformBackground(peaks: number[]): string {
     .join('')
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">` +
-    `<g fill="rgba(70, 116, 146, 0.55)">${bars}</g></svg>`
+    `<g fill="rgba(35, 28, 22, 0.42)">${bars}</g></svg>`
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
 }
 

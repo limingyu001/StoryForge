@@ -254,6 +254,23 @@ const placeholder = computed(() =>
 )
 
 const beats = computed(() => store.storyboardBeats)
+
+const artifactKindLabel = computed(() => {
+  const kind = store.artifact?.kind ?? ''
+  if (kind === 'storyboard_beats') return '导演故事板产物'
+  if (kind === 'shot_list') return '导演镜头清单产物'
+  if (kind === 'instruction') return '导演剪辑指令产物'
+  return kind || 'AI 产物'
+})
+
+const artifactJson = computed(() => {
+  if (!store.artifact) return ''
+  try {
+    return JSON.stringify(store.artifact.payload, null, 2)
+  } catch {
+    return String(store.artifact.payload)
+  }
+})
 </script>
 
 <template>
@@ -264,7 +281,7 @@ const beats = computed(() => store.storyboardBeats)
         <p>{{ statusLabel }}</p>
       </div>
       <el-tag :type="statusType" size="small" effect="light">
-        {{ store.status }}
+        {{ statusLabel }}
       </el-tag>
     </header>
 
@@ -316,6 +333,18 @@ const beats = computed(() => store.storyboardBeats)
         :timeline="store.draftTimeline"
         :assets-by-id="props.assetsById"
       />
+
+      <section v-if="store.artifact" class="agent-artifact">
+        <header>
+          <span>{{ artifactKindLabel }}</span>
+          <small>{{ store.artifact.status }} · 基础版本 r{{ store.artifact.base_editing_revision }}</small>
+        </header>
+        <p v-if="store.artifact.human_summary">{{ store.artifact.human_summary }}</p>
+        <details>
+          <summary>查看产物详情</summary>
+          <pre>{{ artifactJson }}</pre>
+        </details>
+      </section>
 
       <div class="agent-events">
         <button type="button" class="agent-events__toggle" @click="showEvents = !showEvents">
@@ -706,5 +735,64 @@ const beats = computed(() => store.storyboardBeats)
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+}
+</style>
+<style scoped>
+.agent-artifact {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  background: var(--paper-50);
+  border: 1px solid var(--ed-line);
+  border-radius: 4px;
+}
+
+.agent-artifact header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.agent-artifact header span {
+  color: var(--ink-900);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.agent-artifact header small {
+  color: var(--ink-500);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.agent-artifact p {
+  color: var(--ink-700);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.agent-artifact details summary {
+  color: var(--thread-700);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-artifact pre {
+  max-height: 220px;
+  margin: 6px 0 0;
+  padding: 8px;
+  overflow: auto;
+  color: var(--ink-700);
+  background: var(--ed-surface-2);
+  border: 1px solid var(--ed-line);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 </style>

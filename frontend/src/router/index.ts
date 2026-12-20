@@ -14,7 +14,13 @@ const router = createRouter({
           path: '',
           name: 'home',
           component: () => import('@/views/HomeView.vue'),
-          meta: { title: '项目工作台' },
+          meta: { title: '主页', sidebar: true },
+        },
+        {
+          path: 'projects',
+          name: 'projects',
+          component: () => import('@/views/ProjectsView.vue'),
+          meta: { title: '我的项目', sidebar: true },
         },
         {
           path: 'projects/:projectId',

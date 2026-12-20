@@ -26,6 +26,24 @@ class ProjectCreate(BaseModel):
         return value
 
 
+class ProjectAnalysisBrief(BaseModel):
+    """一份足以在墙面上做备注的轻量分析摘要。
+
+    只从项目当前激活的分析文档里取标题、关键词、类型和统计数字，
+    让首页的项目列表不用再为每张便签单独请求完整的分析结果。
+    """
+
+    title: str = ""
+    one_line_summary: str = ""
+    content_type: str = ""
+    keywords: list[str] = Field(default_factory=list)
+    tone: list[str] = Field(default_factory=list)
+    scene_count: int = 0
+    key_moment_count: int = 0
+    audio_event_count: int = 0
+    analyzed_media_count: int = 0
+
+
 class ProjectRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -37,3 +55,4 @@ class ProjectRead(BaseModel):
     created_at: datetime
     updated_at: datetime
     media_files: list[MediaFileRead] = Field(default_factory=list)
+    analysis: ProjectAnalysisBrief | None = None

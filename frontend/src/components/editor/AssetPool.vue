@@ -4,7 +4,6 @@ import { ElMessage, type UploadFile } from 'element-plus'
 import { Delete, Refresh, Upload } from '@element-plus/icons-vue'
 
 import { getMediaContentUrl } from '@/api/projects'
-import AssetLibraryPanel from '@/components/editor/AssetLibraryPanel.vue'
 import EditorContextMenu, {
   type ContextMenuItem,
 } from '@/components/editor/EditorContextMenu.vue'
@@ -43,15 +42,6 @@ const emit = defineEmits<{
 
 const assets = computed<EditingAsset[]>(() => props.project?.assets ?? [])
 const thumbnails = ref<Record<string, string>>({})
-const mode = ref<'project' | 'library'>('project')
-
-watch(
-  () => props.project?.project_id,
-  () => {
-    mode.value = 'project'
-  },
-)
-
 const menuVisible = ref(false)
 const menuX = ref(0)
 const menuY = ref(0)
@@ -272,11 +262,10 @@ function handleChange(uploadFile: UploadFile): void {
   <aside class="asset-pool">
     <header class="pool-head">
       <div>
-        <h2>{{ mode === 'project' ? '素材池' : '在线素材库' }}</h2>
-        <p v-if="mode === 'project'">{{ assets.length }} 个素材</p>
-        <p v-else>浏览、试听并导入在线素材</p>
+        <h2>素材</h2>
+        <p>{{ assets.length }} 个素材 · 拖到轨道或点加入</p>
       </div>
-      <div v-if="mode === 'project'" class="pool-actions">
+      <div class="pool-actions">
         <el-upload
           :auto-upload="false"
           :show-file-list="false"
@@ -296,26 +285,6 @@ function handleChange(uploadFile: UploadFile): void {
       </div>
     </header>
 
-    <div class="pool-mode">
-      <button
-        type="button"
-        :class="{ active: mode === 'project' }"
-        @click="mode = 'project'"
-      >
-        项目素材
-      </button>
-      <button
-        type="button"
-        :class="{ active: mode === 'library' }"
-        @click="mode = 'library'"
-      >
-        在线素材库
-      </button>
-    </div>
-
-    <AssetLibraryPanel v-if="mode === 'library'" />
-
-    <template v-else>
     <div v-if="uploading" class="pool-progress">
       <span>正在上传 {{ uploadProgress }}%</span>
       <el-progress
@@ -470,7 +439,6 @@ function handleChange(uploadFile: UploadFile): void {
       :accept="MEDIA_ACCEPT"
       @change="onReplacementPicked"
     />
-    </template>
   </aside>
 </template>
 
@@ -1052,9 +1020,4 @@ function handleChange(uploadFile: UploadFile): void {
   background: var(--bold-acid, #6f8cff);
   border-color: var(--bold-ink, #0a0a0a);
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .asset-card {
-    transition: none;
-  }
-}</style>
+</style>

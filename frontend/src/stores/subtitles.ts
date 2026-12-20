@@ -59,7 +59,8 @@ export const useSubtitleStore = defineStore('subtitles', () => {
   )
 
   function fail(raw: unknown): false {
-    error.value = parseEditingError(raw).message
+    const parsed = parseEditingError(raw)
+    error.value = editing.handleWriteError(raw) || parsed.message
     return false
   }
 

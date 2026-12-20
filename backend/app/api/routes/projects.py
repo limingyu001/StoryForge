@@ -54,7 +54,7 @@ def list_projects(
     db: Session = Depends(get_db),
     project_service: ProjectService = Depends(get_project_service),
 ) -> list[ProjectRead]:
-    return project_service.list_projects(db)
+    return project_service.list_project_views(db)
 
 
 @router.post("", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
@@ -72,7 +72,7 @@ def get_project(
     db: Session = Depends(get_db),
     project_service: ProjectService = Depends(get_project_service),
 ) -> ProjectRead:
-    return project_service.get_project(db, project_id)
+    return project_service.get_project_view(db, project_id)
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)

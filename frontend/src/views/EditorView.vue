@@ -4,56 +4,43 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus'
 import {
   ArrowLeft,
+  CircleCheck,
   Delete,
   EditPen,
   FullScreen,
   Link,
   MagicStick,
   Plus,
-  QuestionFilled,
   RefreshLeft,
   Scissor,
   Upload,
   VideoCamera,
+  VideoPause,
+  VideoPlay,
   ZoomIn,
   ZoomOut,
 } from '@element-plus/icons-vue'
 
 import { extractErrorMessage } from '@/api/client'
-import { getSpeechIntervals } from '@/api/editing'
+import { getSpeechIntervals, validateSequence } from '@/api/editing'
 import { deleteMedia, uploadVideo } from '@/api/projects'
 import type { EditingAsset, EditingSequence, SpeechInterval } from '@/types/editing'
 import AgentPanel from '@/components/editor/AgentPanel.vue'
-import AssetPool from '@/components/editor/AssetPool.vue'
-import ClipInspector from '@/components/editor/ClipInspector.vue'
-import EffectInspector from '@/components/editor/EffectInspector.vue'
-import FilterInspector from '@/components/editor/FilterInspector.vue'
+import InspectorHost, { type InspectorTab } from '@/components/editor/InspectorHost.vue'
+import LeftPanelHost, { type LeftPanelTab } from '@/components/editor/LeftPanelHost.vue'
 import PreviewStage from '@/components/editor/PreviewStage.vue'
 import RenderDialog from '@/components/editor/RenderDialog.vue'
 import ShortcutsDialog from '@/components/editor/ShortcutsDialog.vue'
-import StoryboardPanel from '@/components/editor/StoryboardPanel.vue'
-import OverlayInspector from '@/components/editor/OverlayInspector.vue'
-import TextInspector from '@/components/editor/TextInspector.vue'
 import TimelineCanvas from '@/components/editor/TimelineCanvas.vue'
-import TrackInspector from '@/components/editor/TrackInspector.vue'
-import TranscriptPanel from '@/components/editor/TranscriptPanel.vue'
-import TransitionInspector from '@/components/editor/TransitionInspector.vue'
 import VersionPanel from '@/components/editor/VersionPanel.vue'
 import { useAgentStore } from '@/stores/agent'
 import { useEditingStore } from '@/stores/editing'
 import { formatTimecode, msToPx, pxToMs } from '@/utils/time'
 import { validateVideoFile, MEDIA_ACCEPT } from '@/utils/upload'
 
-type LeftTab = 'assets' | 'storyboard' | 'transcript'
-type RightTab =
-  | 'clip'
-  | 'filter'
-  | 'effect'
-  | 'subtitle'
-  | 'overlay'
-  | 'transition'
-  | 'track'
-  | 'versions'
+type LeftTab = LeftPanelTab
+type RightTab = InspectorTab
+type MobileTab = 'assets' | 'library' | 'storyboard' | 'transcript' | 'inspector' | 'versions' | 'ai'
 
 const route = useRoute()
 const router = useRouter()
@@ -108,6 +95,30 @@ const selectionLocked = computed(() => {
 })
 
 const previewRef = ref<InstanceType<typeof PreviewStage> | null>(null)
+const previewPlaying = ref(false)
+
+function togglePreview(): void {
+  void previewRef.value?.togglePlayback()
+}
+
+function handlePreviewScrub(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (!Number.isFinite(value)) return
+  store.setPlayhead(value)
+}
+
+function handleSlateCommand(command: string): void {
+  if (command === 'versions') openVersions()
+  else if (command === 'check') void handleCheckProject()
+  else if (command === 'refresh') void handleRefresh()
+  else if (command === 'shortcuts') shortcutsVisible.value = true
+}
+
+const sequenceFormatLabel = computed(() => {
+  const format = displaySequence.value?.format
+  if (!format) return ''
+  return `${format.width}×${format.height} · ${format.fps}fps`
+})
 const uploading = ref(false)
 const uploadProgress = ref(0)
 const leftTab = ref<LeftTab>('assets')
@@ -115,6 +126,59 @@ const rightTab = ref<RightTab>('clip')
 const shortcutsVisible = ref(false)
 const renderVisible = ref(false)
 const agentVisible = ref(false)
+const mobileTab = ref<MobileTab>('assets')
+const mobileTabs: Array<{ key: MobileTab; label: string }> = [
+  { key: 'assets', label: '素材' },
+  { key: 'library', label: '素材库' },
+  { key: 'storyboard', label: '分镜' },
+  { key: 'transcript', label: '转录' },
+  { key: 'inspector', label: '检查' },
+  { key: 'versions', label: '版本' },
+  { key: 'ai', label: 'AI' },
+]
+const mobileLeftTab = computed<LeftPanelTab>(() =>
+  mobileTab.value === 'assets' ||
+  mobileTab.value === 'library' ||
+  mobileTab.value === 'storyboard' ||
+  mobileTab.value === 'transcript'
+    ? mobileTab.value
+    : 'assets',
+)
+const isPhone = ref(false)
+let phoneQuery: MediaQueryList | null = null
+
+function syncPhoneMode(): void {
+  isPhone.value = Boolean(phoneQuery?.matches)
+}
+
+function openAgent(): void {
+  if (isPhone.value) mobileTab.value = 'ai'
+  else agentVisible.value = true
+}
+
+function openVersions(): void {
+  if (isPhone.value) mobileTab.value = 'versions'
+  else rightTab.value = 'versions'
+}
+
+const projectCheck = ref<{ valid: boolean; issues: string[]; warnings: string[] } | null>(null)
+const projectCheckOpen = ref(false)
+const checkingProject = ref(false)
+
+async function handleCheckProject(): Promise<void> {
+  const current = store.sequence
+  if (!projectId.value || !current || checkingProject.value) return
+  checkingProject.value = true
+  try {
+    const result = await validateSequence(projectId.value, current.id)
+    projectCheck.value = result
+    projectCheckOpen.value = true
+  } catch (reason) {
+    ElMessage.error(extractErrorMessage(reason))
+  } finally {
+    checkingProject.value = false
+  }
+}
 const speechIntervals = ref<SpeechInterval[]>([])
 let speechRequestToken = 0
 
@@ -228,11 +292,19 @@ watch(
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('pagehide', flushWorkspace)
+  phoneQuery = window.matchMedia('(max-width: 1023px)')
+  syncPhoneMode()
+  phoneQuery.addEventListener('change', syncPhoneMode)
+  if (projectId.value && agent.projectId !== projectId.value) {
+    void agent.restore(projectId.value)
+  }
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('pagehide', flushWorkspace)
+  phoneQuery?.removeEventListener('change', syncPhoneMode)
+  agent.reset()
   flushWorkspace()
 })
 
@@ -262,6 +334,12 @@ watch(
   () => agent.status,
   (status, previous) => {
     if (agent.projectId !== projectId.value) return
+    if (
+      !previous ||
+      !['queued', 'running', 'cancelling', 'awaiting_user'].includes(previous)
+    ) {
+      return
+    }
     const result = agent.turn?.result ?? {}
     const committed = Array.isArray(result.committed_checkpoints)
       ? result.committed_checkpoints.length
@@ -853,7 +931,11 @@ function handleKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <div class="editor-view" @contextmenu="handleRootContextMenu">
+  <div
+    class="editor-view"
+    :class="{ 'editor-view--phone': isPhone }"
+    @contextmenu="handleRootContextMenu"
+  >
     <div v-if="store.loading" class="editor-loading" aria-label="正在加载剪辑工作台">
       <span class="skeleton skeleton-head"></span>
       <div class="skeleton-grid">
@@ -875,65 +957,99 @@ function handleKeydown(event: KeyboardEvent): void {
 
     <template v-else>
       <header class="editor-head">
-        <div class="head-left">
-          <button type="button" class="back-link" @click="goBack">
+        <div class="slate-left">
+          <button type="button" class="back-link" title="返回项目" aria-label="返回项目" @click="goBack">
             <el-icon><ArrowLeft /></el-icon>
-            返回项目
           </button>
-          <div class="title-group">
-            <h1>{{ project.project_name }}</h1>
-            <span class="revision">版本 {{ project.revision }}</span>
-            <span class="save-state" :class="`save-state--${store.saveState}`">
-              {{ saveLabel }}
-            </span>
-            <button type="button" class="version-link" @click="rightTab = 'versions'">
-              版本库
-            </button>
-            <button
-              type="button"
-              class="version-link shortcut-link"
-              title="查看所有快捷键（?）"
-              @click="shortcutsVisible = true"
-            >
-              <el-icon><QuestionFilled /></el-icon>
-              快捷键
-            </button>
+          <div class="slate-title">
+            <span class="slate-kicker">STORYFORGE · EDIT BAY</span>
+            <div class="slate-title-row">
+              <h1 :title="project.project_name">{{ project.project_name }}</h1>
+              <span class="revision">r{{ project.revision }}</span>
+              <span class="save-state" :class="`save-state--${store.saveState}`">
+                {{ saveLabel }}
+              </span>
+            </div>
           </div>
         </div>
-        <div class="head-actions">
-          <el-button
-            type="primary"
-            plain
-            title="让 AI 导演定故事板，剪辑在草稿上粗剪"
-            @click="agentVisible = true"
+
+        <div class="slate-actions">
+          <button
+            type="button"
+            class="slate-btn slate-btn--icon"
+            :disabled="store.saving"
+            title="撤销上一步操作（Ctrl+Z）"
+            aria-label="撤销"
+            @click="handleUndo"
+          >
+            <el-icon><RefreshLeft /></el-icon>
+          </button>
+
+          <button
+            type="button"
+            class="slate-btn slate-btn--paper"
+            aria-label="AI 导演"
+            title="打开 AI 导演与剪辑面板"
+            @click="openAgent"
           >
             <el-icon><MagicStick /></el-icon>
-            AI 剪辑
-          </el-button>
-          <el-button
+            <span class="slate-btn__label">AI 导演</span>
+          </button>
+
+          <el-dropdown trigger="click" @command="handleSlateCommand">
+            <button
+              type="button"
+              class="slate-btn slate-btn--ghost desktop-only"
+              aria-label="更多操作"
+              title="更多操作"
+            >
+              <span>更多</span>
+              <span aria-hidden="true">▾</span>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="versions">版本与快照</el-dropdown-item>
+                <el-dropdown-item command="check">检查工程</el-dropdown-item>
+                <el-dropdown-item command="refresh">刷新工程</el-dropdown-item>
+                <el-dropdown-item divided command="shortcuts">快捷键说明</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+
+          <button
+            type="button"
+            class="slate-btn slate-btn--export"
             :disabled="disabled || !sequence?.duration_ms"
+            aria-label="导出成片"
             title="把当前时间线导出为 MP4"
             @click="renderVisible = true"
           >
             <el-icon><VideoCamera /></el-icon>
-            导出成片
-          </el-button>
+            <span class="slate-btn__label">导出成片</span>
+          </button>
+
           <el-upload
+            class="head-upload desktop-only"
             :auto-upload="false"
             :show-file-list="false"
             :accept="MEDIA_ACCEPT"
             :disabled="uploading || store.saving"
             :on-change="handleUploadChange"
           >
-            <el-button type="primary" :loading="uploading">
+            <button
+              type="button"
+              class="slate-btn slate-btn--icon"
+              title="上传素材"
+              aria-label="上传素材"
+              :disabled="uploading || store.saving"
+            >
               <el-icon><Upload /></el-icon>
-              上传素材
-            </el-button>
+            </button>
           </el-upload>
         </div>
       </header>
 
-      <div v-if="store.saveState === 'conflict'" class="editor-banner editor-banner--conflict">
+      <div v-if="store.saveState === 'conflict'" class="editor-banner editor-banner--conflict" role="alert">
         <div>
           <span>这个项目在另一个窗口被改过。刷新后继续。</span>
           <ul v-if="store.conflict?.changed.length" class="changed-list">
@@ -949,38 +1065,35 @@ function handleKeydown(event: KeyboardEvent): void {
       </div>
 
       <div v-if="draftAvailable" class="editor-banner editor-banner--draft">
-        <div v-if="agent.running">
-          <span v-if="draftMode">
-            AI 正在草稿上剪辑（r{{ agent.draftRevision ?? 0 }}）。当前时间线和预览是草稿，正式文档未变。
+        <div>
+          <span v-if="agent.running">
+            <template v-if="draftMode">
+              AI 正在草稿上剪辑（r{{ agent.draftRevision ?? 0 }}）。当前时间线和预览是草稿，正式文档未变。
+            </template>
+            <template v-else>
+              AI 草稿在后台继续更新（r{{ agent.draftRevision ?? 0 }}）；你正在编辑正式文档。
+            </template>
           </span>
           <span v-else>
-            AI 草稿在后台继续更新（r{{ agent.draftRevision ?? 0 }}）；你正在编辑正式文档。
+            <template v-if="draftMode">
+              {{
+                agent.status === 'awaiting_user'
+                  ? 'AI 正在等你的回答'
+                  : 'AI 草稿已停止但未提交'
+              }}（r{{ agent.draftRevision ?? 0 }}）；当前显示的是草稿。
+            </template>
+            <template v-else>
+              AI 草稿未提交（r{{ agent.draftRevision ?? 0 }}）；你正在编辑正式文档。
+            </template>
           </span>
-          <small v-if="draftMode">
-            可以拖动播放头预览；编辑操作已暂时锁定，切回正式文档即可继续手动编辑。
-          </small>
+          <small v-if="draftMode">可以拖动播放头预览；编辑操作已锁定，切回正式文档即可继续手动编辑。</small>
           <small v-else>切回草稿可以预览 AI 的剪辑结果。</small>
-        </div>
-        <div v-else>
-          <span v-if="draftMode">
-            {{
-              agent.status === 'awaiting_user'
-                ? 'AI 正在等你的回答'
-                : 'AI 草稿已停止但未提交'
-            }}（r{{ agent.draftRevision ?? 0 }}）；当前显示的是草稿。
-          </span>
-          <span v-else>
-            AI 草稿未提交（r{{ agent.draftRevision ?? 0 }}）；你正在编辑正式文档。
-          </span>
-          <small>
-            可以预览或丢弃草稿；丢弃后正式文档保持不变。
-          </small>
         </div>
         <div class="draft-banner-actions">
           <el-button size="small" @click="draftHidden = !draftHidden">
             {{ draftMode ? '查看正式文档' : '查看 AI 草稿' }}
           </el-button>
-          <el-button size="small" @click="agentVisible = true">查看 AI 进度</el-button>
+          <el-button size="small" @click="openAgent">查看 AI 进度</el-button>
           <el-button
             v-if="agent.running"
             size="small"
@@ -1010,34 +1123,33 @@ function handleKeydown(event: KeyboardEvent): void {
         {{ store.error }}
       </div>
 
-      <div class="editor-grid">
-        <div class="left-column">
-          <div class="tab-bar">
-            <button
-              type="button"
-              :class="{ active: leftTab === 'assets' }"
-              @click="leftTab = 'assets'"
-            >
-              素材
-            </button>
-            <button
-              type="button"
-              :class="{ active: leftTab === 'storyboard' }"
-              @click="leftTab = 'storyboard'"
-            >
-              故事板
-            </button>
-            <button
-              type="button"
-              :class="{ active: leftTab === 'transcript' }"
-              @click="leftTab = 'transcript'"
-            >
-              转录
-            </button>
-          </div>
+      <div
+        v-if="projectCheckOpen && projectCheck"
+        class="editor-banner"
+        :class="projectCheck.valid && !projectCheck.warnings.length ? 'editor-banner--ok' : projectCheck.valid ? 'editor-banner--warn' : 'editor-banner--error'"
+        role="status"
+      >
+        <div>
+          <span v-if="projectCheck.valid">
+            工程检查通过{{ projectCheck.warnings.length ? `，有 ${projectCheck.warnings.length} 条警告` : '' }}。
+          </span>
+          <span v-else>工程检查发现 {{ projectCheck.issues.length }} 个问题：</span>
+          <ul v-if="projectCheck.issues.length || projectCheck.warnings.length" class="changed-list">
+            <li v-for="(issue, index) in projectCheck.issues.slice(0, 8)" :key="`issue-${index}`">
+              {{ issue }}
+            </li>
+            <li v-for="(warning, index) in projectCheck.valid ? projectCheck.warnings.slice(0, 8) : []" :key="`warn-${index}`">
+              警告：{{ warning }}
+            </li>
+          </ul>
+        </div>
+        <el-button size="small" @click="projectCheckOpen = false">关闭</el-button>
+      </div>
 
-          <AssetPool
-            v-if="leftTab === 'assets'"
+      <div class="editor-layout">
+        <aside v-if="!isPhone" class="left-column">
+          <LeftPanelHost
+            v-model:tab="leftTab"
             :project="project"
             :busy="disabled"
             :uploading="uploading"
@@ -1053,266 +1165,290 @@ function handleKeydown(event: KeyboardEvent): void {
             @replace="handleReplaceAsset"
             @update-library="handleUpdateLibraryAsset"
           />
-          <StoryboardPanel v-else-if="leftTab === 'storyboard'" />
-          <TranscriptPanel v-else />
-        </div>
+        </aside>
 
-        <div class="editor-center">
-          <PreviewStage
-            ref="previewRef"
-            :project-id="projectId"
-            :playhead-ms="store.playheadMs"
-            :fps="fps"
-            :sequence="displaySequence"
-            :assets-by-id="displayAssetsById"
-            :fonts="displayProject?.fonts ?? []"
-            :text-styles="displayProject?.text_styles ?? []"
-            :default-style-id="displayProject?.settings.default_text_style_id ?? null"
-            @update-playhead="store.setPlayheadQuiet"
-            @seek-playhead="store.setPlayhead"
-            @show-shortcuts="shortcutsVisible = true"
-          />
-
-          <section class="timeline-panel">
-            <div class="timeline-toolbar">
-              <div class="toolbar-group">
-                <el-button
-                  size="small"
-                  :disabled="disabled"
-                  title="撤销上一步操作（Ctrl+Z）"
-                  @click="handleUndo"
-                >
-                  <el-icon><RefreshLeft /></el-icon>
-                  撤销
-                </el-button>
-                <el-button
-                  size="small"
-                  :disabled="!canSplit"
-                  title="在播放头处分割主选中片段（S）"
-                  @click="handleSplit"
-                >
-                  <el-icon><Scissor /></el-icon>
-                  分割
-                </el-button>
-                <el-button
-                  size="small"
-                  :disabled="!selectedCount || disabled || selectionLocked"
-                  title="删除选中片段（Delete / Backspace）"
-                  @click="handleDelete"
-                >
-                  <el-icon><Delete /></el-icon>
-                  删除
-                  <span v-if="selectedCount > 1" class="button-count">{{ selectedCount }}</span>
-                </el-button>
-                <el-button
-                  size="small"
-                  :disabled="disabled"
-                  title="在播放头处添加标记（M）"
-                  @click="handleAddMarker"
-                >
-                  <el-icon><Plus /></el-icon>
-                  标记
-                </el-button>
-                <el-button
-                  size="small"
-                  :disabled="disabled"
-                  title="在播放头处添加一条自定义文字"
-                  @click="handleCreateText"
-                >
-                  <el-icon><EditPen /></el-icon>
-                  文字
-                </el-button>
-                <el-dropdown :disabled="disabled" @command="handleAddTrack">
-                  <el-button size="small" :disabled="disabled" title="添加视频/音频/字幕轨道">
-                    <el-icon><Plus /></el-icon>
-                    轨道
-                  </el-button>
-                  <template #dropdown>
-                    <el-dropdown-menu>
-                      <el-dropdown-item command="video">添加视频轨</el-dropdown-item>
-                      <el-dropdown-item command="audio">添加音频轨</el-dropdown-item>
-                      <el-dropdown-item command="subtitle">添加字幕轨</el-dropdown-item>
-                    </el-dropdown-menu>
-                  </template>
-                </el-dropdown>
-                <el-button
-                  v-if="store.selectedGroup"
-                  size="small"
-                  :disabled="disabled"
-                  title="解除音视频联动（L）"
-                  @click="handleUnlink"
-                >
-                  <el-icon><Link /></el-icon>
-                  解除联动
-                </el-button>
+        <main class="editor-center">
+          <section class="stage-console">
+            <header class="stage-head">
+              <div class="stage-head__title">
+                <span class="stage-kicker">SEQUENCE</span>
+                <strong>{{ displaySequence.name }}</strong>
+                <span class="stage-format">{{ sequenceFormatLabel }}</span>
               </div>
+              <div class="stage-head__meta">
+                <span class="stage-pill">{{ displaySequence.tracks.length }} 轨</span>
+                <span class="stage-pill">
+                  {{ displaySequence.tracks.reduce((total, track) => total + track.items.length, 0) }} 片段
+                </span>
+                <span v-if="draftMode" class="stage-pill stage-pill--draft">
+                  AI 草稿 r{{ agent.draftRevision ?? 0 }} · 只读
+                </span>
+                <span v-else-if="store.saveState === 'conflict'" class="stage-pill stage-pill--danger">
+                  冲突只读
+                </span>
+              </div>
+            </header>
 
-              <span class="toolbar-time">{{ formatTimecode(store.playheadMs, fps) }}</span>
-              <span v-if="selectedCount > 1" class="selection-count">
-                已选 {{ selectedCount }} 个片段
+            <section class="preview-dock" aria-label="预览">
+              <PreviewStage
+                ref="previewRef"
+                :project-id="projectId"
+                :playhead-ms="store.playheadMs"
+                :fps="fps"
+                :sequence="displaySequence"
+                :assets-by-id="displayAssetsById"
+                :fonts="displayProject?.fonts ?? []"
+                :text-styles="displayProject?.text_styles ?? []"
+                :default-style-id="displayProject?.settings.default_text_style_id ?? null"
+                @update-playhead="store.setPlayheadQuiet"
+                @seek-playhead="store.setPlayhead"
+                @show-shortcuts="shortcutsVisible = true"
+                @update:playing="previewPlaying = $event"
+              />
+            </section>
+
+            <div class="stage-bar">
+              <button
+                type="button"
+                class="stage-play"
+                :disabled="!displaySequence.duration_ms"
+                :aria-label="previewPlaying ? '暂停' : '播放'"
+                :title="previewPlaying ? '暂停（空格）' : '播放（空格）'"
+                @click="togglePreview"
+              >
+                <el-icon :size="15">
+                  <VideoPause v-if="previewPlaying" />
+                  <VideoPlay v-else />
+                </el-icon>
+              </button>
+              <div class="stage-time">
+                <strong>{{ formatTimecode(store.playheadMs, fps) }}</strong>
+                <span>/ {{ formatTimecode(displaySequence.duration_ms, fps) }}</span>
+              </div>
+              <input
+                class="stage-scrub"
+                type="range"
+                min="0"
+                :max="Math.max(1, displaySequence.duration_ms)"
+                step="1"
+                :value="store.playheadMs"
+                :disabled="!displaySequence.duration_ms"
+                aria-label="播放进度"
+                :style="{ '--progress': `${displaySequence.duration_ms ? Math.min(100, Math.max(0, (store.playheadMs / displaySequence.duration_ms) * 100)) : 0}%` }"
+                @input="handlePreviewScrub"
+              />
+              <span class="stage-hint">
+                {{ draftMode ? 'AI 草稿预览' : store.saveState === 'conflict' ? '冲突只读，刷新后继续' : '空格播放 · S 分割 · M 标记' }}
               </span>
-
-              <div class="toolbar-group">
-                <el-select
-                  v-model="store.rippleMode"
-                  size="small"
-                  class="mode-select"
-                  :disabled="disabled"
-                >
-                  <el-option label="留空删除" value="lift" />
-                  <el-option label="波纹删除" value="ripple" />
-                </el-select>
-                <el-select
-                  v-model="store.rippleScope"
-                  size="small"
-                  class="scope-select"
-                  :disabled="disabled"
-                >
-                  <el-option label="联动组" value="linked" />
-                  <el-option label="整条轨" value="track" />
-                  <el-option label="所有轨" value="all_tracks" />
-                </el-select>
-                <el-button
-                  size="small"
-                  circle
-                  :disabled="disabled && !draftMode"
-                  title="缩小时间线（也可在轨道区使用 Ctrl+滚轮）"
-                  @click="zoomOut"
-                >
-                  <el-icon><ZoomOut /></el-icon>
-                </el-button>
-                <span class="zoom-value">{{ Math.round(store.pxPerSecond) }} px/s</span>
-                <el-button
-                  size="small"
-                  circle
-                  :disabled="disabled && !draftMode"
-                  title="放大时间线（也可在轨道区使用 Ctrl+滚轮）"
-                  @click="zoomIn"
-                >
-                  <el-icon><ZoomIn /></el-icon>
-                </el-button>
-                <el-button
-                  size="small"
-                  :disabled="disabled && !draftMode"
-                  title="让整条时间线适配窗口"
-                  @click="fitTimeline"
-                >
-                  <el-icon><FullScreen /></el-icon>
-                  适配
-                </el-button>
-              </div>
             </div>
 
-            <TimelineCanvas
-              :project-id="projectId"
-              :sequence="displaySequence"
-              :assets-by-id="displayAssetsById"
-              :transition-catalog="store.transitionCatalog"
-              :playhead-ms="store.playheadMs"
-              :px-per-second="store.pxPerSecond"
-              :scroll-ms="store.scrollMs"
-              :selected-item-id="store.selectedItemId"
-              :selected-item-ids="store.selectedItemIds"
-              :selected-transition-id="store.selectedTransitionId"
-              :disabled="disabled && !draftMode"
-              :readonly="draftMode"
-              :warnings="displayWarnings"
-              :speech-intervals="speechIntervals"
-              :has-clipboard="store.clipboard.length > 0"
-              @select-item="store.selectItem"
-              @select-item-only="store.selectItemOnly"
-              @toggle-select="store.toggleItemSelection"
-              @select-items="handleSelectItems"
-              @select-transition="store.selectTransition"
-              @set-playhead="store.setPlayhead"
-              @scroll="store.setScrollMs"
-              @add-asset="handleDropAdd"
-              @move-items="handleMoveItems"
-              @trim-item="trimItem"
-              @update-track="handleUpdateTrack"
-              @delete-item="handleDeleteItemById"
-              @split-item-at="handleSplitItemAt"
-              @unlink-item="handleUnlinkItem"
-              @delete-marker="handleDeleteMarker"
-              @delete-transition="handleDeleteTransition"
-              @add-marker-at="handleAddMarkerAt"
-              @fit-timeline="fitTimeline"
-              @show-shortcuts="shortcutsVisible = true"
-              @undo="handleUndo"
-              @copy-selection="handleCopy"
-              @paste-at-playhead="handlePaste"
-              @duplicate-selection="handleDuplicate"
-              @zoom-at="handleZoomAt"
-              @playhead-drag-start="handlePlayheadDragStart"
-              @add-track="handleAddTrack"
-              @delete-track="handleDeleteTrack"
-              @move-item-to-track="handleMoveItemToTrack"
-            />
+            <section class="timeline-panel" aria-label="时间线">
+              <div class="timeline-toolbar">
+                <div class="tool-cluster">
+                  <span class="tool-label">编辑</span>
+                  <button
+                    type="button"
+                    class="tl-btn"
+                    :disabled="disabled"
+                    title="撤销上一步操作（Ctrl+Z）"
+                    aria-label="撤销"
+                    @click="handleUndo"
+                  >
+                    <el-icon><RefreshLeft /></el-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="tl-btn"
+                    :disabled="!canSplit"
+                    title="在播放头处分割（S）"
+                    aria-label="分割"
+                    @click="handleSplit"
+                  >
+                    <el-icon><Scissor /></el-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="tl-btn"
+                    :disabled="!selectedCount || disabled || selectionLocked"
+                    title="删除选中片段（Delete）"
+                    aria-label="删除"
+                    @click="handleDelete"
+                  >
+                    <el-icon><Delete /></el-icon>
+                    <span v-if="selectedCount > 1" class="tool-badge">{{ selectedCount }}</span>
+                  </button>
+                  <button
+                    v-if="store.selectedGroup"
+                    type="button"
+                    class="tl-btn"
+                    :disabled="disabled"
+                    title="解除音视频联动（L）"
+                    aria-label="解除联动"
+                    @click="handleUnlink"
+                  >
+                    <el-icon><Link /></el-icon>
+                  </button>
+                </div>
+
+                <div class="tool-cluster">
+                  <span class="tool-label">添加</span>
+                  <button
+                    type="button"
+                    class="tl-btn"
+                    :disabled="disabled"
+                    title="在播放头处添加文字"
+                    aria-label="添加文字"
+                    @click="handleCreateText"
+                  >
+                    <el-icon><EditPen /></el-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="tl-btn"
+                    :disabled="disabled"
+                    title="在播放头处添加标记（M）"
+                    aria-label="添加标记"
+                    @click="handleAddMarker"
+                  >
+                    <el-icon><Plus /></el-icon>
+                  </button>
+                  <el-dropdown :disabled="disabled" @command="handleAddTrack">
+                    <button
+                      type="button"
+                      class="tl-btn tl-btn--text"
+                      :disabled="disabled"
+                      title="添加视频/音频/字幕/叠加轨道"
+                    >
+                      <el-icon><Plus /></el-icon>
+                      <span>轨道</span>
+                    </button>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item command="video">添加视频轨</el-dropdown-item>
+                        <el-dropdown-item command="audio">添加音频轨</el-dropdown-item>
+                        <el-dropdown-item command="subtitle">添加字幕轨</el-dropdown-item>
+                        <el-dropdown-item command="overlay">添加叠加轨</el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
+                  <button
+                    type="button"
+                    class="tl-btn"
+                    :disabled="checkingProject"
+                    title="校验当前序列的片段、轨道和引用"
+                    aria-label="检查工程"
+                    @click="handleCheckProject"
+                  >
+                    <el-icon><CircleCheck /></el-icon>
+                  </button>
+                </div>
+
+                <div class="tool-cluster tool-cluster--right">
+                  <span class="toolbar-time">{{ formatTimecode(store.playheadMs, fps) }}</span>
+                  <span v-if="selectedCount > 1" class="selection-count">已选 {{ selectedCount }}</span>
+                  <label class="tool-select-wrap" title="删除模式">
+                    <select v-model="store.rippleMode" class="tool-select" :disabled="disabled">
+                      <option value="lift">留空</option>
+                      <option value="ripple">波纹</option>
+                    </select>
+                  </label>
+                  <label class="tool-select-wrap" title="波纹范围">
+                    <select v-model="store.rippleScope" class="tool-select" :disabled="disabled">
+                      <option value="linked">联动组</option>
+                      <option value="track">整条轨</option>
+                      <option value="all_tracks">所有轨</option>
+                    </select>
+                  </label>
+                  <div class="zoom-cluster">
+                    <button
+                      type="button"
+                      class="tl-btn"
+                      :disabled="disabled && !draftMode"
+                      title="缩小时间线（Ctrl+滚轮）"
+                      aria-label="缩小时间线"
+                      @click="zoomOut"
+                    >
+                      <el-icon><ZoomOut /></el-icon>
+                    </button>
+                    <span class="zoom-value">{{ Math.round(store.pxPerSecond) }}</span>
+                    <button
+                      type="button"
+                      class="tl-btn"
+                      :disabled="disabled && !draftMode"
+                      title="放大时间线（Ctrl+滚轮）"
+                      aria-label="放大时间线"
+                      @click="zoomIn"
+                    >
+                      <el-icon><ZoomIn /></el-icon>
+                    </button>
+                    <button
+                      type="button"
+                      class="tl-btn"
+                      :disabled="disabled && !draftMode"
+                      title="让整条时间线适配窗口"
+                      aria-label="适配时间线"
+                      @click="fitTimeline"
+                    >
+                      <el-icon><FullScreen /></el-icon>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="timeline-canvas-host">
+                <TimelineCanvas
+                  :project-id="projectId"
+                  :sequence="displaySequence"
+                  :assets-by-id="displayAssetsById"
+                  :transition-catalog="store.transitionCatalog"
+                  :playhead-ms="store.playheadMs"
+                  :px-per-second="store.pxPerSecond"
+                  :scroll-ms="store.scrollMs"
+                  :selected-item-id="store.selectedItemId"
+                  :selected-item-ids="store.selectedItemIds"
+                  :selected-transition-id="store.selectedTransitionId"
+                  :disabled="disabled && !draftMode"
+                  :readonly="draftMode"
+                  :warnings="displayWarnings"
+                  :speech-intervals="speechIntervals"
+                  :has-clipboard="store.clipboard.length > 0"
+                  @select-item="store.selectItem"
+                  @select-item-only="store.selectItemOnly"
+                  @toggle-select="store.toggleItemSelection"
+                  @select-items="handleSelectItems"
+                  @select-transition="store.selectTransition"
+                  @set-playhead="store.setPlayhead"
+                  @scroll="store.setScrollMs"
+                  @add-asset="handleDropAdd"
+                  @move-items="handleMoveItems"
+                  @trim-item="trimItem"
+                  @update-track="handleUpdateTrack"
+                  @delete-item="handleDeleteItemById"
+                  @split-item-at="handleSplitItemAt"
+                  @unlink-item="handleUnlinkItem"
+                  @delete-marker="handleDeleteMarker"
+                  @delete-transition="handleDeleteTransition"
+                  @add-marker-at="handleAddMarkerAt"
+                  @fit-timeline="fitTimeline"
+                  @show-shortcuts="shortcutsVisible = true"
+                  @undo="handleUndo"
+                  @copy-selection="handleCopy"
+                  @paste-at-playhead="handlePaste"
+                  @duplicate-selection="handleDuplicate"
+                  @zoom-at="handleZoomAt"
+                  @playhead-drag-start="handlePlayheadDragStart"
+                  @add-track="handleAddTrack"
+                  @delete-track="handleDeleteTrack"
+                  @move-item-to-track="handleMoveItemToTrack"
+                />
+              </div>
+            </section>
           </section>
-        </div>
+        </main>
 
-        <div class="right-column">
-          <div class="tab-bar tab-bar--right">
-            <button
-              type="button"
-              :class="{ active: rightTab === 'clip' }"
-              @click="rightTab = 'clip'"
-            >
-              片段
-            </button>
-            <button
-              type="button"
-              :class="{ active: rightTab === 'filter' }"
-              @click="rightTab = 'filter'"
-            >
-              滤镜
-            </button>
-            <button
-              type="button"
-              :class="{ active: rightTab === 'effect' }"
-              @click="rightTab = 'effect'"
-            >
-              效果
-            </button>
-            <button
-              type="button"
-              :class="{ active: rightTab === 'subtitle' }"
-              @click="rightTab = 'subtitle'"
-            >
-              文字
-            </button>
-            <button
-              type="button"
-              :class="{ active: rightTab === 'overlay' }"
-              @click="rightTab = 'overlay'"
-            >
-              叠加
-            </button>
-            <button
-              type="button"
-              :class="{ active: rightTab === 'transition' }"
-              @click="rightTab = 'transition'"
-            >
-              转场
-            </button>
-            <button
-              type="button"
-              :class="{ active: rightTab === 'track' }"
-              @click="rightTab = 'track'"
-            >
-              轨道
-            </button>
-            <button
-              type="button"
-              :class="{ active: rightTab === 'versions' }"
-              @click="rightTab = 'versions'"
-            >
-              版本
-            </button>
-          </div>
-
-          <ClipInspector
-            v-if="rightTab === 'clip'"
+        <aside v-if="!isPhone" class="right-column">
+          <InspectorHost
+            v-model:tab="rightTab"
             :item="selectedItem"
             :asset="selectedAsset"
             :fps="fps"
@@ -1324,14 +1460,71 @@ function handleKeydown(event: KeyboardEvent): void {
             @delete="handleDelete"
             @unlink="handleUnlink"
           />
-          <FilterInspector v-else-if="rightTab === 'filter'" />
-          <EffectInspector v-else-if="rightTab === 'effect'" />
-          <TextInspector v-else-if="rightTab === 'subtitle'" />
-          <OverlayInspector v-else-if="rightTab === 'overlay'" />
-          <TransitionInspector v-else-if="rightTab === 'transition'" />
-          <TrackInspector v-else-if="rightTab === 'track'" />
-          <VersionPanel v-else />
-        </div>
+        </aside>
+
+        <section v-if="isPhone" class="mobile-panel" aria-live="polite">
+          <LeftPanelHost
+            v-if="
+              mobileTab === 'assets' ||
+              mobileTab === 'library' ||
+              mobileTab === 'storyboard' ||
+              mobileTab === 'transcript'
+            "
+            :tab="mobileLeftTab"
+            :project="project"
+            :busy="disabled"
+            :uploading="uploading"
+            :upload-progress="uploadProgress"
+            :selected-asset-id="store.selectedAssetId"
+            :link-audio="store.linkAudio"
+            @update:tab="mobileTab = $event"
+            @add="addAsset"
+            @select="store.selectAsset"
+            @update:link-audio="store.linkAudio = $event"
+            @upload="handleUploadFile"
+            @refresh="handleRefresh"
+            @delete="handleDeleteAsset"
+            @replace="handleReplaceAsset"
+            @update-library="handleUpdateLibraryAsset"
+          />
+          <InspectorHost
+            v-else-if="mobileTab === 'inspector'"
+            v-model:tab="rightTab"
+            :item="selectedItem"
+            :asset="selectedAsset"
+            :fps="fps"
+            :playhead-ms="store.playheadMs"
+            :disabled="disabled || selectedTrackLocked"
+            :track-type="store.selectedTrack?.type ?? null"
+            :linked="Boolean(store.selectedGroup)"
+            @split="handleSplit"
+            @delete="handleDelete"
+            @unlink="handleUnlink"
+          />
+          <div v-else-if="mobileTab === 'versions'" class="mobile-panel__scroll">
+            <VersionPanel />
+          </div>
+          <AgentPanel
+            v-else-if="mobileTab === 'ai' && projectId"
+            :project-id="projectId"
+            :assets-by-id="store.assetsById"
+            :selected-item-ids="store.selectedItemIds"
+            :playhead-ms="store.playheadMs"
+          />
+        </section>
+
+        <nav v-if="isPhone" class="mobile-tabs" aria-label="编辑面板">
+          <button
+            v-for="entry in mobileTabs"
+            :key="entry.key"
+            type="button"
+            :class="{ active: mobileTab === entry.key }"
+            :aria-current="mobileTab === entry.key ? 'page' : undefined"
+            @click="mobileTab = entry.key"
+          >
+            {{ entry.label }}
+          </button>
+        </nav>
       </div>
     </template>
 
@@ -1339,9 +1532,10 @@ function handleKeydown(event: KeyboardEvent): void {
     <RenderDialog v-model="renderVisible" />
 
     <el-drawer
+      v-if="!isPhone"
       v-model="agentVisible"
       title="AI 剪辑"
-      size="460px"
+      size="440px"
       append-to-body
       class="agent-drawer"
     >
@@ -1358,133 +1552,268 @@ function handleKeydown(event: KeyboardEvent): void {
 
 <style scoped>
 .editor-view {
-  min-height: calc(100vh - 66px);
-}
+  --line: var(--ed-line);
+  --line-strong: var(--ed-line-strong);
+  --panel: var(--ed-surface);
+  --panel-raised: var(--paper-50);
+  --panel-soft: var(--ed-surface-2);
+  --surface-soft: var(--ed-surface-2);
+  --surface-tint: var(--ed-surface-2);
+  --text: var(--ink-900);
+  --text-soft: var(--ink-700);
+  --muted: var(--ink-500);
+  --faint: var(--ink-300);
+  --ember: var(--thread-600);
+  --ember-bright: var(--thread-600);
+  --ember-soft: var(--thread-100);
 
-.editor-head {
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--line);
+  height: 100dvh;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--ink-900);
+  background:
+    radial-gradient(circle at 20% 0%, rgba(255, 246, 228, 0.5), transparent 46%),
+    var(--ed-bg);
+  font-family: var(--font-body);
 }
 
-.head-left {
+/* ---------- 顶栏：剪辑场记条 ---------- */
+.editor-head {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  min-height: 58px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 16px;
+  background: var(--paper-100);
+  border-bottom: 1px solid rgba(35, 28, 22, 0.55);
+  box-shadow: 0 8px 20px -18px rgba(35, 28, 22, 0.7);
+}
+
+.editor-head::after {
+  position: absolute;
+  right: 0;
+  bottom: -2px;
+  left: 0;
+  height: 4px;
+  background-image: var(--grain);
+  background-size: 140px 140px;
+  content: "";
+  mix-blend-mode: multiply;
+  opacity: 0.06;
+  pointer-events: none;
+}
+
+.slate-left {
+  display: flex;
   min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 12px;
 }
 
 .back-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
   padding: 0;
-  border: 0;
-  margin-bottom: 6px;
-  color: var(--muted);
-  font-size: 11px;
-  cursor: pointer;
-  background: transparent;
-  transition: color 160ms ease;
+  place-items: center;
+  color: var(--ink-900);
+  background: var(--paper-50);
+  border: 1px solid var(--ink-900);
+  border-radius: 3px;
+  box-shadow: 2px 2px 0 rgba(35, 28, 22, 0.78);
+  transition:
+    transform var(--dur-fast) var(--ease-paper),
+    box-shadow var(--dur-fast) var(--ease-paper),
+    color var(--dur-fast);
 }
 
 .back-link:hover {
-  color: var(--ember);
+  color: var(--thread-600);
+  box-shadow: 3px 3px 0 rgba(35, 28, 22, 0.82);
+  transform: translate(-1px, -1px);
 }
 
-.title-group {
+.slate-title {
   display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.slate-kicker {
+  color: var(--ink-500);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.16em;
+  white-space: nowrap;
+}
+
+.slate-title-row {
+  display: flex;
+  min-width: 0;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 9px;
+  gap: 8px;
 }
 
-.title-group h1 {
+.slate-title h1 {
+  overflow: hidden;
+  margin: 0;
+  color: var(--ink-900);
   font-family: var(--font-display);
-  font-size: clamp(22px, 2.6vw, 30px);
+  font-size: 20px;
   font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
+  line-height: 1.18;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.revision {
-  padding: 2px 8px;
-  border-radius: 999px;
-  color: var(--faint);
+.revision,
+.save-state {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  color: var(--ink-500);
+  background: rgba(252, 248, 238, 0.7);
+  border: 1px solid var(--ed-line-strong);
+  border-radius: 2px;
   font-family: var(--font-mono);
   font-size: 9px;
-  background: var(--surface-soft);
-}
-
-.save-state {
-  color: var(--faint);
-  font-size: 10px;
+  line-height: 1.6;
+  white-space: nowrap;
 }
 
 .save-state--saved {
   color: var(--success);
+  border-color: rgba(62, 106, 78, 0.35);
 }
 
 .save-state--saving {
-  color: #a97623;
+  color: var(--warning);
+  border-color: rgba(165, 102, 20, 0.4);
 }
 
 .save-state--conflict,
 .save-state--error {
-  color: var(--danger);
+  color: var(--thread-700);
+  background: var(--thread-100);
+  border-color: rgba(182, 58, 46, 0.45);
 }
 
-.version-link {
-  padding: 0;
-  border: 0;
-  color: var(--ember-bright);
-  font-size: 10px;
-  cursor: pointer;
-  background: transparent;
-}
-
-.shortcut-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: 2px;
-  color: var(--muted);
-}
-
-.head-actions {
+.slate-actions {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 8px;
 }
 
-.head-actions :deep(.el-upload) {
+.slate-btn {
+  display: inline-flex;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  color: var(--ink-900);
+  background: var(--paper-50);
+  border: 1px solid var(--ink-900);
+  border-radius: 3px;
+  box-shadow: 2px 2px 0 rgba(35, 28, 22, 0.78);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition:
+    transform var(--dur-fast) var(--ease-paper),
+    box-shadow var(--dur-fast) var(--ease-paper),
+    background-color var(--dur-fast);
+}
+
+.slate-btn:hover:not(:disabled) {
+  box-shadow: 3px 3px 0 rgba(35, 28, 22, 0.82);
+  transform: translate(-1px, -1px);
+}
+
+.slate-btn:active:not(:disabled) {
+  box-shadow: 1px 1px 0 rgba(35, 28, 22, 0.82);
+  transform: translate(1px, 1px);
+}
+
+.slate-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.slate-btn--icon {
+  width: 34px;
+  padding: 0;
+}
+
+.slate-btn--paper {
+  background: var(--paper-50);
+}
+
+.slate-btn--ghost {
+  color: var(--ink-700);
+  background: transparent;
+  border-color: var(--ink-300);
+  box-shadow: none;
+}
+
+.slate-btn--ghost:hover:not(:disabled) {
+  background: var(--paper-50);
+  border-color: var(--ink-900);
+  box-shadow: none;
+  transform: none;
+}
+
+.slate-btn--export {
+  color: var(--paper-50);
+  background: var(--thread-600);
+  border-color: var(--thread-700);
+  box-shadow: 2px 2px 0 var(--ink-900);
+}
+
+.slate-btn--export:hover:not(:disabled) {
+  color: var(--paper-50);
+  background: var(--thread-700);
+  box-shadow: 3px 3px 0 var(--ink-900);
+}
+
+.head-upload :deep(.el-upload) {
   display: inline-flex;
 }
 
+/* ---------- 横幅 ---------- */
 .editor-banner {
   display: flex;
+  flex: 0 0 auto;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  gap: 10px;
+  margin: 6px 12px 0;
+  padding: 7px 10px;
+  border: 1px solid var(--ed-line-strong);
+  border-radius: 4px;
+  background: var(--paper-50);
   font-size: 11px;
+  line-height: 1.5;
 }
 
 .editor-banner--conflict {
-  border-color: #f0d3cf;
-  color: #a8584d;
-  background: #fdf4f2;
+  color: var(--thread-700);
+  background: var(--thread-100);
+  border-color: rgba(182, 58, 46, 0.5);
 }
 
 .editor-banner--draft {
-  border-color: var(--el-color-primary-light-7);
-  color: var(--el-color-primary-dark-2);
-  background: var(--el-color-primary-light-9);
+  color: var(--ink-900);
+  background: var(--note-yellow);
+  border-color: rgba(165, 102, 20, 0.45);
 }
 
 .editor-banner--draft span {
@@ -1494,191 +1823,536 @@ function handleKeydown(event: KeyboardEvent): void {
 
 .editor-banner--draft small {
   display: block;
-  margin-top: 2px;
-  color: var(--el-text-color-secondary);
+  margin-top: 1px;
+  color: var(--ink-700);
+}
+
+.editor-banner--recover {
+  color: var(--ink-700);
+  background: var(--paper-100);
+}
+
+.editor-banner--error {
+  color: var(--danger);
+  background: var(--thread-100);
+  border-color: rgba(166, 47, 37, 0.4);
+}
+
+.editor-banner--ok {
+  color: var(--success);
+  background: #e6efe5;
+  border-color: rgba(62, 106, 78, 0.4);
+}
+
+.editor-banner--warn {
+  color: var(--warning);
+  background: #f8edcf;
+  border-color: rgba(165, 102, 20, 0.4);
 }
 
 .draft-banner-actions {
   display: flex;
-  gap: 6px;
   flex: 0 0 auto;
-}
-
-.editor-banner--recover {
-  border-color: #f4e3c5;
-  color: #8a7560;
-  background: #fdf8ee;
-}
-
-.editor-banner--error {
-  border-color: #f0d3cf;
-  color: #a8584d;
-  background: #fdf4f2;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .changed-list {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   padding-left: 16px;
-  color: #a97a73;
   font-family: var(--font-mono);
-  font-size: 9px;
-  line-height: 1.6;
+  font-size: 10px;
+  line-height: 1.5;
 }
 
-.editor-grid {
+/* ---------- 工作台网格 ---------- */
+.editor-layout {
   display: grid;
-  align-items: start;
-  gap: 14px;
-  grid-template-columns: 280px minmax(0, 1fr) 300px;
+  min-height: 0;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(292px, 21.5vw) minmax(0, 1fr) minmax(326px, 24.5vw);
+  gap: 10px;
+  padding: 10px 12px 12px;
 }
 
 .left-column,
 .right-column {
   display: flex;
   min-width: 0;
+  min-height: 0;
   flex-direction: column;
-  gap: 8px;
+  overflow: hidden;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line-strong);
+  border-radius: 6px;
+  box-shadow: 0 12px 26px -22px rgba(35, 28, 22, 0.75);
 }
 
-.tab-bar {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--surface-soft);
-}
-
-.tab-bar button {
-  flex: 1;
-  min-width: 0;
-  padding: 5px 3px;
-  border: 0;
-  border-radius: 8px;
-  color: var(--muted);
-  font-size: 10px;
-  white-space: nowrap;
-  cursor: pointer;
-  background: transparent;
-}
-
-.tab-dot {
-  display: inline-block;
-  width: 5px;
-  height: 5px;
-  margin-left: 3px;
-  border-radius: 50%;
-  vertical-align: middle;
-  background: var(--ember);
-}
-
-
-.tab-bar button.active {
-  color: var(--text);
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(38, 50, 45, 0.08);
-}
-
-.tab-bar--right {
-  overflow-x: auto;
-}
-
-.tab-bar--right button {
-  flex: 0 0 auto;
-  padding-right: 7px;
-  padding-left: 7px;
-}
-
+/* ---------- 中央舞台控制台 ---------- */
 .editor-center {
   display: flex;
   min-width: 0;
-  flex-direction: column;
-  gap: 12px;
+  min-height: 0;
 }
 
-.timeline-panel {
+.stage-console {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  grid-template-rows: 32px minmax(170px, 1.1fr) 38px minmax(210px, 0.9fr);
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: #ffffff;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-line-strong);
+  border-radius: 6px;
+  box-shadow: 0 14px 30px -24px rgba(35, 28, 22, 0.8);
+}
+
+.stage-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 12px;
+  color: var(--paper-100);
+  background: var(--ink-900);
+  border-bottom: 1px solid #000;
+}
+
+.stage-head__title {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.stage-kicker {
+  color: rgba(246, 238, 221, 0.48);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.15em;
+}
+
+.stage-head__title strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-format {
+  color: rgba(246, 238, 221, 0.6);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.stage-head__meta {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+}
+
+.stage-pill {
+  padding: 1px 6px;
+  color: rgba(246, 238, 221, 0.8);
+  border: 1px solid rgba(246, 238, 221, 0.22);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  white-space: nowrap;
+}
+
+.stage-pill--draft {
+  color: var(--ink-900);
+  background: var(--note-yellow);
+  border-color: var(--note-yellow);
+}
+
+.stage-pill--danger {
+  color: var(--paper-50);
+  background: var(--thread-600);
+  border-color: var(--thread-600);
+}
+
+.preview-dock {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ed-stage);
+}
+
+.preview-dock :deep(.preview-stage) {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  border: 0;
+  border-radius: 0;
+  background: var(--ed-stage);
+}
+
+.preview-dock :deep(.preview-head),
+.preview-dock :deep(.transport),
+.preview-dock :deep(.preview-foot) {
+  display: none;
+}
+
+.preview-dock :deep(.video-stage) {
+  height: auto !important;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding: 10px;
+  background:
+    radial-gradient(circle at 50% 44%, #2b241e 0%, var(--ed-stage) 68%) !important;
+  border: 0 !important;
+}
+
+.preview-dock :deep(.preview-frame) {
+  max-width: 100%;
+  max-height: 100%;
+  border: 0 !important;
+  border-radius: 1px;
+  box-shadow: 0 0 0 1px rgba(255, 250, 240, 0.1), 0 22px 44px rgba(0, 0, 0, 0.5);
+}
+
+.preview-dock :deep(.frame-play) {
+  color: var(--paper-50) !important;
+  background: var(--thread-600) !important;
+  border: 1px solid rgba(255, 250, 240, 0.85) !important;
+  border-radius: 999px !important;
+}
+
+/* 走带条 */
+.stage-bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  background: var(--paper-100);
+  border-top: 1px solid rgba(35, 28, 22, 0.55);
+  border-bottom: 1px solid var(--ed-line-strong);
+}
+
+.stage-play {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  padding: 0;
+  place-items: center;
+  color: var(--paper-50);
+  background: var(--thread-600);
+  border: 1px solid var(--thread-700);
+  border-radius: 50%;
+  box-shadow: 0 2px 0 rgba(35, 28, 22, 0.45);
+}
+
+.stage-play:hover:not(:disabled) {
+  background: var(--ink-900);
+  border-color: var(--ink-900);
+}
+
+.stage-play:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.stage-time {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: baseline;
+  gap: 4px;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.stage-time strong {
+  color: var(--ink-900);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.stage-time span {
+  color: var(--ink-500);
+  font-size: 10px;
+}
+
+.stage-scrub {
+  height: 6px;
+  min-width: 30px;
+  flex: 1 1 auto;
+  appearance: none;
+  background: linear-gradient(
+    90deg,
+    var(--thread-600) var(--progress, 0%),
+    var(--paper-300) var(--progress, 0%)
+  );
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.stage-scrub::-webkit-slider-thumb {
+  width: 13px;
+  height: 13px;
+  appearance: none;
+  background: var(--paper-50);
+  border: 2px solid var(--thread-600);
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(35, 28, 22, 0.35);
+}
+
+.stage-scrub::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  background: var(--paper-50);
+  border: 2px solid var(--thread-600);
+  border-radius: 50%;
+}
+
+.stage-hint {
+  max-width: 210px;
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--ink-500);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 时间线 */
+.timeline-panel {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--ed-surface);
 }
 
 .timeline-toolbar {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--line);
+  padding: 7px 10px;
+  overflow-x: auto;
+  background: var(--ed-surface-2);
+  border-bottom: 1px solid var(--ed-line-strong);
+  scrollbar-width: thin;
 }
 
-.toolbar-group {
+.tool-cluster {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
+  gap: 3px;
+  padding-right: 8px;
+  border-right: 1px solid var(--ed-line);
+}
+
+.tool-cluster--right {
+  margin-left: auto;
+  padding-right: 0;
+  border-right: 0;
+}
+
+.tool-label {
+  margin-right: 2px;
+  color: var(--ink-500);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.tl-btn {
+  position: relative;
+  display: inline-flex;
+  height: 28px;
+  min-width: 28px;
+  align-items: center;
+  justify-content: center;
   gap: 4px;
+  padding: 0 6px;
+  color: var(--ink-800, var(--ink-900));
+  background: var(--paper-50);
+  border: 1px solid var(--ed-line);
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.mode-select {
-  width: 88px;
+.tl-btn:hover:not(:disabled) {
+  color: var(--ink-900);
+  background: #fffdf8;
+  border-color: var(--ink-900);
 }
 
-.scope-select {
-  width: 84px;
+.tl-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.tl-btn--text {
+  padding: 0 8px;
+}
+
+.tool-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  display: grid;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  place-items: center;
+  color: var(--paper-50);
+  background: var(--thread-600);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 8px;
 }
 
 .toolbar-time {
-  color: var(--text-soft);
+  padding: 2px 7px;
+  color: var(--paper-100);
+  background: var(--ink-900);
+  border-radius: 2px;
   font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-size: 10px;
+  white-space: nowrap;
 }
 
 .selection-count {
-  padding: 2px 8px;
-  border-radius: 999px;
-  color: var(--ember-bright);
+  color: var(--thread-700);
   font-family: var(--font-mono);
   font-size: 9px;
   white-space: nowrap;
-  background: var(--ember-soft);
 }
 
-.button-count {
-  display: inline-grid;
-  min-width: 15px;
-  height: 15px;
-  margin-left: 3px;
-  padding: 0 3px;
-  border-radius: 999px;
-  place-items: center;
-  color: var(--ember-bright);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  background: var(--ember-soft);
+.tool-select-wrap {
+  display: inline-flex;
+}
+
+.tool-select {
+  height: 28px;
+  padding: 0 18px 0 7px;
+  appearance: none;
+  color: var(--ink-800, var(--ink-900));
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='6'%3E%3Cpath d='M1 1l3 3 3-3' fill='none' stroke='%236c5d4d' stroke-width='1.4'/%3E%3C/svg%3E")
+      no-repeat right 5px center / 8px 6px,
+    var(--paper-50);
+  border: 1px solid var(--ed-line);
+  border-radius: 3px;
+  font: inherit;
+  font-size: 10px;
+}
+
+.tool-select:disabled {
+  opacity: 0.45;
+}
+
+.zoom-cluster {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .zoom-value {
-  min-width: 48px;
-  color: var(--faint);
+  min-width: 28px;
+  color: var(--ink-500);
   font-family: var(--font-mono);
   font-size: 9px;
   text-align: center;
 }
 
-.timeline-panel :deep(.timeline-shell) {
-  max-height: min(380px, 48vh);
-  border: 0;
-  border-radius: 0;
+.timeline-canvas-host {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
 }
 
+.timeline-canvas-host :deep(.timeline-shell) {
+  height: auto;
+  max-height: none;
+  min-height: 0;
+  flex: 1 1 auto;
+  border: 0;
+  border-radius: 0;
+  background: var(--ed-surface);
+}
+
+/* ---------- 手机竖屏 ---------- */
+.mobile-panel {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--ed-surface);
+}
+
+.mobile-panel > :deep(*) {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.mobile-panel__scroll {
+  overflow-y: auto;
+}
+
+.mobile-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 5px 6px calc(5px + env(safe-area-inset-bottom));
+  overflow-x: auto;
+  background: var(--paper-100);
+  border-top: 1px solid var(--ink-900);
+  scrollbar-width: none;
+}
+
+.mobile-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.mobile-tabs button {
+  min-width: 50px;
+  min-height: 42px;
+  flex: 1 0 50px;
+  padding: 4px 6px;
+  color: var(--ink-500);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.mobile-tabs button.active {
+  color: var(--paper-50);
+  background: var(--ink-900);
+  border-color: var(--ink-900);
+  font-weight: 700;
+}
+
+/* ---------- 加载 / 错误 ---------- */
 .editor-loading {
-  padding-top: 6px;
+  padding: 16px;
 }
 
 .skeleton {
   display: block;
-  border-radius: 12px;
-  background: linear-gradient(90deg, #eef3ef 25%, #e4ebe6 50%, #eef3ef 75%);
+  border-radius: 5px;
+  background: linear-gradient(90deg, #e5dac7 25%, #f2e9d9 50%, #e5dac7 75%);
   background-size: 200% 100%;
   animation: shimmer 1.8s linear infinite;
 }
@@ -1691,8 +2365,8 @@ function handleKeydown(event: KeyboardEvent): void {
 
 .skeleton-grid {
   display: grid;
-  gap: 14px;
-  grid-template-columns: 280px minmax(0, 1fr) 300px;
+  gap: 10px;
+  grid-template-columns: minmax(280px, 21vw) minmax(0, 1fr) minmax(310px, 24vw);
 }
 
 .skeleton-panel {
@@ -1703,9 +2377,15 @@ function handleKeydown(event: KeyboardEvent): void {
   height: 520px;
 }
 
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
 .editor-error {
   display: flex;
-  min-height: 60vh;
+  min-height: 100%;
   align-items: center;
   flex-direction: column;
   justify-content: center;
@@ -1714,8 +2394,10 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 .error-code {
-  color: var(--ember);
+  color: var(--thread-600);
+  font-family: var(--font-mono);
   font-size: 11px;
+  letter-spacing: 0.08em;
 }
 
 .editor-error h1 {
@@ -1723,14 +2405,13 @@ function handleKeydown(event: KeyboardEvent): void {
   font-family: var(--font-display);
   font-size: clamp(28px, 4vw, 40px);
   font-weight: 700;
-  letter-spacing: -0.03em;
 }
 
 .editor-error p {
   max-width: 430px;
   margin-top: 10px;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--ink-500);
+  font-size: 13px;
   line-height: 1.7;
 }
 
@@ -1740,413 +2421,199 @@ function handleKeydown(event: KeyboardEvent): void {
   margin-top: 18px;
 }
 
+/* ---------- 响应式 ---------- */
 @media (max-width: 1440px) {
-  .editor-grid,
+  .editor-layout,
   .skeleton-grid {
-    grid-template-columns: 240px minmax(0, 1fr) 270px;
+    grid-template-columns: minmax(280px, 21vw) minmax(0, 1fr) minmax(310px, 24vw);
   }
 }
 
-@media (max-width: 1180px) {
-  .editor-grid,
+@media (max-width: 1280px) {
+  .editor-layout,
   .skeleton-grid {
-    grid-template-columns: 210px minmax(0, 1fr) 240px;
+    grid-template-columns: minmax(254px, 20vw) minmax(0, 1fr) minmax(290px, 24vw);
   }
 
-  .mode-select,
-  .scope-select {
-    width: 78px;
+  .stage-hint {
+    display: none;
   }
 }
 
-@media (max-width: 1080px) {
-  .editor-grid,
+@media (max-width: 1100px) {
+  .editor-layout,
   .skeleton-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .skeleton-panel {
-    height: 220px;
+    grid-template-columns: 252px minmax(0, 1fr) 296px;
   }
 }
 
-@media (max-width: 760px) {
-  .editor-head {
-    align-items: flex-start;
+@media (max-width: 1023px) {
+  .editor-layout,
+  .skeleton-grid {
+    display: flex;
+    min-height: 0;
     flex-direction: column;
-    gap: 10px;
+    gap: 0;
+    padding: 0;
   }
 
-  .head-actions {
+  .left-column,
+  .right-column {
+    display: none;
+  }
+
+  .editor-head {
+    min-height: 46px;
+    gap: 6px;
+    padding: 5px 8px;
+  }
+
+  .slate-left {
+    gap: 7px;
+  }
+
+  .back-link {
+    width: 32px;
+    height: 32px;
+    box-shadow: 1px 1px 0 rgba(35, 28, 22, 0.7);
+  }
+
+  .slate-kicker,
+  .slate-title .revision {
+    display: none;
+  }
+
+  .slate-title h1 {
+    max-width: 32vw;
+    font-size: 15px;
+  }
+
+  .save-state {
+    max-width: 74px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .slate-actions {
+    gap: 4px;
+  }
+
+  .slate-actions .desktop-only,
+  .slate-actions .head-upload,
+  .slate-btn__label {
+    display: none;
+  }
+
+  .slate-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    box-shadow: 1px 1px 0 rgba(35, 28, 22, 0.7);
+  }
+
+  .editor-banner {
+    flex-direction: column;
+    gap: 5px;
+    margin: 4px 6px 0;
+    padding: 6px 8px;
+  }
+
+  .draft-banner-actions {
     width: 100%;
   }
 
-  .timeline-toolbar {
-    align-items: flex-start;
-    flex-wrap: wrap;
+  .editor-center {
+    height: auto;
+    min-height: 0;
+    flex: 0 0 auto;
   }
-}
-/* ============================================================
- * Gether Bold UI 皮肤层（追加在文件末尾，靠后覆盖原规则）
- * 只改视觉：几何 / 颜色 / 字角色；时间线、拖拽、快捷键逻辑不动。
- * ============================================================ */
-.editor-view {
-  /* 旧语义变量映射：编辑器里的子组件（时间线、检查器、素材池）读这套变量 */
-  --line: var(--bold-ink, #0a0a0a);
-  --line-strong: var(--bold-ink, #0a0a0a);
-  --panel: var(--bold-panel, #fffdf4);
-  --panel-raised: var(--bold-panel, #fffdf4);
-  --panel-soft: var(--bold-paper, #f3f0e4);
-  --surface-soft: var(--bold-paper, #f3f0e4);
-  --surface-tint: var(--bold-paper, #f3f0e4);
-  --text: var(--bold-ink, #0a0a0a);
-  --text-soft: #2a2a26;
-  --muted: var(--bold-muted, #5f5f57);
-  --faint: #8a877b;
-  --ember: var(--bold-ink, #0a0a0a);
-  --ember-bright: var(--bold-ink, #0a0a0a);
-  --ember-soft: var(--bold-paper, #f3f0e4);
-  --font-display: var(--bold-display, "Unbounded", sans-serif);
-  --font-mono: var(--bold-mono, "Courier New", monospace);
 
-  color: var(--bold-ink, #0a0a0a);
-}
+  .stage-console {
+    grid-template-rows: 26px minmax(126px, 23dvh) 36px minmax(152px, 25dvh);
+    border: 0;
+    border-bottom: 1px solid var(--ed-line-strong);
+    border-radius: 0;
+    box-shadow: none;
+  }
 
-/* 0 圆角：整页（含时间线、检查器与 Element Plus 内部） */
-.editor-view :deep(*) {
-  border-radius: 0 !important;
-}
+  .stage-head {
+    padding: 0 8px;
+  }
 
-/* ---------- 顶部工具条 ---------- */
-.editor-head {
-  gap: 14px;
-  padding: 12px 14px;
-  background: var(--bold-panel, #fffdf4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  box-shadow: 4px 4px 0 var(--bold-ink, #0a0a0a);
-}
+  .stage-kicker,
+  .stage-format,
+  .stage-head__meta .stage-pill:not(:last-child) {
+    display: none;
+  }
 
-.title-group h1,
-.title-group h2 {
-  margin: 0;
-  color: var(--bold-ink, #0a0a0a);
-  font-family: var(--bold-display, sans-serif);
-  font-size: 18px;
-  font-weight: 900;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
-}
+  .preview-dock :deep(.video-stage) {
+    padding: 4px;
+  }
 
-.title-group p {
-  margin: 3px 0 0;
-  color: var(--bold-muted, #5f5f57);
-  font-family: var(--bold-mono, monospace);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
+  .stage-bar {
+    gap: 6px;
+    padding: 0 8px;
+  }
 
-.back-link,
-.version-link,
-.shortcut-link {
-  color: var(--bold-muted, #5f5f57);
-  font-family: var(--bold-mono, monospace);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  text-decoration: none;
-  border-bottom: 2px solid transparent;
-}
+  .stage-play {
+    width: 26px;
+    height: 26px;
+  }
 
-.back-link:hover,
-.version-link:hover,
-.shortcut-link:hover {
-  color: var(--bold-ink, #0a0a0a);
-  border-bottom-color: var(--bold-acid, #6f8cff);
-}
+  .stage-time strong {
+    font-size: 11px;
+  }
 
-.head-actions,
-.toolbar-group,
-.draft-banner-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
+  .stage-time span {
+    display: none;
+  }
 
-/* 保存状态 / 版本 / 计数一律等宽小标签 */
-.save-state,
-.revision,
-.selection-count,
-.button-count,
-.zoom-value,
-.toolbar-time,
-.mode-select,
-.scope-select {
-  padding: 2px 7px;
-  color: var(--bold-ink, #0a0a0a);
-  background: var(--bold-paper, #f3f0e4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  font-family: var(--bold-mono, monospace);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
+  .timeline-toolbar {
+    gap: 5px;
+    padding: 4px 6px;
+  }
 
-.save-state--saved {
-  color: var(--bold-acid-ink, #080b20);
-  background: var(--bold-acid, #6f8cff);
-}
+  .tool-label {
+    display: none;
+  }
 
-.save-state--saving {
-  color: var(--bold-ink, #0a0a0a);
-  background: var(--bold-warn, #ffcf6b);
-}
+  .tool-cluster {
+    gap: 2px;
+    padding-right: 5px;
+  }
 
-.save-state--conflict,
-.save-state--error {
-  color: #fff;
-  background: var(--bold-red, #ff3b30);
-}
+  .tl-btn {
+    height: 26px;
+    min-width: 26px;
+    padding: 0 4px;
+  }
 
-/* ---------- 横幅 ---------- */
-.editor-banner {
-  padding: 12px 14px;
-  color: var(--bold-ink, #0a0a0a);
-  background: var(--bold-panel, #fffdf4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  box-shadow: 4px 4px 0 var(--bold-ink, #0a0a0a);
-  font-size: 12px;
-}
+  .tl-btn--text span {
+    display: none;
+  }
 
-.editor-banner--draft {
-  color: var(--bold-acid-ink, #080b20);
-  background: var(--bold-acid, #6f8cff);
-}
+  .tool-select {
+    height: 26px;
+    padding: 0 16px 0 5px;
+    font-size: 9px;
+  }
 
-.editor-banner--error {
-  color: #fff;
-  background: var(--bold-red, #ff3b30);
-}
+  .zoom-value {
+    display: none;
+  }
 
-.editor-banner--conflict {
-  color: var(--bold-ink, #0a0a0a);
-  background: var(--bold-warn, #ffcf6b);
-}
+  .timeline-canvas-host :deep(.track-heads) {
+    width: 76px;
+    flex-basis: 76px;
+  }
 
-.changed-list {
-  font-family: var(--bold-mono, monospace);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-}
+  .mobile-panel {
+    border-bottom: 0;
+  }
 
-/* ---------- 三栏与面板 ---------- */
-.editor-grid {
-  gap: 12px;
-}
-
-.left-column,
-.right-column,
-.editor-center {
-  gap: 12px;
-}
-
-.timeline-panel,
-.editor-center > section,
-.left-column > section,
-.right-column > section {
-  background: var(--bold-panel, #fffdf4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-}
-
-.timeline-toolbar {
-  padding: 8px 10px;
-  color: var(--bold-paper, #f3f0e4);
-  background: var(--bold-ink, #0a0a0a);
-  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
-}
-
-.timeline-toolbar :deep(.el-button) {
-  color: var(--bold-paper, #f3f0e4);
-  background: transparent;
-  border-color: #3a3a34;
-}
-
-.timeline-toolbar :deep(.el-button:hover:not(.is-disabled)) {
-  color: var(--bold-acid-ink, #080b20);
-  background: var(--bold-acid, #6f8cff);
-  border-color: var(--bold-acid, #6f8cff);
-  box-shadow: none;
-  transform: none;
-}
-
-.timeline-toolbar .toolbar-time,
-.timeline-toolbar .zoom-value,
-.timeline-toolbar .selection-count {
-  color: var(--bold-paper, #f3f0e4);
-  background: transparent;
-  border-color: #3a3a34;
-}
-
-/* ---------- 页签 ---------- */
-.tab-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0;
-  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
-}
-
-.tab-bar button {
-  padding: 7px 12px;
-  color: var(--bold-muted, #5f5f57);
-  background: var(--bold-paper, #f3f0e4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  border-right-width: 0;
-  border-bottom: 0;
-  font-family: var(--bold-display, sans-serif);
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: -0.01em;
-  cursor: pointer;
-}
-
-.tab-bar button:last-child {
-  border-right-width: 2px;
-}
-
-.tab-bar button.active,
-.tab-bar button.is-active {
-  color: var(--bold-paper, #f3f0e4);
-  background: var(--bold-ink, #0a0a0a);
-}
-
-.tab-dot {
-  border: 1px solid currentColor;
-  background: currentColor;
-}
-
-/* ---------- 骨架 / 错误 ---------- */
-.editor-loading,
-.editor-error {
-  background: var(--bold-panel, #fffdf4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  box-shadow: 8px 8px 0 var(--bold-ink, #0a0a0a);
-}
-
-.editor-error h1 {
-  font-family: var(--bold-display, sans-serif);
-  font-size: clamp(24px, 3vw, 34px);
-  font-weight: 900;
-  letter-spacing: -0.04em;
-}
-
-.error-code {
-  display: inline-block;
-  padding: 4px 8px;
-  color: var(--bold-red, #ff3b30);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  font-family: var(--bold-mono, monospace);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.skeleton,
-.skeleton-head,
-.skeleton-panel {
-  background: var(--bold-ink, #0a0a0a);
-  opacity: 0.1;
-  border: 2px solid var(--bold-ink, #0a0a0a);
-}
-
-/* ---------- Element Plus 控件 ---------- */
-.editor-view :deep(.el-button) {
-  min-height: 32px;
-  padding: 0 12px;
-  color: var(--bold-ink, #0a0a0a);
-  background: var(--bold-panel, #fffdf4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  font-family: var(--bold-display, sans-serif);
-  font-size: 11px;
-  font-weight: 900;
-  box-shadow: none;
-  transition:
-    transform 0.16s var(--bold-ease, ease),
-    box-shadow 0.16s var(--bold-ease, ease),
-    background-color 0.16s var(--bold-ease, ease),
-    color 0.16s var(--bold-ease, ease);
-}
-
-.editor-view :deep(.el-button:hover:not(.is-disabled)) {
-  color: var(--bold-panel, #fffdf4);
-  background: var(--bold-ink, #0a0a0a);
-  border-color: var(--bold-ink, #0a0a0a);
-  box-shadow: 3px 3px 0 var(--bold-acid, #6f8cff);
-  transform: translate(-2px, -2px);
-}
-
-.editor-view :deep(.el-button--primary) {
-  color: var(--bold-acid-ink, #080b20);
-  background: var(--bold-acid, #6f8cff);
-  border-color: var(--bold-ink, #0a0a0a);
-  box-shadow: 3px 3px 0 var(--bold-ink, #0a0a0a);
-}
-
-.editor-view :deep(.el-button--primary:hover:not(.is-disabled)) {
-  color: var(--bold-acid-text, #b3c4ff);
-  background: var(--bold-ink, #0a0a0a);
-}
-
-.editor-view :deep(.el-button--danger) {
-  color: #fff;
-  background: var(--bold-red, #ff3b30);
-  border-color: var(--bold-ink, #0a0a0a);
-}
-
-.editor-view :deep(.el-button.is-disabled),
-.editor-view :deep(.el-button.is-disabled:hover) {
-  color: #6f6d64;
-  background: #d8d5c8;
-  border-color: #6f6d64;
-  box-shadow: none;
-  transform: none;
-}
-
-.editor-view :deep(.el-select__wrapper),
-.editor-view :deep(.el-input__wrapper) {
-  background: var(--bold-paper, #f3f0e4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  box-shadow: none;
-  font-weight: 600;
-}
-
-.editor-view :deep(.el-select__wrapper.is-focused),
-.editor-view :deep(.el-input__wrapper.is-focus) {
-  box-shadow: inset 0 -4px 0 var(--bold-acid, #6f8cff);
-}
-
-.editor-view :deep(.el-drawer) {
-  background: var(--bold-panel, #fffdf4);
-  border-left: 3px solid var(--bold-ink, #0a0a0a);
-  box-shadow: -10px 0 0 rgb(10 10 10 / 12%);
-}
-
-.editor-view :deep(.el-drawer__header) {
-  margin-bottom: 0;
-  padding-bottom: 10px;
-  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
-  font-family: var(--bold-display, sans-serif);
-  font-weight: 900;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .editor-view :deep(.el-button) {
-    transition: none;
+  .mobile-tabs {
+    position: relative;
+    z-index: 5;
   }
 }
 </style>

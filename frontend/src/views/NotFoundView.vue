@@ -166,10 +166,4 @@ import { ArrowLeft } from '@element-plus/icons-vue'
 .nf-btn :deep(.el-icon) {
   font-size: 15px;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .nf-btn {
-    transition: none;
-  }
-}
 </style>
