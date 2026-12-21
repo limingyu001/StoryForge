@@ -79,9 +79,16 @@ STAGE_SPECS: dict[str, StageSpec] = {
             "单个 beat 的小偏差写进 report_stage 的 warnings/issues 即可，"
             "不要为它反复改素材入出点。",
             "总时长以 V1 视频内容为准；BGM 不能单独把序列撑到目标时长。"
-            "提交前调用 analyze_timeline_gaps；video_coverage_ok=false 或存在"
-            "internal/lead/tail 空洞时，先补足视频片段/前移片段/延长素材范围，"
-            "再 report_stage。",
+            "你的核心职责是为每个 beat 选对素材并落到正确 beat_id；每次写入"
+            "后的 data.stage_check 是提交时的权威硬性校验。valid=true 时系统"
+            "自动提交，绝不继续微调。hard_defect_score 只有严格下降才算进展。",
+            "S1 硬约束：每个 beat 的 V1 时长在 duration_range_ms 内；V1 至少覆盖"
+            "target_duration_ms 的 90%；总时长在故事板范围内且 V1 连续无空洞。"
+            "source_out_ms 是素材绝对出点，不是成片时长；不要手工猜毫秒值。",
+            "如果 stage_check 只差少量时长、某段超长、或收到 convergence / "
+            "loop_guard，立即 report_stage，让系统确定性排程器保留你选的素材，"
+            "在素材与 beat 硬范围内重新分配时长、同步联动音频并连续铺片。"
+            "只有缺少 beat、需要换素材时，程序才会返回不可行并交回给你决策。",
         ),
         checkpoint="first_cut",
     ),
@@ -147,6 +154,11 @@ STAGE_SPECS: dict[str, StageSpec] = {
             "变速用 update_item 的 speed（0.25–4.0）；带转场的片段不能直接 split。",
             "read_window 已经给出片段列表；只对真正要改的片段用 read_item，"
             "不要逐条遍历整条时间线，也不要反复读同一个 item。",
+            "精剪可以按需使用 probe_asset 核实切点所需的画面/台词证据；"
+            "同一素材窗口已有结果时直接复用，不要重复请求相同信息。",
+            "精剪应以当前阶段的具体目标或明确问题为出发点；没有明确可改进项"
+            "或所需信息已经足够时，直接 report_stage，不需要为了填满阶段"
+            "而继续探索或制造修改。",
             "结束前调用 analyze_timeline_gaps；存在 internal/lead/tail 空洞"
             "时先前移片段/延长素材/补片，不要只靠加转场绕过重叠错误。",
             "不要改 beat 顺序、不要改故事板结构。",
@@ -363,6 +375,47 @@ _NEGATED_KEYWORDS: dict[str, re.Pattern[str]] = {
         r"不要文字|不加文字|别加文字"
     ),
 }
+
+# Fine-cut polish is intentionally narrower than the fine-cut routing keywords.
+# Reordering/removing/replacing scenes is resolved by the director and S1 in a
+# rebuild; only an explicit pacing/trim/transition request asks for an extra S2
+# pass after that rebuild.
+_FINE_CUT_POLISH_REQUEST = re.compile(
+    r"精剪|细剪|修剪|出入点|节奏|停顿|卡点|转场|变速|慢动作|快放|"
+    r"调整切点|剪紧|剪紧凑|紧凑|拖沓|衔接"
+)
+
+
+def requests_fine_cut_polish(text: str) -> bool:
+    return bool(_FINE_CUT_POLISH_REQUEST.search(str(text or "")))
+
+
+_SUBTITLE_REMOVAL = re.compile(
+    r"(?:去掉|去除|删除|删掉|移除|清除|清空|取消|隐藏|关闭|关掉|不显示|别显示|"
+    r"不要|别出现)[^，。；,.;\n]{0,12}字幕|"
+    r"(?:对白|口播|画面|现有|原有|全部|所有)?字幕[^，。；,.;\n]{0,10}"
+    r"(?:去掉|去除|删除|删掉|移除|清除|清空|取消|隐藏|关闭|关掉|不显示|别显示|"
+    r"不要了|不要|别出现)"
+)
+
+_SUBTITLE_REGENERATION = re.compile(
+    r"(?:重新|再次)?(?:添加|加上?|生成|制作|重做|重新识别|重新转录|重新生成)"
+    r"[^，。；,.;\n]{0,10}字幕|"
+    r"字幕[^，。；,.;\n]{0,10}(?:重做|重新生成|重新识别|重新转录|生成|补齐|补上)"
+)
+
+
+def requests_subtitle_removal(text: str) -> bool:
+    """True when the user wants captions gone rather than regenerated.
+
+    Phrases such as “删除旧字幕并重新生成” contain a removal verb but ask
+    for new captions, so generation intent wins.
+    """
+
+    value = str(text or "")
+    if _SUBTITLE_REGENERATION.search(value):
+        return False
+    return bool(_SUBTITLE_REMOVAL.search(value))
 
 _POST_STAGE_ALIASES = {
     "fine_cut": {"fine_cut", "fine-cut", "s2", "精剪"},

@@ -7,7 +7,7 @@ import pytest
 
 from app.agent.llm import LLMResponse
 from app.agent.orchestrator import TurnOrchestrator
-from app.agent.stages import plan_post_stages
+from app.agent.stages import plan_post_stages, requests_subtitle_removal
 from app.agent.store import AgentStore
 from app.core.config import get_settings
 from app.editing.service import EditingService
@@ -584,6 +584,30 @@ class ReadLoopLLM(Phase2LLM):
         )
 
 
+class LongCyclicProbeLLM(Phase2LLM):
+    """Cycles through 20 distinct read signatures then starts again."""
+
+    def __init__(self) -> None:
+        super().__init__(constraints={"visual": {"look": "暖调"}})
+        self.visual_contexts: list[str] = []
+
+    def _visual(self, messages, model, call):
+        context = "\n".join(message["content"] for message in messages)
+        self.visual_contexts.append(context)
+        asset = re.search(r"ast_[a-f0-9]{12}", context).group(0)
+        return self._respond(
+            {
+                "action": "tool",
+                "tool": "probe_asset",
+                "arguments": {
+                    "asset_id": asset,
+                    "max_frames": 1 + ((call - 1) % 20),
+                },
+            },
+            model,
+        )
+
+
 class NoOpWriteLoopLLM(Phase2LLM):
     """Keeps "succeeding" without changing any document field."""
 
@@ -605,6 +629,122 @@ class NoOpWriteLoopLLM(Phase2LLM):
                             "payload": {
                                 "item_id": match.group(1),
                                 "enabled": True,
+                            },
+                        }
+                    ]
+                },
+            },
+            model,
+        )
+
+
+class WouldKeepTweakingLLM(Phase2LLM):
+    """Would alternate real values forever, but the first draft is already valid."""
+
+    def __init__(self) -> None:
+        super().__init__(constraints={"skip_post_stages": True})
+
+    def _first_cut(self, messages, model, call):
+        if call == 1:
+            return super()._first_cut(messages, model, call)
+        if call == 2:
+            return self._respond(
+                {
+                    "action": "tool",
+                    "tool": "read_window",
+                    "arguments": {"track_types": ["video"]},
+                },
+                model,
+            )
+        context = "\n".join(message["content"] for message in messages)
+        item_ids = re.findall(r"(itm_[a-f0-9]{12}) V1", context)
+        assert item_ids, "read_window should expose the V1 item ids"
+        # Both values are valid writes to the last clip (starts at 3000ms),
+        # and each one really changes the draft. Alternating them reproduces
+        # the runaway pattern that the old guard treated as progress.
+        source_out_ms = 6500 if (call - 3) % 2 == 0 else 6600
+        return self._respond(
+            {
+                "action": "tool",
+                "tool": "execute_operations",
+                "arguments": {
+                    "operations": [
+                        {
+                            "op": "update_item",
+                            "payload": {
+                                "item_id": item_ids[-1],
+                                "source_out_ms": source_out_ms,
+                            },
+                        }
+                    ]
+                },
+            },
+            model,
+        )
+
+
+class NonConvergingShortCutLLM(Phase2LLM):
+    """Builds a coverage-short S1 draft, then toggles two still-invalid values."""
+
+    def __init__(self) -> None:
+        super().__init__(constraints={"skip_post_stages": True})
+
+    def _first_cut(self, messages, model, call):
+        if call == 1:
+            context = "\n".join(message["content"] for message in messages)
+            beats = list(dict.fromkeys(re.findall(r"bt_[a-f0-9]{12}", context)))
+            asset = re.search(r"ast_[a-f0-9]{12}", context).group(0)
+            return self._respond(
+                {
+                    "action": "tool",
+                    "tool": "execute_operations",
+                    "arguments": {
+                        "operations": [
+                            {
+                                "op": "add_item",
+                                "payload": {
+                                    "kind": "clip",
+                                    "asset_id": asset,
+                                    "timeline_start_ms": index * 2000,
+                                    "source_in_ms": 0,
+                                    "source_out_ms": 2000,
+                                    "beat_id": beat,
+                                    "link_audio": True,
+                                },
+                            }
+                            for index, beat in enumerate(beats[:2])
+                        ]
+                    },
+                },
+                model,
+            )
+        if call == 2:
+            return self._respond(
+                {
+                    "action": "tool",
+                    "tool": "read_window",
+                    "arguments": {"track_types": ["video"]},
+                },
+                model,
+            )
+        context = "\n".join(message["content"] for message in messages)
+        item_ids = re.findall(r"(itm_[a-f0-9]{12}) V1", context)
+        assert item_ids
+        # 3000 -> total 5000ms (coverage short by 400ms); 3100 -> total
+        # 5100ms (short by 300ms). Both writes are real, neither is valid,
+        # and alternating them revisits the same two draft states forever.
+        source_out_ms = 3000 if (call - 3) % 2 == 0 else 3100
+        return self._respond(
+            {
+                "action": "tool",
+                "tool": "execute_operations",
+                "arguments": {
+                    "operations": [
+                        {
+                            "op": "update_item",
+                            "payload": {
+                                "item_id": item_ids[-1],
+                                "source_out_ms": source_out_ms,
                             },
                         }
                     ]
@@ -737,6 +877,64 @@ def test_read_only_loop_guard_stops_stage_and_keeps_draft(
         service.discard_draft(project_id, draft.draft_id)
 
 
+def test_repeated_identical_reads_stop_without_capping_unique_exploration(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+    analysis_detail,
+) -> None:
+    llm = LongCyclicProbeLLM()
+    project_id, service, store, orchestrator = _build(
+        sqlite_factory,
+        storage,
+        editing_config,
+        project_media,
+        llm,
+        stage_steps=140,
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        session = store.get_or_create_session(db, project_id)
+        job, _ = orchestrator.start_turn(
+            db, project, session, text="剪个 vlog，调个暖色"
+        )
+        db.refresh(job)
+        assert job.status == "partial", job.error_message
+        assert "只读循环" in (job.error_message or "")
+        events = store.list_events(db, job.id)
+        probes = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "editor.tool"
+            and json.loads(event.payload_json).get("tool") == "probe_asset"
+        ]
+        # Twenty unique reads are allowed. The 21st starts repeating data that
+        # was already returned; only those four redundant reads trigger stop.
+        assert len(probes) == 24
+        assert llm.stage_calls["visual"] == 24
+        # The first exploratory call has no ledger yet. From the second call
+        # onward the model is explicitly given the evidence already returned,
+        # even after those original tool messages later leave the chat window.
+        assert "<session_read_ledger>" not in llm.visual_contexts[0]
+        assert "<session_read_ledger>" in llm.visual_contexts[1]
+        assert "probe_asset" in llm.visual_contexts[1]
+        assert "已返回的证据摘要" in llm.visual_contexts[1]
+        # When the first probe is requested again, the next model call sees
+        # that this exact evidence was already returned twice.
+        assert "[2次] probe_asset" in llm.visual_contexts[21]
+        guard = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "agent.loop_guard"
+        ]
+        assert any(item.get("reason") == "redundant_read" for item in guard)
+        draft = service.get_active_draft(project_id)
+        assert draft is not None
+        service.discard_draft(project_id, draft.draft_id)
+
+
 def test_no_change_write_loop_guard_stops_stage(
     sqlite_factory,
     storage,
@@ -782,6 +980,118 @@ def test_no_change_write_loop_guard_stops_stage(
         draft = service.get_active_draft(project_id)
         assert draft is not None
         service.discard_draft(project_id, draft.draft_id)
+
+
+def test_valid_first_cut_is_finalized_without_more_model_tweaks(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+) -> None:
+    llm = WouldKeepTweakingLLM()
+    project_id, service, store, orchestrator = _build(
+        sqlite_factory,
+        storage,
+        editing_config,
+        project_media,
+        llm,
+        stage_steps=80,
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        session = store.get_or_create_session(db, project_id)
+        job, _ = orchestrator.start_turn(
+            db, project, session, text="把婚礼视频串起来，只做粗剪"
+        )
+        db.refresh(job)
+        assert job.status == "completed", job.error_message
+        events = store.list_events(db, job.id)
+        writes = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "editor.tool"
+            and json.loads(event.payload_json).get("tool")
+            == "execute_operations"
+        ]
+        # The first complete batch passes the authoritative check. The model
+        # never gets to issue its planned second, tweaking write.
+        assert len(writes) == 1
+        finals = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "agent.final_report"
+        ]
+        assert any(item.get("automatic") is True for item in finals)
+        assert llm.stage_calls["first_cut"] == 1
+        loaded = service.ensure_document(db, project)
+        video = next(
+            track
+            for track in loaded.document.sequences[0].tracks
+            if track.type == "video"
+        )
+        assert len(video.items) == 2
+
+
+def test_stalled_invalid_s1_is_repaired_deterministically(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+) -> None:
+    llm = NonConvergingShortCutLLM()
+    project_id, service, store, orchestrator = _build(
+        sqlite_factory,
+        storage,
+        editing_config,
+        project_media,
+        llm,
+        stage_steps=80,
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        session = store.get_or_create_session(db, project_id)
+        job, _ = orchestrator.start_turn(
+            db, project, session, text="把婚礼视频串起来，只做粗剪"
+        )
+        db.refresh(job)
+        assert job.status == "completed", job.error_message
+        events = store.list_events(db, job.id)
+        guard = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "agent.loop_guard"
+        ]
+        assert any(item.get("reason") == "convergence" for item in guard)
+        repairs = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "editor.auto_repair"
+        ]
+        assert len(repairs) == 1
+        assert repairs[0]["ok"] is True
+        assert repairs[0]["before"]["total_duration_ms"] == 5000
+        assert repairs[0]["after"]["total_duration_ms"] == 5400
+        # Bounded model exploration (initial add + read + four toggles), then
+        # the solver moved 400ms onto the first beat to reach 90% coverage.
+        assert llm.stage_calls["first_cut"] == 7
+        loaded = service.ensure_document(db, project)
+        sequence = loaded.document.sequences[0]
+        video = next(track for track in sequence.tracks if track.type == "video")
+        audio = next(track for track in sequence.tracks if track.type == "audio")
+        assert [(item.timeline_start_ms, item.source.out_ms) for item in video.items] == [
+            (0, 2400),
+            (2400, 3000),
+        ]
+        # Linked audio follows the deterministic video layout.
+        assert [(item.timeline_start_ms, item.source.out_ms) for item in audio.items] == [
+            (0, 2400),
+            (2400, 3000),
+        ]
+        result = json.loads(job.result_json)
+        assert result["completed_stages"] == ["first_cut"]
+        assert result["committed_checkpoints"] == ["first_cut"]
 
 
 def test_repeated_tool_failure_stops_stage_early(
@@ -950,6 +1260,40 @@ def test_user_says_only_first_cut_skips_post_stages(
         assert "audio" not in llm.stage_calls
         assert "subtitles" not in llm.stage_calls
 
+
+def test_rebuild_logic_fix_does_not_launch_optional_fine_cut(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+) -> None:
+    llm = Phase2LLM(constraints={"fine_cut": {"enabled": True}})
+    project_id, service, store, orchestrator = _build(
+        sqlite_factory,
+        storage,
+        editing_config,
+        project_media,
+        llm,
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        session = store.get_or_create_session(db, project_id)
+        job, _ = orchestrator.start_turn(
+            db,
+            project,
+            session,
+            text="为什么到了宴会厅后面又放路上的镜头？",
+        )
+        db.refresh(job)
+        assert job.status == "completed", job.error_message
+        result = json.loads(job.result_json)
+        assert result["completed_stages"] == ["first_cut"]
+        assert result["committed_checkpoints"] == ["first_cut"]
+        # fine_cut.enabled is persisted on the storyboard, but a rebuild that
+        # fixes narrative/scene placement has no remaining S2 objective.
+        assert "fine_cut" not in llm.stage_calls
+
 def test_order_complaint_includes_fine_cut() -> None:
     stages = plan_post_stages(
         user_text="片段顺序不对，不符合字幕给的顺序。音乐不好听，"
@@ -960,3 +1304,90 @@ def test_order_complaint_includes_fine_cut() -> None:
     assert "audio" in stages
     assert "subtitles" in stages
     assert stages == ["fine_cut", "audio", "subtitles"]
+
+
+def test_subtitle_removal_intent_is_not_confused_with_regeneration() -> None:
+    assert requests_subtitle_removal(
+        "把对白字幕去掉，视频原声压到原来的10%，加一些视觉处理，再换一首背景音乐"
+    )
+    assert requests_subtitle_removal("所有字幕都删掉")
+    assert requests_subtitle_removal("不要现有口播字幕")
+    assert not requests_subtitle_removal("删除旧字幕并重新生成正确字幕")
+    assert not requests_subtitle_removal("给视频加字幕")
+
+
+def test_subtitle_removal_is_deterministic_and_never_regenerates(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+    analysis_detail,
+) -> None:
+    llm = Phase2LLM(constraints={"subtitles": {"enabled": True}})
+    project_id, service, store, orchestrator = _build(
+        sqlite_factory,
+        storage,
+        editing_config,
+        project_media,
+        llm,
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        session = store.get_or_create_session(db, project_id)
+        first, _ = orchestrator.start_turn(
+            db, project, session, text="剪个 vlog，加字幕"
+        )
+        db.refresh(first)
+        assert first.status == "completed", first.error_message
+        before = service.ensure_document(db, project).document.sequences[0]
+        before_subtitles = [
+            item
+            for track in before.tracks
+            if track.type == "subtitle"
+            for item in track.items
+        ]
+        assert before_subtitles
+
+        llm.stage_calls = {}
+
+        class _MustNotTranscribe:
+            def transcribe(self, *args, **kwargs):
+                raise AssertionError("移除字幕不得调用剪后 ASR")
+
+        orchestrator.timeline_subtitle_service = _MustNotTranscribe()
+        second, _ = orchestrator.start_turn(
+            db,
+            project,
+            session,
+            text="把对白字幕去掉",
+        )
+        db.refresh(second)
+        assert second.status == "completed", second.error_message
+        assert "subtitles" not in llm.stage_calls
+        events = store.list_events(db, second.id)
+        tool_events = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "editor.tool"
+        ]
+        removals = [
+            item for item in tool_events if item.get("tool") == "remove_subtitles"
+        ]
+        assert len(removals) == 1
+        assert removals[0]["ok"] is True
+        assert all(
+            item.get("tool")
+            not in {"transcribe_timeline", "import_transcript", "generate_subtitles"}
+            for item in tool_events
+        )
+        completed = json.loads(second.result_json)
+        assert completed["completed_stages"] == ["subtitles"]
+        after = service.ensure_document(db, project).document.sequences[0]
+        after_subtitles = [
+            item
+            for track in after.tracks
+            if track.type == "subtitle"
+            for item in track.items
+        ]
+        assert after_subtitles == []

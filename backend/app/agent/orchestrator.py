@@ -40,15 +40,19 @@ from app.agent.stages import (
     POST_STAGE_ORDER,
     _negated_stages,
     plan_post_stages,
+    requests_fine_cut_polish,
+    requests_subtitle_removal,
     stage_spec,
 )
 from app.agent.shot_list import compare_applied
+from app.agent.stage_validation import validate_first_cut
 from app.agent.store import AgentStore
 from app.agent.tools import AgentContext
 from app.agent.turn_planner import TurnPlan, plan_turn
 from app.core.config import Settings
 from app.core.exceptions import EditingError
 from app.editing.drafts import DraftSession
+from app.editing.first_cut import plan_first_cut_repair
 from app.editing.schema import (
     item_timeline_duration_ms,
     item_timeline_end_ms,
@@ -56,6 +60,7 @@ from app.editing.schema import (
 )
 from app.editing.validation import collect_warnings, validate_document
 from app.models.project import Project
+from app.schemas.editing import TransactionOperation
 from app.services.timeline_subtitles import TimelineSubtitleCancelled, TimelineSubtitleError
 
 logger = logging.getLogger(__name__)
@@ -381,6 +386,9 @@ class TurnOrchestrator:
             summary={
                 "timeline_page_size": self.settings.agent_timeline_page_size,
                 "user_text": planning_text,
+                "remove_subtitles_requested": requests_subtitle_removal(
+                    planning_text
+                ),
             },
         )
         project_mode = str(getattr(project, "agent_mode", "") or "").lower()
@@ -496,6 +504,18 @@ class TurnOrchestrator:
                     from_state="running",
                     to_state="running",
                 )
+
+        # Removing captions is an executable subtitles operation, even if a
+        # planner interpreted the negated wording as “do not generate".
+        # Always include the domain stage so the deterministic remover runs;
+        # its implementation never transcribes or regenerates anything.
+        if ctx.summary.get("remove_subtitles_requested"):
+            if post_only_stages is not None and "subtitles" not in post_only_stages:
+                post_only_stages = [
+                    stage
+                    for stage in POST_STAGE_ORDER
+                    if stage in {*post_only_stages, "subtitles"}
+                ]
 
         forced_mode = ctx.summary.get("forced_director_mode")
         if forced_mode:
@@ -742,6 +762,29 @@ class TurnOrchestrator:
             if planned_post_stages is not None
             else plan_post_stages(user_text=planning_text, constraints=constraints)
         )
+        # A rebuild already gives S1 a new storyboard and a new cut.  S2 is an
+        # optional polish pass, not part of structural repair: only run it when
+        # this turn explicitly asks for trimming/pacing/transitions/speed.
+        # This also covers the keyword fallback path, which has no planner
+        # stages to sanitize earlier.
+        negated_post = _negated_stages(planning_text)
+        if (
+            "fine_cut" in post_stages
+            and (
+                "fine_cut" in negated_post
+                or not requests_fine_cut_polish(planning_text)
+            )
+        ):
+            post_stages = [v for v in post_stages if v != "fine_cut"]
+        if (
+            ctx.summary.get("remove_subtitles_requested")
+            and "subtitles" not in post_stages
+        ):
+            post_stages = [
+                stage
+                for stage in POST_STAGE_ORDER
+                if stage in {*post_stages, "subtitles"}
+            ]
         ctx.summary["defer_dialogue_subtitles"] = "subtitles" in post_stages
         editor_result = self._run_editor_stage(ctx, "first_cut", storyboard_id)
         self._accumulate_tokens(db, job, editor_result)
@@ -941,6 +984,10 @@ class TurnOrchestrator:
         max_steps: int | None = None,
     ) -> LoopResult:
         ctx.stage = stage
+        if stage == "subtitles" and ctx.summary.get(
+            "remove_subtitles_requested"
+        ):
+            return self._run_subtitle_removal_stage(ctx, storyboard_id)
         if stage == "subtitles" and self._needs_timeline_subtitles(ctx):
             return self._run_timeline_subtitles_stage(ctx, storyboard_id)
         spec = stage_spec(stage)
@@ -985,11 +1032,54 @@ class TurnOrchestrator:
             ),
             user_message=base_user,
         )
+        auto_repair_attempted = False
+        if (
+            stage == "first_cut"
+            and result.status == "failed"
+            and result.error_code
+            in {"AGENT_TOOL_LOOP", "AGENT_STEP_LIMIT"}
+        ):
+            auto_repair_attempted = True
+            repaired = self._repair_first_cut_draft(
+                ctx, storyboard_id or ""
+            )
+            if repaired["ok"]:
+                result.status = "report"
+                result.error_code = None
+                result.error_message = None
+                result.report = {
+                    "stage": "first_cut",
+                    "summary": repaired["message"],
+                    "issues": [],
+                    "warnings": [],
+                    "automatic": True,
+                }
+            else:
+                result.error_message = (
+                    f"{result.error_message or 'S1 未收敛'}；"
+                    f"自动排程未能修复：{repaired['message']}"
+                )
+                return result
         rounds = 0
         while result.status in {"report", "done"}:
             validation = self._validate_stage(ctx, stage, storyboard_id)
             if not validation["issues"]:
                 return result
+            if stage == "first_cut" and not auto_repair_attempted:
+                auto_repair_attempted = True
+                repaired = self._repair_first_cut_draft(
+                    ctx, storyboard_id or ""
+                )
+                if repaired["ok"]:
+                    result.status = "report"
+                    result.report = {
+                        "stage": "first_cut",
+                        "summary": repaired["message"],
+                        "issues": [],
+                        "warnings": [],
+                        "automatic": True,
+                    }
+                    return result
             if rounds >= self.settings.agent_editor_repair_rounds:
                 return result
             rounds += 1
@@ -1020,7 +1110,293 @@ class TurnOrchestrator:
             )
         return result
 
+    def _repair_first_cut_draft(
+        self, ctx: AgentContext, storyboard_id: str
+    ) -> dict[str, Any]:
+        """Apply deterministic S1 layout when the model stalls or reports an
+        infeasible draft. The solver preserves the model's clip choices and
+        never invents new clips.
+        """
+
+        document = ctx.current_document()
+        sequence = ctx.current_sequence()
+        storyboard = next(
+            (item for item in document.storyboards if item.id == storyboard_id),
+            None,
+        )
+        if storyboard is None or sequence is None or ctx.draft is None:
+            return {
+                "ok": False,
+                "attempted": False,
+                "message": "缺少故事板、序列或草稿，无法自动排程。",
+            }
+
+        plan = plan_first_cut_repair(document, sequence, storyboard)
+        if not plan.get("feasible"):
+            message = str(plan.get("message") or "自动排程不可行")
+            self.store.append_event(
+                ctx.db,
+                job_id=ctx.job.id,
+                event="editor.auto_repair",
+                payload={
+                    "stage": "first_cut",
+                    "ok": False,
+                    "infeasible_code": plan.get("code"),
+                    "message": message,
+                },
+                from_state="running",
+                to_state="running",
+            )
+            return {"ok": False, "attempted": True, "message": message}
+
+        operations = list(plan.get("operations") or [])
+        try:
+            result = self.editing_service.apply_draft_operations(
+                ctx.project.id,
+                ctx.draft.draft_id,
+                operations,
+                sequence_id=ctx.draft.sequence_id,
+            )
+        except Exception as exc:
+            logger.warning("Deterministic first-cut repair failed", exc_info=True)
+            message = f"草稿事务被拒绝：{type(exc).__name__}: {exc}"
+            self.store.append_event(
+                ctx.db,
+                job_id=ctx.job.id,
+                event="editor.auto_repair",
+                payload={
+                    "stage": "first_cut",
+                    "ok": False,
+                    "message": message,
+                },
+                from_state="running",
+                to_state="running",
+            )
+            return {"ok": False, "attempted": True, "message": message}
+
+        validation = self._validate_stage(ctx, "first_cut", storyboard_id)
+        ok = not validation["issues"]
+        after = plan.get("after") or {}
+        message = (
+            "确定性排程完成：保留已选素材，重新分配 beat 时长并连续铺片，"
+            f"总时长 {after.get('total_duration_ms', 0) / 1000:.1f}s。"
+            if ok
+            else "自动排程写入后仍未通过校验："
+            + "；".join(validation["issues"][:5])
+        )
+        meaningful = [
+            change
+            for change in result.changed
+            if not str(change.get("path", "")).endswith(
+                ("/updated_at", "/provenance/updated_by")
+            )
+        ]
+        payload = {
+            "draft_id": ctx.draft.draft_id,
+            "draft_revision": result.draft_revision,
+            "sequence_id": result.sequence_id,
+            "created_item_ids": [],
+            "updated_item_ids": [item.id for item in result.updated_items],
+            "deleted_item_ids": [],
+            "operation_count": len(operations),
+            "no_change": not meaningful,
+        }
+        self.store.append_event(
+            ctx.db,
+            job_id=ctx.job.id,
+            event="draft.updated",
+            payload=payload,
+            from_state="running",
+            to_state="running",
+        )
+        if meaningful:
+            self.store.append_event(
+                ctx.db,
+                job_id=ctx.job.id,
+                event="draft.diff",
+                payload={
+                    "draft_id": ctx.draft.draft_id,
+                    "draft_revision": result.draft_revision,
+                    "changes": meaningful[:20],
+                    "ops": result.ops[:20],
+                },
+                from_state="running",
+                to_state="running",
+            )
+        self.store.append_event(
+            ctx.db,
+            job_id=ctx.job.id,
+            event="editor.auto_repair",
+            payload={
+                "stage": "first_cut",
+                "ok": ok,
+                "summary": message,
+                "before": plan.get("before") or {},
+                "after": after,
+                "changes": list(plan.get("changes") or [])[:30],
+                "draft_revision": result.draft_revision,
+                "issues": list(validation["issues"]),
+            },
+            from_state="running",
+            to_state="running",
+        )
+        return {"ok": ok, "attempted": True, "message": message}
+
+    def _run_subtitle_removal_stage(
+        self, ctx: AgentContext, storyboard_id: str | None
+    ) -> LoopResult:
+        """Execute an explicit caption-removal request without an LLM.
+
+        This is a destructive but fully specified operation: every existing
+        subtitle item is removed in one draft transaction.  It must never
+        transcribe audio, import transcripts, call generate_subtitles, or add
+        replacement captions.
+        """
+
+        draft = ctx.require_draft()
+        self.store.append_event(
+            ctx.db,
+            job_id=ctx.job.id,
+            event="editor.stage.started",
+            payload={
+                "stage": "subtitles",
+                "label": "字幕",
+                "goal": "按用户明确要求移除全部现有字幕；禁止重新转录或生成",
+                "mode": "deterministic_remove",
+                "storyboard_id": storyboard_id,
+            },
+            from_state="running",
+            to_state="running",
+        )
+        sequence = ctx.current_sequence()
+        subtitle_items = [
+            item
+            for track in (sequence.tracks if sequence is not None else [])
+            if track.type == "subtitle"
+            for item in track.items
+            if item.kind == "text"
+        ]
+        removed_ids = [item.id for item in subtitle_items]
+        if not subtitle_items:
+            summary = (
+                "已确认字幕移除结果：当前没有字幕片段。"
+                "本阶段未转录、未生成、未添加任何字幕。"
+            )
+            self.store.append_event(
+                ctx.db,
+                job_id=ctx.job.id,
+                event="editor.tool",
+                payload={
+                    "tool": "remove_subtitles",
+                    "ok": True,
+                    "removed_count": 0,
+                    "summary": summary,
+                },
+                from_state="running",
+                to_state="running",
+            )
+            return LoopResult(
+                status="report",
+                report={
+                    "stage": "subtitles",
+                    "summary": summary,
+                    "subtitles_action": "remove",
+                    "removed_item_ids": [],
+                    "issues": [],
+                    "warnings": [],
+                },
+            )
+
+        operations = [
+            TransactionOperation(op="delete_item", item_id=item_id)
+            for item_id in removed_ids
+        ]
+        try:
+            result = self.editing_service.apply_draft_operations(
+                ctx.project.id,
+                draft.draft_id,
+                operations,
+                sequence_id=draft.sequence_id,
+            )
+        except Exception as exc:
+            logger.warning("Deterministic subtitle removal failed", exc_info=True)
+            return LoopResult(
+                status="failed",
+                error_code=getattr(exc, "code", "AGENT_SUBTITLE_REMOVE_FAILED"),
+                error_message=f"移除字幕失败：{exc}",
+            )
+
+        summary = (
+            f"已按用户要求移除全部对白字幕（{len(removed_ids)} 条）；"
+            "本阶段未转录、未生成、未添加任何新字幕。"
+        )
+        self.store.append_event(
+            ctx.db,
+            job_id=ctx.job.id,
+            event="draft.updated",
+            payload={
+                "draft_id": draft.draft_id,
+                "draft_revision": result.draft_revision,
+                "sequence_id": result.sequence_id,
+                "created_item_ids": [],
+                "updated_item_ids": [],
+                "deleted_item_ids": list(result.deleted_item_ids),
+                "operation_count": len(operations),
+                "subtitles_action": "remove",
+            },
+            from_state="running",
+            to_state="running",
+        )
+        meaningful = [
+            change
+            for change in result.changed
+            if not str(change.get("path", "")).endswith(
+                ("/updated_at", "/provenance/updated_by")
+            )
+        ]
+        if meaningful:
+            self.store.append_event(
+                ctx.db,
+                job_id=ctx.job.id,
+                event="draft.diff",
+                payload={
+                    "draft_id": draft.draft_id,
+                    "draft_revision": result.draft_revision,
+                    "changes": meaningful[:50],
+                    "ops": result.ops[:50],
+                },
+                from_state="running",
+                to_state="running",
+            )
+        self.store.append_event(
+            ctx.db,
+            job_id=ctx.job.id,
+            event="editor.tool",
+            payload={
+                "tool": "remove_subtitles",
+                "ok": True,
+                "removed_count": len(removed_ids),
+                "removed_item_ids": removed_ids,
+                "summary": summary,
+            },
+            from_state="running",
+            to_state="running",
+        )
+        return LoopResult(
+            status="report",
+            report={
+                "stage": "subtitles",
+                "summary": summary,
+                "subtitles_action": "remove",
+                "removed_item_ids": removed_ids,
+                "issues": [],
+                "warnings": [],
+            },
+        )
+
     def _needs_timeline_subtitles(self, ctx: AgentContext) -> bool:
+        if ctx.summary.get("remove_subtitles_requested"):
+            return False
         if self.timeline_subtitle_service is None:
             return False
         if ctx.summary.get("force_timeline_subtitles"):
@@ -2103,10 +2479,24 @@ class TurnOrchestrator:
         constraint_stages = set(
             plan_post_stages(user_text="", constraints=constraints)
         )
+        # ``fine_cut.enabled`` is commonly persisted as a storyboard default;
+        # it must not by itself launch an open-ended S2 pass after every
+        # rebuild.  Concrete deliverables such as music/subtitles/visual look
+        # remain constraint-driven.
+        constraint_stages.discard("fine_cut")
         negated = _negated_stages(text)
-        merged = set(plan.stages) | (constraint_stages - negated)
+        requested = set(plan.stages)
+        if "fine_cut" in negated or not requests_fine_cut_polish(text):
+            requested.discard("fine_cut")
+        elif "fine_cut" not in negated:
+            requested.add("fine_cut")
+        merged = requested | (constraint_stages - negated)
         if re.search(r"不要后期|不用后期|无需后期|不做后期", text):
-            merged = set(plan.stages)
+            merged = requested
+        if (getattr(ctx, "summary", {}) or {}).get(
+            "remove_subtitles_requested"
+        ):
+            merged.add("subtitles")
         return [stage for stage in POST_STAGE_ORDER if stage in merged]
 
     def _is_post_only_request(self, text: str, document) -> bool:
@@ -2298,6 +2688,15 @@ class TurnOrchestrator:
         if stage == "subtitles":
             dependencies = box.call("read_dependencies", {}, ctx)
             data_lines.append(f"DEPENDENCIES={_compact(dependencies)}")
+        if (
+            ctx.summary.get("remove_subtitles_requested")
+            and stage != "subtitles"
+        ):
+            data_lines.append(
+                "SUBTITLE_REMOVAL_CONTRACT=本轮字幕移除由独立的确定性字幕"
+                "阶段一次性完成；当前阶段只处理自己的视觉/音频/剪辑目标，"
+                "不要增删字幕，也不要转录或生成字幕。"
+            )
 
         next_step = {
             "first_cut": "从第一个 beat 开始，逐个落地。",
@@ -2323,103 +2722,7 @@ class TurnOrchestrator:
     def _validate_first_cut(
         self, ctx: AgentContext, storyboard_id: str
     ) -> dict[str, Any]:
-        document = ctx.current_document()
-        sequence = ctx.current_sequence()
-        issues: list[str] = []
-        warnings: list[str] = []
-        reconcile: dict[str, Any] = {}
-        try:
-            warnings.extend(
-                validate_document(
-                    document,
-                    storage=self.editing_service.storage,
-                    expected_project_id=ctx.project.id,
-                )
-            )
-        except Exception as exc:
-            issues.extend(list(getattr(exc, "issues", [str(exc)])))
-        extras = collect_warnings(
-            document, storage=self.editing_service.storage
-        )
-        warnings.extend(item for item in extras if item not in warnings)
-        storyboard = next(
-            (item for item in document.storyboards if item.id == storyboard_id),
-            None,
-        )
-        if storyboard is None or sequence is None:
-            issues.append("故事板或序列不存在")
-            return {
-                "issues": issues,
-                "warnings": warnings,
-                "reconcile": reconcile,
-            }
-
-        reconcile = (
-            self.editing_service._reconcile_beats(sequence, storyboard)
-            if storyboard.mode == "beats"
-            else self.editing_service._reconcile_shots(sequence, storyboard)
-        )
-        reconcile = dict(reconcile)
-        reconcile["total_duration_ms"] = sequence_duration_ms(sequence)
-        reconcile["target_range_ms"] = list(storyboard.duration_range_ms)
-        video_end = max(
-            (
-                item_timeline_end_ms(item)
-                for track in sequence.tracks
-                if track.type == "video"
-                for item in track.items
-                if item.kind == "clip" and item.enabled
-            ),
-            default=0,
-        )
-        video_target = int(storyboard.target_duration_ms or 0)
-        reconcile["video_end_ms"] = video_end
-        reconcile["video_target_ms"] = video_target
-        reconcile["video_coverage_ok"] = (
-            video_target <= 0 or video_end >= video_target * 0.9
-        )
-        if not reconcile["video_coverage_ok"]:
-            issues.append(
-                f"V1 视频内容只到 {video_end}ms，故事板目标 "
-                f"{video_target}ms；请补足画面，不能用 BGM 单独撑时长"
-            )
-        landed = 0
-        for beat in reconcile.get("beats") or []:
-            beat_id = beat.get("beat_id")
-            if beat.get("missing") or beat.get("status") == "missing":
-                issues.append(f"beat {beat_id} 没有落地")
-                continue
-            landed += 1
-            low, high = (beat.get("range_ms") or [0, 0])[:2]
-            duration = int(beat.get("actual_duration_ms") or 0)
-            if duration < low or duration > high:
-                issues.append(
-                    f"beat {beat_id} 时长 {duration}ms "
-                    f"不在硬范围 [{low}, {high}] 内"
-                )
-        reconcile["landed_beats"] = landed
-        orphans = list(reconcile.get("orphan_item_ids") or [])
-        if orphans:
-            issues.append(
-                "存在不属于当前故事板的旧片段："
-                + "、".join(orphans[:8])
-                + "；故事板修订后请先删除旧 beat 的片段再重建"
-            )
-        total = reconcile["total_duration_ms"]
-        low, high = (storyboard.duration_range_ms + [0, 0])[:2]
-        tolerance = max(1000, int(storyboard.target_duration_ms * 0.02))
-        if total < low - tolerance or total > high + tolerance:
-            issues.append(
-                f"总时长 {total}ms 超出故事板范围 "
-                f"[{low}, {high}]（容差 {tolerance}ms）"
-            )
-        reconcile["issues"] = list(issues)
-        reconcile["warnings"] = list(warnings)
-        return {
-            "issues": issues,
-            "warnings": warnings,
-            "reconcile": reconcile,
-        }
+        return validate_first_cut(ctx, storyboard_id)
 
     def _validate_stage(
         self, ctx: AgentContext, stage: str, storyboard_id: str | None
@@ -2519,15 +2822,24 @@ class TurnOrchestrator:
                 for item in track.items
                 if item.kind == "text"
             ]
-            if not subtitles:
+            removing = bool(ctx.summary.get("remove_subtitles_requested"))
+            if removing and subtitles:
+                # Generic structural validity is insufficient here: a newly
+                # regenerated caption set violates the user's postcondition.
+                issues.append(
+                    "本轮明确要求移除字幕，但时间线仍保留 "
+                    f"{len(subtitles)} 条字幕；不得重新转录或生成字幕"
+                )
+            elif not subtitles and not removing:
                 warnings.append("字幕阶段没有字幕片段")
-            for item in subtitles:
-                seconds = max(0.001, item.duration_ms / 1000)
-                cps = len(item.text.content) / seconds
-                if cps > 12:
-                    warnings.append(
-                        f"字幕 {item.id} 每秒 {cps:.1f} 字，可能读不完"
-                    )
+            if not removing:
+                for item in subtitles:
+                    seconds = max(0.001, item.duration_ms / 1000)
+                    cps = len(item.text.content) / seconds
+                    if cps > 12:
+                        warnings.append(
+                            f"字幕 {item.id} 每秒 {cps:.1f} 字，可能读不完"
+                        )
         reconcile["issues"] = list(issues)
         reconcile["warnings"] = list(warnings)
         return {

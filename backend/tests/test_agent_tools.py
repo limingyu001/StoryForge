@@ -1427,6 +1427,134 @@ def test_reconcile_summary_counts_landed_beats(
     finally:
         ctx.db.close()
 
+
+def test_stage_validation_exposes_the_real_s1_constraint_window(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+) -> None:
+    """Coverage and the per-beat cap can leave a narrow valid interval.
+
+    Reproduces the shape of the runaway run: one final beat is capped at
+    5000ms, while V1 must cover at least 90% of a 5500ms target. Only an
+    out point in [4950, 5000] is accepted; 4900 looks structurally valid and
+    5100 covers the target but exceeds the beat cap. The agent-facing tools
+    must report both failures instead of saying "valid".
+    """
+
+    ctx, service, _, project_id, draft = _context(
+        sqlite_factory,
+        storage,
+        editing_config,
+        project_media,
+        analysis_run,
+    )
+    try:
+        storyboard_result = service.create_draft_storyboard_approved(
+            project_id,
+            draft.draft_id,
+            CreateStoryboardRequest(
+                name="窄有效区间",
+                mode="beats",
+                target_duration_ms=5500,
+                duration_range_ms=[4000, 8000],
+                beats=[
+                    BeatInput(
+                        order=1,
+                        purpose="收尾",
+                        duration_target_ms=5000,
+                        duration_range_ms=[3000, 5000],
+                    )
+                ],
+                expected_revision=1,
+            ),
+        )
+        storyboard = storyboard_result.payload["storyboard"]
+        service.bind_draft_storyboard(
+            project_id, draft.draft_id, storyboard["id"]
+        )
+        beat_id = storyboard["beats"][0]["id"]
+        asset = draft.document.assets.items[0]
+        added = service.apply_draft_operations(
+            project_id,
+            draft.draft_id,
+            [
+                TransactionOperation(
+                    op="add_item",
+                    payload={
+                        "kind": "clip",
+                        "asset_id": asset.id,
+                        "source_out_ms": 4900,
+                        "beat_id": beat_id,
+                    },
+                )
+            ],
+        )
+        item_id = added.created_items[0].id
+        box = build_editor_toolbox("first_cut")
+
+        too_short = box.call("validate_timeline", {}, ctx)
+        assert too_short["ok"] is True
+        assert too_short["data"]["valid"] is False
+        assert too_short["data"]["stage_checked"] is True
+        assert any(
+            "V1 视频内容只到 4900ms" in item
+            for item in too_short["data"]["issues"]
+        )
+        assert not any(
+            "不在硬范围" in item for item in too_short["data"]["issues"]
+        )
+        assert "未通过" in too_short["summary"]
+
+        gaps = box.call("analyze_timeline_gaps", {}, ctx)
+        assert gaps["data"]["minimum_end_ms"] == 4950
+        assert gaps["data"]["shortfall_ms"] == 50
+        assert "增加约 50ms" in gaps["next_hint"]
+
+        def update_out(value: int) -> dict:
+            return box.call(
+                "execute_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "update_item",
+                            "payload": {
+                                "item_id": item_id,
+                                "source_out_ms": value,
+                            },
+                        }
+                    ]
+                },
+                ctx,
+            )
+
+        assert update_out(5100)["ok"] is True
+        too_long = box.call("validate_timeline", {}, ctx)
+        assert too_long["data"]["valid"] is False
+        assert any(
+            "时长 5100ms 不在硬范围 [3000, 5000] 内" in item
+            for item in too_long["data"]["issues"]
+        )
+        reconcile = box.call("reconcile_storyboard", {}, ctx)
+        assert "超出硬范围" in reconcile["summary"]
+        assert "S1 硬性校验未通过" in reconcile["summary"]
+        assert reconcile["data"]["issues"]
+
+        assert update_out(4975)["ok"] is True
+        valid = box.call("validate_timeline", {}, ctx)
+        assert valid["data"]["issues"] == []
+        assert valid["data"]["valid"] is True
+        assert "S1 粗剪硬性校验通过" in valid["summary"]
+        assert "report_stage" in valid["next_hint"]
+        reconcile = box.call("reconcile_storyboard", {}, ctx)
+        assert reconcile["data"]["issues"] == []
+        assert "S1 硬性校验通过" in reconcile["summary"]
+    finally:
+        ctx.db.close()
+
+
 def _draft_text_items(ctx):
     return [
         item

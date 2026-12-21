@@ -69,6 +69,23 @@ def _shrink(value: Any, depth: int = 0) -> Any:
     return value
 
 
+def _read_evidence_digest(tool_result: dict[str, Any]) -> str:
+    """Preserve the useful part of a successful read outside chat history."""
+
+    data = tool_result.get("data")
+    if not isinstance(data, dict) or not data:
+        return ""
+    text = json.dumps(
+        data,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+    if len(text) <= 1200:
+        return text
+    return text[:1200] + "…"
+
+
 class BaseLoop:
     role = "agent"
     event_name = "agent.tool"
@@ -107,6 +124,24 @@ class BaseLoop:
         self._emit_fail_streak = 0
         self._emit_signatures: list[str] = []
         self._fail_signatures: list[str] = []
+        # Convergence tracking for stages with authoritative hard metrics
+        # (currently S1).  A successful write is not progress when the hard
+        # defect score stagnates or the same timeline state keeps returning.
+        self._best_defect_score: int | None = None
+        self._no_improve_writes = 0
+        self._state_visits: dict[str, int] = {}
+        # Read-only exploration is useful once, not in circles.  Count exact
+        # successful read calls since the last productive write so a cycle
+        # longer than the signature window (e.g. probing 20 assets by turn)
+        # is still recognised as asking for information we already returned.
+        self._read_call_counts: dict[str, int] = {}
+        self._redundant_reads = 0
+        # The chat history is intentionally short, but evidence gathered from
+        # successful read-only tools is run memory.  Keep a compact ledger and
+        # re-inject it outside the trim window so a model cannot mistake an
+        # already-probed asset for new information after its full result ages
+        # out of the 32-message context.
+        self._read_ledger: dict[str, dict[str, Any]] = {}
 
     def run(
         self,
@@ -115,6 +150,20 @@ class BaseLoop:
         system_prompt: str,
         user_message: str,
     ) -> LoopResult:
+        # Repair rounds reuse this loop instance.  Guard history describes one
+        # continuous attempt; a fresh report/repair run must not inherit a
+        # previous round's streak.  Successful-write count is intentionally
+        # kept because the final-report fallback also spans rounds.
+        self._read_streak = 0
+        self._signature_history.clear()
+        self._guard_nudges.clear()
+        self._fail_signatures.clear()
+        self._best_defect_score = None
+        self._no_improve_writes = 0
+        self._state_visits.clear()
+        self._read_call_counts.clear()
+        self._redundant_reads = 0
+        self._read_ledger.clear()
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_message},
@@ -472,12 +521,92 @@ class BaseLoop:
         if made_progress:
             self._successful_writes += 1
             self._read_streak = 0
-            self._signature_history.clear()
-            self._guard_nudges.clear()
             self._fail_signatures.clear()
-            return False
+            # Transient error/no-op streaks have ended.  Keep the "repeat"
+            # marker so an A/B oscillation cannot spam a nudge every cycle.
+            self._guard_nudges.discard("no_change")
+            self._guard_nudges.discard("fail_repeat")
+            self._guard_nudges.discard("redundant_read")
+            self._read_call_counts.clear()
+            self._redundant_reads = 0
+            self._read_ledger.clear()
+            # Do not clear signature history here.  A write that really
+            # changes a field can still be part of an oscillation
+            # (29100 -> 31500 -> 29100 -> 31500).  Clearing history on every
+            # successful write made that loop invisible to this guard.
+        else:
+            self._read_streak += 1
 
-        self._read_streak += 1
+        stage_check = data.get("stage_check")
+        if (
+            made_progress
+            and isinstance(stage_check, dict)
+            and stage_check.get("valid")
+        ):
+            # For S1 the hard feasibility contract is complete.  Stop paying
+            # for more model decisions and let the orchestrator's authoritative
+            # validator commit this valid draft.
+            result.status = "report"
+            result.report = {
+                "stage": ctx.stage,
+                "summary": "S1 硬性约束已满足，系统自动结束粗剪并提交 checkpoint",
+                "issues": [],
+                "warnings": [],
+                "automatic": True,
+            }
+            result.error_code = None
+            result.error_message = None
+            self.store.append_event(
+                ctx.db,
+                job_id=ctx.job.id,
+                event="agent.final_report",
+                payload={
+                    "stage": ctx.stage,
+                    "summary": result.report["summary"],
+                    "automatic": True,
+                    "draft_revision": data.get("draft_revision"),
+                },
+                from_state="running",
+                to_state="running",
+            )
+            return True
+
+        convergence_nudge: tuple[str, str] | None = None
+        convergence_stop = False
+        if made_progress and isinstance(stage_check, dict):
+            score = int(stage_check.get("hard_defect_score") or 0)
+            fingerprint = str(data.get("state_fingerprint") or "")
+            visits = self._state_visits.get(fingerprint, 0) + 1
+            if fingerprint:
+                self._state_visits[fingerprint] = visits
+            if self._best_defect_score is None or score < self._best_defect_score:
+                self._best_defect_score = score
+                self._no_improve_writes = 0
+            else:
+                self._no_improve_writes += 1
+            repeated_state = bool(fingerprint) and visits >= 2
+            if (repeated_state or self._no_improve_writes >= 2) and (
+                "convergence" not in self._guard_nudges
+            ):
+                issues = list(stage_check.get("issues") or [])
+                convergence_nudge = (
+                    "convergence",
+                    "S1 没有继续收敛："
+                    + (
+                        f"同一草稿状态第 {visits} 次出现；"
+                        if repeated_state
+                        else ""
+                    )
+                    + f"当前硬缺陷分 {score}，历史最佳 "
+                    f"{self._best_defect_score}，已连续 "
+                    f"{self._no_improve_writes} 次写入没有创新低。"
+                    "不要再手工试更多数字；立即调用 report_stage，"
+                    "由系统用确定性排程修复。当前 issues："
+                    + "；".join(issues[:4]),
+                )
+            convergence_stop = (
+                visits >= 3 or self._no_improve_writes >= 4
+            )
         fail_repeat = 0
         if not ok_value:
             error = tool_result.get("error") or {}
@@ -506,8 +635,50 @@ class BaseLoop:
             del self._signature_history[:-60]
         repeat = self._signature_history.count(signature)
 
+        read_only_success = bool(
+            ok_value
+            and spec is not None
+            and spec.category in {"read", "catalog", "validate"}
+        )
+        read_loop_nudge: tuple[str, str] | None = None
+        read_loop_stop = False
+        if read_only_success:
+            prior_calls = self._read_call_counts.get(signature, 0)
+            self._read_call_counts[signature] = prior_calls + 1
+            ledger_entry = self._read_ledger.get(signature)
+            if ledger_entry is None:
+                self._read_ledger[signature] = {
+                    "tool": decision.tool,
+                    "arguments": _shrink(decision.arguments),
+                    "summary": str(tool_result.get("summary") or "成功")[:240],
+                    "evidence": _read_evidence_digest(tool_result),
+                    "count": 1,
+                }
+            else:
+                ledger_entry["count"] = int(ledger_entry.get("count") or 1) + 1
+            if prior_calls > 0:
+                self._redundant_reads += 1
+            if (
+                self._redundant_reads >= 2
+                and "redundant_read" not in self._guard_nudges
+            ):
+                read_loop_nudge = (
+                    "redundant_read",
+                    "检测到只读循环：你已经连续请求之前返回过的相同数据"
+                    f"（重复 {self._redundant_reads} 次，当前工具 "
+                    f"{decision.tool}）。读取不会改变草稿，继续探测也不会"
+                    "产生新信息。停止重复这些已经返回过的请求，基于现有"
+                    "信息继续编辑；如果确实无需修改，立即调用 report_stage。",
+                )
+            if self._redundant_reads >= 4:
+                read_loop_stop = True
+
         nudge: tuple[str, str] | None = None
-        if (
+        if convergence_nudge is not None:
+            nudge = convergence_nudge
+        elif read_loop_nudge is not None:
+            nudge = read_loop_nudge
+        elif (
             no_change
             and repeat >= 2
             and "no_change" not in self._guard_nudges
@@ -523,7 +694,10 @@ class BaseLoop:
             nudge = (
                 "repeat",
                 f"你已经用相同参数重复调用 {decision.tool} {repeat} 次，"
-                "结果不会变化。请停止重复调用，直接做决策或 report_stage。",
+                "或反复在少数几个值之间改动同一对象。请立即停止试探："
+                "先调用 validate_timeline / reconcile_storyboard 看精确的"
+                "硬性 issues。若没有 issues，直接 report_stage；若仍被拒绝，"
+                "按 issue 给出的边界一次修正，不要再次改回旧值。",
             )
         elif fail_repeat >= 3 and "fail_repeat" not in self._guard_nudges:
             error = tool_result.get("error") or {}
@@ -560,17 +734,46 @@ class BaseLoop:
 
         recent = self._signature_history[-30:]
         low_novelty = len(recent) >= 30 and len(set(recent)) <= 6
-        if repeat >= 6 or fail_repeat >= 4 or (
-            self._read_streak >= 60 and low_novelty
+        # Repeating an identical *successful* write four times is already an
+        # A -> B -> A -> B oscillation.  Stop one cycle after the nudge instead
+        # of waiting for the much larger generic threshold.
+        repeated_progress = bool(made_progress and repeat >= 4)
+        if (
+            convergence_stop
+            or read_loop_stop
+            or repeat >= 6
+            or repeated_progress
+            or fail_repeat >= 4
+            or (self._read_streak >= 60 and low_novelty)
         ):
             result.status = "failed"
             result.error_code = "AGENT_TOOL_LOOP"
-            if fail_repeat >= 4:
+            if convergence_stop:
+                result.error_message = (
+                    "S1 剪辑没有收敛：硬缺陷分长期没有下降或草稿状态反复"
+                    "回到同一处。已停止让模型继续试探；确定性排程器将"
+                    "尝试修复当前草稿。"
+                )
+            elif read_loop_stop:
+                result.error_message = (
+                    "检测到无意义的只读循环：草稿没有任何变化时，模型反复"
+                    "请求已经返回过的相同数据，没有获得新信息，也没有编辑。"
+                    "已停止本阶段；"
+                    "草稿已保留，可以检查后在现有时间线上重新执行该阶段。"
+                )
+            elif fail_repeat >= 4:
                 error = tool_result.get("error") or {}
                 result.error_message = (
                     f"{decision.tool} 连续 {fail_repeat} 次返回同一错误："
                     f"{error.get('message') or '参数错误'}。"
                     "已停止本阶段；草稿已保留，可以继续预览或丢弃。"
+                )
+            elif made_progress:
+                result.error_message = (
+                    f"检测到来回修改：{decision.tool} 的相同调用已在近期"
+                    f"出现 {repeat} 次，期间草稿在少数状态间反复变化，"
+                    "没有收敛到新的有效结果。已停止本阶段；草稿已保留，"
+                    "可以继续预览或丢弃。"
                 )
             else:
                 result.error_message = (
@@ -721,17 +924,64 @@ class BaseLoop:
         selected.reverse()
         dropped = len(messages) - len(head) - len(selected)
         if dropped <= 0:
+            trimmed = messages
+        else:
+            trimmed = [
+                *head,
+                {
+                    "role": "user",
+                    "content": (
+                        f"（已省略较早的 {dropped} 条交互；"
+                        "完整工具结果可能已移出窗口，但成功读取的证据摘要"
+                        "保留在下方任务台账中。）"
+                    ),
+                },
+                *selected,
+            ]
+        return self._attach_read_ledger(trimmed)
+
+    def _attach_read_ledger(
+        self, messages: list[dict[str, str]]
+    ) -> list[dict[str, str]]:
+        if not self._read_ledger:
             return messages
+        entries = list(self._read_ledger.values())
+        shown = entries[-32:]
+        lines = [
+            "<session_read_ledger>",
+            "下面是本次任务中已经成功执行并返回过的只读调用摘要。系统在上下文"
+            "裁剪之外单独保存了这份台账：这些信息已经知道，不是新材料或新发现。",
+        ]
+        omitted = len(entries) - len(shown)
+        if omitted > 0:
+            lines.append(f"（另有 {omitted} 条更早的成功读取未在此展开。）")
+        for entry in shown:
+            arguments = json.dumps(
+                entry.get("arguments") or {},
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            )
+            lines.append(
+                f"- [{entry.get('count', 1)}次] {entry.get('tool')} "
+                f"{arguments[:240]} => {entry.get('summary') or ''}"
+            )
+            if entry.get("evidence"):
+                lines.append(
+                    "  已返回的证据摘要：" + str(entry.get("evidence"))
+                )
+        lines.extend(
+            [
+                "决策要求：先复用台账中的证据继续编辑或判断；只有当前目标确实"
+                "缺少另一个窗口/对象的证据时，才发起参数有意义不同的新读取。"
+                "不要把已经列出的素材再次当作新信息逐项探测。",
+                "</session_read_ledger>",
+            ]
+        )
         return [
-            *head,
-            {
-                "role": "user",
-                "content": (
-                    f"（已省略较早的 {dropped} 条交互；"
-                    "以最近结果和当前状态为准。）"
-                ),
-            },
-            *selected,
+            *messages,
+            {"role": "user", "content": "\n".join(lines)},
         ]
 
 

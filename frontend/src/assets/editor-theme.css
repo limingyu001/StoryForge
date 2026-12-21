@@ -1,699 +1,999 @@
-/* 编辑器专用覆盖层：降低纸面装饰浓度，统一暖纸/墨线/朱砂语义。
-   通过 .editor-view 限定作用域，并通过较高选择器覆盖各子组件原有皮肤层。 */
+/* 编辑器专用覆盖层：降低纸面装饰浓度，统一暖纸/墨线/朱砂语义。
+   通过 .editor-view 限定作用域，并通过较高选择器覆盖各子组件原有皮肤层。 */
+
+.editor-view .preview-stage,
+.editor-view .timeline-shell,
+.editor-view .asset-pool,
+.editor-view .library-panel,
+.editor-view .storyboard-panel,
+.editor-view .transcript-panel,
+.editor-view .agent-panel,
+.editor-view .clip-inspector,
+.editor-view .text-inspector,
+.editor-view .filter-inspector,
+.editor-view .effect-inspector,
+.editor-view .overlay-inspector,
+.editor-view .transition-inspector,
+.editor-view .track-inspector,
+.editor-view .version-panel {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.editor-view .preview-stage {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+}
+
+/* 预览区 */
+.editor-view .preview-stage .preview-head {
+  display: none !important;
+}
+
+.editor-view .preview-stage .video-stage {
+  height: auto !important;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding: 8px !important;
+  background: var(--ed-stage) !important;
+  border: 0 !important;
+}
+
+.editor-view .preview-stage .preview-frame {
+  border: 0 !important;
+  background: #12100e !important;
+}
+
+.editor-view .preview-stage .preview-foot {
+  min-height: 36px;
+  flex: 0 0 auto;
+  background: var(--ed-surface) !important;
+  border-top: 1px solid var(--ed-line) !important;
+  color: var(--ink-500) !important;
+}
+
+.editor-view .preview-stage .frame-play {
+  color: var(--paper-50) !important;
+  background: var(--thread-600) !important;
+  border: 1px solid var(--paper-50) !important;
+  border-radius: 999px !important;
+}
+
+.editor-view .preview-stage .frame-hint,
+.editor-view .preview-stage .frame-empty {
+  color: var(--paper-200) !important;
+}
+
+.editor-view .preview-stage .frame-empty h3 {
+  color: var(--paper-50) !important;
+}
+
+.editor-view .preview-stage .playback-error {
+  background: var(--danger) !important;
+  border: 0 !important;
+}
+
+/* 时间线：暖纸轨道 + 类型色片段 + 蓝绿选中 + 红线播放头 */
+.editor-view .timeline-shell {
+  color: var(--ink-900) !important;
+}
+
+.editor-view .timeline-shell .ruler,
+.editor-view .timeline-shell .ruler-spacer {
+  color: var(--ink-500) !important;
+  background: var(--ed-surface-2) !important;
+  border-bottom: 1px solid var(--ed-line-strong) !important;
+  border-right: 1px solid var(--ed-line) !important;
+}
+
+.editor-view .timeline-shell .tick {
+  background: var(--ink-300) !important;
+}
+
+.editor-view .timeline-shell .marker-lane {
+  background: var(--paper-200) !important;
+  border-bottom: 1px solid var(--ed-line) !important;
+}
+
+.editor-view .timeline-shell .marker-spacer,
+.editor-view .timeline-shell .speech-spacer {
+  color: var(--ink-500) !important;
+  background: var(--ed-surface-2) !important;
+  border-right: 1px solid var(--ed-line) !important;
+}
+
+.editor-view .timeline-shell .speech-lane {
+  background: var(--paper-200) !important;
+  border-bottom: 1px solid var(--ed-line) !important;
+}
+
+.editor-view .timeline-shell .track-heads,
+.editor-view .timeline-shell .track-heads-inner {
+  background: var(--ed-surface-2) !important;
+}
+
+.editor-view .timeline-shell .track-heads {
+  border-right: 1px solid var(--ed-line-strong) !important;
+}
+
+.editor-view .timeline-shell .track-head {
+  color: var(--ink-900) !important;
+  background: var(--ed-surface-2) !important;
+  border-right: 1px solid var(--ed-line) !important;
+  border-bottom: 1px solid var(--ed-line) !important;
+}
+
+.editor-view .timeline-shell .track-head--locked {
+  color: var(--ink-500) !important;
+  background: var(--paper-200) !important;
+}
+
+.editor-view .timeline-shell .track-name {
+  color: var(--ink-900) !important;
+  font-family: var(--font-body) !important;
+  font-weight: 700 !important;
+}
+
+.editor-view .timeline-shell .track-type {
+  color: var(--ink-500) !important;
+  border-color: var(--ed-line) !important;
+  font-family: var(--font-mono) !important;
+}
+
+.editor-view .timeline-shell .track-head button {
+  color: var(--ink-700) !important;
+  background: var(--paper-50) !important;
+  border: 1px solid var(--ed-line) !important;
+  border-radius: 2px !important;
+}
+
+.editor-view .timeline-shell .track-head button.active {
+  color: var(--paper-50) !important;
+  background: var(--ink-900) !important;
+  border-color: var(--ink-900) !important;
+}
+
+.editor-view .timeline-shell .timeline-content {
+  background: var(--ed-surface) !important;
+}
+
+.editor-view .timeline-shell .lane {
+  background: var(--ed-lane) !important;
+  border-bottom: 1px solid var(--ed-line) !important;
+}
+
+.editor-view .timeline-shell .lane--audio {
+  background: #e0e5d7 !important;
+}
+
+.editor-view .timeline-shell .lane--subtitle,
+.editor-view .timeline-shell .lane--overlay {
+  background: #ece4d4 !important;
+}
+
+.editor-view .timeline-shell .lane--locked,
+.editor-view .timeline-shell .lane--hidden {
+  background: #d9cebb !important;
+}
+
+.editor-view .timeline-shell .lane--drop-target {
+  background: rgba(182, 58, 46, 0.14) !important;
+  box-shadow: inset 0 0 0 2px var(--thread-600) !important;
+}
+
+.editor-view .timeline-shell .clip {
+  color: var(--ink-900) !important;
+  background: var(--ed-clip-video) !important;
+  border: 1px solid rgba(35, 28, 22, 0.55) !important;
+  border-radius: 3px !important;
+  box-shadow: 0 1px 2px rgba(35, 28, 22, 0.16) !important;
+}
+
+.editor-view .timeline-shell .clip .clip-title {
+  color: var(--ink-900) !important;
+  font-family: var(--font-body) !important;
+  font-weight: 700 !important;
+}
+
+.editor-view .timeline-shell .clip .clip-time {
+  color: var(--ink-700) !important;
+}
+
+.editor-view .timeline-shell .clip--audio {
+  background: var(--ed-clip-audio) !important;
+}
+
+.editor-view .timeline-shell .clip--text {
+  background: var(--ed-clip-text) !important;
+}
+
+.editor-view .timeline-shell .clip--overlay {
+  background: var(--ed-clip-overlay) !important;
+}
+
+.editor-view .timeline-shell .clip--audio .clip-wave {
+  color: var(--ink-700) !important;
+  background-color: transparent !important;
+}
+
+.editor-view .timeline-shell .clip--linked {
+  box-shadow: inset 0 -3px 0 var(--ed-selection) !important;
+}
+
+.editor-view .timeline-shell .clip--selected {
+  color: var(--ink-900) !important;
+  background: var(--paper-50) !important;
+  box-shadow: 0 0 0 2px var(--ed-selection), 0 2px 6px rgba(35, 28, 22, 0.22) !important;
+}
+
+.editor-view .timeline-shell .clip--selected .clip-title,
+.editor-view .timeline-shell .clip--selected .clip-time {
+  color: var(--ink-900) !important;
+}
+
+.editor-view .timeline-shell .clip-handle {
+  background: var(--ed-selection) !important;
+  border-color: var(--paper-50) !important;
+}
+
+.editor-view .timeline-shell .keyframe-dot {
+  background: var(--ed-selection) !important;
+  border-color: var(--paper-50) !important;
+}
+
+.editor-view .timeline-shell .playhead {
+  width: 2px !important;
+  background: var(--thread-600) !important;
+}
+
+.editor-view .timeline-shell .playhead-grip {
+  background: var(--thread-600) !important;
+  border-color: var(--paper-50) !important;
+}
+
+.editor-view .timeline-shell .marker-dot {
+  border-color: var(--ink-900) !important;
+}
+
+.editor-view .timeline-shell .transition-bar {
+  background: var(--ink-900) !important;
+  border-color: var(--paper-50) !important;
+}
+
+.editor-view .timeline-shell .clip-warning {
+  background: var(--danger) !important;
+}
+
+/* 面板内部标题去掉旧的超粗字体和 2px 分割线 */
+.editor-view .asset-pool .pool-head,
+.editor-view .library-panel .panel-head,
+.editor-view .storyboard-panel .panel-head,
+.editor-view .transcript-panel .panel-head,
+.editor-view .agent-panel .agent-panel__head {
+  border-bottom: 1px solid var(--ed-line) !important;
+}
+
+.editor-view .asset-pool h2,
+.editor-view .library-panel h2,
+.editor-view .storyboard-panel h2,
+.editor-view .transcript-panel h2,
+.editor-view .agent-panel h3,
+.editor-view .clip-inspector h2,
+.editor-view .text-inspector h2,
+.editor-view .filter-inspector h2,
+.editor-view .effect-inspector h2,
+.editor-view .overlay-inspector h2,
+.editor-view .transition-inspector h2,
+.editor-view .track-inspector h2,
+.editor-view .version-panel h2 {
+  color: var(--ink-900) !important;
+  font-family: var(--font-display) !important;
+  font-weight: 700 !important;
+  letter-spacing: 0 !important;
+}
+
+.editor-view .clip-inspector,
+.editor-view .text-inspector,
+.editor-view .filter-inspector,
+.editor-view .effect-inspector,
+.editor-view .overlay-inspector,
+.editor-view .transition-inspector,
+.editor-view .track-inspector,
+.editor-view .version-panel,
+.editor-view .storyboard-panel,
+.editor-view .transcript-panel,
+.editor-view .library-panel,
+.editor-view .agent-panel {
+  padding: 12px !important;
+}
+
+.editor-view .asset-pool {
+  padding: 0 !important;
+}
+
+@media (max-width: 767px) {
+  .editor-view .preview-stage .video-stage {
+    padding: 4px !important;
+  }
+
+  .editor-view .clip-inspector,
+  .editor-view .text-inspector,
+  .editor-view .filter-inspector,
+  .editor-view .effect-inspector,
+  .editor-view .overlay-inspector,
+  .editor-view .transition-inspector,
+  .editor-view .track-inspector,
+  .editor-view .version-panel,
+  .editor-view .storyboard-panel,
+  .editor-view .transcript-panel,
+  .editor-view .library-panel,
+  .editor-view .agent-panel {
+    padding: 10px !important;
+  }
+}
+/* 预览走带：暖纸条，避免整条黑底抢视觉 */
+.editor-view .preview-stage .preview-foot {
+  display: none !important;
+}
+
+.editor-view .preview-stage .transport {
+  flex: 0 0 auto;
+  gap: 8px !important;
+  padding: 5px 9px !important;
+  color: var(--ink-700) !important;
+  background: var(--ed-surface) !important;
+  border: 0 !important;
+  border-top: 1px solid var(--ed-line) !important;
+}
+
+.editor-view .preview-stage .transport-play {
+  width: 28px !important;
+  height: 28px !important;
+  color: var(--paper-50) !important;
+  background: var(--ink-900) !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+}
+
+.editor-view .preview-stage .transport-play:hover:not(:disabled) {
+  background: var(--thread-600) !important;
+}
+
+.editor-view .preview-stage .transport-time {
+  color: var(--ink-700) !important;
+  font-family: var(--font-mono) !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0 !important;
+}
+
+.editor-view .preview-stage .transport-time em {
+  color: var(--ink-500) !important;
+}
+
+.editor-view .preview-stage .transport-scrub {
+  height: 4px !important;
+  appearance: none;
+  background: var(--paper-300) !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+}
+
+.editor-view .preview-stage .transport-scrub::-webkit-slider-thumb {
+  width: 12px !important;
+  height: 12px !important;
+  appearance: none;
+  background: var(--thread-600) !important;
+  border: 1px solid var(--paper-50) !important;
+  border-radius: 50% !important;
+}
+
+.editor-view .preview-stage .transport-scrub::-moz-range-thumb {
+  width: 12px !important;
+  height: 12px !important;
+  background: var(--thread-600) !important;
+  border: 1px solid var(--paper-50) !important;
+  border-radius: 50% !important;
+}
+
+.editor-view .preview-stage .transport-note {
+  color: var(--ink-300) !important;
+  font-family: var(--font-mono) !important;
+  font-size: 9px !important;
+  letter-spacing: 0.02em !important;
+}
+
+/* 时间线缩略图不要盖住片段类型色 */
+.editor-view .timeline-shell .clip .clip-thumb {
+  opacity: 0.14 !important;
+  background-color: transparent !important;
+}
+
+.editor-view .timeline-shell .clip .clip-wave {
+  opacity: 0.65 !important;
+}
+
+/* 素材池：纸张卡片而非黑框黄底 */
+.editor-view .asset-pool .pool-head {
+  padding: 12px 12px 8px !important;
+  border-bottom: 1px solid var(--ed-line) !important;
+}
+
+.editor-view .asset-pool .pool-head h2 {
+  color: var(--ink-900) !important;
+  font-family: var(--font-display) !important;
+  font-size: 16px !important;
+  font-weight: 700 !important;
+}
+
+.editor-view .asset-pool .pool-head p {
+  color: var(--ink-500) !important;
+  font-family: var(--font-body) !important;
+  font-size: 11px !important;
+  letter-spacing: 0 !important;
+}
+
+.editor-view .asset-pool .pool-mode {
+  gap: 4px !important;
+  padding: 8px 12px 0 !important;
+  border-bottom: 0 !important;
+  background: transparent !important;
+}
+
+.editor-view .asset-pool .pool-mode button {
+  padding: 5px 9px !important;
+  color: var(--ink-700) !important;
+  background: var(--paper-50) !important;
+  border: 1px solid var(--ed-line) !important;
+  border-radius: 3px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  box-shadow: none !important;
+}
+
+.editor-view .asset-pool .pool-mode button.active,
+.editor-view .asset-pool .pool-mode button.is-active {
+  color: var(--paper-50) !important;
+  background: var(--ink-900) !important;
+  border-color: var(--ink-900) !important;
+}
+
+.editor-view .asset-pool .pool-toggle {
+  margin: 8px 12px 0 !important;
+  padding: 7px 9px !important;
+  color: var(--ink-600, var(--ink-700)) !important;
+  background: var(--ed-surface-2) !important;
+  border: 1px solid var(--ed-line) !important;
+  border-radius: 3px !important;
+  font-size: 11px !important;
+  line-height: 1.4 !important;
+}
+
+.editor-view .asset-pool .pool-warnings {
+  margin: 8px 12px 0 !important;
+  padding: 8px 10px !important;
+  color: var(--ink-700) !important;
+  background: #f8edcf !important;
+  border: 1px solid rgba(165, 102, 20, 0.35) !important;
+  border-radius: 3px !important;
+  font-size: 11px !important;
+}
+
+.editor-view .asset-pool .asset-list {
+  gap: 8px !important;
+  padding: 10px 12px 12px !important;
+}
+
+.editor-view .asset-pool .asset-card {
+  padding: 10px !important;
+  color: var(--ink-900) !important;
+  background: var(--paper-50) !important;
+  border: 1px solid var(--ed-line) !important;
+  border-radius: 4px !important;
+  box-shadow: 0 1px 2px rgba(35, 28, 22, 0.06) !important;
+}
+
+.editor-view .asset-pool .asset-card:hover {
+  border-color: var(--ed-line-strong) !important;
+  box-shadow: 0 3px 8px rgba(35, 28, 22, 0.1) !important;
+}
+
+.editor-view .asset-pool .asset-card--selected {
+  background: #fffdf8 !important;
+  border-color: var(--ed-selection) !important;
+  box-shadow: 0 0 0 1px var(--ed-selection) !important;
+}
+
+.editor-view .asset-pool .asset-card--offline {
+  background: #f0e8d8 !important;
+  border-color: var(--ed-line-strong) !important;
+}
+
+.editor-view .asset-pool .asset-copy strong,
+.editor-view .asset-pool .asset-copy span,
+.editor-view .asset-pool .asset-time {
+  color: var(--ink-700) !important;
+}
+
+.editor-view .asset-pool .asset-copy strong {
+  color: var(--ink-900) !important;
+  font-family: var(--font-body) !important;
+  font-weight: 700 !important;
+}
+
+.editor-view .asset-pool .pool-foot {
+  padding: 8px 12px 10px !important;
+  color: var(--ink-500) !important;
+  background: transparent !important;
+  border-top: 1px solid var(--ed-line) !important;
+  font-size: 10px !important;
+}
+
+.editor-view .asset-pool .asset-foot {
+  gap: 6px !important;
+}
+
+.editor-view .clip-inspector .inspector-empty,
+.editor-view .clip-inspector .envelope-empty {
+  background: var(--ed-surface-2) !important;
+  border: 1px dashed var(--ed-line-strong) !important;
+  border-radius: 4px !important;
+}
+
+.editor-view .clip-inspector .inspector-head,
+.editor-view .text-inspector .panel-head,
+.editor-view .filter-inspector .filter-head {
+  border-bottom: 1px solid var(--ed-line) !important;
+  padding-bottom: 8px !important;
+}
+
+.editor-view .clip-inspector .inspector-head p,
+.editor-view .text-inspector .panel-head p,
+.editor-view .filter-inspector .filter-head p {
+  color: var(--ink-500) !important;
+  font-family: var(--font-body) !important;
+  font-size: 11px !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+}
+
+@media (max-width: 767px) {
+  .editor-view .preview-stage .transport-note {
+    display: none !important;
+  }
+
+  .editor-view .preview-stage .transport {
+    padding: 4px 7px !important;
+  }
+
+  .editor-view .preview-stage .transport-play {
+    width: 26px !important;
+    height: 26px !important;
+  }
+
+  .editor-view .preview-stage .transport-time {
+    font-size: 9px !important;
+  }
+
+  .editor-view .asset-pool .asset-list {
+    padding: 8px 10px 10px !important;
+  }
+}
+
+/* 新版检查器：外壳已有模式栏与对象摘要，去掉子组件重复标题 */
+.editor-view .inspector-pane .clip-inspector > .inspector-head,
+.editor-view .inspector-pane .text-inspector > .panel-head,
+.editor-view .inspector-pane .effect-inspector > .panel-head,
+.editor-view .inspector-pane .overlay-inspector > .panel-head,
+.editor-view .inspector-pane .transition-inspector > .panel-head,
+.editor-view .inspector-pane .track-inspector > .panel-head {
+  display: none !important;
+}
+
+.editor-view .inspector-pane .version-panel > .panel-head > div:first-child,
+.editor-view .inspector-pane .filter-inspector > .filter-head > div:first-child {
+  display: none !important;
+}
+
+.editor-view .inspector-pane .clip-inspector,
+.editor-view .inspector-pane .text-inspector,
+.editor-view .inspector-pane .effect-inspector,
+.editor-view .inspector-pane .overlay-inspector,
+.editor-view .inspector-pane .transition-inspector,
+.editor-view .inspector-pane .track-inspector {
+  padding: 10px 12px 16px !important;
+}
+
+/* 素材面板：去掉旧粗边框按钮，和左侧栏统一 */
+.editor-view .asset-pool .el-button {
+  height: 26px !important;
+  padding: 0 8px !important;
+  border-radius: 3px !important;
+  box-shadow: none !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+}
+
+.editor-view .asset-pool .el-button--primary {
+  color: var(--paper-50) !important;
+  background: var(--ink-900) !important;
+  border-color: var(--ink-900) !important;
+}
+
+.editor-view .asset-pool .el-button--primary:hover:not(.is-disabled) {
+  background: var(--thread-600) !important;
+  border-color: var(--thread-700) !important;
+}
+
+.editor-view .asset-pool .el-button--primary.is-plain {
+  color: var(--paper-50) !important;
+  background: var(--thread-600) !important;
+  border-color: var(--thread-700) !important;
+}
+
+.editor-view .asset-pool .el-button--primary.is-plain:hover:not(.is-disabled) {
+  background: var(--thread-700) !important;
+  border-color: var(--thread-700) !important;
+}
+
+.editor-view .asset-pool .el-button.is-text {
+  color: var(--ink-500) !important;
+  background: transparent !important;
+  border-color: transparent !important;
+}
+
+.editor-view .asset-pool .asset-foot {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 5px !important;
+}
+
+.editor-view .asset-pool .asset-note,
+.editor-view .asset-pool .asset-time {
+  flex: 1 1 60px;
+  min-width: 0;
+  font-size: 10px !important;
+}
+
+.editor-view .asset-pool .pool-head {
+  align-items: flex-start !important;
+}
+
+.editor-view .asset-pool .pool-actions {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 4px !important;
+}
+
+.editor-view .asset-pool .asset-list {
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+.editor-view .asset-pool .asset-card {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+}
+
+.editor-view .asset-pool .asset-top {
+  gap: 8px !important;
+}
+
+.editor-view .asset-pool .asset-thumb {
+  width: 58px !important;
+  height: 44px !important;
+  flex: 0 0 58px !important;
+}
+
+.editor-view .asset-pool .asset-copy strong {
+  font-size: 11px !important;
+}
+
+.editor-view .asset-pool .asset-copy span {
+  font-size: 9px !important;
+}
+
+/* ===== 检查器紧凑层 =====
+   右栏一整列都给了 AI 对话 + 检查器，可用高度有限。这里把各检查器的
+   纵向节奏收紧：间距、控件高度、标题/说明文字统一压到能一屏看全的密度。 */
+.editor-view .inspector-pane .clip-inspector,
+.editor-view .inspector-pane .text-inspector,
+.editor-view .inspector-pane .effect-inspector,
+.editor-view .inspector-pane .overlay-inspector,
+.editor-view .inspector-pane .transition-inspector,
+.editor-view .inspector-pane .track-inspector,
+.editor-view .inspector-pane .version-panel,
+.editor-view .inspector-pane .filter-inspector {
+  gap: 4px !important;
+  padding: 8px 10px 10px !important;
+}
+
+/* 段落卡片内边距收一半 */
+.editor-view .inspector-pane .style-editor,
+.editor-view .inspector-pane .animation-panel,
+.editor-view .inspector-pane .tts-panel,
+.editor-view .inspector-pane .overlay-section,
+.editor-view .inspector-pane .applied-filter,
+.editor-view .inspector-pane .effect-card,
+.editor-view .inspector-pane .track-card,
+.editor-view .inspector-pane .version-row {
+  padding: 6px 7px !important;
+  border-radius: 5px !important;
+}
+
+/* 表单栅格：3 列保留，间隙收紧 */
+.editor-view .inspector-pane .style-grid,
+.editor-view .inspector-pane .color-grid,
+.editor-view .inspector-pane .animation-grid,
+.editor-view .inspector-pane .transition-params,
+.editor-view .inspector-pane .effect-params,
+.editor-view .inspector-pane .duck-grid {
+  gap: 3px 5px !important;
+}
+
+.editor-view .inspector-pane .text-body,
+.editor-view .inspector-pane .overlay-body {
+  gap: 5px !important;
+  padding: 0 !important;
+}
+
+/* 行内文字：标签一行、控件一行，避免多行堆叠 */
+.editor-view .inspector-pane .text-row,
+.editor-view .inspector-pane .overlay-row,
+.editor-view .inspector-pane .tts-row {
+  gap: 5px !important;
+}
+
+.editor-view .inspector-pane .text-row > span:first-child,
+.editor-view .inspector-pane .overlay-row > span:first-child {
+  flex: 0 0 52px !important;
+  font-size: 9px !important;
+}
+
+/* 说明类小字不抢高度 */
+.editor-view .inspector-pane .text-note,
+.editor-view .inspector-pane .overlay-note,
+.editor-view .inspector-pane .overlay-hint,
+.editor-view .inspector-pane .tts-hint,
+.editor-view .inspector-pane .font-hint,
+.editor-view .inspector-pane .animation-hint,
+.editor-view .inspector-pane .transform-hint,
+.editor-view .inspector-pane .speed-head p,
+.editor-view .inspector-pane .chart-hint,
+.editor-view .inspector-pane .filter-head p,
+.editor-view .inspector-pane .row-note {
+  margin: 0 !important;
+  font-size: 8px !important;
+  line-height: 1.35 !important;
+}
+
+/* 小标题 / 分隔头 */
+.editor-view .inspector-pane .style-subhead,
+.editor-view .inspector-pane .section-head,
+.editor-view .inspector-pane .section-title,
+.editor-view .inspector-pane .animation-head,
+.editor-view .inspector-pane .tts-head,
+.editor-view .inspector-pane .envelope-head-row,
+.editor-view .inspector-pane .duck-head {
+  margin: 3px 0 2px !important;
+  font-size: 9px !important;
+  line-height: 1.3 !important;
+}
+
+/* 控件统一压到 22px 高，字号 10px */
+.editor-view .inspector-pane .el-input__wrapper,
+.editor-view .inspector-pane .el-select__wrapper,
+.editor-view .inspector-pane .el-textarea__inner {
+  min-height: 22px !important;
+  padding: 0 5px !important;
+  font-size: 10px !important;
+  line-height: 1.4 !important;
+}
+
+.editor-view .inspector-pane .el-input__inner {
+  height: 22px !important;
+  line-height: 22px !important;
+  font-size: 10px !important;
+}
+
+.editor-view .inspector-pane .el-input-number {
+  min-height: 22px !important;
+}
+
+.editor-view .inspector-pane .el-button {
+  min-height: 24px !important;
+  padding: 0 7px !important;
+  font-size: 10px !important;
+}
+
+.editor-view .inspector-pane .el-button.is-text {
+  padding: 0 4px !important;
+}
+
+/* 版本面板：输入与列表更紧 */
+.editor-view .inspector-pane .version-create {
+  gap: 4px !important;
+  padding: 0 !important;
+}
+
+.editor-view .inspector-pane .version-list {
+  gap: 3px !important;
+  padding: 0 !important;
+}
+
+.editor-view .inspector-pane .advanced-toggle {
+  padding: 3px 0 !important;
+  font-size: 9px !important;
+}
+
+/* 速度曲线 / 变换：子区块之间也收紧 */
+.editor-view .inspector-pane .speed-curve {
+  padding: 6px 0 0 !important;
+  margin-top: 4px !important;
+}
+
+.editor-view .inspector-pane .transform-inspector {
+  padding: 6px 7px !important;
+  margin-top: 4px !important;
+}
+
+.editor-view .inspector-pane .transform-rows {
+  gap: 3px !important;
+  margin-top: 4px !important;
+}
+
+.editor-view .inspector-pane .transform-row {
+  grid-template-columns: 44px minmax(0, 1fr) 18px !important;
+  gap: 4px !important;
+}
+
+.editor-view .inspector-pane .keyframe-toggle {
+  width: 18px !important;
+  height: 18px !important;
+  font-size: 11px !important;
+}
+
+/* 滤镜/效果/转场列表区 */
+.editor-view .inspector-pane .filter-gallery {
+  gap: 4px !important;
+}
+
+.editor-view .inspector-pane .filter-card {
+  padding: 5px 6px !important;
+  gap: 5px !important;
+}
+
+.editor-view .inspector-pane .filter-section {
+  padding-top: 6px !important;
+}
+
+.editor-view .inspector-pane .effect-list {
+  gap: 4px !important;
+  padding: 4px 0 !important;
+}
+
+.editor-view .inspector-pane .effect-add {
+  gap: 3px !important;
+  padding: 4px 0 0 !important;
+}
+
+.editor-view .inspector-pane .transition-current,
+.editor-view .inspector-pane .transition-add,
+.editor-view .inspector-pane .transition-list {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+.editor-view .inspector-pane .transition-controls {
+  margin: 3px 0 !important;
+  gap: 6px !important;
+}
+
+/* 音频包络：图例与点位行再压一档 */
+.editor-view .inspector-pane .envelope-chart {
+  height: 34px !important;
+  margin-bottom: 2px !important;
+}
+
+.editor-view .inspector-pane .envelope-row {
+  padding: 1px 0 !important;
+  gap: 2px !important;
+}
+
+.editor-view .inspector-pane .duck-panel {
+  margin-top: 3px !important;
+  padding: 6px 7px !important;
+}
 
-.editor-view .preview-stage,
-.editor-view .timeline-shell,
-.editor-view .asset-pool,
-.editor-view .library-panel,
-.editor-view .storyboard-panel,
-.editor-view .transcript-panel,
-.editor-view .agent-panel,
-.editor-view .clip-inspector,
-.editor-view .text-inspector,
-.editor-view .filter-inspector,
-.editor-view .effect-inspector,
-.editor-view .overlay-inspector,
-.editor-view .transition-inspector,
-.editor-view .track-inspector,
-.editor-view .version-panel {
-  border: 0 !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
+/* 片段检查器：行距与信息块压缩 */
+.editor-view .inspector-pane .clip-inspector .inspector-asset {
+  gap: 5px !important;
+  padding: 0 0 5px !important;
 }
 
-.editor-view .preview-stage {
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-}
-
-/* 预览区 */
-.editor-view .preview-stage .preview-head {
-  display: none !important;
-}
-
-.editor-view .preview-stage .video-stage {
-  height: auto !important;
-  min-height: 0;
-  flex: 1 1 auto;
-  padding: 8px !important;
-  background: var(--ed-stage) !important;
-  border: 0 !important;
-}
-
-.editor-view .preview-stage .preview-frame {
-  border: 0 !important;
-  background: #12100e !important;
-}
-
-.editor-view .preview-stage .preview-foot {
-  min-height: 36px;
-  flex: 0 0 auto;
-  background: var(--ed-surface) !important;
-  border-top: 1px solid var(--ed-line) !important;
-  color: var(--ink-500) !important;
-}
-
-.editor-view .preview-stage .frame-play {
-  color: var(--paper-50) !important;
-  background: var(--thread-600) !important;
-  border: 1px solid var(--paper-50) !important;
-  border-radius: 999px !important;
-}
-
-.editor-view .preview-stage .frame-hint,
-.editor-view .preview-stage .frame-empty {
-  color: var(--paper-200) !important;
-}
-
-.editor-view .preview-stage .frame-empty h3 {
-  color: var(--paper-50) !important;
-}
-
-.editor-view .preview-stage .playback-error {
-  background: var(--danger) !important;
-  border: 0 !important;
-}
-
-/* 时间线：暖纸轨道 + 类型色片段 + 蓝绿选中 + 红线播放头 */
-.editor-view .timeline-shell {
-  color: var(--ink-900) !important;
-}
-
-.editor-view .timeline-shell .ruler,
-.editor-view .timeline-shell .ruler-spacer {
-  color: var(--ink-500) !important;
-  background: var(--ed-surface-2) !important;
-  border-bottom: 1px solid var(--ed-line-strong) !important;
-  border-right: 1px solid var(--ed-line) !important;
-}
-
-.editor-view .timeline-shell .tick {
-  background: var(--ink-300) !important;
-}
-
-.editor-view .timeline-shell .marker-lane {
-  background: var(--paper-200) !important;
-  border-bottom: 1px solid var(--ed-line) !important;
-}
-
-.editor-view .timeline-shell .marker-spacer,
-.editor-view .timeline-shell .speech-spacer {
-  color: var(--ink-500) !important;
-  background: var(--ed-surface-2) !important;
-  border-right: 1px solid var(--ed-line) !important;
-}
-
-.editor-view .timeline-shell .speech-lane {
-  background: var(--paper-200) !important;
-  border-bottom: 1px solid var(--ed-line) !important;
-}
-
-.editor-view .timeline-shell .track-heads,
-.editor-view .timeline-shell .track-heads-inner {
-  background: var(--ed-surface-2) !important;
-}
-
-.editor-view .timeline-shell .track-heads {
-  border-right: 1px solid var(--ed-line-strong) !important;
-}
-
-.editor-view .timeline-shell .track-head {
-  color: var(--ink-900) !important;
-  background: var(--ed-surface-2) !important;
-  border-right: 1px solid var(--ed-line) !important;
-  border-bottom: 1px solid var(--ed-line) !important;
-}
-
-.editor-view .timeline-shell .track-head--locked {
-  color: var(--ink-500) !important;
-  background: var(--paper-200) !important;
-}
-
-.editor-view .timeline-shell .track-name {
-  color: var(--ink-900) !important;
-  font-family: var(--font-body) !important;
-  font-weight: 700 !important;
-}
-
-.editor-view .timeline-shell .track-type {
-  color: var(--ink-500) !important;
-  border-color: var(--ed-line) !important;
-  font-family: var(--font-mono) !important;
-}
-
-.editor-view .timeline-shell .track-head button {
-  color: var(--ink-700) !important;
-  background: var(--paper-50) !important;
-  border: 1px solid var(--ed-line) !important;
-  border-radius: 2px !important;
-}
-
-.editor-view .timeline-shell .track-head button.active {
-  color: var(--paper-50) !important;
-  background: var(--ink-900) !important;
-  border-color: var(--ink-900) !important;
-}
-
-.editor-view .timeline-shell .timeline-content {
-  background: var(--ed-surface) !important;
-}
-
-.editor-view .timeline-shell .lane {
-  background: var(--ed-lane) !important;
-  border-bottom: 1px solid var(--ed-line) !important;
-}
-
-.editor-view .timeline-shell .lane--audio {
-  background: #e0e5d7 !important;
-}
-
-.editor-view .timeline-shell .lane--subtitle,
-.editor-view .timeline-shell .lane--overlay {
-  background: #ece4d4 !important;
-}
-
-.editor-view .timeline-shell .lane--locked,
-.editor-view .timeline-shell .lane--hidden {
-  background: #d9cebb !important;
-}
-
-.editor-view .timeline-shell .lane--drop-target {
-  background: rgba(182, 58, 46, 0.14) !important;
-  box-shadow: inset 0 0 0 2px var(--thread-600) !important;
-}
-
-.editor-view .timeline-shell .clip {
-  color: var(--ink-900) !important;
-  background: var(--ed-clip-video) !important;
-  border: 1px solid rgba(35, 28, 22, 0.55) !important;
-  border-radius: 3px !important;
-  box-shadow: 0 1px 2px rgba(35, 28, 22, 0.16) !important;
-}
-
-.editor-view .timeline-shell .clip .clip-title {
-  color: var(--ink-900) !important;
-  font-family: var(--font-body) !important;
-  font-weight: 700 !important;
-}
-
-.editor-view .timeline-shell .clip .clip-time {
-  color: var(--ink-700) !important;
-}
-
-.editor-view .timeline-shell .clip--audio {
-  background: var(--ed-clip-audio) !important;
-}
-
-.editor-view .timeline-shell .clip--text {
-  background: var(--ed-clip-text) !important;
-}
-
-.editor-view .timeline-shell .clip--overlay {
-  background: var(--ed-clip-overlay) !important;
-}
-
-.editor-view .timeline-shell .clip--audio .clip-wave {
-  color: var(--ink-700) !important;
-  background-color: transparent !important;
-}
-
-.editor-view .timeline-shell .clip--linked {
-  box-shadow: inset 0 -3px 0 var(--ed-selection) !important;
-}
-
-.editor-view .timeline-shell .clip--selected {
-  color: var(--ink-900) !important;
-  background: var(--paper-50) !important;
-  box-shadow: 0 0 0 2px var(--ed-selection), 0 2px 6px rgba(35, 28, 22, 0.22) !important;
-}
-
-.editor-view .timeline-shell .clip--selected .clip-title,
-.editor-view .timeline-shell .clip--selected .clip-time {
-  color: var(--ink-900) !important;
-}
-
-.editor-view .timeline-shell .clip-handle {
-  background: var(--ed-selection) !important;
-  border-color: var(--paper-50) !important;
-}
-
-.editor-view .timeline-shell .keyframe-dot {
-  background: var(--ed-selection) !important;
-  border-color: var(--paper-50) !important;
-}
-
-.editor-view .timeline-shell .playhead {
-  width: 2px !important;
-  background: var(--thread-600) !important;
-}
-
-.editor-view .timeline-shell .playhead-grip {
-  background: var(--thread-600) !important;
-  border-color: var(--paper-50) !important;
-}
-
-.editor-view .timeline-shell .marker-dot {
-  border-color: var(--ink-900) !important;
-}
-
-.editor-view .timeline-shell .transition-bar {
-  background: var(--ink-900) !important;
-  border-color: var(--paper-50) !important;
-}
-
-.editor-view .timeline-shell .clip-warning {
-  background: var(--danger) !important;
-}
-
-/* 面板内部标题去掉旧的超粗字体和 2px 分割线 */
-.editor-view .asset-pool .pool-head,
-.editor-view .library-panel .panel-head,
-.editor-view .storyboard-panel .panel-head,
-.editor-view .transcript-panel .panel-head,
-.editor-view .agent-panel .agent-panel__head {
-  border-bottom: 1px solid var(--ed-line) !important;
-}
-
-.editor-view .asset-pool h2,
-.editor-view .library-panel h2,
-.editor-view .storyboard-panel h2,
-.editor-view .transcript-panel h2,
-.editor-view .agent-panel h3,
-.editor-view .clip-inspector h2,
-.editor-view .text-inspector h2,
-.editor-view .filter-inspector h2,
-.editor-view .effect-inspector h2,
-.editor-view .overlay-inspector h2,
-.editor-view .transition-inspector h2,
-.editor-view .track-inspector h2,
-.editor-view .version-panel h2 {
-  color: var(--ink-900) !important;
-  font-family: var(--font-display) !important;
-  font-weight: 700 !important;
-  letter-spacing: 0 !important;
-}
-
-.editor-view .clip-inspector,
-.editor-view .text-inspector,
-.editor-view .filter-inspector,
-.editor-view .effect-inspector,
-.editor-view .overlay-inspector,
-.editor-view .transition-inspector,
-.editor-view .track-inspector,
-.editor-view .version-panel,
-.editor-view .storyboard-panel,
-.editor-view .transcript-panel,
-.editor-view .library-panel,
-.editor-view .agent-panel {
-  padding: 12px !important;
-}
-
-.editor-view .asset-pool {
+.editor-view .inspector-pane .clip-inspector .inspector-rows {
   padding: 0 !important;
 }
 
-@media (max-width: 767px) {
-  .editor-view .preview-stage .video-stage {
-    padding: 4px !important;
-  }
-
-  .editor-view .clip-inspector,
-  .editor-view .text-inspector,
-  .editor-view .filter-inspector,
-  .editor-view .effect-inspector,
-  .editor-view .overlay-inspector,
-  .editor-view .transition-inspector,
-  .editor-view .track-inspector,
-  .editor-view .version-panel,
-  .editor-view .storyboard-panel,
-  .editor-view .transcript-panel,
-  .editor-view .library-panel,
-  .editor-view .agent-panel {
-    padding: 10px !important;
-  }
-}
-/* 预览走带：暖纸条，避免整条黑底抢视觉 */
-.editor-view .preview-stage .preview-foot {
-  display: none !important;
-}
-
-.editor-view .preview-stage .transport {
-  flex: 0 0 auto;
+.editor-view .inspector-pane .clip-inspector .inspector-row {
+  padding: 3px 0 !important;
   gap: 8px !important;
-  padding: 5px 9px !important;
-  color: var(--ink-700) !important;
-  background: var(--ed-surface) !important;
-  border: 0 !important;
-  border-top: 1px solid var(--ed-line) !important;
 }
 
-.editor-view .preview-stage .transport-play {
-  width: 28px !important;
-  height: 28px !important;
-  color: var(--paper-50) !important;
-  background: var(--ink-900) !important;
-  border: 0 !important;
-  border-radius: 999px !important;
+.editor-view .inspector-pane .clip-inspector .inspector-row dt {
+  font-size: 9.5px !important;
+  line-height: 1.3 !important;
 }
 
-.editor-view .preview-stage .transport-play:hover:not(:disabled) {
-  background: var(--thread-600) !important;
-}
-
-.editor-view .preview-stage .transport-time {
-  color: var(--ink-700) !important;
-  font-family: var(--font-mono) !important;
+.editor-view .inspector-pane .clip-inspector .inspector-row dd {
   font-size: 10px !important;
-  font-weight: 600 !important;
-  letter-spacing: 0 !important;
 }
 
-.editor-view .preview-stage .transport-time em {
-  color: var(--ink-500) !important;
+.editor-view .inspector-pane .clip-inspector .inspector-row--edit dt {
+  padding-top: 4px !important;
 }
 
-.editor-view .preview-stage .transport-scrub {
-  height: 4px !important;
-  appearance: none;
-  background: var(--paper-300) !important;
-  border: 0 !important;
-  border-radius: 999px !important;
+.editor-view .inspector-pane .clip-inspector .edit-number {
+  width: 82px !important;
 }
 
-.editor-view .preview-stage .transport-scrub::-webkit-slider-thumb {
-  width: 12px !important;
-  height: 12px !important;
-  appearance: none;
-  background: var(--thread-600) !important;
-  border: 1px solid var(--paper-50) !important;
-  border-radius: 50% !important;
-}
-
-.editor-view .preview-stage .transport-scrub::-moz-range-thumb {
-  width: 12px !important;
-  height: 12px !important;
-  background: var(--thread-600) !important;
-  border: 1px solid var(--paper-50) !important;
-  border-radius: 50% !important;
-}
-
-.editor-view .preview-stage .transport-note {
-  color: var(--ink-300) !important;
-  font-family: var(--font-mono) !important;
-  font-size: 9px !important;
-  letter-spacing: 0.02em !important;
-}
-
-/* 时间线缩略图不要盖住片段类型色 */
-.editor-view .timeline-shell .clip .clip-thumb {
-  opacity: 0.14 !important;
-  background-color: transparent !important;
-}
-
-.editor-view .timeline-shell .clip .clip-wave {
-  opacity: 0.65 !important;
-}
-
-/* 素材池：纸张卡片而非黑框黄底 */
-.editor-view .asset-pool .pool-head {
-  padding: 12px 12px 8px !important;
-  border-bottom: 1px solid var(--ed-line) !important;
-}
-
-.editor-view .asset-pool .pool-head h2 {
-  color: var(--ink-900) !important;
-  font-family: var(--font-display) !important;
-  font-size: 16px !important;
-  font-weight: 700 !important;
-}
-
-.editor-view .asset-pool .pool-head p {
-  color: var(--ink-500) !important;
-  font-family: var(--font-body) !important;
-  font-size: 11px !important;
-  letter-spacing: 0 !important;
-}
-
-.editor-view .asset-pool .pool-mode {
+.editor-view .inspector-pane .clip-inspector .inspector-actions {
   gap: 4px !important;
-  padding: 8px 12px 0 !important;
-  border-bottom: 0 !important;
-  background: transparent !important;
+  padding: 5px 0 0 !important;
 }
 
-.editor-view .asset-pool .pool-mode button {
-  padding: 5px 9px !important;
-  color: var(--ink-700) !important;
-  background: var(--paper-50) !important;
-  border: 1px solid var(--ed-line) !important;
-  border-radius: 3px !important;
-  font-size: 11px !important;
-  font-weight: 600 !important;
-  box-shadow: none !important;
+.editor-view .inspector-pane .clip-inspector .inspector-link {
+  padding: 3px 0 0 !important;
+  font-size: 8px !important;
 }
 
-.editor-view .asset-pool .pool-mode button.active,
-.editor-view .asset-pool .pool-mode button.is-active {
-  color: var(--paper-50) !important;
-  background: var(--ink-900) !important;
-  border-color: var(--ink-900) !important;
+.editor-view .inspector-pane .clip-inspector .inspector-hint {
+  padding: 3px 0 0 !important;
+  font-size: 8px !important;
 }
 
-.editor-view .asset-pool .pool-toggle {
-  margin: 8px 12px 0 !important;
-  padding: 7px 9px !important;
-  color: var(--ink-600, var(--ink-700)) !important;
-  background: var(--ed-surface-2) !important;
-  border: 1px solid var(--ed-line) !important;
-  border-radius: 3px !important;
-  font-size: 11px !important;
+/* 快捷键脚注默认收起成一行，点开才看全 */
+.editor-view .inspector-pane .clip-inspector .inspector-foot {
+  margin-top: 4px !important;
+  padding: 4px 0 0 !important;
+  font-size: 8px !important;
   line-height: 1.4 !important;
 }
 
-.editor-view .asset-pool .pool-warnings {
-  margin: 8px 12px 0 !important;
-  padding: 8px 10px !important;
-  color: var(--ink-700) !important;
-  background: #f8edcf !important;
-  border: 1px solid rgba(165, 102, 20, 0.35) !important;
-  border-radius: 3px !important;
-  font-size: 11px !important;
+/* 长说明文字截成一行，悬停看全文（title 由模板提供） */
+.editor-view .inspector-pane .inspector-foot,
+.editor-view .inspector-pane .envelope-note,
+.editor-view .inspector-pane .overlay-note {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 
-.editor-view .asset-pool .asset-list {
-  gap: 8px !important;
-  padding: 10px 12px 12px !important;
+.editor-view .inspector-pane .el-textarea__inner {
+  min-height: 46px !important;
+  padding: 4px 6px !important;
 }
 
-.editor-view .asset-pool .asset-card {
-  padding: 10px !important;
-  color: var(--ink-900) !important;
-  background: var(--paper-50) !important;
-  border: 1px solid var(--ed-line) !important;
-  border-radius: 4px !important;
-  box-shadow: 0 1px 2px rgba(35, 28, 22, 0.06) !important;
+/* 颜色选择器等小控件也压一下 */
+.editor-view .inspector-pane .el-color-picker {
+  height: 22px !important;
 }
 
-.editor-view .asset-pool .asset-card:hover {
-  border-color: var(--ed-line-strong) !important;
-  box-shadow: 0 3px 8px rgba(35, 28, 22, 0.1) !important;
+.editor-view .inspector-pane .el-color-picker__trigger {
+  height: 22px !important;
+  padding: 1px !important;
 }
 
-.editor-view .asset-pool .asset-card--selected {
-  background: #fffdf8 !important;
-  border-color: var(--ed-selection) !important;
-  box-shadow: 0 0 0 1px var(--ed-selection) !important;
+.editor-view .inspector-pane .el-switch {
+  height: 18px !important;
 }
 
-.editor-view .asset-pool .asset-card--offline {
-  background: #f0e8d8 !important;
-  border-color: var(--ed-line-strong) !important;
-}
-
-.editor-view .asset-pool .asset-copy strong,
-.editor-view .asset-pool .asset-copy span,
-.editor-view .asset-pool .asset-time {
-  color: var(--ink-700) !important;
-}
-
-.editor-view .asset-pool .asset-copy strong {
-  color: var(--ink-900) !important;
-  font-family: var(--font-body) !important;
-  font-weight: 700 !important;
-}
-
-.editor-view .asset-pool .pool-foot {
-  padding: 8px 12px 10px !important;
-  color: var(--ink-500) !important;
-  background: transparent !important;
-  border-top: 1px solid var(--ed-line) !important;
-  font-size: 10px !important;
-}
-
-.editor-view .asset-pool .asset-foot {
-  gap: 6px !important;
-}
-
-.editor-view .clip-inspector .inspector-empty,
-.editor-view .clip-inspector .envelope-empty {
-  background: var(--ed-surface-2) !important;
-  border: 1px dashed var(--ed-line-strong) !important;
-  border-radius: 4px !important;
-}
-
-.editor-view .clip-inspector .inspector-head,
-.editor-view .text-inspector .panel-head,
-.editor-view .filter-inspector .filter-head {
-  border-bottom: 1px solid var(--ed-line) !important;
-  padding-bottom: 8px !important;
-}
-
-.editor-view .clip-inspector .inspector-head p,
-.editor-view .text-inspector .panel-head p,
-.editor-view .filter-inspector .filter-head p {
-  color: var(--ink-500) !important;
-  font-family: var(--font-body) !important;
-  font-size: 11px !important;
-  letter-spacing: 0 !important;
-  text-transform: none !important;
-}
-
-@media (max-width: 767px) {
-  .editor-view .preview-stage .transport-note {
-    display: none !important;
-  }
-
-  .editor-view .preview-stage .transport {
-    padding: 4px 7px !important;
-  }
-
-  .editor-view .preview-stage .transport-play {
-    width: 26px !important;
-    height: 26px !important;
-  }
-
-  .editor-view .preview-stage .transport-time {
-    font-size: 9px !important;
-  }
-
-  .editor-view .asset-pool .asset-list {
-    padding: 8px 10px 10px !important;
-  }
-}
-
-/* 新版检查器：外壳已有模式栏与对象摘要，去掉子组件重复标题 */
-.editor-view .inspector-pane .clip-inspector > .inspector-head,
-.editor-view .inspector-pane .text-inspector > .panel-head,
-.editor-view .inspector-pane .effect-inspector > .panel-head,
-.editor-view .inspector-pane .overlay-inspector > .panel-head,
-.editor-view .inspector-pane .transition-inspector > .panel-head,
-.editor-view .inspector-pane .track-inspector > .panel-head {
-  display: none !important;
-}
-
-.editor-view .inspector-pane .version-panel > .panel-head > div:first-child,
-.editor-view .inspector-pane .filter-inspector > .filter-head > div:first-child {
-  display: none !important;
-}
-
-.editor-view .inspector-pane .clip-inspector,
-.editor-view .inspector-pane .text-inspector,
-.editor-view .inspector-pane .effect-inspector,
-.editor-view .inspector-pane .overlay-inspector,
-.editor-view .inspector-pane .transition-inspector,
-.editor-view .inspector-pane .track-inspector {
-  padding: 10px 12px 16px !important;
-}
-
-/* 素材面板：去掉旧粗边框按钮，和左侧栏统一 */
-.editor-view .asset-pool .el-button {
-  height: 26px !important;
-  padding: 0 8px !important;
-  border-radius: 3px !important;
-  box-shadow: none !important;
-  font-size: 11px !important;
-  font-weight: 600 !important;
-}
-
-.editor-view .asset-pool .el-button--primary {
-  color: var(--paper-50) !important;
-  background: var(--ink-900) !important;
-  border-color: var(--ink-900) !important;
-}
-
-.editor-view .asset-pool .el-button--primary:hover:not(.is-disabled) {
-  background: var(--thread-600) !important;
-  border-color: var(--thread-700) !important;
-}
-
-.editor-view .asset-pool .el-button--primary.is-plain {
-  color: var(--paper-50) !important;
-  background: var(--thread-600) !important;
-  border-color: var(--thread-700) !important;
-}
-
-.editor-view .asset-pool .el-button--primary.is-plain:hover:not(.is-disabled) {
-  background: var(--thread-700) !important;
-  border-color: var(--thread-700) !important;
-}
-
-.editor-view .asset-pool .el-button.is-text {
-  color: var(--ink-500) !important;
-  background: transparent !important;
-  border-color: transparent !important;
-}
-
-.editor-view .asset-pool .asset-foot {
-  display: flex !important;
-  flex-wrap: wrap !important;
-  align-items: center !important;
-  gap: 5px !important;
-}
-
-.editor-view .asset-pool .asset-note,
-.editor-view .asset-pool .asset-time {
-  flex: 1 1 60px;
-  min-width: 0;
-  font-size: 10px !important;
-}
-
-.editor-view .asset-pool .pool-head {
-  align-items: flex-start !important;
-}
-
-.editor-view .asset-pool .pool-actions {
-  display: flex !important;
-  flex-wrap: wrap !important;
-  gap: 4px !important;
-}
-
-.editor-view .asset-pool .asset-list {
-  display: flex !important;
-  flex-direction: column !important;
-}
-
-.editor-view .asset-pool .asset-card {
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 6px !important;
-}
-
-.editor-view .asset-pool .asset-top {
-  gap: 8px !important;
-}
-
-.editor-view .asset-pool .asset-thumb {
-  width: 58px !important;
-  height: 44px !important;
-  flex: 0 0 58px !important;
-}
-
-.editor-view .asset-pool .asset-copy strong {
-  font-size: 11px !important;
-}
-
-.editor-view .asset-pool .asset-copy span {
-  font-size: 9px !important;
+.editor-view .inspector-pane .el-slider {
+  height: 16px !important;
 }

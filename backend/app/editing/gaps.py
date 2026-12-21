@@ -7,6 +7,8 @@ finding empty connected components in the occupied set.
 
 from __future__ import annotations
 
+DEFAULT_COVERAGE_RATIO = 0.9
+
 
 def merge_intervals(
     intervals: list[tuple[int, int]]
@@ -31,7 +33,7 @@ def analyze_gaps(
     *,
     target_ms: int,
     min_gap_ms: int = 0,
-    coverage_ratio: float = 0.9,
+    coverage_ratio: float = DEFAULT_COVERAGE_RATIO,
 ) -> dict:
     merged = merge_intervals(intervals)
     target = max(0, int(target_ms))

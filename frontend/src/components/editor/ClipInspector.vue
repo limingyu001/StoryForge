@@ -996,19 +996,21 @@ const kindLabel = computed(() => {
 }
 
 .inspector-row--edit {
-  align-items: flex-start;
+  align-items: center;
 }
 
 .inspector-row--edit dt {
-  padding-top: 3px;
+  padding-top: 0;
 }
 
+/* 数值与对应时间码并排一行，不再上下两行各占 24px。 */
 .edit-field {
   display: flex;
   min-width: 0;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
 }
 
 .edit-line {
@@ -1048,9 +1050,11 @@ const kindLabel = computed(() => {
 }
 
 .edit-timecode {
+  flex: 0 0 auto;
   color: var(--faint);
   font-family: var(--font-mono);
   font-size: 8px;
+  line-height: 1;
   white-space: nowrap;
 }
 

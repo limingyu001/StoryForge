@@ -94,6 +94,7 @@
   --ease-paper: cubic-bezier(0.2, 0.7, 0.2, 1);
 
   /* 兼容旧 Bold UI 局部变量，统一映射到分镜墙色板 */
+  --fill-accent: var(--ed-selection);
   --bold-ink: var(--ink-900);
   --bold-paper: var(--paper-100);
   --bold-panel: var(--paper-50);

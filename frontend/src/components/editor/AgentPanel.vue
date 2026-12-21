@@ -11,6 +11,7 @@ const props = defineProps<{
   assetsById: Record<string, { name: string }>
   selectedItemIds: string[]
   playheadMs: number
+  selectedItemLabel?: string
 }>()
 
 const emit = defineEmits<{
@@ -22,6 +23,7 @@ const store = useAgentStore()
 const input = ref('')
 const logRef = ref<HTMLElement | null>(null)
 const showEvents = ref(false)
+const artifactOpen = ref(false)
 let notifiedTurn: string | null = null
 
 const statusLabel = computed(() => {
@@ -46,28 +48,31 @@ const statusLabel = computed(() => {
   }
 })
 
-const statusType = computed(() => {
-  switch (store.status) {
-    case 'running':
-    case 'queued':
-      return 'primary'
-    case 'completed':
-      return 'success'
-    case 'awaiting_user':
-      return 'warning'
-    case 'failed':
-    case 'blocked':
-      return 'danger'
-    default:
-      return 'info'
-  }
-})
-
 const visibleEvents = computed(() => store.events.slice(-40).reverse())
 
 const canDiscard = computed(
   () => Boolean(store.draftId) && !store.running,
 )
+
+const canSubmit = computed(
+  () => Boolean(input.value.trim()) && !store.running && !store.starting && !store.busy,
+)
+
+const turnSummary = computed(() => {
+  const value = store.turn?.result?.human_summary
+  return typeof value === 'string' ? value : ''
+})
+
+const scopeLabel = computed(() => {
+  const ids = props.selectedItemIds
+  if (ids.length === 1 && props.selectedItemLabel) return `已选中 ${props.selectedItemLabel}`
+  if (ids.length > 1) return `已选中 ${ids.length} 个对象`
+  return '未选中对象 · 在时间线选中后 AI 只改它'
+})
+
+function toggleEvents(): void {
+  showEvents.value = !showEvents.value
+}
 
 const STAGE_CODES: Record<string, string> = {
   first_cut: 'S1',
@@ -255,6 +260,16 @@ const placeholder = computed(() =>
 
 const beats = computed(() => store.storyboardBeats)
 
+const prompts = [
+  '剪成 30 秒节奏短片',
+  '去掉停顿，剪掉多余的空白',
+  '给这段配一个有情绪的结尾',
+]
+
+function usePrompt(text: string): void {
+  input.value = text
+}
+
 const artifactKindLabel = computed(() => {
   const kind = store.artifact?.kind ?? ''
   if (kind === 'storyboard_beats') return '导演故事板产物'
@@ -273,124 +288,157 @@ const artifactJson = computed(() => {
 })
 </script>
 
+const canSubmit = computed(
+  () => Boolean(input.value.trim()) && !store.running && !store.starting && !store.busy,
+)
+
+const turnSummary = computed(() => {
+  const result = store.turn?.result ?? {}
+  const value = result.human_summary
+  return typeof value === 'string' ? value : ''
+})
+
+const scopeLabel = computed(() => {
+  const ids = props.selectedItemIds
+  if (ids.length === 1 && props.selectedItemLabel) return `已选中 ${props.selectedItemLabel}`
+  if (ids.length > 1) return `已选中 ${ids.length} 个对象`
+  return '未选中对象 · 在时间线选中后 AI 会改它'
+})
+
+function toggleEvents(): void {
+  showEvents.value = !showEvents.value
+}
+
 <template>
-  <section class="agent-panel">
-    <header class="agent-panel__head">
-      <div>
-        <h3>AI 导演 / 剪辑</h3>
-        <p>{{ statusLabel }}</p>
+  <section class="ai-panel" :class="{ 'ai-panel--busy': store.running }">
+    <div class="ai-panel__main">
+      <div ref="logRef" class="ai-panel__log" aria-live="polite">
+        <section v-if="turnSummary || store.artifact" class="ai-recap">
+          <span class="ai-recap__mark" aria-hidden="true">✓</span>
+          <div class="ai-recap__copy">
+            <strong>{{ turnSummary || artifactKindLabel }}</strong>
+            <small v-if="store.artifact">
+              {{ artifactKindLabel }} · r{{ store.artifact.base_editing_revision }}
+            </small>
+          </div>
+          <button
+            v-if="store.artifact"
+            type="button"
+            class="ai-link"
+            @click="artifactOpen = !artifactOpen"
+          >
+            {{ artifactOpen ? '收起产物' : '查看产物' }}
+          </button>
+        </section>
+        <pre v-if="artifactOpen && store.artifact" class="ai-artifact-json">{{ artifactJson }}</pre>
+
+        <div
+          v-if="!store.chat.length && !store.events.length && !store.running"
+          class="ai-empty"
+        >
+          <p>一句话描述目标，AI 会先定故事板，再在草稿上粗剪。</p>
+          <div class="ai-prompts">
+            <button
+              v-for="prompt in prompts"
+              :key="prompt"
+              type="button"
+              class="ai-prompt"
+              @click="usePrompt(prompt)"
+            >
+              {{ prompt }}
+            </button>
+          </div>
+          <p class="ai-empty__hint">
+            阶段结束才提交正式文档，一次提交可撤销一次；剪辑期间你仍可继续手动编辑。
+          </p>
+        </div>
+
+        <div
+          v-for="message in store.chat"
+          :key="message.id"
+          class="ai-message"
+          :class="`is-${message.role}`"
+        >
+          <span class="ai-message__role">
+            {{ message.role === 'user' ? '你' : message.role === 'assistant' ? 'AI' : '提示' }}
+          </span>
+          <p>{{ message.text }}</p>
+        </div>
+
+        <section v-if="beats.length" class="ai-beats">
+          <header>
+            <span>故事板</span>
+            <small>{{ beats.length }} 个段落</small>
+          </header>
+          <ol>
+            <li v-for="beat in beats" :key="beat.id">
+              <span class="ai-beats__order">{{ beat.order }}</span>
+              <div>
+                <p>{{ beat.purpose }}</p>
+                <small>
+                  {{ (beat.duration_range_ms[0] / 1000).toFixed(1) }}–{{
+                    (beat.duration_range_ms[1] / 1000).toFixed(1)
+                  }}s
+                  <template v-if="beat.narrative_role"> · {{ beat.narrative_role }}</template>
+                </small>
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <DraftTimelinePreview
+          v-if="store.draftTimeline"
+          :timeline="store.draftTimeline"
+          :assets-by-id="props.assetsById"
+        />
+
+        <div class="ai-events">
+          <button type="button" class="ai-events__toggle" @click="toggleEvents">
+            {{ showEvents ? '收起进度' : '查看进度' }}
+            <span>{{ store.events.length }}</span>
+          </button>
+          <ol v-if="showEvents">
+            <li v-for="event in visibleEvents" :key="event.seq">
+              <span class="ai-events__seq">{{ event.seq }}</span>
+              <span>{{ eventText(event) }}</span>
+            </li>
+          </ol>
+        </div>
       </div>
-      <el-tag :type="statusType" size="small" effect="light">
-        {{ statusLabel }}
-      </el-tag>
-    </header>
 
-    <div ref="logRef" class="agent-panel__log">
-      <div v-if="!store.chat.length && !store.events.length" class="agent-empty">
-        <p>一句话描述想要的片子，AI 会先定故事板，再在草稿上粗剪。</p>
-        <ul>
-          <li>正式文档只在阶段结束时提交，一次提交可一次撤销。</li>
-          <li>剪辑期间你可以继续编辑正式文档，冲突会停下而不是覆盖。</li>
-          <li>不满意随时停止，草稿丢弃，正式文档不变。</li>
-        </ul>
-      </div>
-
-      <div
-        v-for="message in store.chat"
-        :key="message.id"
-        class="agent-message"
-        :class="`is-${message.role}`"
-      >
-        <span class="agent-message__role">
-          {{ message.role === 'user' ? '你' : message.role === 'assistant' ? 'AI' : '提示' }}
-        </span>
-        <p>{{ message.text }}</p>
-      </div>
-
-      <section v-if="beats.length" class="agent-beats">
-        <header>
-          <span>故事板</span>
-          <small>{{ beats.length }} 个段落</small>
-        </header>
-        <ol>
-          <li v-for="beat in beats" :key="beat.id">
-            <span class="agent-beats__order">{{ beat.order }}</span>
-            <div>
-              <p>{{ beat.purpose }}</p>
-              <small>
-                {{ (beat.duration_range_ms[0] / 1000).toFixed(1) }}–{{
-                  (beat.duration_range_ms[1] / 1000).toFixed(1)
-                }}s
-                <template v-if="beat.narrative_role"> · {{ beat.narrative_role }}</template>
-              </small>
-            </div>
-          </li>
-        </ol>
-      </section>
-
-      <DraftTimelinePreview
-        v-if="store.draftTimeline"
-        :timeline="store.draftTimeline"
-        :assets-by-id="props.assetsById"
-      />
-
-      <section v-if="store.artifact" class="agent-artifact">
-        <header>
-          <span>{{ artifactKindLabel }}</span>
-          <small>{{ store.artifact.status }} · 基础版本 r{{ store.artifact.base_editing_revision }}</small>
-        </header>
-        <p v-if="store.artifact.human_summary">{{ store.artifact.human_summary }}</p>
-        <details>
-          <summary>查看产物详情</summary>
-          <pre>{{ artifactJson }}</pre>
-        </details>
-      </section>
-
-      <div class="agent-events">
-        <button type="button" class="agent-events__toggle" @click="showEvents = !showEvents">
-          {{ showEvents ? '收起进度' : '查看进度' }}
-          <span>{{ store.events.length }}</span>
-        </button>
-        <ol v-if="showEvents">
-          <li v-for="event in visibleEvents" :key="event.seq">
-            <span class="agent-events__seq">{{ event.seq }}</span>
-            <span>{{ eventText(event) }}</span>
-          </li>
-        </ol>
-      </div>
+      <aside class="ai-panel__side" aria-label="AI 剪辑状态">
+        <span class="ai-side__label">AI / {{ statusLabel }}</span>
+        <strong class="ai-side__scope">{{ scopeLabel }}</strong>
+        <p class="ai-side__policy">草稿先试剪，确认后按阶段提交；不满意随时停止，正式文档不受影响。</p>
+        <div v-if="store.draftTimeline" class="ai-side__stat">
+          <span>草稿 r{{ store.draftRevision ?? 0 }}</span>
+          <span>{{ (store.draftTimeline.total_duration_ms / 1000).toFixed(1) }}s</span>
+          <span>{{ store.draftTimeline.total }} 片段</span>
+        </div>
+      </aside>
     </div>
 
-    <p v-if="store.error" class="agent-panel__error" @click="store.error = null">
+    <p v-if="store.error" class="ai-panel__error" @click="store.error = null">
       {{ store.error }}
     </p>
 
-    <footer class="agent-panel__foot">
+    <footer class="ai-panel__foot">
       <el-input
         v-model="input"
         type="textarea"
-        :rows="3"
+        :rows="2"
         resize="none"
         :placeholder="placeholder"
         :disabled="store.running || store.starting"
         @keydown="handleKeydown"
       />
-      <div class="agent-panel__actions">
-        <div class="agent-panel__left">
-          <el-button
-            v-if="store.running"
-            size="small"
-            :icon="VideoPause"
-            @click="stop"
-          >
+      <div class="ai-panel__actions">
+        <div class="ai-panel__left">
+          <span class="ai-panel__keys">Enter 发送 · Shift+Enter 换行</span>
+          <el-button v-if="store.running" size="small" :icon="VideoPause" @click="stop">
             停止
           </el-button>
-          <el-button
-            v-if="canDiscard"
-            size="small"
-            text
-            type="danger"
-            @click="discard"
-          >
+          <el-button v-if="canDiscard" size="small" text type="danger" @click="discard">
             丢弃草稿
           </el-button>
         </div>
@@ -399,7 +447,7 @@ const artifactJson = computed(() => {
           size="small"
           :icon="Promotion"
           :loading="store.starting || store.busy"
-          :disabled="!input.trim() || store.running"
+          :disabled="!canSubmit"
           @click="submit"
         >
           {{ store.status === 'awaiting_user' ? '回答' : '开始剪辑' }}
@@ -410,379 +458,193 @@ const artifactJson = computed(() => {
 </template>
 
 <style scoped>
-.agent-panel {
+.ai-panel {
   display: flex;
-  flex-direction: column;
-  height: 100%;
+  min-width: 0;
   min-height: 0;
-  gap: 10px;
-}
-
-.agent-panel__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  flex: 1 1 auto;
+  flex-direction: column;
   gap: 8px;
+  padding: 10px 12px 10px;
+  color: var(--ink-900);
+  font-family: var(--font-body);
 }
 
-.agent-panel__head h3 {
-  margin: 0;
-  font-size: 15px;
-}
-
-.agent-panel__head p {
-  margin: 2px 0 0;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-
-.agent-panel__log {
-  flex: 1;
+.ai-panel__main {
+  display: grid;
+  min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, 200px);
   gap: 10px;
+}
+
+.ai-panel__log {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  gap: 7px;
   padding-right: 4px;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
-.agent-empty {
-  padding: 12px;
-  border-radius: 10px;
-  background: var(--el-fill-color-lighter);
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.agent-empty p {
-  margin: 0 0 6px;
-  color: var(--el-text-color-regular);
-}
-
-.agent-empty ul {
-  margin: 0;
-  padding-left: 16px;
-}
-
-.agent-message {
+.ai-panel__side {
   display: flex;
+  min-width: 0;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
   padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--el-fill-color-lighter);
-  font-size: 13px;
+  background: var(--paper-50);
+  border: 1px solid var(--ed-line);
+  border-left: 3px solid var(--thread-600);
+  border-radius: 2px;
 }
 
-.agent-message.is-user {
-  align-self: flex-end;
-  max-width: 92%;
-  background: var(--el-color-primary-light-9);
-}
-
-.agent-message.is-system {
-  border-left: 3px solid var(--el-color-warning);
-}
-
-.agent-message__role {
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
-}
-
-.agent-message p {
-  margin: 0;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.agent-beats {
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  padding: 10px 12px;
-}
-
-.agent-beats header {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  margin-bottom: 6px;
-}
-
-.agent-beats ol {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.agent-beats li {
-  display: flex;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.agent-beats__order {
-  flex: 0 0 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--el-color-primary-light-8);
-  color: var(--el-color-primary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-}
-
-.agent-beats li p {
-  margin: 0;
-  line-height: 1.4;
-}
-
-.agent-beats li small {
-  color: var(--el-text-color-secondary);
-}
-
-.agent-events__toggle {
-  width: 100%;
-  border: 0;
-  background: transparent;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-  padding: 2px 0;
-}
-
-.agent-events__toggle span {
-  margin-left: 6px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--el-fill-color);
-}
-
-.agent-events ol {
-  list-style: none;
-  margin: 6px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
-}
-
-.agent-events li {
-  display: flex;
-  gap: 6px;
-}
-
-.agent-events__seq {
-  flex: 0 0 22px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  color: var(--el-text-color-placeholder);
-}
-
-.agent-panel__error {
-  margin: 0;
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: var(--el-color-danger-light-9);
-  color: var(--el-color-danger);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.agent-panel__foot {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-top: 1px solid var(--el-border-color-lighter);
-  padding-top: 10px;
-}
-
-.agent-panel__actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.agent-panel__left {
-  display: flex;
-  gap: 6px;
-}
-
-/* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） ===== */
-
-.panel-head,
-.transform-head {
-  padding-bottom: 8px;
-  border-bottom: 2px solid var(--bold-ink, #0a0a0a);
-}
-
-.panel-head h2,
-.panel-head h3,
-.transform-head h2,
-.transform-head h3 {
-  margin: 0;
-  color: var(--bold-ink, #0a0a0a);
-  font-family: var(--bold-display, sans-serif);
-  font-size: 14px;
-  font-weight: 900;
-  letter-spacing: -0.02em;
-}
-
-.section-title,
-.menu-label,
-.transform-label,
-.subtitle-meta,
-.overlay-hint,
-.overlay-note,
-.transform-hint,
-.version-desc,
-.change-actor,
-.shortcut-note,
-.agent-events {
-  color: var(--bold-muted, #5f5f57);
-  font-family: var(--bold-mono, monospace);
-  font-size: 9px;
-  font-weight: 800;
+.ai-side__label {
+  color: var(--ink-500);
+  font-family: var(--font-mono);
+  font-size: 8px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 
-.agent-drawer {
-  background: var(--bold-panel, #fffdf4);
-  border-left: 3px solid var(--bold-ink, #0a0a0a);
-}
-
-.agent-message {
-  padding: 10px;
-  background: var(--bold-paper, #f3f0e4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
+.ai-side__scope {
+  color: var(--ink-900);
   font-size: 12px;
-  line-height: 1.75;
-}
-
-.agent-beats {
-  color: var(--bold-ink, #0a0a0a);
-  font-family: var(--bold-mono, monospace);
-  font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  border-left: 3px solid var(--bold-acid, #6f8cff);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
-.agent-panel :deep(button) {
-  color: var(--bold-ink, #0a0a0a);
-  background: var(--bold-panel, #fffdf4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  font-family: var(--bold-body, sans-serif);
+.ai-side__policy {
+  margin: 0;
+  color: var(--ink-500);
   font-size: 11px;
-  font-weight: 800;
-  cursor: pointer;
+  line-height: 1.55;
 }
 
-.agent-empty {
-  color: var(--bold-muted, #5f5f57);
-  background: var(--bold-paper, #f3f0e4);
-  border: 2px dashed var(--bold-ink, #0a0a0a);
-  font-size: 12px;
-  text-align: center;
-}
-
-.agent-panel :deep(.el-button) {
-  min-height: 26px;
-  padding: 0 9px;
-  color: var(--bold-ink, #0a0a0a);
-  background: var(--bold-panel, #fffdf4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  font-family: var(--bold-body, sans-serif);
-  font-size: 11px;
-  font-weight: 800;
-  box-shadow: none;
-}
-
-.agent-panel :deep(.el-button:hover:not(.is-disabled)) {
-  color: var(--bold-panel, #fffdf4);
-  background: var(--bold-ink, #0a0a0a);
-}
-
-.agent-panel :deep(.el-button--primary) {
-  color: var(--bold-acid-ink, #080b20);
-  background: var(--bold-acid, #6f8cff);
-  border-color: var(--bold-ink, #0a0a0a);
-}
-
-.agent-panel :deep(.el-input__wrapper),
-.agent-panel :deep(.el-select__wrapper),
-.agent-panel :deep(.el-textarea__inner),
-.agent-panel :deep(.el-input-number) {
-  background: var(--bold-paper, #f3f0e4);
-  border: 2px solid var(--bold-ink, #0a0a0a);
-  box-shadow: none;
-}</style>
-
-<style>
-.agent-drawer .el-drawer__body {
-  background: var(--bold-panel, #fffdf4);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-</style>
-<style scoped>
-.agent-artifact {
-  display: grid;
-  gap: 6px;
-  padding: 9px 10px;
-  background: var(--paper-50);
-  border: 1px solid var(--ed-line);
-  border-radius: 4px;
-}
-
-.agent-artifact header {
+.ai-side__stat {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
+  gap: 4px 8px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px dashed var(--ed-line-strong);
+  color: var(--ink-700);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
 }
 
-.agent-artifact header span {
-  color: var(--ink-900);
-  font-family: var(--font-display);
-  font-size: 13px;
+.ai-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--paper-50);
+  border: 1px dashed var(--ed-line-strong);
+  border-radius: 3px;
+  color: var(--ink-700);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ai-empty p {
+  margin: 0;
+}
+
+.ai-empty__hint {
+  color: var(--ink-500);
+  font-size: 10.5px;
+}
+
+.ai-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ai-prompt {
+  padding: 3px 8px;
+  color: var(--ink-700);
+  background: var(--ed-surface-2);
+  border: 1px solid var(--ed-line);
+  border-radius: 999px;
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast),
+    background-color var(--dur-fast),
+    border-color var(--dur-fast);
+}
+
+.ai-prompt:hover {
+  color: var(--paper-50);
+  background: var(--ink-900);
+  border-color: var(--ink-900);
+}
+
+.ai-recap {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #e6efe5;
+  border: 1px solid rgba(62, 106, 78, 0.35);
+  border-radius: 3px;
+}
+
+.ai-recap__mark {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  place-items: center;
+  color: var(--paper-50);
+  background: var(--success);
+  border-radius: 50%;
+  font-size: 10px;
   font-weight: 700;
 }
 
-.agent-artifact header small {
+.ai-recap__copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ai-recap__copy strong {
+  color: var(--ink-900);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ai-recap__copy small {
   color: var(--ink-500);
   font-family: var(--font-mono);
   font-size: 9px;
 }
 
-.agent-artifact p {
-  color: var(--ink-700);
-  font-size: 11px;
-  line-height: 1.6;
-}
-
-.agent-artifact details summary {
+.ai-link {
+  flex: 0 0 auto;
+  padding: 0;
   color: var(--thread-700);
+  background: none;
+  border: 0;
   font-size: 11px;
+  text-decoration: underline;
   cursor: pointer;
 }
 
-.agent-artifact pre {
-  max-height: 220px;
-  margin: 6px 0 0;
+.ai-artifact-json {
+  max-height: 160px;
+  margin: 0;
   padding: 8px;
   overflow: auto;
   color: var(--ink-700);
@@ -794,5 +656,244 @@ const artifactJson = computed(() => {
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.ai-message {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  background: var(--paper-50);
+  border: 1px solid var(--ed-line);
+  border-radius: 3px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.ai-message.is-user {
+  align-self: flex-end;
+  max-width: 86%;
+  background: var(--thread-100);
+  border-color: rgba(182, 58, 46, 0.3);
+}
+
+.ai-message.is-system {
+  border-left: 3px solid var(--warning);
+}
+
+.ai-message__role {
+  color: var(--ink-500);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.ai-message p {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai-beats {
+  padding: 8px 10px;
+  background: var(--paper-50);
+  border: 1px solid var(--ed-line);
+  border-radius: 3px;
+}
+
+.ai-beats header {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  color: var(--ink-500);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.ai-beats ol {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ai-beats li {
+  display: flex;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ai-beats__order {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  place-items: center;
+  color: var(--thread-700);
+  background: var(--thread-100);
+  border-radius: 50%;
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.ai-beats li p {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.ai-beats li small {
+  color: var(--ink-500);
+  font-size: 10px;
+}
+
+.ai-events__toggle {
+  width: 100%;
+  padding: 2px 0;
+  color: var(--ink-500);
+  background: transparent;
+  border: 0;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-events__toggle span {
+  margin-left: 6px;
+  padding: 0 6px;
+  background: var(--ed-surface-2);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.ai-events ol {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0 0;
+  padding: 0;
+  color: var(--ink-500);
+  font-size: 10.5px;
+  list-style: none;
+}
+
+.ai-events li {
+  display: flex;
+  gap: 6px;
+}
+
+.ai-events__seq {
+  flex: 0 0 22px;
+  color: var(--ink-300);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-panel__error {
+  margin: 0;
+  padding: 6px 9px;
+  color: var(--danger);
+  background: var(--thread-100);
+  border-radius: 3px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ai-panel__foot {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ed-line);
+}
+
+.ai-panel__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-panel__left {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-panel__keys {
+  color: var(--ink-300);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.ai-panel :deep(.el-textarea__inner) {
+  min-height: 46px !important;
+  padding: 6px 9px;
+  color: var(--ink-900);
+  background: var(--paper-50);
+  box-shadow: 0 0 0 1px var(--ed-line) inset;
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.ai-panel :deep(.el-textarea__inner:focus) {
+  box-shadow: 0 0 0 2px var(--fill-accent, #6f8cff) inset;
+}
+
+.ai-panel :deep(.el-button) {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ai-panel :deep(.el-button--primary) {
+  color: var(--paper-50);
+  background: var(--ink-900);
+  border-color: var(--ink-900);
+}
+
+.ai-panel :deep(.el-button--primary:hover:not(.is-disabled)) {
+  background: var(--thread-600);
+  border-color: var(--thread-700);
+}
+
+.ai-panel :deep(.el-button--primary.is-disabled) {
+  color: var(--ink-500);
+  background: var(--ed-surface-2);
+  border-color: var(--ed-line);
+}
+
+.ai-panel :deep(.el-button.is-text) {
+  height: 24px;
+  padding: 0 4px;
+  background: transparent;
+}
+
+@media (max-width: 1279px) {
+  .ai-panel__main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ai-panel__side {
+    display: none;
+  }
+}
+
+@media (max-width: 1023px) {
+  .ai-panel {
+    padding: 8px 10px;
+  }
 }
 </style>

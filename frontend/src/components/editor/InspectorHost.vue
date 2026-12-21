@@ -81,7 +81,7 @@ const selectionHint = computed(() => {
 
 <template>
   <div class="inspector-host">
-    <nav class="inspector-rail" role="tablist" aria-label="检查器类型">
+    <nav class="inspector-tabs" role="tablist" aria-label="检查器类型">
       <button
         v-for="entry in tabs"
         :key="entry.key"
@@ -90,16 +90,17 @@ const selectionHint = computed(() => {
         :aria-selected="tab === entry.key"
         :aria-label="entry.label"
         :title="entry.label"
+        class="inspector-tab"
         :class="{ active: tab === entry.key }"
         @click="emit('update:tab', entry.key)"
       >
-        <el-icon :size="15"><component :is="entry.icon" /></el-icon>
+        <el-icon :size="12"><component :is="entry.icon" /></el-icon>
         <span>{{ entry.label }}</span>
       </button>
     </nav>
 
     <div class="inspector-pane">
-      <header class="inspector-pane__head">
+      <header class="inspector-pane__head" :title="selectionHint">
         <span class="inspector-pane__kicker">INSPECTOR</span>
         <strong>{{ selectionHint }}</strong>
       </header>
@@ -132,70 +133,72 @@ const selectionHint = computed(() => {
 <style scoped>
 .inspector-host {
   display: flex;
+  min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
+  flex-direction: column;
   overflow: hidden;
+  container-type: inline-size;
 }
 
-.inspector-rail {
+/* 横向紧凑标签条：给内容腾回左侧那 54px 竖栏的宽度。 */
+.inspector-tabs {
   display: flex;
-  width: 54px;
-  flex: 0 0 54px;
-  flex-direction: column;
+  flex: 0 0 auto;
+  align-items: stretch;
   gap: 2px;
-  padding: 8px 5px;
-  overflow-y: auto;
-  background:
-    linear-gradient(90deg, rgba(35, 28, 22, 0.04), transparent),
-    var(--paper-100);
-  border-right: 1px solid var(--ed-line);
+  padding: 4px 6px;
+  overflow-x: auto;
+  background: var(--paper-100);
+  border-bottom: 1px solid var(--ed-line);
   scrollbar-width: none;
 }
 
-.inspector-rail::-webkit-scrollbar {
+.inspector-tabs::-webkit-scrollbar {
   display: none;
 }
 
-.inspector-rail button {
+.inspector-tab {
   position: relative;
-  display: flex;
-  min-height: 44px;
-  flex: 0 0 auto;
-  flex-direction: column;
+  display: inline-flex;
+  min-width: 0;
+  min-height: 24px;
+  flex: 1 0 auto;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  padding: 5px 2px;
+  gap: 4px;
+  padding: 2px 6px;
   color: var(--ink-500);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 3px;
   font-size: 10px;
   line-height: 1.2;
+  white-space: nowrap;
 }
 
-.inspector-rail button:hover {
+.inspector-tab:hover {
   color: var(--ink-900);
   background: rgba(252, 248, 238, 0.7);
 }
 
-.inspector-rail button.active {
+.inspector-tab.active {
   color: var(--ink-900);
   background: var(--paper-50);
   border-color: var(--ed-line-strong);
-  box-shadow: 0 1px 2px rgba(35, 28, 22, 0.1);
+  box-shadow: inset 0 -2px 0 var(--thread-600);
   font-weight: 700;
 }
 
-.inspector-rail button.active::before {
-  position: absolute;
-  top: 7px;
-  bottom: 7px;
-  left: -4px;
-  width: 3px;
-  background: var(--thread-600);
-  border-radius: 0 2px 2px 0;
-  content: "";
+/* 柱子窄的时候只留文字，宽时才显示图标。 */
+.inspector-tab :deep(.el-icon) {
+  display: none;
+}
+
+@container (min-width: 430px) {
+  .inspector-tab :deep(.el-icon) {
+    display: inline-flex;
+  }
 }
 
 .inspector-pane {
@@ -209,17 +212,18 @@ const selectionHint = computed(() => {
 
 .inspector-pane__head {
   display: flex;
-  min-height: 38px;
+  min-height: 24px;
   flex: 0 0 auto;
-  flex-direction: column;
-  justify-content: center;
-  gap: 1px;
-  padding: 6px 12px;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  overflow: hidden;
   border-bottom: 1px solid var(--ed-line);
   background: var(--ed-surface-2);
 }
 
 .inspector-pane__kicker {
+  display: none;
   color: var(--ink-300);
   font-family: var(--font-mono);
   font-size: 8px;
@@ -227,9 +231,10 @@ const selectionHint = computed(() => {
 }
 
 .inspector-pane__head strong {
+  min-width: 0;
   overflow: hidden;
   color: var(--ink-900);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -242,46 +247,9 @@ const selectionHint = computed(() => {
   overscroll-behavior: contain;
 }
 
-@media (max-width: 1023px) {
-  .inspector-host {
-    flex-direction: column;
-  }
-
-  .inspector-rail {
-    width: auto;
-    flex: 0 0 auto;
-    flex-direction: row;
-    gap: 2px;
-    padding: 5px 6px;
-    overflow-x: auto;
-    overflow-y: hidden;
-    border-right: 0;
-    border-bottom: 1px solid var(--ed-line);
-  }
-
-  .inspector-rail button {
-    min-width: 52px;
-    min-height: 42px;
-    flex: 0 0 auto;
-    flex-direction: row;
-    gap: 4px;
-    padding: 4px 8px;
-    font-size: 11px;
-  }
-
-  .inspector-rail button.active::before {
-    top: auto;
-    right: 8px;
-    bottom: -5px;
-    left: 8px;
-    width: auto;
-    height: 3px;
-    border-radius: 2px 2px 0 0;
-  }
-
-  .inspector-pane__head {
-    min-height: 30px;
-    padding: 4px 10px;
+@container (min-width: 430px) {
+  .inspector-pane__kicker {
+    display: inline;
   }
 }
 </style>

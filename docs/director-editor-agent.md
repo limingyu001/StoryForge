@@ -169,6 +169,26 @@ S2–S5 是否运行由 `turn_planner` 与故事板 `constraints` 共同决定�
 
 所有写工具最终进入 `MutationCore` 或草稿字幕/样式方法；一次工具调用只推进 `draft_revision`（`backend/app/editing/drafts.py:280-508`）。
 
+### S1 的确定性排程与收敛
+
+S1 把创作选择和数值排程分开：LLM 只负责为每个 beat 选择素材并写入
+`beat_id`，程序负责满足硬约束。
+
+- 每次成功的 S1 写入后，工具立即附带权威 `stage_check`，其中包含
+  `valid`、`hard_defect_score`、量化缺口和具体 `issues`。它直接复用提交前的
+  校验（`backend/app/agent/stage_validation.py`），不再维护另一套结构检查。
+- `valid=true` 时系统立即自动结束粗剪并提交 checkpoint，不再多调用一次模型
+  让它在 warning 或理想目标上继续试探。
+- 循环按硬缺陷分和草稿状态指纹判断进展。分数连续不创新低或同一状态反复
+  出现时先提示调用 `report_stage`；仍不收敛则停机并交由确定性求解器接管。
+- 求解器（`backend/app/editing/first_cut.py`）保留 LLM 已选素材和入点，只在
+  素材剩余时长、beat 硬范围和 90% 覆盖门槛内调整 `source_out_ms`，连续重排
+  V1，并把相同位移同步到联动 A1。它优先只修正越界 beat，再仅为满足整体
+  覆盖补足差额。
+- 缺少 beat、需要换更长素材或约束本身无解时，求解器不做猜测或半成品写入，
+  而是返回明确的不可行原因。自动修复及前后数值以 `editor.auto_repair` 事件
+  记录，草稿变化仍通过 `draft.updated` / `draft.diff` 推给工作台。
+
 ## 7. 草稿与 checkpoint
 
 - `DraftSession`：完整 `EditingDocument` 副本 + `base_editing_revision` / `base_sequence_revision` / `base_assets_revision` + `draft_revision`（`backend/app/editing/drafts.py:34`）。
@@ -193,6 +213,16 @@ S2–S5 是否运行由 `turn_planner` 与故事板 `constraints` 共同决定�
   - `cancelled`：用户取消。
   草稿保留供预览/丢弃，已提交的早期 checkpoint 保留。
 - 导演 `ask_user` 与剪辑反馈都写入事件，前端可展示问题并提交答案。
+- 重建轮次中，改顺序、删错场景、修正叙事逻辑由导演和 S1 完成；`fine_cut.enabled`
+  的持久化默认值不会单独启动 S2。只有用户额外明确要求修剪、节奏、转场或变速
+  时才追加精剪，避免把一个可选的开放探索阶段交给没有具体目标的模型。
+- 只读不做总次数限制。循环保护按工具结果的信息量判断：成功写入后清空读取台账；
+  草稿未变化时，若再次请求已返回过的完全相同数据，才累计冗余读取并提示复用
+  结论，继续重复才终止。不同参数的合理探索不会触发该保护。
+- 明确且机械的修改要求使用确定性执行器并带提交后置条件。例如“移除全部字幕”
+  直接在一个草稿事务里删除字幕片段，不调用字幕 LLM，也不允许触发 ASR、转录导入
+  或 `generate_subtitles`。提交前若仍存在任何字幕片段，该阶段校验直接判定失败。
+  其他视觉/音频阶段会收到边界约束，不代替字幕执行器增删字幕。
 
 ## 9. 事件与状态
 

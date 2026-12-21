@@ -511,7 +511,14 @@ def test_editor_recovers_from_a_failed_tool_call(
                 tool_results.append((payload.get("tool"), payload.get("ok")))
         assert ("update_item", False) in tool_results
         assert any(tool == "execute_operations" and ok for tool, ok in tool_results)
-        assert any(tool == "report_stage" for tool, _ in tool_results)
+        # S1 now finalizes as soon as the authoritative post-write check is
+        # clean, instead of spending another model decision on report_stage.
+        finals = [
+            json.loads(event.payload_json)
+            for event in events
+            if event.event == "agent.final_report"
+        ]
+        assert any(item.get("automatic") is True for item in finals)
         assert "checkpoint.committed" in [event.event for event in events]
 
 

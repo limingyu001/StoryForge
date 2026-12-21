@@ -1020,6 +1020,28 @@ def _execute(
         )
     sequence = ctx.current_sequence()
     warnings = [*result.warnings, *unit_warnings]
+    state_fingerprint = ""
+    stage_check: dict[str, Any] | None = None
+    if sequence is not None:
+        from app.agent.stage_validation import (
+            first_cut_feedback,
+            timeline_state_fingerprint,
+        )
+
+        state_fingerprint = timeline_state_fingerprint(sequence)
+        if ctx.stage == "first_cut":
+            document = ctx.current_document()
+            storyboard_id = (
+                sequence.storyboard_ref.id
+                if sequence.storyboard_ref is not None
+                else (
+                    document.storyboards[0].id
+                    if document.storyboards
+                    else None
+                )
+            )
+            if storyboard_id:
+                stage_check = first_cut_feedback(ctx, storyboard_id)
     data = {
         "draft_id": draft.draft_id,
         "draft_revision": result.draft_revision,
@@ -1038,7 +1060,10 @@ def _execute(
         )
         if sequence is not None
         else 0,
+        "state_fingerprint": state_fingerprint,
     }
+    if stage_check is not None:
+        data["stage_check"] = stage_check
     if no_change:
         summary = (
             f"草稿 r{result.draft_revision}：本次操作没有产生有效变更"
@@ -1056,7 +1081,31 @@ def _execute(
             f"修改 {len(updated_ids)}，删除 {len(result.deleted_item_ids)}；"
             f"总时长 {data['total_duration_ms'] / 1000:.1f}s"
         )
-        next_hint = "继续下一个 beat，或调用 report_stage 结束本阶段"
+        requested_deletes = sum(
+            1 for operation in operations if operation.op == "delete_item"
+        )
+        if stage_check is not None and not stage_check.get("valid"):
+            next_hint = (
+                "S1 硬性校验尚未通过。按 issues 修正；"
+                f"当前硬缺陷分 {stage_check.get('hard_defect_score', 0)}，"
+                "这个值只有严格下降才代表有进展。"
+            )
+        elif stage_check is not None:
+            next_hint = (
+                "S1 全部硬性约束已满足；系统会直接提交本阶段，"
+                "不需要再改片段或继续试探。"
+            )
+        elif (
+            requested_deletes
+            and len(result.deleted_item_ids) > requested_deletes
+        ):
+            next_hint = (
+                "删除成功；联动组里的关联视频/音频片段已随组自动删除。"
+                "不要再对同一组已删除的另一个 item_id 调用 delete_item。"
+                "继续下一个 beat，或调用 report_stage 结束本阶段。"
+            )
+        else:
+            next_hint = "继续下一个 beat，或调用 report_stage 结束本阶段"
     return ok(
         tool,
         summary,

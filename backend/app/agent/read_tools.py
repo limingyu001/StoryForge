@@ -12,7 +12,9 @@ from typing import Any
 from sqlalchemy import select
 
 from app.agent.errors import AgentToolError
+from app.agent.stage_validation import validate_first_cut
 from app.agent.tools import AgentContext, ToolSpec, Toolbox, ok
+from app.editing.gaps import DEFAULT_COVERAGE_RATIO
 from app.editing.projection import build_brief, build_timeline_page
 from app.editing.schema import (
     EditingAsset,
@@ -433,6 +435,17 @@ def _probe_asset(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
         kinds = set(kinds)
     else:
         kinds = None
+    duration_ms = _asset_duration(asset)
+    probe_key = (
+        asset.id,
+        int(args.get("start_ms") or 0),
+        int(args.get("end_ms") or duration_ms or 0),
+        tuple(sorted(kinds or ())),
+        int(args.get("max_frames") or 8),
+    )
+    probed_windows = ctx.summary.setdefault("probed_asset_windows", set())
+    duplicate = probe_key in probed_windows
+    probed_windows.add(probe_key)
     window = slice_analysis_window(
         asset.id,
         run.id if run is not None else "",
@@ -441,15 +454,29 @@ def _probe_asset(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
         end_ms=args.get("end_ms"),
         kinds=kinds,
         max_frames=int(args.get("max_frames") or 8),
-        duration_ms=_asset_duration(asset),
+        duration_ms=duration_ms,
     )
     ctx.summary.setdefault("probed_asset_ids", set()).add(asset.id)
+    warnings = ["内容已截断"] if window.truncated else []
+    next_hint = None
+    if duplicate:
+        warnings.append("该素材窗口已经探测过，本次结果与之前相同")
+        next_hint = (
+            "重复探测：这个素材窗口的结果已经返回过，读取不会改变任何时间线。"
+            "不要再次调用 probe_asset；直接编辑，或调用 report_stage 结束阶段。"
+        )
+    elif ctx.stage == "fine_cut":
+        next_hint = (
+            "精剪可以用 probe_asset 核实需要调整的切点；同一素材窗口已有结果"
+            "时直接复用。信息已足够时继续编辑，确实没有可改进项则 report_stage。"
+        )
     return ok(
         "probe_asset",
         f"{asset.name} 在窗口内有 {len(window.scenes)} 个场景、"
         f"{len(window.moments)} 个关键瞬间、{len(window.utterances)} 句台词",
         window.model_dump(mode="json"),
-        warnings=["内容已截断"] if window.truncated else None,
+        warnings=warnings or None,
+        next_hint=next_hint,
     )
 
 
@@ -918,32 +945,104 @@ def _analyze_timeline_gaps(
         )
 
     video = analyses.get("video")
+    tail_gap_ms = 0
+    minimum_end_ms = 0
+    shortfall_ms = 0
+    blocking_gaps: list[dict[str, Any]] = []
+    video_coverage_ok: bool | None = None
     if video is not None:
         gaps = video["gaps"]
-        summary = (
-            f"V1 覆盖到 {video['covered_end_ms'] / 1000:.1f}s / "
-            f"目标 {target_ms / 1000:.1f}s，"
-            f"空洞 {len(gaps)} 段，共 {video['total_gap_ms'] / 1000:.1f}s"
+        blocking_gaps = [
+            gap
+            for gap in gaps
+            if gap.get("kind") in {"lead", "internal"}
+        ]
+        tail_gap_ms = sum(
+            int(gap.get("duration_ms") or 0)
+            for gap in gaps
+            if gap.get("kind") == "tail"
         )
+        # The first-cut gate accepts 90% coverage.  Report the actual gate
+        # and the remaining distance to it; reporting the full tail up to the
+        # ideal target made models chase a value that could violate a beat's
+        # hard duration cap.
+        minimum_end_ms = int(
+            target_ms * DEFAULT_COVERAGE_RATIO + 0.999999
+        )
+        shortfall_ms = max(
+            0, minimum_end_ms - int(video["covered_end_ms"])
+        )
+        video_coverage_ok = bool(video["coverage_ok"])
+        if video_coverage_ok:
+            summary = (
+                f"V1 覆盖到 {video['covered_end_ms'] / 1000:.1f}s，"
+                f"已达到最低要求 {minimum_end_ms / 1000:.1f}s，"
+                "无阻断性空洞"
+            )
+            if tail_gap_ms > 0:
+                summary += (
+                    f"；尾部余量 {tail_gap_ms / 1000:.1f}s 不阻断粗剪"
+                )
+            next_hint = (
+                "视频覆盖和内部连续性已满足粗剪硬要求。"
+                "尾部余量不阻断，不要仅为消除余量或追求精确目标时长"
+                "继续改出入点；接下来 validate_timeline，若 issues 为空"
+                "立即调用 report_stage。"
+            )
+        else:
+            reasons: list[str] = []
+            if shortfall_ms > 0:
+                reasons.append(
+                    f"距最低要求 {minimum_end_ms / 1000:.1f}s "
+                    f"还差 {shortfall_ms / 1000:.1f}s"
+                )
+            if blocking_gaps:
+                blocked_ms = sum(
+                    int(gap.get("duration_ms") or 0)
+                    for gap in blocking_gaps
+                )
+                reasons.append(
+                    f"有 {len(blocking_gaps)} 段开头/内部空洞，"
+                    f"共 {blocked_ms / 1000:.1f}s"
+                )
+            summary = (
+                f"V1 覆盖到 {video['covered_end_ms'] / 1000:.1f}s，"
+                f"未达到最低要求 {minimum_end_ms / 1000:.1f}s："
+                + "；".join(reasons)
+            )
+            if shortfall_ms > 0 and not blocking_gaps:
+                next_hint = (
+                    f"覆盖只差 {shortfall_ms}ms。若通过延长末尾片段补足，"
+                    "保持 source_in_ms 不变，把 source_out_ms 在当前值上"
+                    f"增加约 {shortfall_ms}ms（不可超过 asset.duration_ms），"
+                    "并确认该 beat 的新时长仍在硬范围内。"
+                    "不要把 source_out_ms 直接写成故事板目标时长。"
+                )
+            else:
+                next_hint = (
+                    "先补齐开头/内部空洞，并确保 V1 覆盖达到最低要求；"
+                    "不要用 BGM 撑时长，也不要只在两个越界值之间来回改。"
+                )
     else:
         summary = f"{len(track_types)} 条轨道的空洞分析"
+        next_hint = None
     return ok(
         "analyze_timeline_gaps",
         summary,
         {
             "frame": _frame_info(ctx),
             "target_duration_ms": target_ms,
+            "coverage_ratio": DEFAULT_COVERAGE_RATIO,
+            "minimum_end_ms": minimum_end_ms,
+            "shortfall_ms": shortfall_ms,
+            "tail_gap_ms": tail_gap_ms,
+            "blocking_gaps": blocking_gaps,
             "min_gap_ms": min_gap_ms,
             "tracks": analyses,
-            "video_coverage_ok": (
-                bool(video["coverage_ok"]) if video is not None else None
-            ),
+            "video_coverage_ok": video_coverage_ok,
             "video_gaps": video["gaps"] if video is not None else [],
         },
-        next_hint=(
-            "video_coverage_ok=false 或有 internal/lead 空洞时，先补片段、"
-            "前移后续片段或延长素材范围；不要用 BGM 单独撑时长。"
-        ),
+        next_hint=next_hint,
     )
 
 
@@ -951,6 +1050,12 @@ def _reconcile_storyboard(
     ctx: AgentContext, args: dict[str, Any]
 ) -> dict[str, Any]:
     result = _reconcile(ctx)
+    storyboard = _current_storyboard(ctx)
+    validation: dict[str, Any] = {"issues": [], "warnings": []}
+    if ctx.stage == "first_cut" and storyboard is not None:
+        validation = validate_first_cut(ctx, storyboard.id)
+        if validation.get("reconcile"):
+            result = dict(validation["reconcile"])
     beats = result.get("beats") or []
     landed = sum(
         1
@@ -965,7 +1070,7 @@ def _reconcile_storyboard(
         f"总时长 {result.get('total_duration_ms', 0) / 1000:.1f}s"
     )
     if deviations:
-        summary += f"，{deviations} 个时长偏离目标但可能仍在范围内"
+        summary += f"，{deviations} 个 beat 时长超出硬范围"
     if not result.get("video_coverage_ok", True):
         summary += (
             f"；但 V1 只到 "
@@ -973,7 +1078,26 @@ def _reconcile_storyboard(
             f"目标 {result.get('target_duration_ms', 0) / 1000:.1f}s，"
             "不要用 BGM 补时长"
         )
-    return ok("reconcile_storyboard", summary, result)
+    issues = list(validation.get("issues") or [])
+    if ctx.stage == "first_cut" and storyboard is not None:
+        if issues:
+            summary += "；S1 硬性校验未通过：" + "；".join(issues[:3])
+        else:
+            summary += "；S1 硬性校验通过，下一步调用 report_stage"
+    result = dict(result)
+    result["issues"] = issues
+    result["warnings"] = list(validation.get("warnings") or [])
+    return ok(
+        "reconcile_storyboard",
+        summary,
+        result,
+        next_hint=(
+            "按 issues 修正硬性约束；如果 issues 为空，立即 report_stage，"
+            "不要继续追求 warnings 或理想目标值。"
+            if ctx.stage == "first_cut" and storyboard is not None
+            else None
+        ),
+    )
 
 
 _DIRECTOR_CAPABILITIES = {
@@ -1419,13 +1543,56 @@ def _validate_timeline(
             "validate_timeline",
             "结构校验未通过",
             {"valid": False, "issues": list(issues), "warnings": []},
+            next_hint="先按 issues 修复工程结构，再继续本阶段。",
         )
     extras = collect_warnings(document, storage=ctx.editing_service.storage)
     all_warnings = list(warnings) + [w for w in extras if w not in warnings]
+    issues: list[str] = []
+    stage_checked = False
+    if ctx.stage == "first_cut":
+        storyboard = _current_storyboard(ctx)
+        if storyboard is not None:
+            stage_checked = True
+            checked = validate_first_cut(ctx, storyboard.id)
+            issues = list(checked.get("issues") or [])
+            all_warnings = list(checked.get("warnings") or all_warnings)
+    if issues:
+        summary = f"S1 粗剪硬性校验未通过：{len(issues)} 个阻断问题"
+        next_hint = (
+            "这些 issues 会阻止 checkpoint 提交。先逐条修正硬性约束；"
+            "如果覆盖不足，看 analyze_timeline_gaps 的 shortfall_ms，"
+            "如果 beat 超长，必须缩回它的硬范围，不能靠继续加长解决。"
+        )
+    elif stage_checked:
+        summary = "S1 粗剪硬性校验通过" + (
+            f"，另有 {len(all_warnings)} 条不阻断的 warning"
+            if all_warnings
+            else ""
+        )
+        next_hint = (
+            "issues 为空，已满足 S1 提交条件。warnings 不阻断，"
+            "不要继续优化；下一步立即调用 report_stage。"
+        )
+    else:
+        summary = (
+            "结构校验通过"
+            if not all_warnings
+            else f"通过，{len(all_warnings)} 条 warning"
+        )
+        next_hint = (
+            "结构校验通过；如需确认当前阶段约束，请调用 reconcile_storyboard，"
+            "满足阶段要求后调用 report_stage。"
+        )
     return ok(
         "validate_timeline",
-        "结构校验通过" if not all_warnings else f"通过，{len(all_warnings)} 条 warning",
-        {"valid": True, "issues": [], "warnings": all_warnings},
+        summary,
+        {
+            "valid": not issues,
+            "issues": issues,
+            "warnings": all_warnings,
+            "stage_checked": stage_checked,
+        },
+        next_hint=next_hint,
     )
 
 
@@ -1543,7 +1710,8 @@ def register_read_tools(box: Toolbox) -> None:
         ),
         ToolSpec(
             "probe_asset",
-            "看某素材某时间窗的场景、关键瞬间、台词、声音事件、帧",
+            "按需看某素材某时间窗的场景、关键瞬间、台词、声音事件、帧；"
+            "相同窗口已有结果时直接复用",
             {
                 "type": "object",
                 "properties": {
@@ -1722,7 +1890,7 @@ def register_read_tools(box: Toolbox) -> None:
         ),
         ToolSpec(
             "validate_timeline",
-            "对草稿做结构校验，返回 issues / warnings",
+            "校验草稿结构与当前阶段硬性约束，返回 issues / warnings",
             {"type": "object", "properties": {}},
             _validate_timeline,
             category="validate",

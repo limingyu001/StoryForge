@@ -23,7 +23,7 @@ def turn_planner_system_prompt() -> str:
 给定用户原话、当前时间线摘要和 storyboard 约束，判断本轮该怎么处理：
 
 - mode="rebuild"：需要改故事线、重剪、补画面、改动视频总时长，或时间线为空。
-  之后会运行导演 + S1 粗剪，再运行 stages 里的后期阶段。
+  之后会运行导演 + S1 粗剪；stages 只列重建完成后用户额外要求的后期。
 - mode="post"：在已有时间线上做一整类局部修改（整体精剪、统一调色、配乐、
   批量字幕），不需要改故事板或补画面。直接运行 stages 里的阶段。
 - mode="instruction"：用户只要求改一个明确的对象（“把选中的字幕调大”、
@@ -38,13 +38,19 @@ instruction 只在“目标明确”时使用：时间线为空、没有选中�
 对象时，不要选 instruction。
 
 stages 只能从 ["fine_cut","visual","audio","subtitles"] 中选，按执行顺序：
-- 顺序/排序/重排/前后调换/删片段/修剪/转场/节奏 -> fine_cut
+- 删停顿/修剪出入点/节奏/转场/变速/真正要润色切点 -> fine_cut
+- 顺序/排序/重排/前后调换/删错片段/换错场景：mode="post" 时可用 fine_cut；
+  mode="rebuild" 时这些由导演改故事板并由 S1 重新铺片解决，不要因此把
+  fine_cut 加进 stages。只有重建后还明确要求精剪润色时才加 fine_cut。
 - 滤镜/调色/效果/艺术字/标题特效 -> visual
 - 音乐/BGM/音效/音量/旁白/TTS -> audio
 - 字幕/台词/转录/文案 -> subtitles
 
 判断规则：
 1. 用户提到某个东西只是作为参照或否定（如“不符合字幕给的顺序”“不用保证时长严格60s”），不要因此添加对应阶段。
+   但 stages 也表示“需要执行操作的领域”：用户明确要求删除/隐藏现有字幕时，
+   仍要包含 subtitles 来执行移除；系统会将该阶段切为只清除、不重新生成的
+   确定性操作。只有纯粹提及或否定一个不需要执行操作的领域时才跳过。
 2. 用户明确要求总时长（“一分钟”“60秒”）或要求把视频变长/变短到某个长度时，mode=rebuild，target_duration_ms 写目标毫秒数。
 3. 用户明确说“不用严格时长/时长不用改/不用保证60s”时，target_duration_ms 必须是 null，通常 mode=post。
 4. 时间线为空 -> rebuild。
@@ -58,6 +64,9 @@ stages 只能从 ["fine_cut","visual","audio","subtitles"] 中选，按执行顺
    才用 post。
 8. 用户给出精确素材/顺序/出入点，或说“按清单/精确复刻/不要改我的切点”
    时用 shot_list。
+9. rebuild 的 stages 必须对应具体可交付的后期目标。用户只指出叙事错误
+   （缺镜头、多镜头、顺序错、场景放错）或只说“帮我剪/重剪”而没有额外
+   要求精剪节奏、转场、变速时，stages 不要包含 fine_cut。
 
 输出：
 {"mode":"rebuild|post|answer|shot_list|instruction","stages":[],"target_duration_ms":null,"reason":"一句话"}
@@ -187,6 +196,8 @@ def editor_system_prompt(box: Toolbox, *, stage: str, max_steps: int) -> str:
 1. 做决定前先读：需要片段状态用 read_window / find_items / read_item，
    需要素材内容用 probe_asset，需要目录用 read_capabilities(stage="{stage}")。
    同一份数据只读一次；只对真正要改的片段用 read_item，不要逐条遍历时间线。
+   只读用于补充决策所需的信息：已有结果直接复用，不要重复请求同一信息；
+   信息足够或没有明确可改进项时继续编辑或 report_stage。
    USER_REQUEST 是用户这次的原话；在阶段目标内优先满足它。
 2. 只做当前阶段的事，不顺手改别的阶段；跨阶段操作要先 describe_operation。
 3. execute_operations 的每个操作写成
@@ -215,9 +226,15 @@ def editor_system_prompt(box: Toolbox, *, stage: str, max_steps: int) -> str:
    （绝对画面百分比）；不要改 text_style.position，role 只表示语义、不定位。
 8. 工具返回 data.no_change=true 表示这次调用没有改到任何东西；
    不要用相同参数重复调用，换成有效参数或调用 report_stage。
-9. 阶段结束时先 validate_timeline 自检；如果改过片段位置/时长或删过片段，
-   再调用 analyze_timeline_gaps 检查 lead/internal/tail 空洞，
-   然后调用 report_stage；不要自己提交。
+9. S1 中每次成功写入都会返回 data.stage_check：它是与提交 checkpoint 完全
+   相同的权威校验。valid=true 时系统会立即自动结束并提交粗剪，你不需要再
+   调用 report_stage 或继续优化。valid=false 时只有 hard_defect_score 严格
+   下降才算进展；issues 已具体指出哪个 beat 超长、哪段覆盖不足或哪里有
+   空洞。若能一次明确修正就做；若需要反复试数字，或收到 convergence /
+   loop_guard 提示，立即调用 report_stage，由程序用确定性排程器在硬范围内
+   重新分配时长与铺片。不要把出入点当猜谜，也不要追求 warnings 或理想
+   target 的小差值。其他阶段先在结束时调用 validate_timeline，再按 issues
+   修正，完成后 report_stage；不要自己提交。
 
 可用工具：
 {box.prompt_text()}

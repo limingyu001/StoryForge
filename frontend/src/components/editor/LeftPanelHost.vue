@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Component } from 'vue'
+import { computed, type Component } from 'vue'
 import {
   ChatLineSquare,
   Collection,
@@ -15,15 +15,21 @@ import type { EditingAsset, EditingProject } from '@/types/editing'
 
 export type LeftPanelTab = 'assets' | 'library' | 'storyboard' | 'transcript'
 
-defineProps<{
-  tab: LeftPanelTab
-  project: EditingProject | null
-  busy: boolean
-  uploading: boolean
-  uploadProgress: number
-  selectedAssetId: string | null
-  linkAudio: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    tab: LeftPanelTab
+    project: EditingProject | null
+    busy: boolean
+    uploading: boolean
+    uploadProgress: number
+    selectedAssetId: string | null
+    linkAudio: boolean
+    mode?: 'rail' | 'subtabs'
+  }>(),
+  { mode: 'rail' },
+)
+
+const isSubtabs = computed(() => props.mode === 'subtabs')
 
 const emit = defineEmits<{
   (event: 'update:tab', value: LeftPanelTab): void
@@ -46,8 +52,12 @@ const tabs: Array<{ key: LeftPanelTab; label: string; icon: Component }> = [
 </script>
 
 <template>
-  <div class="left-panel-host">
-    <nav class="left-rail" role="tablist" aria-label="资源面板">
+  <div class="left-panel-host" :class="{ 'left-panel-host--subtabs': isSubtabs }">
+    <nav
+      :class="isSubtabs ? 'left-subtabs' : 'left-rail'"
+      role="tablist"
+      aria-label="资源面板"
+    >
       <button
         v-for="entry in tabs"
         :key="entry.key"
@@ -157,6 +167,62 @@ const tabs: Array<{ key: LeftPanelTab; label: string; icon: Component }> = [
   background: var(--thread-600);
   border-radius: 2px 0 0 2px;
   content: "";
+}
+
+.left-subtabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 3px;
+  padding: 6px 8px;
+  overflow-x: auto;
+  background: var(--paper-100);
+  border-bottom: 1px solid var(--ed-line);
+  overscroll-behavior: contain;
+}
+
+.left-subtabs button {
+  position: relative;
+  display: inline-flex;
+  min-height: 30px;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 10px;
+  color: var(--ink-500);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast),
+    background-color var(--dur-fast),
+    border-color var(--dur-fast);
+}
+
+.left-subtabs button:hover {
+  color: var(--ink-900);
+  background: rgba(252, 248, 238, 0.7);
+}
+
+.left-subtabs button:focus-visible {
+  outline: 2px solid var(--thread-600);
+  outline-offset: -2px;
+}
+
+.left-subtabs button.active {
+  color: var(--ink-900);
+  background: var(--paper-50);
+  border-color: var(--ed-line-strong);
+  box-shadow: inset 0 -2px 0 var(--thread-600);
+  font-weight: 700;
+}
+
+.left-panel-host--subtabs {
+  flex-direction: column;
 }
 
 .left-panel-body {

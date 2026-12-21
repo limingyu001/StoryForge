@@ -451,6 +451,7 @@ def test_rebuild_reapplies_storyboard_constraints() -> None:
         storyboards=[
             SimpleNamespace(
                 constraints={
+                    "fine_cut": {"enabled": True},
                     "visual": {"look": "暖调"},
                     "music": {"enabled": True},
                     "subtitles": {"enabled": True},
@@ -470,11 +471,23 @@ def test_rebuild_reapplies_storyboard_constraints() -> None:
     )
 
     assert orchestrator._rebuild_post_stages(
-        ctx, "重剪到60秒，换音乐", plan
+        ctx, "重剪到60秒，精剪节奏，换音乐", plan
     ) == ["fine_cut", "visual", "audio", "subtitles"]
     assert orchestrator._rebuild_post_stages(
+        ctx, "重剪到60秒，换音乐", plan
+    ) == ["visual", "audio", "subtitles"]
+    assert orchestrator._rebuild_post_stages(
         ctx, "重剪到60秒，换音乐，不要字幕", plan
-    ) == ["fine_cut", "visual", "audio"]
+    ) == ["visual", "audio"]
     assert orchestrator._rebuild_post_stages(
         ctx, "重剪到60秒，换音乐，不要后期", plan
-    ) == ["fine_cut", "audio"]
+    ) == ["audio"]
+    # Reordering, deleting the wrong scene or changing narrative logic is a
+    # rebuild responsibility. It must not launch an open-ended S2 polish pass,
+    # even when the planner mentioned fine_cut and the storyboard default has
+    # fine_cut.enabled=true.
+    assert orchestrator._rebuild_post_stages(
+        ctx,
+        "1.没有返程 2.为什么已经到了宴会厅你又放在在路上的镜头？",
+        plan,
+    ) == ["visual", "audio", "subtitles"]
