@@ -10,6 +10,7 @@ const primaryItems: SidebarItem[] = [
   { key: 'home', label: '首页', to: '/' },
   { key: 'projects', label: '我的项目', to: '/projects' },
   { key: 'library', label: '素材库' },
+  { key: 'settings', label: '设置', to: '/settings' },
 ]
 
 const trashItems: SidebarItem[] = [{ key: 'trash', label: '回收站' }]

@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from app.agent.errors import AgentProtocolError
-from app.agent.llm import _parse_response
+from app.agent.llm import GatewayLLMClient
 from app.agent.operation_registry import operation_registry
 from app.agent.protocol import decision_response_format, parse_decision
 from app.agent.store import AgentStore
@@ -54,23 +54,47 @@ def test_decision_response_format_requires_an_action() -> None:
     }
 
 
+class _StubGateway:
+    """Gateway double: ``chat`` returns a ChatResult-shaped object."""
+
+    def __init__(self, result):
+        self.result = result
+        self.calls: list[dict] = []
+
+    def chat(self, purpose, **kwargs):
+        self.calls.append({"purpose": purpose, **kwargs})
+        return self.result
+
+
 def test_llm_response_exposes_finish_reason() -> None:
-    response = _parse_response(
-        {
-            "model": "qwen-test",
-            "choices": [
-                {
-                    "message": {"content": '{"action":"done"}'},
-                    "finish_reason": "length",
-                }
-            ],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 20},
-        },
-        "fallback",
+    from types import SimpleNamespace
+
+    result = SimpleNamespace(
+        content='{"action":"done"}',
+        model="qwen-test",
+        tokens_in=10,
+        tokens_out=20,
+        finish_reason="length",
+        raw={"model": "qwen-test"},
+        clamped=[],
+        meta=None,
+    )
+    gateway = _StubGateway(result)
+    client = GatewayLLMClient("director", gateway=gateway)
+    response = client.chat(
+        model="ignored-model",
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.2,
+        max_tokens=100,
+        timeout=30.0,
     )
     assert response.finish_reason == "length"
     assert response.tokens_in == 10
     assert response.tokens_out == 20
+    assert response.model == "qwen-test"
+    # The bound purpose drives the gateway; the caller's model is ignored.
+    assert gateway.calls[0]["purpose"] == "director"
+    assert "model" not in gateway.calls[0]
 
 
 def test_decision_protocol_rejects_invalid_output() -> None:

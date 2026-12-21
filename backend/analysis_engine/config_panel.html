@@ -165,7 +165,7 @@
 <body>
 <header class="topbar">
   <div class="brand">
-    <h1>StoryForge 配置面板</h1>
+    <h1>StoryForge 配置面板（旧·仅本地配置；模型配置请到 Web 设置面板）</h1>
     <p>config.json + api_keys.json · 纯本地 HTML，不发起网络请求</p>
   </div>
   <div class="file-actions">
@@ -357,8 +357,7 @@ const SECTIONS = [
   {
     key: "speech", title: "语音识别（MiMo ASR）", desc: "句段构建、留边、并发、成本上限",
     fields: [
-      F("endpoint", "接口地址", "text", { desc: "MiMo OpenAI 兼容 chat/completions 地址。" }),
-      F("model", "ASR 模型", "text", { desc: "当前 mimo-v2.5-asr。" }),
+      F("model", "ASR 模型（旧字段，已迁移到 Web 设置面板）", "text", { desc: "旧字段，仅作兼容保留；实际模型在 storage/model_settings.json 的 ASR 用途配置。" }),
       F("language", "识别语言", "select", { options: ["auto", "zh", "en"], desc: "auto 自动检测；也可强制 zh/en。" }),
       F("merge_gap_ms", "VAD 段合并间隔 (ms)", "number", { min: 0, max: 5000, step: 10, desc: "间隔小于该值的相邻 VAD 段合并成一句。" }),
       F("max_utterance_ms", "单句最长时长 (ms)", "number", { min: 1000, max: 120000, step: 1000, desc: "超过该时长的连续语音会切分。" }),

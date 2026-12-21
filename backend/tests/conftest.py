@@ -22,6 +22,9 @@ os.environ.setdefault("DATABASE_URL", f"sqlite+pysqlite:///{TMP_DIR / 'test.db'}
 os.environ.setdefault("STORAGE_ROOT", str(TMP_DIR / "storage"))
 os.environ.setdefault("ASSET_LIBRARY_DIR", str(TMP_DIR / "asset_library"))
 os.environ.setdefault("AUTO_CREATE_TABLES", "false")
+# Model settings are the single source of truth; tests must never touch the
+# developer's real storage/model_settings.json.
+os.environ.setdefault("MODEL_SETTINGS_FILE", str(TMP_DIR / "model_settings.json"))
 
 import pytest  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402

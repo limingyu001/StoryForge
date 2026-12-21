@@ -22,12 +22,31 @@ from .contracts import (
     VisualSegment,
 )
 from .keys import ApiKeys
-from .llm import DashScopeClient, load_json_object, load_json_value
+from .llm import (
+    DashScopeClient,
+    ensure_models_configured,
+    is_model_not_configured,
+    load_json_object,
+    load_json_value,
+    resolved_model,
+)
 from .media import run_command
 from .telemetry import increment, submit_with_context, timed
 from .visual_changes import POLICY_VERSION, parse_summary, validate_policy
 
 _BLACK_RANGE = re.compile(r"black_start:([\d.]+)\s+black_end:([\d.]+)")
+
+
+def _vision_messages(segments):
+    """Interleaved text/image content via the gateway helper (data URIs).
+
+    Imported lazily: the gateway root is optional for offline modes such as
+    `--frames-only` / `--demo` which never reach a model call.
+    """
+
+    from model_gateway.vision_messages import vision_messages
+
+    return vision_messages(segments)
 
 
 def _clip(video: Track, start_ms: float, end_ms: float) -> TimeSpan | None:
@@ -1189,14 +1208,14 @@ def _describe_frame(
     )
     try:
         return client.call_vision(
-            model_path.as_uri(), prompt, f"第 {timestamp_ms} ms 画面描述"
+            model_path, prompt, f"第 {timestamp_ms} ms 画面描述"
         )
     except Exception:
         if model_path != path:
             # A malformed/transient upload of the compressed copy must not
             # lose the frame; retry the original evidence image.
             return client.call_vision(
-                path.as_uri(), prompt, f"第 {timestamp_ms} ms 画面描述"
+                path, prompt, f"第 {timestamp_ms} ms 画面描述"
             )
         raise
 
@@ -1235,27 +1254,26 @@ def _describe_frames_separate(
     increment("frame_description_batches")
     increment("frame_description_requests", len(batch))
     increment("model_attempts")
-    content = []
+    segments: list[tuple[str, object]] = []
     for frame, path in batch:
         model_path = _prepare_model_frame(path, output_dir, config, ffmpeg)
-        content.append(
-            {"type": "text", "text": f"帧 {frame.frame_id}（{frame.timestamp_ms} ms）："}
-        )
-        content.append({"type": "image", "image": model_path.as_uri()})
+        segments.append(("text", f"帧 {frame.frame_id}（{frame.timestamp_ms} ms）："))
+        # Pass the Path; vision_messages turns it into a base64 data URI.
+        segments.append(("image", model_path))
     frame_ids = [frame.frame_id for frame, _ in batch]
-    content.append(
-        {
-            "type": "text",
-            "text": (
+    segments.append(
+        (
+            "text",
+            (
                 f"请按顺序客观描述以上 {len(batch)} 张视频帧，每张一到两句话，"
                 "描述场景、人物、动作、物体和文字，不要推测剧情。\n"
                 f"必须恰好覆盖这些 frame_id：{', '.join(frame_ids)}。\n"
                 "只输出 JSON 数组，不要 Markdown，不要解释，格式：\n"
                 '[{"frame_id":"f00000000","description":"…"}]'
             ),
-        }
+        )
     )
-    messages = [{"role": "user", "content": content}]
+    messages = _vision_messages(segments)
     try:
         text = client.call_messages(
             messages,
@@ -1263,7 +1281,10 @@ def _describe_frames_separate(
             max_tokens=min(2048, max(512, 160 * len(batch))),
         )
         payload = load_json_value(text)
-    except Exception:
+    except Exception as error:
+        if is_model_not_configured(error):
+            # Missing model/key: never degrade into per-frame fallbacks.
+            raise
         # Fall back to per-frame requests for the whole batch.
         payload = None
     descriptions = _batch_descriptions(payload, frame_ids)
@@ -1309,15 +1330,7 @@ def _describe_frames_grid(
         "只输出 JSON 数组，不要 Markdown，不要解释，格式：\n"
         '[{"frame_id":"f00000000","description":"…"}]'
     )
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "image", "image": grid.as_uri()},
-                {"type": "text", "text": prompt},
-            ],
-        }
-    ]
+    messages = _vision_messages([("image", grid), ("text", prompt)])
     try:
         text = client.call_messages(
             messages,
@@ -1325,7 +1338,9 @@ def _describe_frames_grid(
             max_tokens=min(2048, max(1024, 200 * len(batch))),
         )
         payload = load_json_value(text)
-    except Exception:
+    except Exception as error:
+        if is_model_not_configured(error):
+            raise
         payload = None
     descriptions = _batch_descriptions(payload, frame_ids)
     for frame, path in batch:
@@ -1428,12 +1443,23 @@ def _save_frame_cache(output_dir: Path, updates: dict[str, dict]) -> None:
     merge_cache(output_dir, _CACHE_FILE, updates)
 
 
+def _model_name(config) -> str:
+    """Effective vision model for cache fingerprints.
+
+    The gateway's configured model wins (so a change in the settings panel
+    invalidates cached descriptions); the deprecated config value is the
+    fallback when no gateway is bootstrapped (tests, offline helpers).
+    """
+
+    return resolved_model("vision", config.dashscope_model)
+
+
 def _frame_fingerprint(path: Path, timestamp_ms: int, config) -> str:
     return fingerprint(
         dict(
             sha256=file_sha256(path),
             timestamp_ms=timestamp_ms,
-            model=config.dashscope_model,
+            model=_model_name(config),
             temperature=config.model_temperature,
             prompt=_FRAME_PROMPT_VERSION,
             namespace=config.cache_namespace,
@@ -1462,7 +1488,7 @@ def _summary_fingerprint(segment, frames, config) -> str:
                 )
                 for frame in frames
             ],
-            model=config.dashscope_model,
+            model=_model_name(config),
             temperature=config.model_temperature,
             prompt=_SUMMARY_PROMPT_VERSION,
             policy=POLICY_VERSION,
@@ -1510,7 +1536,7 @@ def _record_change_audit(output_dir, segment, changes, decisions, config, source
         minimum_confidence=config.change_min_confidence,
         minimum_span_ms=validate_policy(config),
         maximum_frame_gap_ms=config.change_max_frame_gap_ms,
-        model=config.dashscope_model,
+        model=_model_name(config),
         temperature=config.model_temperature,
         accepted=[asdict(change) for change in changes],
         decisions=decisions,
@@ -1582,9 +1608,18 @@ def _summarize_descriptions(
 
 
 def _vision_client(api_keys: ApiKeys, config: VisualConfig) -> DashScopeClient:
+    """Gateway-backed vision client.
+
+    `api_keys` is kept for signature compatibility and ignored: the key, model
+    and endpoint come from storage/model_settings.json through the gateway.
+    A missing vision configuration raises ModelNotConfiguredError here rather
+    than degrading silently.
+    """
+
+    ensure_models_configured("vision")
     return DashScopeClient(
-        api_keys.require_dashscope(),
-        config.dashscope_model,
+        "",
+        _model_name(config),
         temperature=config.model_temperature,
         max_retries=config.model_max_retries,
         backoff_ms=config.model_retry_backoff_ms,

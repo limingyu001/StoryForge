@@ -123,11 +123,18 @@ class AsrClientTests(unittest.TestCase):
         cls.config = load_config(ROOT / "config.json").speech
 
     def test_payload_styles(self):
-        client = MimoASRClient(self.config, "key")
-        data_uri = client._payload(b"abc", "data_uri")
+        # The MiMo payload shape moved into the gateway adapter; the engine
+        # client no longer builds request bodies itself.
+        from model_gateway.adapters.asr_mimo import build_payload
+
+        data_uri = build_payload(
+            model="mimo-v2.5-asr", audio=b"abc", language="auto", payload_style="data_uri"
+        )
         audio = data_uri["messages"][0]["content"][0]["input_audio"]
         self.assertTrue(audio["data"].startswith("data:audio/wav;base64,"))
-        raw = client._payload(b"abc", "raw_base64")
+        raw = build_payload(
+            model="mimo-v2.5-asr", audio=b"abc", language="auto", payload_style="raw_base64"
+        )
         audio = raw["messages"][0]["content"][0]["input_audio"]
         self.assertEqual(audio["format"], "wav")
         self.assertFalse(audio["data"].startswith("data:"))
@@ -162,41 +169,81 @@ class AsrClientTests(unittest.TestCase):
             self.assertEqual(second.utterances[0].text, "你好")
             self.assertEqual(len(calls), 1)
 
-    def test_missing_key_is_soft_unavailable(self):
+    def test_missing_key_is_hard_error(self):
+        # Model configuration lives in storage/model_settings.json; a missing
+        # ASR key must fail the run instead of returning an "unavailable"
+        # result that looks like a completed analysis.
+        from model_gateway import Gateway, MockTransport, configure_gateway, reset_gateway
+        from model_gateway.errors import ModelNotConfiguredError
+        from model_gateway.settings_store import ModelSettingsStore
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             audio_path = root / "audio.wav"
             write_wav(audio_path, 5000)
-            result = transcribe(
-                Track(audio_path, TimeSpan(0, 5000)),
-                [TimeSpan(1000, 3000)],
-                root,
-                self.config,
-                ApiKeys(mimo=""),
+            store = ModelSettingsStore(root / "model_settings.json")
+            store.write_atomic({
+                "schema_version": 1,
+                "purposes": {
+                    "asr": {
+                        "provider": "xiaomimimo",
+                        "base_url": "https://api.xiaomimimo.com/v1",
+                        "api_key": "",
+                        "model": "mimo-v2.5-asr",
+                    }
+                },
+            })
+            configure_gateway(
+                Gateway(store, MockTransport(lambda *_: {"choices": []}), sleep=lambda *_: None)
             )
-            self.assertEqual(result.status, "unavailable")
-            self.assertTrue(all(utterance.status == "skipped" for utterance in result.utterances))
+            self.addCleanup(reset_gateway)
+            with self.assertRaises(ModelNotConfiguredError):
+                transcribe(
+                    Track(audio_path, TimeSpan(0, 5000)),
+                    [TimeSpan(1000, 3000)],
+                    root,
+                    self.config,
+                    ApiKeys(mimo=""),
+                )
 
-    def test_429_is_retried_with_retry_after(self):
-        class Response:
-            def __init__(self, status, payload=None, headers=None):
-                self.status_code = status
-                self._payload = payload or {}
-                self.headers = headers or {}
-                self.text = json.dumps(self._payload)
-
-            def json(self):
-                return self._payload
+    def test_429_is_retried_by_the_gateway(self):
+        # 429 handling now lives in model_gateway._post: one 429 followed by a
+        # 200 must be retried and return the transcript.
+        from model_gateway import Gateway, MockTransport, configure_gateway, reset_gateway
+        from model_gateway.settings_store import ModelSettingsStore
+        from model_gateway.transport import TransportResponse
 
         responses = [
-            Response(429, {}, {"Retry-After": "0"}),
-            Response(200, {"choices": [{"message": {"content": "重试成功"}}]}),
+            TransportResponse(status_code=429, text=json.dumps({}), headers={"Retry-After": "0"}),
+            TransportResponse(
+                status_code=200,
+                text=json.dumps({"choices": [{"message": {"content": "重试成功"}}]}),
+            ),
         ]
-        with patch("requests.post", side_effect=responses) as post, patch("time.sleep"):
+        sleeps = []
+        with tempfile.TemporaryDirectory() as directory:
+            store = ModelSettingsStore(Path(directory) / "model_settings.json")
+            store.write_atomic({
+                "schema_version": 1,
+                "purposes": {
+                    "asr": {
+                        "provider": "xiaomimimo",
+                        "base_url": "https://api.xiaomimimo.com/v1",
+                        "api_key": "key",
+                        "model": "mimo-v2.5-asr",
+                        # gateway max_retries counts total attempts
+                        "params": {"max_retries": 2},
+                    }
+                },
+            })
+            transport = MockTransport(lambda url, headers, payload: responses.pop(0))
+            configure_gateway(Gateway(store, transport, sleep=sleeps.append))
+            self.addCleanup(reset_gateway)
             client = MimoASRClient(self.config, "key")
             text = client.transcribe(b"abc")
         self.assertEqual(text, "重试成功")
-        self.assertEqual(post.call_count, 2)
+        self.assertEqual(len(transport.calls), 2)
+        self.assertTrue(sleeps)
 
 
 if __name__ == "__main__":

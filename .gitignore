@@ -36,6 +36,8 @@ pnpm-debug.log*
 # Project media and generated artifacts belong on the server, not in Git.
 storage/projects/*
 !storage/projects/.gitkeep
+# Unified model settings: holds API keys. Created by the settings panel.
+storage/model_settings.json
 # Cached online asset-library index (derived runtime data).
 storage/asset_library_cache/
 # Platform-specific resvg binary; download it separately.

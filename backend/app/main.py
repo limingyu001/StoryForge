@@ -24,6 +24,7 @@ from app.api.routes import (
     editing_versions,
     editing_workspace,
     health,
+    model_settings,
     projects,
 )
 from app.agent.errors import AgentError
@@ -43,6 +44,7 @@ from app.core.exceptions import (
 from app.db.init_db import init_db
 from app.services.analysis_engine import AnalysisEngineError
 from app.services.embedding_service import EmbeddingError
+from model_gateway.errors import ModelGatewayError
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -59,6 +61,12 @@ async def lifespan(app: FastAPI):
     settings.storage_root.mkdir(parents=True, exist_ok=True)
     if settings.auto_create_tables:
         init_db()
+    # Model settings live in storage/model_settings.json. On the very first
+    # start the legacy .env / api_keys.json / config.json values are migrated
+    # once; afterwards the JSON is the only source of truth.
+    from app.core.model_gateway_runtime import ensure_model_gateway
+
+    ensure_model_gateway(settings)
     # A reload/restart kills in-process agent threads and loses drafts. Close
     # any turn left in running/queued so the workbench does not poll forever.
     try:
@@ -206,6 +214,18 @@ async def agent_error_handler(request: Request, exc: AgentError) -> JSONResponse
     )
 
 
+@app.exception_handler(ModelGatewayError)
+async def model_gateway_error_handler(
+    request: Request, exc: ModelGatewayError
+) -> JSONResponse:
+    if exc.http_status >= 500:
+        logger.warning("Model gateway error: %s", exc.message)
+    return JSONResponse(
+        status_code=exc.http_status,
+        content={"detail": exc.to_detail()},
+    )
+
+
 @app.exception_handler(AssetLibraryError)
 async def asset_library_error_handler(
     request: Request, exc: AssetLibraryError
@@ -232,6 +252,7 @@ app.include_router(editing_versions.router, prefix=settings.api_prefix)
 app.include_router(editing_workspace.router, prefix=settings.api_prefix)
 app.include_router(agent.router, prefix=settings.api_prefix)
 app.include_router(analysis.router, prefix=settings.api_prefix)
+app.include_router(model_settings.router, prefix=settings.api_prefix)
 
 
 @app.get("/", include_in_schema=False)

@@ -1,6 +1,11 @@
-"""Hierarchical DashScope synthesis over visual, audio, and speech evidence."""
+"""Hierarchical model synthesis over visual, audio, and speech evidence.
+
+Model calls go through the unified gateway (`model_gateway`, purpose "vision"):
+the model name, endpoint, key and parameters come from storage/model_settings.json.
+"""
 
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -20,8 +25,17 @@ from .contracts import (
 )
 from .indexing import SceneBundle, build_scene_bundles
 from .keys import ApiKeys
-from .llm import DashScopeClient, ModelError, load_json_object
+from .llm import (
+    DashScopeClient,
+    ModelError,
+    ensure_models_configured,
+    is_model_not_configured,
+    load_json_object,
+    resolved_model,
+)
 from .telemetry import increment, submit_with_context, timed
+
+logger = logging.getLogger(__name__)
 
 _PROMPT_VERSION = "aggregation-v1"
 _CACHE_FILE = "cache/aggregation.json"
@@ -31,6 +45,12 @@ _ROLES = {
     "setup", "development", "climax", "resolution", "transition", "ambient", "unknown",
 }
 _FACETS = ("people", "places", "objects", "actions", "emotions", "topics")
+
+
+def _model_name(config: AggregationConfig) -> str:
+    """Effective vision model name for cache fingerprints (config value is the fallback)."""
+
+    return resolved_model("vision", config.model)
 
 
 def _clean(value, limit: int | None = None) -> str:
@@ -300,6 +320,8 @@ def _fallback_result(
     config: AggregationConfig,
     code: str,
     message: str,
+    *,
+    status: str = "ok",
 ) -> AggregationResult:
     scenes = [_scene_fallback(bundle, config) for bundle in bundles]
     keywords = []
@@ -353,6 +375,7 @@ def _fallback_result(
         key_moments=key_moments,
         facets=facets,
         warnings=[dict(code=code, dimension="aggregation", message=message, count=1)],
+        status=status,
     )
 
 
@@ -674,7 +697,7 @@ def _local_chunk(
 ) -> dict:
     prompt = _prompt_local(media, bundles, excluded, config, index, total)
     key = fingerprint(
-        dict(prompt=prompt, model=config.model, prompt_version=_PROMPT_VERSION, temperature=config.temperature)
+        dict(prompt=prompt, model=_model_name(config), prompt_version=_PROMPT_VERSION, temperature=config.temperature)
     )
     cached = load_cache(output_dir, _LOCAL_CACHE_FILE).get(key) if config.enable_cache else None
     if isinstance(cached, dict) and isinstance(cached.get("result"), dict):
@@ -706,10 +729,16 @@ def aggregate(
     if not bundles:
         return _fallback_result(bundles, media, config, "aggregation_no_scenes", "没有可汇总的场景")
 
+    # A missing model / base URL / API key is a configuration error, not a
+    # model failure: fail hard instead of returning a fallback result.
+    # `api_keys` is kept for signature compatibility and is ignored; keys live
+    # in storage/model_settings.json and are resolved inside the gateway.
+    ensure_models_configured("vision")
+
     try:
         client = DashScopeClient(
-            api_keys.require_dashscope(),
-            config.model,
+            "",
+            resolved_model("vision", config.model),
             temperature=config.temperature,
             max_retries=max(1, config.max_retries),
             backoff_ms=1000,
@@ -720,7 +749,7 @@ def aggregate(
         if media.duration_ms <= config.single_max_ms and len(full_text) <= config.single_max_chars:
             prompt = _prompt_short(media, bundles, visual.excluded_ranges, config)
             key = fingerprint(
-                dict(prompt=prompt, model=config.model, prompt_version=_PROMPT_VERSION, temperature=config.temperature)
+                dict(prompt=prompt, model=_model_name(config), prompt_version=_PROMPT_VERSION, temperature=config.temperature)
             )
             cached = load_cache(output_dir, _CACHE_FILE).get(key) if config.enable_cache else None
             if isinstance(cached, dict) and isinstance(cached.get("result"), dict):
@@ -746,7 +775,9 @@ def aggregate(
                     local_results.append(
                         _local_chunk(client, media, chunk, visual.excluded_ranges, config, output_dir, index, len(chunks))
                     )
-                except Exception:
+                except Exception as error:
+                    if is_model_not_configured(error):
+                        raise
                     local_results.append(_local_fallback(chunk, config))
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -769,13 +800,15 @@ def aggregate(
                 for future, index in futures.items():
                     try:
                         partial[index] = future.result()
-                    except Exception:
+                    except Exception as error:
+                        if is_model_not_configured(error):
+                            raise
                         partial[index] = _local_fallback(chunks[index], config)
                 local_results = [partial[index] for index in range(len(chunks))]
 
         prompt = _prompt_global(media, bundles, visual.excluded_ranges, local_results, config)
         key = fingerprint(
-            dict(prompt=prompt, model=config.model, prompt_version=_PROMPT_VERSION, temperature=config.temperature)
+            dict(prompt=prompt, model=_model_name(config), prompt_version=_PROMPT_VERSION, temperature=config.temperature)
         )
         cached = load_cache(output_dir, _CACHE_FILE).get(key) if config.enable_cache else None
         if isinstance(cached, dict) and isinstance(cached.get("result"), dict):
@@ -792,7 +825,10 @@ def aggregate(
             )
         return result
     except (ModelError, AggregationError, RuntimeError, OSError, ValueError, TypeError, KeyError) as error:
+        if is_model_not_configured(error):
+            raise
         increment("aggregation_fallbacks")
+        logger.warning("aggregation failed; returning fallback result: %s", str(error)[:300])
         return _fallback_result(
-            bundles, media, config, "aggregation_failed", str(error)[:300]
+            bundles, media, config, "aggregation_failed", str(error)[:300], status="failed"
         )

@@ -1,4 +1,10 @@
-"""File-based credentials. No environment variables are read."""
+"""Deprecated file-based credentials loader.
+
+API keys moved to `storage/model_settings.json` (per-purpose `api_key`, read by
+`model_gateway`). This module is kept only for historical loaders and tests:
+the engine no longer reads `api_keys.json` at runtime and no environment
+variables are read. Do not add new call sites — resolve keys through the gateway.
+"""
 
 import json
 from dataclasses import dataclass, field
@@ -17,14 +23,16 @@ class ApiKeys:
     def require_dashscope(self) -> str:
         if not self.dashscope:
             raise RuntimeError(
-                "api_keys.json 中缺少 dashscope.api_key，无法调用画面理解/汇总模型"
+                "模型 API Key 已迁移到 storage/model_settings.json（设置 → 模型服务），"
+                "请在该处配置视觉用途的 API Key"
             )
         return self.dashscope
 
     def require_mimo(self) -> str:
         if not self.mimo:
             raise RuntimeError(
-                "api_keys.json 中缺少 mimo.api_key，无法调用 MiMo ASR"
+                "模型 API Key 已迁移到 storage/model_settings.json（设置 → 模型服务），"
+                "请在该处配置 ASR 用途的 API Key"
             )
         return self.mimo
 
@@ -44,7 +52,10 @@ def _clean(value) -> str:
 
 
 def load_api_keys(path: Path | None) -> ApiKeys:
-    """Load keys from a JSON file; missing or malformed files yield empty keys."""
+    """Deprecated: load keys from a JSON file; missing/malformed files yield empty keys.
+
+    Kept for tests and one-off tooling; the runtime path is the gateway store.
+    """
     if path is None:
         return ApiKeys()
     path = Path(path)

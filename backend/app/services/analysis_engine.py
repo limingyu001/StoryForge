@@ -25,6 +25,9 @@ TickCallback = Callable[[float], None]
 
 _WINDOWS_CREATE_NO_WINDOW = 0x08000000
 
+#: backend/: the directory that holds both ``app/`` and ``model_gateway/``.
+backend_dir = Path(__file__).resolve().parents[2]
+
 
 class AnalysisEngineError(RuntimeError):
     def __init__(self, message: str, *, exit_code: int | None = None) -> None:
@@ -74,6 +77,13 @@ class AnalysisEngineRunner:
             str(self.settings.analysis_config),
             "--progress-jsonl",
             str(progress_path),
+            # Unified model settings: the engine reads storage/model_settings.json
+            # directly (same file as FastAPI) and imports model_gateway from
+            # --gateway-root (the backend/ directory).
+            "--model-settings",
+            str(self.settings.model_settings_file),
+            "--gateway-root",
+            str(backend_dir),
         ]
 
     def run(

@@ -224,6 +224,10 @@ class AggregationResult:
     key_moments: list[KeyMoment]
     facets: dict
     warnings: list[dict] = field(default_factory=list)
+    #: ok = model output (or legacy local-only fallback such as "no scenes");
+    #: failed = the aggregation model call failed and the result is a fallback.
+    #: A failed aggregation must never look like a successful one.
+    status: str = "ok"
 
 
 @dataclass(frozen=True)

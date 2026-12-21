@@ -1,6 +1,7 @@
 # Full environment snapshot generated from .venv on 2026-11-29
 # (Windows x64, CPython 3.12.4). Optional: use this for exact reproduction.
-# In this environment dashscope is published on the Aliyun PyPI mirror:
+# Model calls go through ../model_gateway; the dashscope SDK is no longer
+# installed (removed from the snapshot).
 #   .venv\Scripts\python.exe -m pip install -r requirements-lock.txt -i https://mirrors.aliyun.com/pypi/simple/
 # For normal setup, requirements.txt is the source of truth.
 aiohappyeyeballs==2.7.1
@@ -16,7 +17,6 @@ charset-normalizer==3.5.3
 click==8.5.1
 colorama==0.4.6
 cryptography==50.0.2
-dashscope==2.1.0
 fastapi==0.165.0
 flatbuffers==25.12.19
 frozenlist==1.8.0

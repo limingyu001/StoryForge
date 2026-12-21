@@ -8,6 +8,7 @@ from .audio import analyze_audio_branch
 from .config import Config
 from .contracts import AnalysisResult, AudioResult, SpeechResult, VisualResult
 from .indexing import build_change_records
+from .llm import ensure_models_configured
 from .media import probe_media, split_tracks
 from .output import write_frames_manifest
 from .telemetry import increment, stage, submit_with_context
@@ -56,6 +57,14 @@ def analyze_video(source: Path, output_dir: Path, config: Config) -> AnalysisRes
     with stage("split_tracks"):
         tracks = split_tracks(media, output_dir, config.media)
 
+    # Fail fast when a model purpose is not configured in
+    # storage/model_settings.json: a missing key must stop the run instead of
+    # degrading into fallback/partial results. (No gateway bootstrapped ->
+    # skipped, so offline helpers and unit tests keep working.)
+    ensure_models_configured("vision")
+    if media.has_audio:
+        ensure_models_configured("asr")
+
     with ThreadPoolExecutor(max_workers=2) as pool:
         visual_future = submit_with_context(
             pool, _visual_branch, tracks.video, output_dir, config
@@ -99,6 +108,9 @@ def analyze_video(source: Path, output_dir: Path, config: Config) -> AnalysisRes
     )
     status = "ok"
     if aggregation.overall.source != "model":
+        status = "partial"
+    if getattr(aggregation, "status", "ok") == "failed":
+        # An aggregation fallback is an explicit failure, never a full success.
         status = "partial"
     if audio.status == "partial" or (media.has_audio and audio.status != "ok"):
         status = "partial"

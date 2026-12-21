@@ -113,7 +113,6 @@
     "model_sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
   },
   "speech": {
-    "endpoint": "https://api.xiaomimimo.com/v1/chat/completions",
     "model": "mimo-v2.5-asr",
     "language": "auto",
     "merge_gap_ms": 500,

@@ -29,6 +29,12 @@ const router = createRouter({
           meta: { title: '项目详情' },
         },
         {
+          path: 'settings',
+          name: 'settings',
+          component: () => import('@/views/SettingsView.vue'),
+          meta: { title: '设置', sidebar: true },
+        },
+        {
           path: 'projects/:projectId/editor',
           name: 'project-editor',
           component: () => import('@/views/EditorView.vue'),

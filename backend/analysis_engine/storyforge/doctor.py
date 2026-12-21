@@ -3,27 +3,52 @@
 import hashlib
 import importlib
 import importlib.metadata
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 from .config import Config
 
+_ENGINE_ROOT = Path(__file__).resolve().parents[1]
+_DEFAULT_MODEL_SETTINGS = _ENGINE_ROOT.parent.parent / "storage" / "model_settings.json"
 
-def _git_ignored(path: Path) -> bool | None:
+#: Set from main.py --model-settings so --check-env inspects the same file.
+_MODEL_SETTINGS_OVERRIDE: Path | None = None
+
+
+def _model_settings_path() -> Path:
+    if _MODEL_SETTINGS_OVERRIDE is not None:
+        return Path(_MODEL_SETTINGS_OVERRIDE)
+    return _DEFAULT_MODEL_SETTINGS
+
+
+def _describe_purpose(purpose: str, settings_path: Path) -> dict | None:
+    """Lightweight read of one purpose from model_settings.json for --check-env."""
+
     try:
-        result = subprocess.run(
-            ["git", "check-ignore", "-q", path.name],
-            cwd=path.parent,
-            capture_output=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        payload = json.loads(settings_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
         return None
-    return result.returncode == 0
+    if not isinstance(payload, dict):
+        return None
+    purposes = payload.get("purposes")
+    if not isinstance(purposes, dict):
+        return None
+    entry = purposes.get(purpose)
+    if not isinstance(entry, dict):
+        return {"configured": False, "model": ""}
+    model = str(entry.get("model") or "").strip()
+    base_url = str(entry.get("base_url") or "").strip()
+    api_key = str(entry.get("api_key") or "").strip()
+    configured = bool(model and base_url and api_key)
+    return {"configured": configured, "model": model}
 
 
-def check_environment(config: Config) -> bool:
+def check_environment(config: Config, model_settings_path: Path | None = None) -> bool:
+    global _MODEL_SETTINGS_OVERRIDE
+    if model_settings_path is not None:
+        _MODEL_SETTINGS_OVERRIDE = Path(model_settings_path)
     failures = 0
 
     def report(ok: bool, name: str, detail: str) -> None:
@@ -38,7 +63,6 @@ def check_environment(config: Config) -> bool:
         ("opencv-python", "cv2"),
         ("scenedetect", "scenedetect"),
         ("onnxruntime", "onnxruntime"),
-        ("dashscope", "dashscope"),
         ("requests", "requests"),
     ):
         try:
@@ -114,14 +138,31 @@ def check_environment(config: Config) -> bool:
     except Exception as error:
         report(False, "Silero VAD model", f"{vad_model}: {type(error).__name__}")
 
-    keys = config.api_keys
-    report(config.api_keys_path.is_file(), "api_keys.json", str(config.api_keys_path))
-    report(bool(keys.dashscope), "dashscope key", "present (not authenticated)" if keys.dashscope else "missing")
-    report(bool(keys.mimo), "mimo key", "present (not authenticated)" if keys.mimo else "missing")
-    ignored = _git_ignored(config.api_keys_path)
-    if ignored is None:
-        print("[WARN] git ignore check: git unavailable; verify api_keys.json is ignored manually")
-    else:
-        report(ignored, "api_keys.json ignored", "git check-ignore")
+    # Model configuration (API keys, endpoints, model names) lives in
+    # storage/model_settings.json and is managed by the Web settings panel;
+    # the engine no longer reads api_keys.json at runtime.
+    settings_path = _model_settings_path()
+    report(
+        settings_path.is_file(),
+        "model_settings.json",
+        str(settings_path) if settings_path.is_file() else f"{settings_path}（不存在）",
+    )
+    if settings_path.is_file():
+        for purpose in ("vision", "asr"):
+            described = _describe_purpose(purpose, settings_path)
+            if described is None:
+                report(False, f"{purpose} 用途模型", "无法读取 model_settings.json")
+                continue
+            configured = bool(described.get("configured"))
+            model = described.get("model") or "-"
+            report(
+                configured,
+                f"{purpose} 用途模型",
+                f"{model}（已配置，未做网络验证）" if configured else "未配置：请到 Web「设置 → 模型服务」填写",
+            )
+    print(
+        "\n提示：API Key 已从 api_keys.json 迁移到 storage/model_settings.json，"
+        "请在 Web 设置面板的「模型服务」中配置。"
+    )
     print(f"\n{failures} check(s) failed. Model compatibility and API access require a real video run.")
     return failures == 0

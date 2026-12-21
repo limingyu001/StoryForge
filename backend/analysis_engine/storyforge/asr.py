@@ -1,9 +1,14 @@
-"""MiMo-V2.5-ASR over VAD utterances with file-based credentials."""
+"""MiMo-V2.5-ASR over VAD utterances, routed through the unified model gateway.
 
-import base64
-import json
+The ASR endpoint, model, API key and request parameters (language, payload_style,
+timeout, retries, max_base64_bytes) now come from storage/model_settings.json via
+`model_gateway` (purpose "asr"). The engine no longer reads api_keys.json and no
+longer derives the endpoint from config; config speech.* model fields are
+deprecated fallbacks only. A missing ASR key is a hard error (ModelNotConfiguredError),
+never a silent "unavailable" result.
+"""
+
 import math
-import time
 import wave
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
@@ -13,7 +18,13 @@ from .cache import file_sha256, fingerprint, load_cache, merge_cache
 from .config import SpeechConfig
 from .contracts import SpeechResult, TimeSpan, Track, Utterance
 from .keys import ApiKeys
-from .llm import content_text
+from .llm import (
+    describe_purpose,
+    ensure_models_configured,
+    get_model_gateway,
+    is_model_gateway_error,
+    is_model_not_configured,
+)
 from .telemetry import increment, submit_with_context, timed
 
 _CACHE_FILE = "cache/asr_transcripts.json"
@@ -26,105 +37,75 @@ class ASRError(RuntimeError):
         self.retryable = retryable
 
 
+def _asr_info() -> dict:
+    info = describe_purpose("asr")
+    return info if isinstance(info, dict) else {}
+
+
+def _asr_params() -> dict:
+    params = _asr_info().get("params")
+    return params if isinstance(params, dict) else {}
+
+
+def _asr_language(config: SpeechConfig) -> str:
+    value = _asr_params().get("language")
+    return value.strip() if isinstance(value, str) and value.strip() else config.language
+
+
+def _asr_model(config: SpeechConfig) -> str:
+    value = _asr_info().get("model")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return config.model
+
+
+def _asr_endpoint() -> str:
+    value = _asr_info().get("base_url")
+    return value if isinstance(value, str) else ""
+
+
+def _asr_concurrency(config: SpeechConfig) -> int:
+    host = _asr_info().get("params")
+    params = host if isinstance(host, dict) else {}
+    try:
+        value = int(params.get("concurrency") or config.concurrency)
+    except (TypeError, ValueError):
+        value = config.concurrency
+    return max(1, value)
+
+
 class MimoASRClient:
-    def __init__(self, config: SpeechConfig, api_key: str) -> None:
+    """Gateway-backed ASR client.
+
+    Kept under its historical name so existing call sites and tests keep working;
+    the constructor signature (config, api_key) is unchanged but `api_key` is
+    deprecated and ignored — the key never leaves model_settings.json.
+    Retries, payload style and size limits are applied by the gateway.
+    """
+
+    def __init__(self, config: SpeechConfig, api_key: str = "") -> None:
         self.config = config
-        self.api_key = api_key
-
-    def _payload(self, audio_bytes: bytes, style: str) -> dict:
-        encoded = base64.b64encode(audio_bytes).decode("ascii")
-        if style == "raw_base64":
-            audio = {"data": encoded, "format": "wav"}
-        else:
-            audio = {"data": f"data:audio/wav;base64,{encoded}"}
-        return {
-            "model": self.config.model,
-            "messages": [{"role": "user", "content": [
-                {"type": "input_audio", "input_audio": audio}
-            ]}],
-            "asr_options": {"language": self.config.language},
-        }
-
-    def _post(self, payload: dict) -> str:
-        import requests
-
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        if len(body) > self.config.max_base64_bytes:
-            raise ASRError("ASR 请求体超过大小上限", retryable=False)
-        headers = {"api-key": self.api_key, "Content-Type": "application/json"}
-        try:
-            response = requests.post(
-                self.config.endpoint,
-                headers=headers,
-                data=body,
-                timeout=(10, self.config.timeout_s),
-            )
-        except requests.RequestException as error:
-            raise ASRError(f"ASR 网络错误：{error}", retryable=True) from error
-
-        if response.status_code in (401, 403):
-            headers = {
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-            }
-            try:
-                response = requests.post(
-                    self.config.endpoint,
-                    headers=headers,
-                    data=body,
-                    timeout=(10, self.config.timeout_s),
-                )
-            except requests.RequestException as error:
-                raise ASRError(f"ASR 网络错误：{error}", retryable=True) from error
-
-        if response.status_code == 200:
-            try:
-                data = response.json()
-                content = data["choices"][0]["message"]["content"]
-            except (ValueError, KeyError, IndexError, TypeError) as error:
-                raise ASRError("ASR 响应格式异常", retryable=True) from error
-            return content_text(content)
-
-        detail = response.text[:300].replace(self.api_key, "[redacted]")
-        retryable = response.status_code in (408, 409, 425, 429) or response.status_code >= 500
-        error = ASRError(
-            f"ASR HTTP {response.status_code}: {detail}", retryable=retryable
-        )
-        setattr(error, "retry_after", response.headers.get("Retry-After"))
-        raise error
+        self.api_key = ""
+        self.language = _asr_language(config)
 
     def transcribe(self, audio_bytes: bytes) -> str:
-        last_error = None
-        for attempt in range(max(1, self.config.max_retries)):
-            style = self.config.payload_style
-            try:
-                increment("asr_requests")
-                return self._post(self._payload(audio_bytes, style))
-            except ASRError as error:
-                last_error = error
-                lowered = str(error).lower()
-                if (
-                    not error.retryable
-                    and style == "data_uri"
-                    and any(token in lowered for token in ("format", "data", "url", "audio"))
-                ):
-                    try:
-                        increment("asr_payload_fallbacks")
-                        return self._post(self._payload(audio_bytes, "raw_base64"))
-                    except ASRError as fallback_error:
-                        last_error = fallback_error
-                        error = fallback_error
-                        lowered = str(error).lower()
-                if not error.retryable or attempt + 1 >= max(1, self.config.max_retries):
-                    raise
-                increment("asr_retries")
-                retry_after = getattr(error, "retry_after", None)
-                try:
-                    delay = float(retry_after) if retry_after else 1.0 * (2**attempt)
-                except (TypeError, ValueError):
-                    delay = 1.0 * (2**attempt)
-                time.sleep(min(30.0, max(0.2, delay)))
-        raise last_error or RuntimeError("ASR failed")
+        increment("asr_requests")
+        try:
+            return get_model_gateway().transcribe(
+                audio=audio_bytes,
+                mime="audio/wav",
+                language=self.language,
+            )
+        except Exception as error:  # noqa: BLE001 - translated below
+            if is_model_not_configured(error):
+                # Missing model/key/base URL must fail hard, never be softened.
+                raise
+            if is_model_gateway_error(error):
+                raise ASRError(
+                    f"ASR 失败：{error}",
+                    retryable=bool(getattr(error, "retryable", False)),
+                ) from error
+            raise
 
 
 def _clamp_ranges(
@@ -260,13 +241,14 @@ def build_utterances(
 
 def _cache_key(utterance: Utterance, output_dir: Path, config: SpeechConfig) -> str:
     clip = output_dir / (utterance.file or "")
+    params = _asr_params()
     return fingerprint(
         dict(
             sha256=file_sha256(clip) if clip.is_file() else "",
-            model=config.model,
-            language=config.language,
-            endpoint=config.endpoint,
-            payload_style=config.payload_style,
+            model=_asr_model(config),
+            language=_asr_language(config),
+            endpoint=_asr_endpoint(),
+            payload_style=params.get("payload_style") or config.payload_style,
             prompt=_PROMPT_VERSION,
         )
     )
@@ -282,7 +264,7 @@ def transcribe(
     *,
     cut_points_ms: tuple[int, ...] = (),
 ) -> SpeechResult:
-    language = config.language
+    language = _asr_language(config)
     if not vad_ranges:
         return SpeechResult(False, [], [], "", language, "ok", [])
 
@@ -300,17 +282,10 @@ def transcribe(
             [dict(code="asr_no_utterances", dimension="speech", message="VAD 有语音但无法生成句段", count=1)],
         )
 
-    if not api_keys.mimo:
-        skipped = [replace(item, status="skipped") for item in utterances]
-        return SpeechResult(
-            True,
-            vad_ranges,
-            skipped,
-            "",
-            language,
-            "unavailable",
-            [dict(code="asr_key_missing", dimension="speech", message="api_keys.json 缺少 mimo.api_key", count=1)],
-        )
+    # Missing ASR model / base URL / API key must fail hard: model configuration
+    # lives in storage/model_settings.json and a silent "unavailable" result
+    # would hide a misconfigured installation.
+    ensure_models_configured("asr")
 
     if config.max_requests > 0 and len(utterances) > config.max_requests:
         ordered = sorted(
@@ -348,9 +323,9 @@ def transcribe(
         increment("asr_cache_misses")
         pending.append(utterance)
 
-    client = MimoASRClient(config, api_keys.mimo)
+    client = MimoASRClient(config, "")
     if pending:
-        workers = min(max(1, config.concurrency), len(pending))
+        workers = min(_asr_concurrency(config), len(pending))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {}
             for utterance in pending:
@@ -362,14 +337,9 @@ def transcribe(
                     text = future.result()
                     status = "ok" if text.strip() else "empty"
                     results[utterance.utterance_id] = (text, status, None)
-                    if text.strip():
-                        updates[keys[utterance.utterance_id]] = dict(
-                            text=text, status=status, model=config.model, language=config.language
-                        )
-                    else:
-                        updates[keys[utterance.utterance_id]] = dict(
-                            text="", status=status, model=config.model, language=config.language
-                        )
+                    updates[keys[utterance.utterance_id]] = dict(
+                        text=text, status=status, model=_asr_model(config), language=language
+                    )
                     if not text.strip():
                         increment("asr_empty")
                 except Exception as error:  # Per-utterance soft failure.

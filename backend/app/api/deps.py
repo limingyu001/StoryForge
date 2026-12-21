@@ -121,6 +121,26 @@ def get_retrieval_service() -> RetrievalService:
     return RetrievalService(embedding_service=get_embedding_service())
 
 
+def get_model_settings_store():
+    """The process-wide model settings store (never cached: reads are cheap
+    and a changed mtime must be picked up immediately)."""
+
+    from app.core.model_gateway_runtime import ensure_model_gateway
+
+    ensure_model_gateway()
+    from model_gateway import get_store
+
+    return get_store()
+
+
+def get_model_gateway():
+    """The unified model gateway (shared httpx client inside FastAPI)."""
+
+    from app.core.model_gateway_runtime import ensure_model_gateway
+
+    return ensure_model_gateway()
+
+
 @lru_cache
 def get_agent_store():
     from app.agent.store import AgentStore

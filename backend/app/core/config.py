@@ -71,6 +71,12 @@ class Settings(BaseSettings):
     resvg_bin: str = "resvg"
     resvg_timeout_seconds: float = Field(default=20.0, ge=1)
 
+    # --- Unified model settings (single source of truth) ---------------
+    # Runtime model configuration lives ONLY in storage/model_settings.json.
+    # .env / api_keys.json / analysis_engine/config.json are read once by the
+    # first-start migration (model_gateway.legacy_migrate) and never again.
+    model_settings_file: Path = PROJECT_ROOT / "storage" / "model_settings.json"
+
     # --- Editing workspace (P0: local project.json, single sequence) ---
     editing_lock_timeout_seconds: int = Field(default=5, ge=1, le=60)
     editing_max_document_mb: int = Field(default=32, ge=1, le=256)
@@ -91,10 +97,13 @@ class Settings(BaseSettings):
     # The agent loop uses an OpenAI-compatible chat-completions endpoint and a
     # strict JSON decision protocol (tool / emit / ask / report / done).
     agent_enabled: bool = True
+    # LEGACY (first-start migration only): the runtime model configuration is
+    # storage/model_settings.json. The fields below are read exactly once by
+    # model_gateway.legacy_migrate on the first start and never again; they
+    # stay declared so an existing backend/.env still parses.
     agent_base_url: str = (
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
     )
-    # Empty means: reuse ``analysis_api_keys_file -> dashscope.api_key``.
     agent_api_key: str = ""
     agent_director_model: str = "qwen3.8-flash"
     agent_editor_model: str = "qwen3.8-flash"
@@ -109,6 +118,8 @@ class Settings(BaseSettings):
     agent_asset_import_timeout_seconds: float = Field(
         default=1800.0, ge=60, le=7200
     )
+    # LEGACY: thinking / JSON mode are decided per model capability in
+    # model_gateway.catalog now (see ModelCapability.thinking_switch/json_modes).
     agent_enable_thinking: bool = False
     # Ask OpenAI-compatible providers for a JSON object where supported. The
     # loop still parses/repairs, because JSON mode guarantees syntax, not the
@@ -126,6 +137,8 @@ class Settings(BaseSettings):
         default=1000, ge=1, le=2000
     )
     agent_turn_planner_enabled: bool = True
+    # LEGACY: the planner uses the director purpose/model from the settings
+    # panel; agent_turn_planner_model is retired (kept so old .env parses).
     agent_turn_planner_model: str | None = None
     agent_turn_planner_max_tokens: int = Field(default=800, ge=100, le=4000)
     agent_director_repair_steps: int = Field(default=2, ge=0, le=8)
@@ -136,8 +149,9 @@ class Settings(BaseSettings):
     agent_timeline_page_size: int = Field(default=80, ge=1, le=200)
     # Keep a small window of tool messages; older turns are summarized.
     agent_history_messages: int = Field(default=32, ge=2, le=100)
-    # Soft character budget for one model call; roughly 4 chars per token.
-    # Tool results are already capped at 16k chars each.
+    # LEGACY: prompt size is derived from the model's context window via
+    # ModelCapability.input_char_budget(). When a value is still set here the
+    # effective budget is min(model budget, this value).
     agent_max_input_chars: int = Field(
         default=160_000, ge=20_000, le=800_000
     )
@@ -149,24 +163,27 @@ class Settings(BaseSettings):
     agent_run_inline: bool = False
     agent_event_poll_seconds: float = Field(default=0.4, ge=0.05, le=5)
 
-    # --- Text-to-speech (Xiaomi MiMo) ---
+    # --- Text-to-speech (Xiaomi MiMo) -----------------------------------
+    # LEGACY (first-start migration only): the TTS purpose is configured in
+    # storage/model_settings.json (settings panel). These fields only seed the
+    # one-time migration.
     tts_model: str = "mimo-v2.5-tts"
     tts_voice: str = "mimo_default"
     tts_timeout_seconds: int = Field(default=120, ge=10)
     tts_max_chars: int = Field(default=2000, ge=1)
-    # Empty means: reuse ``analysis_api_keys_file -> mimo.api_key``.
     mimo_api_key: str = ""
-    # Empty means: reuse ``analysis_api_keys_file -> mimo.base_url``.
     mimo_base_url: str = ""
 
-    # --- Embedding / vector storage ---
+    # --- Embedding / vector storage -------------------------------------
+    # LEGACY (first-start migration only): the embedding purpose is configured
+    # in storage/model_settings.json. embedding_dim stays fixed at 1024 (the
+    # vector column is Vector(1024)); changing it needs a DB migration.
     vector_backend: str = "pgvector"
     embedding_provider: str = "dashscope"
     embedding_model: str = "qwen3.7-text-embedding-flash"
     embedding_dim: int = Field(default=1024, ge=1)
     embedding_batch_size: int = Field(default=16, ge=1, le=128)
     embedding_region: str = "beijing"
-    # Empty means the default DashScope text-embedding endpoint for the region.
     embedding_base_url: str = ""
     embedding_api_key: str = ""
     embedding_instruct: str = ""
@@ -203,6 +220,13 @@ class Settings(BaseSettings):
     def normalize_asset_library_base_url(cls, value: str) -> str:
         return value.strip().rstrip("/")
 
+    @field_validator("model_settings_file", mode="after")
+    @classmethod
+    def resolve_model_settings_file(cls, value: Path) -> Path:
+        if not value.is_absolute():
+            return (BACKEND_DIR / value).resolve()
+        return value.resolve()
+
     @field_validator("analysis_python", mode="after")
     @classmethod
     def analysis_interpreter_path(cls, value: Path) -> Path:
@@ -222,6 +246,12 @@ class Settings(BaseSettings):
         return value.resolve()
 
     def _analysis_api_keys(self) -> dict:
+        """LEGACY: read analysis_engine/api_keys.json for the one-time migration.
+
+        Runtime model configuration lives in storage/model_settings.json; this
+        helper is only used by the legacy_* properties below, which
+        model_gateway.legacy_migrate reads on the first start.
+        """
         try:
             payload = json.loads(
                 self.analysis_api_keys_file.read_text(encoding="utf-8")
@@ -232,7 +262,11 @@ class Settings(BaseSettings):
 
     @property
     def resolved_agent_api_key(self) -> str:
-        """Explicit agent key wins; otherwise reuse ``dashscope.api_key``."""
+        """LEGACY (first-start migration only).
+
+        Explicit agent key wins; otherwise reuse ``dashscope.api_key``.
+        Runtime code must resolve the purpose through model_gateway instead.
+        """
 
         if self.agent_api_key.strip():
             return self.agent_api_key.strip()
@@ -244,11 +278,13 @@ class Settings(BaseSettings):
 
     @property
     def agent_chat_endpoint(self) -> str:
+        """LEGACY: kept for the migration/debug scripts; the gateway builds URLs."""
+
         return f"{self.agent_base_url.rstrip('/')}/chat/completions"
 
     @property
     def resolved_mimo_api_key(self) -> str:
-        """Explicit env wins; otherwise reuse ``mimo.api_key``."""
+        """LEGACY (first-start migration only): explicit env wins, else mimo.api_key."""
 
         if self.mimo_api_key.strip():
             return self.mimo_api_key.strip()
@@ -260,6 +296,8 @@ class Settings(BaseSettings):
 
     @property
     def resolved_mimo_base_url(self) -> str:
+        """LEGACY (first-start migration only)."""
+
         if self.mimo_base_url.strip():
             return self.mimo_base_url.strip().rstrip("/")
         mimo = self._analysis_api_keys().get("mimo")
@@ -271,6 +309,8 @@ class Settings(BaseSettings):
 
     @property
     def embedding_endpoint(self) -> str:
+        """LEGACY (first-start migration only)."""
+
         if self.embedding_base_url.strip():
             return self.embedding_base_url.strip()
         if "international" in self.embedding_region.lower():

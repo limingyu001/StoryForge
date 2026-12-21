@@ -1,11 +1,18 @@
-"""Configuration loaded from config.json plus a separate api_keys.json."""
+"""Configuration loaded from config.json.
+
+Runtime model configuration (model names, endpoint, API key, per-model params)
+now lives in storage/model_settings.json and is resolved by model_gateway.
+The model-related fields kept here are deprecated fallbacks and are no longer
+used to pick the model at runtime; api_keys.json is not read at runtime either
+(see keys.py: kept only for the historical loaders and tests).
+"""
 
 import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from .keys import ApiKeys, load_api_keys
+from .keys import ApiKeys  # noqa: F401 - ApiKeys is part of the public config surface
 
 
 @dataclass(frozen=True)
@@ -41,13 +48,17 @@ class VisualConfig:
     unusable_frozen_min_duration_ms: int
     describe_concurrency: int
     segment_concurrency: int
+    #: deprecated: retry/timeout is configured per purpose in model_settings.json
     model_max_retries: int
     model_retry_backoff_ms: int
+    #: deprecated: the vision model name is configured in model_settings.json
+    #: (kept as the fingerprint fallback when no gateway is bootstrapped).
     dashscope_model: str
     change_min_confidence: float = 0.75
     change_min_span_ms: int = 1000
     change_max_frame_gap_ms: int = 10000
     enable_summary_cache: bool = True
+    #: deprecated: temperature is configured per purpose in model_settings.json
     model_temperature: float = 0.0
     cache_namespace: str = "analysis"
     change_peak_min_gap_ms: int = 1500
@@ -115,18 +126,32 @@ class VadConfig:
 
 @dataclass(frozen=True)
 class SpeechConfig:
-    endpoint: str
-    model: str
+    """Speech/ASR tuning.
+
+    The ASR endpoint is no longer configured here: the gateway derives it from
+    the purpose's base_url in storage/model_settings.json. The model-level
+    fields below are deprecated fallbacks; utterance segmentation/caching fields
+    are still used.
+    """
+
+    #: deprecated: the ASR model name is configured in model_settings.json
+    model: str = "mimo-v2.5-asr"
+    #: deprecated: language is a gateway purpose param (kept as fallback)
     language: str = "auto"
     merge_gap_ms: int = 500
     max_utterance_ms: int = 30000
     min_utterance_ms: int = 300
     padding_ms: int = 200
+    #: deprecated: concurrency/retries/limits come from the gateway purpose params
     concurrency: int = 3
+    #: deprecated
     max_retries: int = 3
     max_requests: int = 200
+    #: deprecated
     max_base64_bytes: int = 9_500_000
+    #: deprecated
     payload_style: str = "data_uri"
+    #: deprecated: the gateway applies the purpose timeout_seconds
     timeout_s: int = 120
     enable_cache: bool = True
 
@@ -142,9 +167,12 @@ class TimelineSubtitleConfig:
 
 @dataclass(frozen=True)
 class AggregationConfig:
-    model: str
+    #: deprecated: the model name is configured in model_settings.json
+    model: str = "qwen3.8-flash"
     output_language: str = "zh"
+    #: deprecated: temperature comes from the gateway purpose params
     temperature: float = 0.2
+    #: deprecated: max output tokens come from the gateway purpose params
     max_tokens: int = 4096
     single_max_ms: int = 180000
     single_max_chars: int = 12000
@@ -240,8 +268,6 @@ def _validate(config: Config) -> None:
         raise RuntimeError("speech.language must be auto, zh or en")
     if config.speech.payload_style not in ("data_uri", "raw_base64"):
         raise RuntimeError("speech.payload_style must be data_uri or raw_base64")
-    if not config.speech.endpoint.startswith("http"):
-        raise RuntimeError("speech.endpoint must be an HTTP(S) URL")
     if config.speech.max_requests < 0:
         raise RuntimeError("speech.max_requests must be >= 0")
     for name, minimum in (
@@ -276,6 +302,9 @@ def load_config(path: Path) -> Config:
     model_path = Path(vad_values["model_path"]).expanduser()
     vad_values["model_path"] = model_path if model_path.is_absolute() else base / model_path
 
+    # Deprecated: keys moved to storage/model_settings.json (purpose api_key).
+    # The path is still resolved so the field/CLI/history keep working, but the
+    # file is NOT read at runtime; ApiKeys stays empty.
     api_keys_path = Path(values.get("api_keys_file", "api_keys.json")).expanduser()
     if not api_keys_path.is_absolute():
         api_keys_path = base / api_keys_path
@@ -288,7 +317,7 @@ def load_config(path: Path) -> Config:
         speech=SpeechConfig(**values["speech"]),
         aggregation=AggregationConfig(**values["aggregation"]),
         output=OutputConfig(**values.get("output", {})),
-        api_keys=load_api_keys(api_keys_path),
+        api_keys=ApiKeys(),
         api_keys_path=api_keys_path,
         timeline_subtitles=TimelineSubtitleConfig(**values.get("timeline_subtitles", {})),
     )

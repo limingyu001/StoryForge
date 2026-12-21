@@ -132,25 +132,82 @@ class AggregationTests(unittest.TestCase):
         self.assertTrue(result.key_moments)
 
     def test_aggregate_uses_model_client(self):
+        # api_keys is kept for signature compatibility only (keys live in
+        # storage/model_settings.json and are resolved by model_gateway).
         with tempfile.TemporaryDirectory() as directory, patch("storyforge.aggregation.DashScopeClient", FakeClient):
             result = aggregate(
                 make_media(), make_visual(), make_audio(), make_speech(),
                 build_change_records(make_visual()), self.config,
-                ApiKeys(dashscope="fake"), Path(directory),
+                ApiKeys(), Path(directory),
             )
         self.assertEqual(result.overall.source, "model")
+        self.assertEqual(result.status, "ok")
         self.assertEqual(result.warnings, [])
 
-    def test_invalid_json_falls_back(self):
+    def test_invalid_json_falls_back_and_is_explicitly_failed(self):
         with tempfile.TemporaryDirectory() as directory, patch("storyforge.aggregation.DashScopeClient", BadClient):
             result = aggregate(
                 make_media(), make_visual(), make_audio(), make_speech(),
                 build_change_records(make_visual()), self.config,
-                ApiKeys(dashscope="fake"), Path(directory),
+                ApiKeys(), Path(directory),
             )
         self.assertEqual(result.overall.source, "fallback")
+        # A fallback is a failure: never report it as a successful aggregation.
+        self.assertEqual(result.status, "failed")
         self.assertEqual(result.warnings[0]["code"], "aggregation_failed")
+        self.assertEqual(result.warnings[0]["dimension"], "aggregation")
         self.assertTrue(result.scene_summaries)
+
+    def test_upstream_failure_is_failed_with_warning(self):
+        from storyforge.llm import ModelError
+
+        class FailingClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def call_text(self, prompt, purpose, max_tokens=None):
+                raise ModelError("模型服务超时", retryable=True)
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "storyforge.aggregation.DashScopeClient", FailingClient
+        ):
+            result = aggregate(
+                make_media(), make_visual(), make_audio(), make_speech(),
+                build_change_records(make_visual()), self.config,
+                ApiKeys(), Path(directory),
+            )
+        self.assertEqual(result.overall.source, "fallback")
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.warnings[0]["code"], "aggregation_failed")
+
+    def test_missing_model_key_is_not_swallowed_by_fallback(self):
+        # ModelNotConfiguredError must propagate: a missing key is a
+        # configuration error, not a model failure to degrade from.
+        from model_gateway import Gateway, MockTransport, configure_gateway, reset_gateway
+        from model_gateway.errors import ModelNotConfiguredError
+        from model_gateway.settings_store import ModelSettingsStore
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = ModelSettingsStore(Path(directory) / "model_settings.json")
+            store.write_atomic({
+                "schema_version": 1,
+                "purposes": {"vision": {
+                    "provider": "dashscope",
+                    "base_url": "https://dashscope.example/v1",
+                    "api_key": "",
+                    "model": "qwen3.8-flash",
+                }},
+            })
+            configure_gateway(
+                Gateway(store, MockTransport(lambda *_: {"choices": []}), sleep=lambda *_: None)
+            )
+            self.addCleanup(reset_gateway)
+            with self.assertRaises(ModelNotConfiguredError):
+                aggregate(
+                    make_media(), make_visual(), make_audio(), make_speech(),
+                    build_change_records(make_visual()), self.config,
+                    ApiKeys(), Path(directory),
+                )
 
     def test_chunking_splits_by_time(self):
         bundles = self.make_bundles()

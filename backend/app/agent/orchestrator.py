@@ -26,7 +26,12 @@ from app.agent.instruction import (
     stage_for_operation,
     verify_instruction_batch,
 )
-from app.agent.llm import LLMClient, build_llm_client
+from app.agent.llm import (
+    LLMClient,
+    build_llm_client,
+    describe_agent_llm,
+    ensure_agent_llm_ready,
+)
 from app.agent.loops import DirectorLoop, EditorLoop, LoopResult
 from app.agent.models import DirectorJob, DirectorSession
 from app.agent.prompts import (
@@ -160,7 +165,7 @@ class TurnOrchestrator:
                     "mode_hint": mode_hint,
                     "client_message_id": client_message_id,
                 },
-                model=self.settings.agent_director_model,
+                model=self._director_llm_params().model or "",
                 prompt_version=self.settings.agent_prompt_version,
                 stage="first_cut",
             )
@@ -918,18 +923,19 @@ class TurnOrchestrator:
             max_steps = self.settings.agent_director_instruction_steps
         else:
             max_steps = self.settings.agent_director_storyboard_steps
+        params = self._director_llm_params()
         loop = DirectorLoop(
-            llm=self._llm(),
+            llm=self._llm("director"),
             store=self.store,
             box=box,
-            model=self.settings.agent_director_model,
-            temperature=self.settings.agent_director_temperature,
-            max_tokens=self.settings.agent_max_output_tokens,
-            timeout=self.settings.agent_llm_timeout_seconds,
+            model=params.model,
+            temperature=params.temperature,
+            max_tokens=params.max_tokens,
+            timeout=params.timeout,
             max_steps=max_steps,
             history_messages=self.settings.agent_history_messages,
             repair_limit=self.settings.agent_director_repair_steps,
-            max_input_chars=self.settings.agent_max_input_chars,
+            max_input_chars=params.max_input_chars,
         )
         user_message = self._director_user_message(ctx, box, text)
         if feedback:
@@ -992,18 +998,19 @@ class TurnOrchestrator:
             return self._run_timeline_subtitles_stage(ctx, storyboard_id)
         spec = stage_spec(stage)
         box = build_editor_toolbox(stage)
+        params = self._editor_llm_params()
         loop = EditorLoop(
-            llm=self._llm(),
+            llm=self._llm("editor"),
             store=self.store,
             box=box,
-            model=self.settings.agent_editor_model,
-            temperature=self.settings.agent_editor_temperature,
-            max_tokens=self.settings.agent_max_output_tokens,
-            timeout=self.settings.agent_llm_timeout_seconds,
+            model=params.model,
+            temperature=params.temperature,
+            max_tokens=params.max_tokens,
+            timeout=params.timeout,
             max_steps=max_steps or self.settings.agent_editor_stage_steps,
             history_messages=self.settings.agent_history_messages,
             repair_limit=2,
-            max_input_chars=self.settings.agent_max_input_chars,
+            max_input_chars=params.max_input_chars,
         )
         self.store.append_event(
             ctx.db,
@@ -2440,11 +2447,11 @@ class TurnOrchestrator:
         if not self.settings.agent_turn_planner_enabled:
             return None
         try:
-            llm = self._llm()
-            model = (
-                self.settings.agent_turn_planner_model
-                or self.settings.agent_director_model
-            )
+            llm = self._llm("director")
+            # The planner is a cheap director-side call; it uses the director
+            # purpose (Settings.agent_turn_planner_model is retired).
+            params = self._director_llm_params()
+            model = params.model
             context = self._turn_plan_context(ctx)
             return plan_turn(
                 llm,
@@ -2455,8 +2462,11 @@ class TurnOrchestrator:
                     "TIMELINE_CONTEXT="
                     + json.dumps(context, ensure_ascii=False)
                 ),
-                max_tokens=self.settings.agent_turn_planner_max_tokens,
-                timeout=self.settings.agent_llm_timeout_seconds,
+                max_tokens=min(
+                    int(getattr(self.settings, "agent_turn_planner_max_tokens", 800) or 800),
+                    int(params.max_tokens or 800),
+                ),
+                timeout=params.timeout,
             )
         except Exception:
             logger.warning("Turn planner failed; using keyword fallback", exc_info=True)
@@ -2923,21 +2933,29 @@ class TurnOrchestrator:
 
     # --- Turn helpers ---------------------------------------------------
 
-    def _llm(self) -> LLMClient:
+    def _llm(self, purpose: str = "director") -> LLMClient:
         if self.llm_factory is not None:
             client = self.llm_factory()
             if client is not None:
                 return client
-        return build_llm_client(self.settings)
+        return build_llm_client(self.settings, purpose=purpose)
+
+    def _director_llm_params(self):
+        """Director model / sampling params from the gateway settings."""
+
+        return describe_agent_llm("director", settings=self.settings)
+
+    def _editor_llm_params(self):
+        """Editor model / sampling params from the gateway settings."""
+
+        return describe_agent_llm("editor", settings=self.settings)
 
     def _ensure_llm_ready(self) -> None:
         if self.llm_factory is not None:
             return
-        if not self.settings.resolved_agent_api_key:
-            raise AgentConfigError(
-                "未配置 agent_api_key，且 analysis_engine/api_keys.json "
-                "中没有 dashscope.api_key"
-            )
+        # Model configuration lives in storage/model_settings.json; the
+        # gateway decides whether the director/editor purposes resolve.
+        ensure_agent_llm_ready("director", "editor")
 
     def _set_job_status(self, db: Session, job, status: str) -> None:
         self.store.update_job(db, job, status=status)

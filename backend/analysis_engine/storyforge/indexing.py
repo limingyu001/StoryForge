@@ -283,11 +283,17 @@ def _details(
         )
     timeline.sort(key=lambda item: (item["span"]["start_ms"], item["type"], item["id"]))
 
+    # The effective models come from the gateway (storage/model_settings.json);
+    # the deprecated config values are only a fallback for offline runs.
+    from .llm import describe_purpose, resolved_model
+
+    asr_info = describe_purpose("asr") or {}
+    asr_params = asr_info.get("params") if isinstance(asr_info.get("params"), dict) else {}
     models = {
-        "visual": config.visual.dashscope_model,
+        "visual": resolved_model("vision", config.visual.dashscope_model),
         "vad": "silero-vad-onnx",
-        "asr": config.speech.model,
-        "aggregation": config.aggregation.model,
+        "asr": resolved_model("asr", config.speech.model),
+        "aggregation": resolved_model("vision", config.aggregation.model),
     }
     settings = {
         "scan_interval_ms": config.visual.scan_interval_ms,
@@ -297,7 +303,7 @@ def _details(
         "change_peak_min_gap_ms": config.visual.change_peak_min_gap_ms,
         "vad_threshold": config.vad.threshold,
         "vad_min_speech_ms": config.vad.min_speech_ms,
-        "asr_language": config.speech.language,
+        "asr_language": str(asr_params.get("language") or config.speech.language),
         "search_index_max_bytes": config.output.search_index_max_bytes,
     }
 

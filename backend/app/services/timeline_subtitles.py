@@ -15,6 +15,10 @@ from app.rendering.compositor import TimelineRenderer
 from app.rendering.media import ffmpeg_bin
 
 
+#: backend/: the directory that holds both ``app/`` and ``model_gateway/``.
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
 class TimelineSubtitleError(RuntimeError):
     pass
 
@@ -109,12 +113,23 @@ class TimelineSubtitleService:
                 str(self.settings.analysis_engine_root / "main.py"),
                 "--timeline-audio", str(mono), "--cut-points", str(cut_file),
                 "--output", str(root), "--config", str(self.settings.analysis_config),
+                # Unified model settings forwarded to the engine subprocess.
+                "--model-settings", str(self._model_settings_file()),
+                "--gateway-root", str(BACKEND_DIR),
             ], cancelled=cancelled, error="剪后音轨 VAD/ASR 转录失败")
             try:
                 payload = json.loads((root / "timeline_subtitles.json").read_text(encoding="utf-8"))
                 return self._parse_result(payload, duration_ms)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 raise TimelineSubtitleError("剪后音轨转录结果无效") from error
+
+    def _model_settings_file(self) -> Path:
+        """storage/model_settings.json shared with FastAPI (Settings default)."""
+
+        value = getattr(self.settings, "model_settings_file", None)
+        if value:
+            return Path(value)
+        return BACKEND_DIR.parent / "storage" / "model_settings.json"
 
     @staticmethod
     def _check_cancelled(cancelled: Callable[[], bool]) -> None:

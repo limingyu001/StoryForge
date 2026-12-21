@@ -22,6 +22,7 @@ from .contracts import (
     Track,
 )
 from .keys import ApiKeys
+from .llm import is_model_not_configured
 from .media import run_command
 from .telemetry import increment, submit_with_context, timed
 from .vad import detect_speech_silero
@@ -441,6 +442,10 @@ def analyze_audio_branch(
             try:
                 speech = asr_future.result()
             except Exception as error:
+                # A missing ASR key/model is a hard configuration error: never
+                # hide it behind an "asr_failed partial" speech result.
+                if is_model_not_configured(error):
+                    raise
                 speech = _empty_speech(
                     speech_config.language, "asr_failed", str(error)[:300]
                 )

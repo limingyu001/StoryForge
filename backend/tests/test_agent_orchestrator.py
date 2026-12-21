@@ -416,10 +416,7 @@ def test_llm_turn_planner_routes_post_request(
 
     try:
         settings = get_settings().model_copy(
-            update={
-                "agent_turn_planner_enabled": True,
-                "agent_turn_planner_model": "planner-model",
-            }
+            update={"agent_turn_planner_enabled": True}
         )
         llm = PlannerLLM()
         orchestrator = TurnOrchestrator.__new__(TurnOrchestrator)
@@ -436,7 +433,9 @@ def test_llm_turn_planner_routes_post_request(
         assert plan.mode == "post"
         assert plan.stages == ["fine_cut"]
         assert plan.target_duration_ms is None
-        assert llm.messages[0]["model"] == "planner-model"
+        # The planner runs on the director purpose: the model comes from the
+        # gateway settings (agent_turn_planner_model is retired).
+        assert llm.messages[0]["model"] == orchestrator._director_llm_params().model
         assert "TIMELINE_CONTEXT=" in llm.messages[0]["messages"][1]["content"]
     finally:
         ctx.db.close()

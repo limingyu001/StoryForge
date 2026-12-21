@@ -18,7 +18,10 @@ import argparse, json, os, sys, time
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
-for name in ("--video", "--output", "--config", "--progress-jsonl"):
+for name in (
+    "--video", "--output", "--config", "--progress-jsonl",
+    "--model-settings", "--gateway-root",
+):
     parser.add_argument(name)
 args = parser.parse_args()
 progress = Path(args.progress_jsonl)
@@ -81,6 +84,13 @@ def test_build_command(tmp_path: Path) -> None:
     assert "--video" in command and str(source) in command
     assert "--output" in command and str(output) in command
     assert "--progress-jsonl" in command and str(progress) in command
+    # Unified model settings are forwarded to the engine subprocess.
+    assert "--model-settings" in command
+    settings_path = command[command.index("--model-settings") + 1]
+    assert settings_path == str(runner.settings.model_settings_file)
+    assert "--gateway-root" in command
+    gateway_root = Path(command[command.index("--gateway-root") + 1])
+    assert (gateway_root / "model_gateway").is_dir()
 
 
 def test_success_writes_log_and_progress(tmp_path: Path, monkeypatch) -> None:
