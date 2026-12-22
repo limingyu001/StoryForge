@@ -2,69 +2,33 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_editing_service, get_project_service
-from app.api.routes.editing_common import transcript_mutation_read
+from app.api.deps import (
+    get_editing_service,
+    get_project_service,
+    get_timeline_subtitle_service,
+)
 from app.db.session import get_db
 from app.editing.projection import build_item_read
 from app.editing.service import EditingService
 from app.schemas.editing import (
     GenerateSubtitlesRequest,
-    ImportTranscriptRequest,
     SubtitleGenerateRead,
     TextStyleMutationRead,
-    TranscriptMutationRead,
-    UpdateSegmentRequest,
     UpdateTextStyleRequest,
 )
 from app.services.project_service import ProjectService
+from app.services.timeline_subtitles import (
+    TimelineSubtitleError,
+    TimelineSubtitleService,
+)
 
 router = APIRouter(
     prefix="/projects/{project_id}/editing",
     tags=["editing"],
 )
-
-
-@router.post(
-    "/assets/{asset_id}/transcript/import",
-    response_model=TranscriptMutationRead,
-    status_code=status.HTTP_201_CREATED,
-)
-def import_transcript(
-    project_id: str,
-    asset_id: str,
-    payload: ImportTranscriptRequest,
-    db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
-    editing_service: EditingService = Depends(get_editing_service),
-) -> TranscriptMutationRead:
-    project = project_service.get_project(db, project_id)
-    result = editing_service.import_transcript(db, project, asset_id, payload)
-    editing_service.mark_project_editing(db, project)
-    return transcript_mutation_read(result)
-
-
-@router.patch(
-    "/transcripts/{transcript_id}/segments/{segment_id}",
-    response_model=TranscriptMutationRead,
-)
-def update_transcript_segment(
-    project_id: str,
-    transcript_id: str,
-    segment_id: str,
-    payload: UpdateSegmentRequest,
-    db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
-    editing_service: EditingService = Depends(get_editing_service),
-) -> TranscriptMutationRead:
-    project = project_service.get_project(db, project_id)
-    result = editing_service.update_segment(
-        db, project, transcript_id, segment_id, payload
-    )
-    editing_service.mark_project_editing(db, project)
-    return transcript_mutation_read(result)
 
 
 @router.post(
@@ -78,9 +42,21 @@ def generate_subtitles(
     db: Session = Depends(get_db),
     project_service: ProjectService = Depends(get_project_service),
     editing_service: EditingService = Depends(get_editing_service),
+    timeline_service: TimelineSubtitleService = Depends(get_timeline_subtitle_service),
 ) -> SubtitleGenerateRead:
     project = project_service.get_project(db, project_id)
-    result = editing_service.generate_subtitles(db, project, sequence_id, payload)
+    loaded = editing_service.ensure_document(db, project)
+    if not any(sequence.id == sequence_id for sequence in loaded.document.sequences):
+        raise HTTPException(status_code=404, detail="找不到时间线")
+    try:
+        recognition = timeline_service.transcribe(
+            loaded.document, sequence_id, cancelled=lambda: False
+        )
+    except TimelineSubtitleError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    result = editing_service.generate_timeline_subtitles(
+        db, project, sequence_id, payload, recognition
+    )
     editing_service.mark_project_editing(db, project)
     return SubtitleGenerateRead(
         revision=result.document.meta.revision,

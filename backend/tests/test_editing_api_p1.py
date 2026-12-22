@@ -153,42 +153,58 @@ def test_p1_editing_end_to_end(
     assert reconcile.status_code == 200
     assert reconcile.json()["shots"][0]["status"] == "landed"
 
-    transcript = api_client.post(
-        f"{_base(project_id)}/assets/{asset_id}/transcript/import",
-        json={"force": False},
+    from app.api.deps import get_timeline_subtitle_service
+    from app.main import app
+    from app.services.timeline_subtitles import (
+        TimelineSubtitleCue,
+        TimelineSubtitleResult,
     )
-    assert transcript.status_code == 201
-    transcript_payload = transcript.json()["transcript"]
-    transcript_id = transcript_payload["id"]
-    assert len(transcript_payload["segments"]) == 2
-    meta_revision = transcript.json()["revision"]
 
-    segment_id = transcript_payload["segments"][0]["id"]
-    segment = api_client.patch(
-        f"{_base(project_id)}/transcripts/{transcript_id}/segments/{segment_id}",
-        json={"text": "改过的第一句。", "expected_revision": 1},
-    )
-    assert segment.status_code == 200
-    assert segment.json()["transcript"]["revision"] == 2
+    class _StubTimelineSubtitleService:
+        def transcribe(self, document, sequence_id, *, cancelled):
+            assert sequence_id == document.sequences[0].id
+            return TimelineSubtitleResult(
+                cues=[
+                    TimelineSubtitleCue(0, 1500, "改过的第一句。"),
+                    TimelineSubtitleCue(7000, 8500, "第二句。"),
+                ],
+                duration_ms=12000,
+                status="ok",
+                language="zh-CN",
+                warnings=[],
+            )
 
-    subtitle_track_id = next(
-        track["id"] for track in document["sequences"][0]["tracks"]
-        if track["type"] == "subtitle"
+    app.dependency_overrides[get_timeline_subtitle_service] = (
+        lambda: _StubTimelineSubtitleService()
     )
-    generated = api_client.post(
-        f"{_base(project_id)}/sequences/{sequence_id}/subtitles/generate",
-        json={
-            "transcript_id": transcript_id,
-            "track_id": subtitle_track_id,
-            "replace": True,
-            "expected_revision": sequence_revision,
-        },
-    )
-    assert generated.status_code == 200
-    generated_payload = generated.json()
-    assert generated_payload["created_items"]
-    sequence_revision += 1
-    meta_revision = generated_payload["revision"]
+    try:
+        removed_import = api_client.post(
+            f"{_base(project_id)}/assets/{asset_id}/transcript/import",
+            json={"force": False},
+        )
+        assert removed_import.status_code == 404
+
+        generated = api_client.post(
+            f"{_base(project_id)}/sequences/{sequence_id}/subtitles/generate",
+            json={"expected_revision": sequence_revision},
+        )
+        assert generated.status_code == 200
+        generated_payload = generated.json()
+        assert [item["text"]["content"] for item in generated_payload["created_items"]] == [
+            "改过的第一句。",
+            "第二句。",
+        ]
+        assert generated_payload["created_items"][0]["timeline_start_ms"] == 0
+        assert generated_payload["created_items"][0]["duration_ms"] == 1500
+        assert generated_payload["created_items"][1]["timeline_start_ms"] == 7000
+        assert all(
+            item["text"]["source_ref"] is None
+            for item in generated_payload["created_items"]
+        )
+        sequence_revision += 1
+        meta_revision = generated_payload["revision"]
+    finally:
+        app.dependency_overrides.pop(get_timeline_subtitle_service, None)
 
     exported = api_client.get(
         f"{_base(project_id)}/sequences/{sequence_id}/subtitles/export"

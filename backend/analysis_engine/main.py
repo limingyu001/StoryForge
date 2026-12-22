@@ -7,6 +7,7 @@ from pathlib import Path
 
 from storyforge.config import load_config
 from storyforge.demo import build_demo
+from storyforge.image_analysis import analyze_image
 from storyforge.output import write_results
 from storyforge.pipeline import analyze_video, extract_frames_only
 from storyforge.telemetry import run_session, stage
@@ -46,6 +47,7 @@ def main() -> None:
     mode.add_argument("--demo", action="store_true", help="用示例数据生成两份 JSON")
     mode.add_argument("--check-env", action="store_true", help="检查运行环境，不调用付费 API")
     mode.add_argument("--video", type=Path, help="输入视频路径")
+    mode.add_argument("--image", type=Path, help="输入图片路径（单次视觉模型分析）")
     mode.add_argument("--timeline-audio", type=Path, help="剪后 16kHz 单声道原声 WAV；只做字幕转录")
     mode.add_argument(
         "--frames-only",
@@ -90,6 +92,8 @@ def main() -> None:
         output_name = f"{args.frames_only.stem}_frames"
     elif args.timeline_audio:
         output_name = f"{args.timeline_audio.stem}_subtitles"
+    elif args.image:
+        output_name = args.image.stem
     elif args.demo:
         output_name = "demo"
     else:
@@ -97,13 +101,17 @@ def main() -> None:
     output_dir = args.output or project_dir / "outputs" / output_name
 
     if not args.demo:
-        source = (args.frames_only or args.timeline_audio or args.video).expanduser().resolve()
+        source = (
+            args.frames_only or args.timeline_audio or args.image or args.video
+        ).expanduser().resolve()
         if not source.is_file():
             parser.error(f"找不到媒体文件 {source}")
 
     processing_mode = (
         "frames_only" if args.frames_only else (
-            "timeline_subtitles" if args.timeline_audio else ("demo" if args.demo else "analysis")
+            "timeline_subtitles" if args.timeline_audio else (
+                "image_analysis" if args.image else ("demo" if args.demo else "analysis")
+            )
         )
     )
     try:
@@ -135,6 +143,10 @@ def main() -> None:
                 if not isinstance(cuts, list) or any(type(point) is not int for point in cuts):
                     raise ValueError("剪辑点必须是毫秒整数数组")
                 paths = [transcribe_timeline(source, output_dir, config, tuple(cuts))]
+            elif args.image:
+                result = analyze_image(source, output_dir, config)
+                with stage("write_results"):
+                    paths = write_results(result, output_dir, processing_mode, config)
             else:
                 result = analyze_video(source, output_dir, config)
                 with stage("write_results"):

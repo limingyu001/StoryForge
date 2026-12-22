@@ -14,7 +14,6 @@ from app.editing.speed import (
     timeline_local_ms,
 )
 from app.models.project import Project
-from app.rendering.blending import composite_layer
 from app.schemas.editing import AddItemRequest, SplitClipRequest, UpdateItemRequest
 from editing_helpers import make_item
 
@@ -225,18 +224,9 @@ def test_split_slices_speed_curve(
     )
 
 
-def test_composite_blend_modes() -> None:
-    backdrop = Image.new("RGBA", (1, 1), (100, 150, 200, 255))
-    layer = Image.new("RGBA", (1, 1), (200, 100, 50, 255))
-
-    multiplied = composite_layer(backdrop, layer, "multiply").getpixel((0, 0))
-    assert multiplied[:3] == pytest.approx((78, 59, 39), abs=1)
-
-    screened = composite_layer(backdrop, layer, "screen").getpixel((0, 0))
-    assert screened[:3] == pytest.approx((222, 191, 211), abs=1)
-
-    differenced = composite_layer(backdrop, layer, "difference").getpixel((0, 0))
-    assert differenced[:3] == pytest.approx((100, 50, 150), abs=1)
-
-    normal = composite_layer(backdrop, layer, "normal").getpixel((0, 0))
-    assert normal == (200, 100, 50, 255)
+def test_blend_mode_persists_on_items() -> None:
+    # Rendering coverage lives in test_single_engine_render.py.
+    item = make_item()
+    assert item.blend_mode == "normal"
+    item.blend_mode = "multiply"
+    assert item.blend_mode == "multiply"

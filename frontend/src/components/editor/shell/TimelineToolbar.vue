@@ -5,6 +5,7 @@ import {
   EditPen,
   FullScreen,
   Link,
+  Microphone,
   Plus,
   RefreshLeft,
   Scissor,
@@ -28,6 +29,7 @@ const props = defineProps<{
   fps: number
   rippleMode: RippleMode
   rippleScope: RippleScope
+  recording?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -37,6 +39,7 @@ const emit = defineEmits<{
   (event: 'unlink'): void
   (event: 'create-text'): void
   (event: 'add-marker'): void
+  (event: 'record'): void
   (event: 'add-track', type: TrackType): void
   (event: 'check'): void
   (event: 'update:rippleMode', value: RippleMode): void
@@ -130,6 +133,16 @@ function handleRippleScope(event: Event): void {
         @click="emit('add-marker')"
       >
         <el-icon><Plus /></el-icon>
+      </button>
+      <button
+        type="button"
+        class="tl-btn tl-btn--record"
+        :disabled="props.disabled || Boolean(props.recording)"
+        title="从当前播放头开始录音"
+        aria-label="录音"
+        @click="emit('record')"
+      >
+        <el-icon><Microphone /></el-icon>
       </button>
       <el-dropdown :disabled="props.disabled" @command="handleAddTrack">
         <button

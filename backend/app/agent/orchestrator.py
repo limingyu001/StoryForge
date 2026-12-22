@@ -630,6 +630,19 @@ class TurnOrchestrator:
                 to_state="awaiting_user",
             )
             return
+        if director_result.status == "done":
+            # Questions and chit-chat are answered with action=done instead of
+            # a storyboard artifact. That is a completed turn, not a missing
+            # artifact.
+            self._finish_answer_turn(
+                db,
+                project,
+                session,
+                job,
+                draft,
+                answer=director_result.content or "",
+            )
+            return
         if director_result.status != "artifact":
             self._fail_turn(
                 db,
@@ -1256,8 +1269,7 @@ class TurnOrchestrator:
 
         This is a destructive but fully specified operation: every existing
         subtitle item is removed in one draft transaction.  It must never
-        transcribe audio, import transcripts, call generate_subtitles, or add
-        replacement captions.
+        transcribe audio or add replacement captions.
         """
 
         draft = ctx.require_draft()
@@ -2713,7 +2725,7 @@ class TurnOrchestrator:
             "fine_cut": "先 read_window 看当前切点，再批量修剪、分割和加转场。",
             "visual": "先 read_capabilities(stage=\"visual\") 看效果目录，再统一画面风格。",
             "audio": "先看 SPEECH_INTERVALS，铺 BGM/SFX 后用 duck_audio 做闪避。",
-            "subtitles": "先看 DEPENDENCIES；有转录就 import_transcript + generate_subtitles，否则逐条 add_text。",
+            "subtitles": "先看 DEPENDENCIES；自动口播字幕由系统时间线字幕阶段完成；本阶段只调整现有字幕样式或按用户要求手动 add_text / update_item / delete_item。",
             "instruction": "只执行 INSTRUCTION 里的这一条操作；写后 read_item 读回验证，然后 report_stage。",
         }.get(stage, "开始当前阶段的工作。")
         return (
@@ -3330,6 +3342,67 @@ class TurnOrchestrator:
             from_state="running",
             to_state="blocked",
         )
+
+    def _finish_answer_turn(
+        self,
+        db: Session,
+        project: Project,
+        session,
+        job,
+        draft: DraftSession,
+        *,
+        answer: str,
+    ) -> None:
+        """Finish a no-edit turn (questions, explanations, chit-chat).
+
+        The director answers with ``action="done"`` and no artifact. The
+        answer becomes the assistant reply and the draft is discarded because
+        nothing was changed.
+        """
+
+        message = answer.strip() or "本轮不需要修改时间线。"
+        result = {
+            "status": "completed",
+            "answer": True,
+            "completed_stages": [],
+            "committed_checkpoints": [],
+            "stages": [],
+            "draft_id": draft.draft_id,
+            "warnings": [],
+            "human_summary": message,
+        }
+        self.store.finish_job(db, job, status="completed", result=result)
+        self.store.append_event(
+            db,
+            job_id=job.id,
+            event="turn.completed",
+            payload={
+                "answer": True,
+                "stages": [],
+                "checkpoints": [],
+                "summary": message,
+            },
+            from_state="running",
+            to_state="completed",
+        )
+        self.store.add_message(
+            db,
+            session_id=session.id,
+            role="assistant",
+            text=message,
+            structured={"turn_id": job.id, "kind": "answer"},
+        )
+        self.store.update_session_state(
+            db,
+            session,
+            active_draft_id=None,
+            replace_draft=True,
+            state_patch={
+                "last_completed_turn_id": job.id,
+                "last_completed_stages": [],
+            },
+        )
+        self._discard_safely(project.id, draft.draft_id)
 
     def _finish_completed(
         self,

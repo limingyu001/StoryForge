@@ -23,6 +23,7 @@ const props = defineProps<{
   draftMode: boolean
   draftRevision: number
   conflict: boolean
+  recordingLocked?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -57,6 +58,18 @@ function pausePlayback(): void {
   previewRef.value?.pausePlayback()
 }
 
+function playPlayback(): void {
+  previewRef.value?.playPlayback()
+}
+
+function getPositionMs(): number {
+  return previewRef.value?.getPositionMs() ?? props.playheadMs
+}
+
+function setMonitorMuted(muted: boolean): void {
+  previewRef.value?.setMonitorMuted(muted)
+}
+
 function handlePlayingChange(value: boolean): void {
   playing.value = value
   emit('update:playing', value)
@@ -66,7 +79,13 @@ function handleScrub(ms: number): void {
   emit('seek-playhead', ms)
 }
 
-defineExpose({ togglePlayback, pausePlayback })
+defineExpose({
+  togglePlayback,
+  playPlayback,
+  pausePlayback,
+  getPositionMs,
+  setMonitorMuted,
+})
 </script>
 
 <template>
@@ -111,6 +130,7 @@ defineExpose({ togglePlayback, pausePlayback })
       :duration-ms="durationMs"
       :fps="fps"
       :hint="hint"
+      :locked="Boolean(recordingLocked)"
       @toggle="togglePlayback"
       @scrub="handleScrub"
     />

@@ -389,51 +389,6 @@ class DraftMixin:
 
     # --- Subtitles / styles / assets -------------------------------------
 
-    def import_draft_transcript(
-        self,
-        db,
-        project: Project,
-        draft_id: str,
-        *,
-        asset_id: str,
-        force: bool = False,
-    ) -> DraftMutationResult:
-        draft = self.drafts.get(project.id, draft_id)
-        candidate = draft.document.model_copy(deep=True)
-        with self.write_as("agent"):
-            transcript, warnings = self._import_transcript_into(
-                db, candidate, asset_id, force=force
-            )
-        outcome = MutationOutcome(
-            document=candidate,
-            warnings=list(warnings),
-            payload={"transcript": transcript.model_dump(mode="json")},
-        )
-        return self._commit_draft_step(
-            draft, outcome, kind="import_transcript"
-        )
-
-    def generate_draft_subtitles(
-        self, project_id: str, draft_id: str, request
-    ) -> DraftMutationResult:
-        draft = self.drafts.get(project_id, draft_id)
-        candidate = draft.document.model_copy(deep=True)
-        sequence = self._find_sequence(candidate, draft.sequence_id)
-        with self.write_as("agent"):
-            transcript, created, deleted_ids, warnings = (
-                self._generate_subtitle_items(candidate, sequence, request)
-            )
-        outcome = MutationOutcome(
-            document=candidate,
-            created_items=list(created),
-            deleted_item_ids=list(deleted_ids),
-            warnings=list(warnings),
-            payload={"transcript_id": transcript.id},
-        )
-        return self._commit_draft_step(
-            draft, outcome, kind="generate_subtitles"
-        )
-
     def replace_draft_timeline_subtitles(
         self, project_id: str, draft_id: str, recognition, *, expected_draft_revision: int
     ) -> DraftMutationResult:

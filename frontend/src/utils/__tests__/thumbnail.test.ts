@@ -5,6 +5,7 @@ import {
   isPrimaryThumbnail,
   MAX_THUMBNAIL_CONCURRENCY,
   normalizeThumbnailWidth,
+  thumbnailCanvasSize,
   thumbnailSeekSeconds,
 } from '@/utils/thumbnail'
 
@@ -68,5 +69,22 @@ describe('thumbnail output width', () => {
     expect(normalizeThumbnailWidth(480.4)).toBe(480)
     expect(normalizeThumbnailWidth(1920)).toBe(960)
     expect(normalizeThumbnailWidth(120)).toBe(DEFAULT_THUMBNAIL_WIDTH)
+  })
+})
+
+describe('thumbnail canvas size', () => {
+  it('keeps the shared 16:9 poster by default', () => {
+    expect(thumbnailCanvasSize(320, 1920, 1080)).toEqual({ width: 320, height: 180 })
+    expect(thumbnailCanvasSize(320, 1080, 1920)).toEqual({ width: 320, height: 180 })
+  })
+
+  it('follows the source aspect for native filmstrip frames', () => {
+    expect(thumbnailCanvasSize(320, 1920, 1080, true)).toEqual({ width: 320, height: 180 })
+    expect(thumbnailCanvasSize(320, 1440, 1080, true)).toEqual({ width: 320, height: 240 })
+    expect(thumbnailCanvasSize(320, 1080, 1920, true)).toEqual({ width: 180, height: 320 })
+  })
+
+  it('falls back to the 16:9 poster when the source size is unknown', () => {
+    expect(thumbnailCanvasSize(320, 0, 0, true)).toEqual({ width: 320, height: 180 })
   })
 })

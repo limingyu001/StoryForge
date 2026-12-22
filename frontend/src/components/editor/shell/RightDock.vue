@@ -27,6 +27,7 @@ defineProps<{
   inspectorDisabled: boolean
   trackType: TrackType | null
   linked: boolean
+  draftMode: boolean
 }>()
 
 const emit = defineEmits<{
@@ -35,6 +36,7 @@ const emit = defineEmits<{
   (event: 'delete'): void
   (event: 'unlink'): void
   (event: 'agent-completed'): void
+  (event: 'toggle-draft'): void
 }>()
 
 const agent = useAgentStore()
@@ -125,7 +127,9 @@ onBeforeUnmount(stopDragging)
           :selected-item-ids="selectedItemIds"
           :playhead-ms="playheadMs"
           :selected-item-label="selectedItemLabel"
+          :draft-mode="draftMode"
           @completed="emit('agent-completed')"
+          @toggle-draft="emit('toggle-draft')"
         />
       </div>
     </section>

@@ -91,15 +91,24 @@ function slideStyles(
   return { outgoing, incoming }
 }
 
+export function wipeSoftnessPercent(
+  softnessPx: number,
+  projectWidth: number,
+): number {
+  const width = Math.max(1, projectWidth)
+  return Math.max(0, softnessPx / width * 100)
+}
+
 function wipeStyles(
   progress: number,
   direction: string,
   softnessPx: number,
+  projectWidth: number,
 ): { outgoing: CSSProperties; incoming: CSSProperties } {
   const outgoing: CSSProperties = {}
   const incoming: CSSProperties = {}
   const percent = Math.min(100, Math.max(0, progress * 100))
-  const soft = Math.min(20, Math.max(0, softnessPx / 4))
+  const soft = Math.min(100, wipeSoftnessPercent(softnessPx, projectWidth))
   if (softnessPx > 0) {
     const stop = Math.min(100, percent + soft)
     let gradient: string
@@ -130,6 +139,7 @@ export function transitionVisual(
   rendererKind: string,
   progress: number,
   params: Record<string, unknown>,
+  projectWidth = 1920,
 ): { outgoing: CSSProperties; incoming: CSSProperties } {
   const p = eased(params, progress)
   if (rendererKind === 'dissolve') {
@@ -147,6 +157,7 @@ export function transitionVisual(
       p,
       String(params.direction ?? 'right'),
       Number(params.softness_px ?? 0),
+      projectWidth,
     )
   }
   if (rendererKind === 'zoom_dissolve') {

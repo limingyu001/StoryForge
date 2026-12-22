@@ -1,6 +1,7 @@
 """画面分支。先切镜头，再抽帧，并按时序归纳每个片段的变化。"""
 
 import math
+import os
 import re
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -948,55 +949,80 @@ def sample_frames(
     return sorted(deduped.values(), key=lambda frame: frame.timestamp_ms)
 
 
-def _model_frame_path(output_dir: Path, frame_file: str) -> Path:
-    return (Path(output_dir) / "frames_model" / Path(frame_file).name).resolve()
+_MODEL_FRAME_JPEG_QUALITY_DEFAULT = 77
+
+
+def _model_frame_jpeg_quality(config) -> int:
+    """Map FFmpeg qscale (2..31, lower is better) to OpenCV JPEG quality (1..100).
+
+    Calibrated on sampled frames: FFmpeg q4 had median PSNR ~45.5 while
+    OpenCV q75 gave ~46.0 at a smaller file, so the linear mapping
+    101 - 6 * qscale (default q4 -> 77, clamped to 1..100) matches quality.
+    """
+    return max(1, min(100, 101 - 6 * int(config.model_frame_jpeg_quality)))
+
+
+def _model_frame_path(
+    output_dir: Path,
+    frame_file: str,
+    max_width: int = 0,
+    jpeg_quality: int = _MODEL_FRAME_JPEG_QUALITY_DEFAULT,
+) -> Path:
+    stem = Path(frame_file).stem
+    variant = f"{stem}_w{max(0, int(max_width))}_q{int(jpeg_quality)}.jpg"
+    return (Path(output_dir) / "frames_model" / variant).resolve()
 
 
 def _prepare_model_frame(
     source: Path, output_dir: Path, config: VisualConfig, ffmpeg: str
 ) -> Path:
-    """Create a smaller JPEG copy used only for model upload; keep evidence original."""
+    """Create a smaller JPEG copy used only for model upload; keep evidence original.
+
+    Compression runs in-process with OpenCV/NumPy instead of spawning one
+    ffmpeg process per frame. The target name encodes the effective width and
+    JPEG quality so a config change never reuses a stale copy; writes go
+    through a temporary file + os.replace for thread safety.
+    """
     if not config.enable_model_frame_compression:
         return source
-    target = _model_frame_path(output_dir, source.name)
+    max_width = max(0, int(config.model_frame_max_width))
+    quality = _model_frame_jpeg_quality(config)
+    target = _model_frame_path(output_dir, source.name, max_width, quality)
     try:
         source_stat = source.stat()
     except OSError:
         return source
+    try:
+        target_stat = target.stat()
+    except OSError:
+        target_stat = None
     if (
-        target.is_file()
-        and target.stat().st_size > 0
-        and target.stat().st_mtime >= source_stat.st_mtime
+        target_stat is not None
+        and target_stat.st_size > 0
+        and target_stat.st_mtime >= source_stat.st_mtime
     ):
         return target
-    target.parent.mkdir(parents=True, exist_ok=True)
-    command = [
-        ffmpeg,
-        "-hide_banner",
-        "-nostdin",
-        "-v",
-        "error",
-        "-i",
-        str(source),
-        "-q:v",
-        str(config.model_frame_jpeg_quality),
-        "-y",
-        str(target),
-    ]
-    if config.model_frame_max_width > 0:
-        width = config.model_frame_max_width
-        command[command.index("-q:v"):command.index("-q:v")] = [
-            "-vf",
-            f"scale='min({width},iw)':-2",
-        ]
+
     try:
-        run_command(command)
-    except RuntimeError:
+        import cv2
+    except ImportError:
         return source
-    if target.is_file() and target.stat().st_size > 0:
-        increment("model_frame_compressed")
-        return target
-    return source
+    image = _imread_image(source, cv2.IMREAD_COLOR)
+    if image is None:
+        return source
+    height, width = image.shape[:2]
+    target_width = min(max_width, width) if max_width > 0 else width
+    if target_width < width and width > 0:
+        target_height = max(1, int(round(height * target_width / width)))
+        image = cv2.resize(
+            image,
+            (target_width, target_height),
+            interpolation=cv2.INTER_AREA,
+        )
+    if not _write_jpeg(target, image, quality):
+        return source
+    increment("model_frame_compressed")
+    return target
 
 
 _GRID_COLUMNS = 2
@@ -1024,18 +1050,39 @@ def _imread_image(path: Path, flags: int):
     return cv2.imdecode(data, flags)
 
 
-def _write_jpeg(path: Path, image) -> bool:
-    """Write a JPEG through imencode so Windows non-ASCII paths work."""
+def _write_jpeg(path: Path, image, quality: int = 92) -> bool:
+    """Write a JPEG through imencode so Windows non-ASCII paths work.
+
+    Encoded bytes are written to a sibling temporary file and then replaced
+    into place atomically, so concurrent writers never expose a partial JPEG.
+    """
     try:
         import cv2
     except ImportError:
         return False
-    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    ok, encoded = cv2.imencode(
+        ".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, int(quality)]
+    )
     if not ok:
         return False
+    path = Path(path)
     try:
-        encoded.tofile(str(path))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+        )
+        os.close(descriptor)
     except OSError:
+        return False
+    temporary = Path(temporary_name)
+    try:
+        encoded.tofile(str(temporary))
+        os.replace(str(temporary), str(path))
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
         return False
     return True
 
@@ -1662,7 +1709,16 @@ def summarize_segment(
             and entry["description"].strip()
         ):
             increment("cache_hits")
-            described.append(replace(frame, description=entry["description"]))
+            cached_duplicate = entry.get("near_duplicate_of")
+            if not isinstance(cached_duplicate, str) or not cached_duplicate.strip():
+                cached_duplicate = None
+            described.append(
+                replace(
+                    frame,
+                    description=entry["description"],
+                    near_duplicate_of=cached_duplicate,
+                )
+            )
             continue
         pending.append((frame, path))
 
@@ -1688,6 +1744,7 @@ def summarize_segment(
                 "size": path.stat().st_size,
                 "fingerprint": fingerprints[frame.file],
                 "description": text,
+                "near_duplicate_of": duplicate_of.get(frame.frame_id),
             }
         _save_frame_cache(output_dir, updates)
         described.sort(key=lambda frame: frame.timestamp_ms)

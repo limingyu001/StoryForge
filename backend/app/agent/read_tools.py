@@ -401,9 +401,10 @@ def _probe_asset(ctx: AgentContext, args: dict[str, Any]) -> dict[str, Any]:
             "不会生成字幕。",
             code="AGENT_PROBE_NOT_FOR_SUBTITLES",
             hint=(
-                "先 read_dependencies 看 transcripts："
-                "已有转录用 generate_subtitles；没有转录就对时间线上有台词的"
-                "素材用 import_transcript，再 generate_subtitles。"
+                "先 read_dependencies 看现有字幕与文本样式："
+                "需要自动生成口播字幕时在 subtitles 阶段触发系统时间线字幕生成"
+                "（对最终时间线音频做 VAD/ASR）；否则根据现有字幕调整，"
+                "或用 add_text / update_item / delete_item 手动增删文本。"
                 "没有可识别语音时直接 add_text 写文案或 report_stage，"
                 "不要重复 probe_asset。"
             ),
@@ -1354,18 +1355,20 @@ def _read_speech_intervals(
     if ctx.stage == "subtitles":
         if transcripts:
             hint = (
-                "已有转录：直接 generate_subtitles；"
-                "不要用 probe_asset 找台词。"
+                "已有转录/字幕：需要自动生成口播字幕时在 subtitles 阶段触发"
+                "系统时间线字幕生成；否则根据现有字幕用 update_item / "
+                "add_text / delete_item 调整；不要用 probe_asset 找台词。"
             )
         elif speech_sources:
             hint = (
-                "分析结果里已有台词（见 speech_sources）："
-                "按 asset_id 调用 import_transcript，再 generate_subtitles；"
+                "分析结果里已有台词（见 speech_sources，只读参考）："
+                "需要自动生成口播字幕时在 subtitles 阶段触发系统时间线字幕生成；"
+                "否则根据现有字幕调整，或用 add_text 手动增删文本；"
                 "不要用 probe_asset 找台词。"
             )
         else:
             hint = (
-                "分析结果里没有可识别台词：用 add_text 写文案或 "
+                "没有可识别语音：根据现有字幕调整，或用 add_text 写文案 / "
                 "report_stage，不要重复 probe_asset。"
             )
     else:
@@ -1577,11 +1580,22 @@ def _validate_timeline(
         summary = (
             "结构校验通过"
             if not all_warnings
-            else f"通过，{len(all_warnings)} 条 warning"
+            else f"通过，{len(all_warnings)} 条 warning（不阻断提交）"
         )
+        warning_hint = ""
+        if all_warnings:
+            if any("素材余量不足" in warning for warning in all_warnings):
+                warning_hint = (
+                    " warning 不阻断提交。转场素材余量不足时优先用 update_transition "
+                    "改 alignment（start 只消耗 from 右侧余量，end 只消耗 to 左侧余量）"
+                    "或缩短 duration_ms；素材本身不够就保留 warning 直接 report_stage，"
+                    "不要反复修改片段出入点去消除 warning。"
+                )
+            else:
+                warning_hint = " warning 不阻断提交，不要为了消除 warning 反复改写。"
         next_hint = (
-            "结构校验通过；如需确认当前阶段约束，请调用 reconcile_storyboard，"
-            "满足阶段要求后调用 report_stage。"
+            "结构校验通过。" + warning_hint
+            + "满足当前阶段目标后调用 report_stage。"
         )
     return ok(
         "validate_timeline",

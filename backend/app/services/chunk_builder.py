@@ -339,10 +339,13 @@ def build_chunks(
 ) -> ChunkBuildResult:
     warnings: list[dict[str, Any]] = []
     chunks: list[BuiltChunk] = []
-    source_video = _as_str(_dict(detail.get("meta")).get("source_video")) or _as_str(
+    meta = _dict(detail.get("meta"))
+    source_video = _as_str(meta.get("source_video")) or _as_str(
         index.get("source_video")
     )
-    duration = _as_int(_dict(detail.get("meta")).get("duration_ms"))
+    duration = _as_int(meta.get("duration_ms"))
+    media_type = _as_str(meta.get("media_type")) or "video"
+    is_image = media_type == "image"
     scenes, scenes_by_id = _scene_map(detail)
     dimensions = _dict(detail.get("dimensions"))
     utterances = [
@@ -375,14 +378,15 @@ def build_chunks(
                 kind="overall",
                 ref="/overall",
                 text=overall_text,
-                start_ms=0,
-                end_ms=duration,
+                start_ms=None if is_image else 0,
+                end_ms=None if is_image else duration,
                 metadata={
                     "source_video": source_video,
                     "title": _as_str(_dict(detail.get("overall")).get("title")),
                     "content_type": _as_str(_dict(detail.get("overall")).get("content_type")),
                     "tone": _list(_dict(detail.get("overall")).get("tone")),
                     "keywords": _list(_dict(detail.get("overall")).get("keywords")),
+                    **({"media_type": media_type} if is_image else {}),
                 },
             )
         )

@@ -276,7 +276,7 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
       </p>
       <div class="transition-controls">
         <label>
-          类型
+          <span>类型</span>
           <el-select size="small" :model-value="type" @change="updateType($event as string)">
             <el-option
               v-for="entry in availableTypes"
@@ -287,7 +287,7 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
           </el-select>
         </label>
         <label>
-          对齐
+          <span>对齐</span>
           <el-select v-model="alignment" size="small" @change="commitAlignment">
             <el-option
               v-for="option in alignmentOptions"
@@ -300,7 +300,7 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
       </div>
       <div class="transition-controls">
         <label>
-          时长 ms（{{ durationMin }}–{{ durationMax }}）
+          <span>时长 ms（{{ durationMin }}–{{ durationMax }}）</span>
           <el-input-number
             v-model="duration"
             size="small"
@@ -317,7 +317,7 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
       </div>
       <div v-if="currentSpec?.params.length" class="transition-params">
         <label v-for="definition in currentSpec.params" :key="definition.name">
-          {{ definition.label ?? definition.name }}
+          <span>{{ definition.label ?? definition.name }}</span>
           <el-select
             v-if="definition.type === 'enum'"
             :model-value="paramValue(definition)"
@@ -367,7 +367,7 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
       <p v-else>选中同一轨道上首尾相接的两个片段，或点时间线上的转场条。</p>
       <div class="transition-controls">
         <label>
-          类型
+          <span>类型</span>
           <el-select :model-value="type" size="small" @change="chooseType($event as string)">
             <el-option
               v-for="entry in availableTypes"
@@ -378,7 +378,7 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
           </el-select>
         </label>
         <label>
-          对齐
+          <span>对齐</span>
           <el-select v-model="alignment" size="small">
             <el-option
               v-for="option in alignmentOptions"
@@ -391,7 +391,7 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
       </div>
       <div class="transition-controls">
         <label>
-          时长 ms（{{ durationMin }}–{{ durationMax }}）
+          <span>时长 ms（{{ durationMin }}–{{ durationMax }}）</span>
           <el-input-number
             v-model="duration"
             size="small"
@@ -404,7 +404,7 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
       </div>
       <div v-if="currentSpec?.params.length" class="transition-params">
         <label v-for="definition in currentSpec.params" :key="definition.name">
-          {{ definition.label ?? definition.name }}
+          <span>{{ definition.label ?? definition.name }}</span>
           <el-select
             v-if="definition.type === 'enum'"
             v-model="params[definition.name]"
@@ -861,4 +861,115 @@ function setParam(definition: TransitionParamDefinition, value: unknown): void {
   background: var(--bold-paper, #f3f0e4);
   border: 2px solid var(--bold-ink, #0a0a0a);
   box-shadow: none;
-}</style>
+}
+
+/* —— 紧凑重排：控件行内联；去掉旧皮肤给每个控件行整块加的纸底和粗边框 —— */
+.transition-inspector {
+  gap: 4px;
+}
+
+.transition-current,
+.transition-add {
+  padding: 2px 0 0;
+  color: var(--ink-700);
+  background: transparent;
+  border: 0;
+  font-size: 10px;
+  font-weight: 500;
+  cursor: default;
+}
+
+.transition-title strong {
+  font-size: 11px;
+}
+
+.transition-pair {
+  margin: 1px 0 3px;
+}
+
+.transition-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 3px 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.transition-controls label,
+.transition-params label {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-500);
+  font-size: 9px;
+}
+
+.transition-controls label > span,
+.transition-params label > span {
+  flex: 0 0 auto;
+  color: var(--ink-500);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.transition-controls label :deep(.el-select),
+.transition-controls label :deep(.el-input-number),
+.transition-params label :deep(.el-select),
+.transition-params label :deep(.el-input-number),
+.transition-params label :deep(.el-input) {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+
+.transition-length {
+  padding-bottom: 0;
+  font-size: 9px;
+}
+
+.transition-params {
+  display: grid;
+  gap: 3px;
+  margin: 3px 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.transition-add p {
+  margin: 0 0 3px;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.transition-note {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 3px 0 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.transition-list {
+  padding: 2px 0 4px;
+}
+
+.transition-row {
+  align-items: center;
+  padding: 3px 6px;
+  grid-template-columns: 56px 42px minmax(0, 1fr);
+}
+
+.transition-row span:first-child {
+  overflow: hidden;
+  color: var(--ink-900);
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

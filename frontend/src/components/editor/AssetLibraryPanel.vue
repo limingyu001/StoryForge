@@ -316,7 +316,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="loading" class="library-loading">
-      <span v-for="index in 4" :key="index" class="library-skeleton"></span>
+      <span v-for="index in 6" :key="index" class="library-skeleton"></span>
     </div>
 
     <div v-else-if="error" class="library-error">
@@ -492,6 +492,8 @@ onBeforeUnmount(() => {
   gap: 8px;
   overflow: auto;
   padding: 10px;
+  /* 卡片网格按面板自身宽度排 1/2/3 列（手机全宽面板和桌面窄栏都适用） */
+  container-type: inline-size;
 }
 
 .library-toolbar {
@@ -563,14 +565,14 @@ onBeforeUnmount(() => {
 }
 
 .library-loading {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
 }
 
 .library-skeleton {
-  height: 86px;
-  border-radius: 10px;
+  height: 150px;
+  border-radius: 8px;
   background: linear-gradient(90deg, #f4f6f3 25%, #eef2ee 50%, #f4f6f3 75%);
   background-size: 200% 100%;
   animation: library-shimmer 1.2s infinite;
@@ -614,15 +616,35 @@ onBeforeUnmount(() => {
 }
 
 .library-grid {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  /* 行高始终按卡片内容计算，避免网格容器高度受限时行被压扁 */
+  grid-auto-rows: max-content;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
   gap: 8px;
 }
 
+@container (min-width: 316px) {
+  .library-grid,
+  .library-loading {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 560px) {
+  .library-grid,
+  .library-loading {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 .library-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 8px;
   background: #fbfcfa;
   transition: border-color 160ms ease, background 160ms ease;
 }
@@ -635,7 +657,10 @@ onBeforeUnmount(() => {
 .card-media {
   position: relative;
   display: grid;
-  height: 74px;
+  width: 100%;
+  height: auto;
+  /* 封面窗口用 4:3，比 16:10 更高，卡片里的画面看得更清 */
+  aspect-ratio: 4 / 3;
   place-items: center;
   overflow: hidden;
   background: #1d2522;
@@ -655,11 +680,20 @@ onBeforeUnmount(() => {
 
 .effect-preview {
   display: flex;
+  max-width: 100%;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding: 0 6px;
   color: #d8e8df;
   font-family: var(--font-mono);
   font-size: 9px;
+}
+
+.effect-preview > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .effect-mark {
@@ -726,9 +760,11 @@ onBeforeUnmount(() => {
 
 .card-body {
   display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: 3px;
-  padding: 8px 9px 0;
+  gap: 2px;
+  padding: 5px 6px 0;
 }
 
 .card-body strong {
@@ -745,23 +781,27 @@ onBeforeUnmount(() => {
   overflow: hidden;
   color: var(--faint);
   font-size: 9px;
-  line-height: 1.45;
+  line-height: 1.35;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
 }
 
 .card-meta {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 1px 6px;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 8px;
 }
 
 .card-license {
+  overflow: hidden;
   color: var(--faint);
   font-size: 8px;
   line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card-tags {
@@ -782,7 +822,20 @@ onBeforeUnmount(() => {
 .card-foot {
   display: flex;
   justify-content: flex-end;
-  padding: 7px 9px 9px;
+  margin-top: auto;
+  padding: 4px 6px 6px;
+}
+
+.card-foot :deep(.el-button) {
+  width: 100%;
+  min-height: 22px !important;
+  height: 22px !important;
+  padding: 0 4px !important;
+  font-size: 10px !important;
+}
+
+.card-foot :deep(.el-button .el-icon) {
+  margin-right: 2px;
 }
 
 .library-pager {
@@ -1034,4 +1087,28 @@ onBeforeUnmount(() => {
   background: var(--bold-paper, #f3f0e4);
   border: 2px solid var(--bold-ink, #0a0a0a);
   box-shadow: none;
-}</style>
+}
+
+/* —— 字体预览：预览区大小不变，示例字改成跟随卡片宽度的大字（旧皮肤层把字号压成了 9px） —— */
+.card-media {
+  container-type: inline-size;
+}
+
+.font-preview {
+  width: 100%;
+  height: 100%;
+  padding: 0 6px;
+}
+
+.font-sample {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 30px;
+  font-size: clamp(22px, 21cqw, 36px);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

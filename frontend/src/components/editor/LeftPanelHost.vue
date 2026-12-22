@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, type Component } from 'vue'
 import {
-  ChatLineSquare,
   Collection,
   Film,
   FolderOpened,
@@ -10,10 +9,9 @@ import {
 import AssetLibraryPanel from '@/components/editor/AssetLibraryPanel.vue'
 import AssetPool from '@/components/editor/AssetPool.vue'
 import StoryboardPanel from '@/components/editor/StoryboardPanel.vue'
-import TranscriptPanel from '@/components/editor/TranscriptPanel.vue'
 import type { EditingAsset, EditingProject } from '@/types/editing'
 
-export type LeftPanelTab = 'assets' | 'library' | 'storyboard' | 'transcript'
+export type LeftPanelTab = 'assets' | 'library' | 'storyboard'
 
 const props = withDefaults(
   defineProps<{
@@ -44,10 +42,9 @@ const emit = defineEmits<{
 }>()
 
 const tabs: Array<{ key: LeftPanelTab; label: string; icon: Component }> = [
-  { key: 'assets', label: '素材', icon: FolderOpened },
+  { key: 'assets', label: '素材池', icon: FolderOpened },
   { key: 'library', label: '素材库', icon: Collection },
   { key: 'storyboard', label: '分镜', icon: Film },
-  { key: 'transcript', label: '转录', icon: ChatLineSquare },
 ]
 </script>
 
@@ -98,9 +95,6 @@ const tabs: Array<{ key: LeftPanelTab; label: string; icon: Component }> = [
       </div>
       <div v-show="tab === 'storyboard'" class="left-panel-pane">
         <StoryboardPanel />
-      </div>
-      <div v-show="tab === 'transcript'" class="left-panel-pane">
-        <TranscriptPanel />
       </div>
     </div>
   </div>

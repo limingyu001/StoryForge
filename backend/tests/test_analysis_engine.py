@@ -149,3 +149,26 @@ def test_timeout_terminates_process(tmp_path: Path, monkeypatch) -> None:
             output_dir=output,
             progress_path=output / "debug" / "progress.jsonl",
         )
+
+
+def test_build_command_image_mode(tmp_path: Path) -> None:
+    runner, storage, project_id, source = _make(tmp_path)
+    run_id = "run_" + "c" * 12
+    output = storage.ensure_analysis_run_dir(project_id, "media_" + "b" * 12, run_id)
+    progress = output / "debug" / "progress.jsonl"
+
+    image_command = runner.build_command(
+        source_path=source,
+        output_dir=output,
+        progress_path=progress,
+        media_type="image",
+    )
+    assert "--image" in image_command and "--video" not in image_command
+    assert str(source) in image_command
+
+    video_command = runner.build_command(
+        source_path=source,
+        output_dir=output,
+        progress_path=progress,
+    )
+    assert "--video" in video_command and "--image" not in video_command

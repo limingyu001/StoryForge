@@ -10,6 +10,7 @@ const props = defineProps<{
   durationMs: number
   fps: number
   hint: string
+  locked?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -25,7 +26,10 @@ const progressStyle = computed(() => ({
   }%`,
 }))
 
+const playbackDisabled = computed(() => !props.durationMs || Boolean(props.locked))
+
 function handleScrub(event: Event): void {
+  if (props.locked) return
   const value = Number((event.target as HTMLInputElement).value)
   if (!Number.isFinite(value)) return
   emit('scrub', value)
@@ -37,7 +41,7 @@ function handleScrub(event: Event): void {
     <button
       type="button"
       class="stage-play"
-      :disabled="!durationMs"
+      :disabled="playbackDisabled"
       :aria-label="playing ? '暂停' : '播放'"
       :title="playing ? '暂停（空格）' : '播放（空格）'"
       @click="emit('toggle')"
@@ -58,7 +62,7 @@ function handleScrub(event: Event): void {
       :max="Math.max(1, durationMs)"
       step="1"
       :value="playheadMs"
-      :disabled="!durationMs"
+      :disabled="playbackDisabled"
       aria-label="播放进度"
       :style="progressStyle"
       @input="handleScrub"

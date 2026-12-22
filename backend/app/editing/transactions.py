@@ -59,6 +59,7 @@ _TIMING_MUTATIONS = {
 
 def _transaction_mutated_item_ids(
     operations: list[TransactionOperation],
+    sequence=None,
 ) -> frozenset[str]:
     ids: set[str] = set()
     for operation in operations:
@@ -67,6 +68,22 @@ def _transaction_mutated_item_ids(
         item_id = operation.item_id or operation.payload.get("item_id")
         if isinstance(item_id, str) and item_id:
             ids.add(item_id)
+    if sequence is None or not ids:
+        return frozenset(ids)
+    # Linked A/V edits propagate to the twin item. Defer overlap checks for
+    # both halves together; otherwise a conflict surfaces only on the twin's
+    # track and reports an item id the caller never edited.
+    members_by_item: dict[str, list[str]] = {}
+    for group in getattr(sequence, "linked_groups", []) or []:
+        members = [
+            member_id
+            for member_id in getattr(group, "item_ids", [])
+            if isinstance(member_id, str) and member_id
+        ]
+        for member_id in members:
+            members_by_item[member_id] = members
+    for item_id in list(ids):
+        ids.update(members_by_item.get(item_id, ()))
     return frozenset(ids)
 
 
@@ -187,7 +204,7 @@ class TransactionMixin:
         buffer = TransactionBuffer()
         token = TRANSACTION_BUFFER.set(buffer)
         overlap_token = TRANSACTION_MUTATED_IDS.set(
-            _transaction_mutated_item_ids(operations)
+            _transaction_mutated_item_ids(operations, sequence)
         )
         local_ids: dict[str, str] = {}
         try:

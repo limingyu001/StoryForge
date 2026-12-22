@@ -154,7 +154,11 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
               <el-icon><Delete /></el-icon>
             </button>
           </div>
-          <p v-if="entryFor(effect.type)?.description" class="effect-description">
+          <p
+            v-if="entryFor(effect.type)?.description"
+            class="effect-description"
+            :title="entryFor(effect.type)?.description"
+          >
             {{ entryFor(effect.type)?.description }}
           </p>
           <div class="effect-params">
@@ -189,7 +193,10 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
           {{ entry.label }}
         </el-button>
       </div>
-      <p class="effect-note">
+      <p
+        class="effect-note"
+        title="这里只放不透明度/音量等核心效果；调色、模糊、锐化与 LUT 请用「滤镜」面板。"
+      >
         这里只放不透明度/音量等核心效果；调色、模糊、锐化与 LUT 请用「滤镜」面板。
       </p>
       <p v-if="editing.effectCatalogErrors.length" class="library-error">
@@ -489,4 +496,93 @@ async function removeEffect(effect: EditingEffect): Promise<void> {
   background: var(--bold-paper, #f3f0e4);
   border: 2px solid var(--bold-ink, #0a0a0a);
   box-shadow: none;
-}</style>
+}
+/* —— 紧凑重排：对象名一行、空态收成内联提示、参数块贴紧卡片 —— */
+.effect-item-name {
+  padding: 1px 0 4px;
+  color: var(--ink-700);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  border-bottom: 1px dashed var(--ed-line);
+}
+
+.effect-empty {
+  padding: 6px 8px;
+  color: var(--ink-500);
+  background: var(--ed-surface-2);
+  border: 1px dashed var(--ed-line-strong);
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.4;
+  text-align: left;
+}
+
+.effect-description {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 2px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.effect-head strong {
+  font-size: 11px;
+}
+
+.effect-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.effect-params {
+  margin-top: 0;
+  padding: 4px 5px;
+  gap: 3px 5px;
+  background: var(--ed-surface-2);
+  border: 1px solid var(--ed-line);
+  border-radius: 4px;
+}
+
+.effect-params label {
+  gap: 3px;
+}
+
+.effect-params :deep(.el-input-number) {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+
+.effect-add {
+  padding: 2px 0 0;
+  color: var(--ink-700);
+  background: transparent;
+  border: 0;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: default;
+}
+
+.effect-add > span {
+  color: var(--ink-500);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.effect-note {
+  display: -webkit-box;
+  overflow: hidden;
+  padding: 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.library-error {
+  margin: 0;
+  padding: 4px 6px;
+  font-size: 9px;
+  font-weight: 600;
+}
+</style>

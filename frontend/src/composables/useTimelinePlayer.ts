@@ -18,6 +18,7 @@ import {
   playbackRateFactor,
   speedAt,
 } from '@/utils/speedCurve'
+import { VIDEO_TRANSFORM_ORIGIN } from '@/utils/previewGeometry'
 import { transitionVisual, transitionWindow } from '@/utils/transitionPreview'
 
 const VIDEO_SLOT_MIN = 4
@@ -43,6 +44,7 @@ export interface TimelinePlayerOptions {
   transitionCatalog?: () => TransitionCatalogEntry[]
   playheadMs: () => number
   frameScale?: () => number
+  projectWidth?: () => number
   onPlayhead: (ms: number) => void
   onError?: (message: string) => void
 }
@@ -138,21 +140,6 @@ function videoEffectOpacity(item: EditingClipItem): number {
   return clamp(effectNumber(item, 'opacity', 'opacity', 1), 0, 1)
 }
 
-function anchorOrigin(anchor: string): string {
-  switch (anchor) {
-    case 'top_left':
-      return '0% 0%'
-    case 'top_right':
-      return '100% 0%'
-    case 'bottom_left':
-      return '0% 100%'
-    case 'bottom_right':
-      return '100% 100%'
-    default:
-      return '50% 50%'
-  }
-}
-
 function transitionRendererKind(
   type: string,
   catalog: TransitionCatalogEntry[],
@@ -212,6 +199,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
   let clockBasePerf = 0
   let lastEmittedMs = 0
   let slotSequence = VIDEO_SLOT_MIN
+  let monitorMuted = false
 
   const sequence = (): EditingSequence | null => options.sequence()
   const durationMs = (): number => Math.max(0, sequence()?.duration_ms ?? 0)
@@ -382,7 +370,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     return {
       opacity: String(opacity),
       transform: `translate(${values.x * scaleFactor}px, ${values.y * scaleFactor}px) rotate(${values.rotation}deg) scale(${values.scale})`,
-      transformOrigin: anchorOrigin(item.transform.anchor),
+      transformOrigin: VIDEO_TRANSFORM_ORIGIN,
       willChange: 'transform, opacity',
     }
   }
@@ -436,6 +424,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
         kind,
         transition.progress,
         transition.transition.params ?? {},
+        options.projectWidth?.() ?? 1920,
       )
       const baseZ = 10 + track.index * 4
       const fromLocal = timeMs - transition.fromItem.timeline_start_ms
@@ -718,6 +707,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
   function createAudioSlot(itemId: string): AudioSlotState {
     const element = new Audio()
     element.preload = 'auto'
+    element.muted = monitorMuted
     const slot: AudioSlotState = {
       element,
       itemId,
@@ -924,6 +914,22 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     else play()
   }
 
+  /** Exact playhead in milliseconds from the master clock (not the throttled store value). */
+  function getPositionMs(): number {
+    const duration = durationMs()
+    const raw = currentClockMs()
+    const bounded = duration > 0 ? clamp(raw, 0, duration) : Math.max(0, raw)
+    return Math.max(0, Math.round(bounded))
+  }
+
+  /** Mute all audio slots (playback keeps running) and remember the state for new slots. */
+  function setMonitorMuted(muted: boolean): void {
+    monitorMuted = Boolean(muted)
+    for (const slot of audioSlots.values()) {
+      slot.element.muted = monitorMuted
+    }
+  }
+
   // --- Video refs ----------------------------------------------------------
 
   function setVideoEl(index: number, element: unknown): void {
@@ -983,6 +989,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
 
   function resetPlayer(): void {
     isPlaying.value = false
+    monitorMuted = false
     if (frameHandle) {
       cancelAnimationFrame(frameHandle)
       frameHandle = 0
@@ -1052,5 +1059,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     play,
     pause,
     toggle,
+    getPositionMs,
+    setMonitorMuted,
   }
 }

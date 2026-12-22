@@ -527,8 +527,6 @@ _TARGET_OPTIONAL_OPERATIONS = {
     "update_text_style",
     "import_asset",
     "tts",
-    "import_transcript",
-    "generate_subtitles",
     "replace_clip_source",
 }
 

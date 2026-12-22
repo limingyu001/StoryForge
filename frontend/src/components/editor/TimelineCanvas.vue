@@ -25,7 +25,12 @@ import {
   clipDurationForRange,
   clipTimelineDurationMs,
 } from '@/utils/speedCurve'
-import { cachedThumbnail, loadThumbnail } from '@/utils/thumbnail'
+import { cachedThumbnail, DEFAULT_THUMBNAIL_WIDTH, loadThumbnail } from '@/utils/thumbnail'
+import {
+  clipFrameAspect,
+  clipFrameCount,
+  clipFrameTimes,
+} from '@/utils/timelineFrames'
 import { formatDuration, msToPx, pxToMs, snapToFrame } from '@/utils/time'
 
 const props = defineProps<{
@@ -45,6 +50,8 @@ const props = defineProps<{
   warnings: string[]
   speechIntervals?: SpeechInterval[]
   hasClipboard?: boolean
+  /** Recording in progress: ignore playhead clicks/drags until recording ends. */
+  recordingLocked?: boolean
 }>()
 
 const editDisabled = computed(() => props.disabled || Boolean(props.readonly))
@@ -125,6 +132,12 @@ interface MovingItem {
   duration: number
 }
 
+/** 视频轨片段上的一条缩略图条：每格对应素材里的一帧。 */
+interface ClipFrameStrip {
+  key: string
+  frames: Array<string | null>
+}
+
 interface DragState {
   mode: DragMode
   item: EditingItem
@@ -186,7 +199,10 @@ const dragTargetValid = ref(false)
 let dragState: DragState | null = null
 let ghostTimer: number | undefined
 
-const clipThumbnails = ref<Record<string, string>>({})
+const clipStrips = ref<Record<string, ClipFrameStrip>>({})
+/** 缩放停稳后的 pxPerSecond：缩略图条按它算格数，拖动缩放时不会每变一点就重新取帧。 */
+const settledPxPerSecond = ref(props.pxPerSecond)
+let frameRescaleTimer: number | undefined
 const menuVisible = ref(false)
 const menuX = ref(0)
 const menuY = ref(0)
@@ -389,33 +405,86 @@ function itemWarning(item: EditingItem): string | null {
   )
 }
 
+/** 落在音频轨上的片段：一律只看波形，不取缩略图（视频原声也一样）。 */
+const audioItemIds = computed(() => {
+  const ids = new Set<string>()
+  for (const track of props.sequence.tracks) {
+    if (track.type !== 'audio') continue
+    for (const item of track.items) ids.add(item.id)
+  }
+  return ids
+})
+
 function clipAssetUrl(item: EditingItem): string {
   if (!isClipItem(item) || !props.projectId) return ''
+  if (audioItemIds.value.has(item.id)) return ''
   const asset = props.assetsById[item.source.asset_id]
   if (!asset?.media_id || asset.type === 'audio') return ''
   return getMediaContentUrl(props.projectId, asset.media_id)
 }
 
-function clipThumbnail(item: EditingItem): string {
-  const url = clipAssetUrl(item)
-  return url ? clipThumbnails.value[url] ?? '' : ''
+const EMPTY_CLIP_FRAMES: Array<string | null> = []
+
+function clipFrames(item: EditingItem): Array<string | null> {
+  return clipStrips.value[item.id]?.frames ?? EMPTY_CLIP_FRAMES
 }
 
-function ensureClipThumbnails(): void {
+function applyClipFrame(itemId: string, key: string, index: number, data: string): void {
+  const current = clipStrips.value[itemId]
+  if (!current || current.key !== key || current.frames[index] === data) return
+  const frames = current.frames.slice()
+  frames[index] = data
+  clipStrips.value = { ...clipStrips.value, [itemId]: { key, frames } }
+}
+
+/**
+ * 视频轨缩略图条：按片段当前像素宽度和素材比例算出格数（横屏一格约 89px，竖屏一格
+ * 约 28px），沿素材入出点均匀取帧；每格按素材原始比例出图，竖屏整幅画面都能看到。
+ * 音频轨不在这里处理——它们只显示波形。
+ */
+function ensureClipFrames(): void {
+  if (!props.projectId) {
+    if (Object.keys(clipStrips.value).length) clipStrips.value = {}
+    return
+  }
+  const next: Record<string, ClipFrameStrip> = {}
   for (const track of props.sequence.tracks) {
+    if (track.type !== 'video') continue
     for (const item of track.items) {
+      if (!isClipItem(item)) continue
       const url = clipAssetUrl(item)
-      if (!url || clipThumbnails.value[url]) continue
-      const cached = cachedThumbnail(url)
-      if (cached) {
-        clipThumbnails.value[url] = cached
+      if (!url) continue
+      const asset = props.assetsById[item.source.asset_id]
+      if (asset?.type === 'image') {
+        next[item.id] = { key: url, frames: [url] }
         continue
       }
-      void loadThumbnail(url).then((data) => {
-        if (data) clipThumbnails.value[url] = data
+      const aspect = clipFrameAspect(asset)
+      const widthPx = msToPx(ghostDuration(item), settledPxPerSecond.value)
+      const count = clipFrameCount(widthPx, aspect)
+      const times = clipFrameTimes(item.source.in_ms, item.source.out_ms, count)
+      const key = `${url}|${times.map((seconds) => seconds.toFixed(3)).join(',')}`
+      const existing = clipStrips.value[item.id]
+      if (existing && existing.key === key) {
+        next[item.id] = existing
+        continue
+      }
+      const options = { nativeAspect: true }
+      const frames = times.map((seconds) =>
+        cachedThumbnail(url, seconds, 'seconds', DEFAULT_THUMBNAIL_WIDTH, options),
+      )
+      next[item.id] = { key, frames }
+      times.forEach((seconds, index) => {
+        if (frames[index]) return
+        void loadThumbnail(url, seconds, 'seconds', DEFAULT_THUMBNAIL_WIDTH, options).then(
+          (data) => {
+            if (data) applyClipFrame(item.id, key, index, data)
+          },
+        )
       })
     }
   }
+  clipStrips.value = next
 }
 
 function isItemSelected(item: EditingItem): boolean {
@@ -483,12 +552,14 @@ function itemClass(item: EditingItem): Record<string, boolean> {
     'clip--linked':
       Boolean(selectedGroupId.value) && item.linked_group_id === selectedGroupId.value,
     'clip--muted': !item.enabled,
-    'clip--audio': item.kind === 'clip' && props.sequence.tracks.some(
-      (track) => track.type === 'audio' && track.items.some((entry) => entry.id === item.id),
-    ),
+    'clip--audio': isClipItem(item) && audioItemIds.value.has(item.id),
+    'clip--original-audio':
+      isClipItem(item) &&
+      audioItemIds.value.has(item.id) &&
+      props.assetsById[item.source.asset_id]?.type === 'video',
     'clip--text': item.kind === 'text',
     'clip--overlay': item.kind === 'overlay',
-    'clip--image': isClipItem(item) && Boolean(clipThumbnail(item)),
+    'clip--image': isClipItem(item) && clipFrames(item).length > 0,
   }
 }
 
@@ -838,6 +909,7 @@ function openTransitionMenu(event: MouseEvent, transition: EditingTransition): v
 
 function onPlayheadDragMove(event: PointerEvent): void {
   if (!playheadDragging) return
+  if (props.recordingLocked) return
   emit('set-playhead', clampPlayhead(frameTimeAt(event.clientX)))
 }
 
@@ -852,7 +924,7 @@ function endPlayheadDrag(): void {
 }
 
 function startPlayheadDrag(event: PointerEvent): void {
-  if (props.disabled || event.button !== 0) return
+  if (props.disabled || props.recordingLocked || event.button !== 0) return
   event.preventDefault()
   event.stopPropagation()
   playheadDragging = true
@@ -937,7 +1009,7 @@ function clipsInRect(
 }
 
 function onLanePointerDown(event: PointerEvent): void {
-  if (props.disabled || event.button !== 0) return
+  if (props.disabled || props.recordingLocked || event.button !== 0) return
   if (
     event.target instanceof HTMLElement &&
     event.target.closest('.clip, .marker-dot, .transition-bar, .playhead')
@@ -1046,11 +1118,12 @@ function onScroll(): void {
 }
 
 function onMarkerLaneClick(event: PointerEvent): void {
-  if (props.disabled || event.button !== 0) return
+  if (props.disabled || props.recordingLocked || event.button !== 0) return
   emit('set-playhead', frameTimeAt(event.clientX))
 }
 
 function selectMarker(marker: EditingMarker): void {
+  if (props.recordingLocked) return
   emit('select-marker', marker.id)
   emit('set-playhead', marker.time_ms)
 }
@@ -1509,10 +1582,25 @@ watch(
   () => clearGhosts(),
 )
 
+/** 缩放停稳后再按新宽度重排缩略图条，避免拖动缩放时每次变化都重新取帧。 */
+const FRAME_RESCALE_DELAY_MS = 220
+
 watch(
-  () => props.sequence,
-  () => ensureClipThumbnails(),
+  () => [props.sequence, props.projectId, settledPxPerSecond.value] as const,
+  () => ensureClipFrames(),
   { immediate: true },
+)
+
+watch(
+  () => props.pxPerSecond,
+  (value) => {
+    if (value === settledPxPerSecond.value) return
+    if (frameRescaleTimer !== undefined) window.clearTimeout(frameRescaleTimer)
+    frameRescaleTimer = window.setTimeout(() => {
+      frameRescaleTimer = undefined
+      settledPxPerSecond.value = props.pxPerSecond
+    }, FRAME_RESCALE_DELAY_MS)
+  },
 )
 
 watch(
@@ -1538,6 +1626,7 @@ onBeforeUnmount(() => {
   headsWheelTarget?.removeEventListener('wheel', onWheel)
   headsWheelTarget = null
   if (ghostTimer !== undefined) window.clearTimeout(ghostTimer)
+  if (frameRescaleTimer !== undefined) window.clearTimeout(frameRescaleTimer)
 })
 </script>
 
@@ -1697,12 +1786,14 @@ onBeforeUnmount(() => {
             @pointerdown.stop="startDrag($event, item, track, 'move')"
             @contextmenu.stop.prevent="openClipMenu($event, item, track)"
           >
-            <div
-              v-if="clipThumbnail(item)"
-              class="clip-thumb"
-              :style="{ backgroundImage: `url('${clipThumbnail(item)}')` }"
-              aria-hidden="true"
-            ></div>
+            <div v-if="clipFrames(item).length" class="clip-thumb" aria-hidden="true">
+              <span
+                v-for="(frame, index) in clipFrames(item)"
+                :key="`${item.id}-frame-${index}`"
+                class="clip-frame"
+                :style="frame ? { backgroundImage: `url('${frame}')` } : undefined"
+              ></span>
+            </div>
             <div
               v-if="clipWaveform(item)"
               class="clip-wave"
@@ -1891,6 +1982,34 @@ onBeforeUnmount(() => {
   border-bottom: 0;
 }
 
+/* 音频轨没有画面缩略图，整轨压低，给时间线腾出更多轨道空间。 */
+.track-head--audio {
+  height: 46px;
+  gap: 1px;
+  padding: 0 6px;
+}
+
+.track-head--audio .track-name {
+  font-size: 10px;
+  line-height: 1.15;
+}
+
+.track-head--audio .track-type {
+  font-size: 8px;
+  line-height: 1.15;
+}
+
+.track-head--audio .track-buttons {
+  gap: 1px;
+  margin-top: 1px;
+}
+
+.track-head--audio .track-buttons button {
+  width: 14px;
+  height: 14px;
+  font-size: 7px;
+}
+
 .track-head--locked {
   background: #f7f3ee;
 }
@@ -2037,6 +2156,7 @@ onBeforeUnmount(() => {
 }
 
 .lane--audio {
+  height: 46px;
   background: #f2f5f1;
 }
 
@@ -2124,14 +2244,33 @@ onBeforeUnmount(() => {
   background: #f4f8fc;
 }
 
+.lane--audio .clip {
+  top: 4px;
+  height: 38px;
+  padding: 0 8px;
+}
+
+.lane--audio .lane-empty {
+  gap: 0;
+  font-size: 10px;
+}
+
+/* 缩略图条：每格是一帧，按片段宽度横向铺满（不再平铺同一张图） */
 .clip-thumb {
   position: absolute;
   inset: 0;
+  display: flex;
+  overflow: hidden;
   opacity: 0.5;
-  background-repeat: repeat-x;
-  background-position: left center;
-  background-size: auto 100%;
   pointer-events: none;
+}
+
+.clip-frame {
+  min-width: 0;
+  flex: 1 1 0;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
 }
 
 .clip-wave {

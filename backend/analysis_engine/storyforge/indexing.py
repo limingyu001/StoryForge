@@ -287,45 +287,58 @@ def _details(
     # the deprecated config values are only a fallback for offline runs.
     from .llm import describe_purpose, resolved_model
 
-    asr_info = describe_purpose("asr") or {}
-    asr_params = asr_info.get("params") if isinstance(asr_info.get("params"), dict) else {}
-    models = {
-        "visual": resolved_model("vision", config.visual.dashscope_model),
-        "vad": "silero-vad-onnx",
-        "asr": resolved_model("asr", config.speech.model),
-        "aggregation": resolved_model("vision", config.aggregation.model),
+    is_image = media.media_type == "image"
+    if is_image:
+        models = {"vision": resolved_model("vision", config.visual.dashscope_model)}
+        time_basis = {}
+        settings = {
+            "search_index_max_bytes": config.output.search_index_max_bytes,
+        }
+    else:
+        asr_info = describe_purpose("asr") or {}
+        asr_params = asr_info.get("params") if isinstance(asr_info.get("params"), dict) else {}
+        models = {
+            "visual": resolved_model("vision", config.visual.dashscope_model),
+            "vad": "silero-vad-onnx",
+            "asr": resolved_model("asr", config.speech.model),
+            "aggregation": resolved_model("vision", config.aggregation.model),
+        }
+        time_basis = {
+            "visual": "sampled_frame",
+            "audio": "sed_window",
+            "speech": "vad_utterance",
+        }
+        settings = {
+            "scan_interval_ms": config.visual.scan_interval_ms,
+            "frame_interval_ms": config.visual.frame_interval_ms,
+            "max_frames_per_segment": config.visual.max_frames_per_segment,
+            "change_min_span_ms": config.visual.change_min_span_ms,
+            "change_peak_min_gap_ms": config.visual.change_peak_min_gap_ms,
+            "vad_threshold": config.vad.threshold,
+            "vad_min_speech_ms": config.vad.min_speech_ms,
+            "asr_language": str(asr_params.get("language") or config.speech.language),
+            "search_index_max_bytes": config.output.search_index_max_bytes,
+        }
+
+    meta = {
+        "source_video": media.source_video.name,
+        "processing_mode": processing_mode,
+        "duration_ms": None if is_image else media.duration_ms,
+        "has_audio": False if is_image else media.has_audio,
+        "status": result.status,
+        "analyzed_at_utc": generated_at,
+        "models": models,
+        "time_basis": time_basis,
+        "settings": settings,
+        "warnings": _warnings(result),
     }
-    settings = {
-        "scan_interval_ms": config.visual.scan_interval_ms,
-        "frame_interval_ms": config.visual.frame_interval_ms,
-        "max_frames_per_segment": config.visual.max_frames_per_segment,
-        "change_min_span_ms": config.visual.change_min_span_ms,
-        "change_peak_min_gap_ms": config.visual.change_peak_min_gap_ms,
-        "vad_threshold": config.vad.threshold,
-        "vad_min_speech_ms": config.vad.min_speech_ms,
-        "asr_language": str(asr_params.get("language") or config.speech.language),
-        "search_index_max_bytes": config.output.search_index_max_bytes,
-    }
+    if is_image:
+        meta["media_type"] = "image"
 
     return {
         "schema_version": "2.0",
         "time_unit": "ms",
-        "meta": {
-            "source_video": media.source_video.name,
-            "processing_mode": processing_mode,
-            "duration_ms": media.duration_ms,
-            "has_audio": media.has_audio,
-            "status": result.status,
-            "analyzed_at_utc": generated_at,
-            "models": models,
-            "time_basis": {
-                "visual": "sampled_frame",
-                "audio": "sed_window",
-                "speech": "vad_utterance",
-            },
-            "settings": settings,
-            "warnings": _warnings(result),
-        },
+        "meta": meta,
         "overall": asdict(aggregation.overall),
         "scenes": scenes,
         "dimensions": {
@@ -393,6 +406,7 @@ def _index_overall(overall: dict) -> dict:
 
 def build_index(detail: dict, result: AnalysisResult, config: Config) -> dict:
     aggregation = result.aggregation
+    is_image = result.media.media_type == "image"
     scenes = detail["scenes"]
     index_scenes = [
         {
@@ -438,9 +452,13 @@ def build_index(detail: dict, result: AnalysisResult, config: Config) -> dict:
         "audio_event_count": len(detail["dimensions"]["audio"]["events"]),
         "key_moment_count": len(moments),
     }
+    index_overall = _index_overall(detail["overall"])
+    if is_image:
+        index_overall["summary"] = detail["overall"]["summary"]
     index = {
         "schema_version": "1.0",
         "time_unit": "ms",
+        **({"media_type": "image"} if is_image else {}),
         "detail_file": "analysis_detail.json",
         "detail_ref_format": "json_pointer",
         "lookup_hint": "python -m storyforge.lookup --index <this file> --scene <scene_id>",
@@ -456,7 +474,7 @@ def build_index(detail: dict, result: AnalysisResult, config: Config) -> dict:
             "overall": False,
             "key_moments": False,
         },
-        "overall": _index_overall(detail["overall"]),
+        "overall": index_overall,
         "scenes": index_scenes,
         "key_moments": moments,
         "facets": facets,
@@ -534,6 +552,8 @@ def _subset_scenes(index: dict, limit: int) -> None:
 
 def _trim_overall(index: dict) -> None:
     overall = index["overall"]
+    if "summary" in overall:
+        overall["summary"] = overall.get("summary", "")[:300]
     overall["tone"] = overall.get("tone", [])[:4]
     overall["keywords"] = overall.get("keywords", [])[:8]
     overall["main_subjects"] = overall.get("main_subjects", [])[:5]

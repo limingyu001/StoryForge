@@ -34,6 +34,7 @@ import {
   removeTransition as removeTransitionRequest,
   replaceAssetContent,
   saveWorkspace,
+  uploadRecording as uploadRecordingRequest,
   splitItem,
   undoEditing,
   unlinkGroup as unlinkGroupRequest,
@@ -65,6 +66,8 @@ import type {
   KeyframeEasing,
   RenderCreatePayload,
   RenderJob,
+  RecordingLandingResult,
+  RecordingUploadResult,
   RippleMode,
   RippleScope,
   SaveState,
@@ -87,6 +90,12 @@ const MIN_PX_PER_SECOND = 20
 const MAX_PX_PER_SECOND = 240
 const DEFAULT_PX_PER_SECOND = 60
 const CLIENT_ID_KEY = 'storyforge.editor.client_id'
+
+/**
+ * Uploaded recordings keyed by projectId + takeId. Retrying a failed landing
+ * reuses the already-uploaded media so a retry never duplicates the asset.
+ */
+const uploadedRecordings = new Map<string, RecordingUploadResult>()
 
 interface PendingKey {
   signature: string
@@ -158,6 +167,7 @@ export const useEditingStore = defineStore('editing', () => {
   const renderJobs = ref<RenderJob[]>([])
   const currentRender = ref<RenderJob | null>(null)
   const workspaceReady = ref(false)
+  const recordingLocked = ref(false)
 
   let pendingKey: PendingKey | null = null
   let workspaceTimer: number | undefined
@@ -1127,10 +1137,21 @@ export const useEditingStore = defineStore('editing', () => {
   async function performTransaction(
     operations: TransactionOperation[],
     signature: string,
+    options?: {
+      expectedRevision?: number
+      idempotencyKey?: string
+      skipBusyCheck?: boolean
+    },
   ): Promise<boolean> {
     const current = sequence.value
-    if (!current || !operations.length || saving.value) return false
-    const key = keyFor(`transaction:${signature}`)
+    if (
+      !current ||
+      !operations.length ||
+      (saving.value && !options?.skipBusyCheck)
+    ) {
+      return false
+    }
+    const key = options?.idempotencyKey ?? keyFor(`transaction:${signature}`)
     saving.value = true
     saveState.value = 'saving'
     error.value = ''
@@ -1138,7 +1159,7 @@ export const useEditingStore = defineStore('editing', () => {
       const response = await executeTransaction(projectId.value, {
         operations,
         sequence_id: current.id,
-        expected_revision: current.revision,
+        expected_revision: options?.expectedRevision ?? current.revision,
         idempotency_key: key,
       })
       if (!response.valid) {
@@ -1177,6 +1198,116 @@ export const useEditingStore = defineStore('editing', () => {
         saveState.value = 'error'
       }
       return false
+    } finally {
+      saving.value = false
+    }
+  }
+
+  async function landRecording(options: {
+    blob: Blob
+    name: string
+    durationMs: number
+    timelineStartMs: number
+    takeId: string
+  }): Promise<RecordingLandingResult | null> {
+    const current = sequence.value
+    if (!projectId.value || !project.value || !current) return null
+    if (saving.value) return null
+    const takeName = options.name.trim()
+    if (!takeName) {
+      error.value = '录音名称不能为空'
+      return null
+    }
+    const cacheKey = `${projectId.value}:${options.takeId}`
+    saving.value = true
+    saveState.value = 'saving'
+    error.value = ''
+    try {
+      let uploaded = uploadedRecordings.get(cacheKey)
+      if (!uploaded) {
+        uploaded = await uploadRecordingRequest(projectId.value, options.blob, {
+          name: takeName,
+          durationMs: options.durationMs,
+        })
+        uploadedRecordings.set(cacheKey, uploaded)
+      }
+
+      const synced = await syncAssets()
+      if (!synced) {
+        throw new Error(error.value || '录音素材同步失败，请刷新后再试')
+      }
+      const asset = project.value?.assets.find(
+        (item) => item.media_id === uploaded.media_id,
+      )
+      if (!asset) {
+        throw new Error('录音素材还没有同步到工程里，请刷新后再试')
+      }
+
+      const latestSequence = sequence.value
+      // The transaction API checks expected_revision against the sequence's
+      // revision (not the document-level project revision): syncAssets() above
+      // bumps the document revision when it adds the recording asset, while the
+      // sequence revision stays unchanged until the transaction lands.
+      const latestRevision = latestSequence?.revision
+      if (!latestSequence || typeof latestRevision !== 'number') {
+        throw new Error('当前工程尚未准备好，请稍后重试')
+      }
+      const trackIdsBefore = new Set(
+        latestSequence.tracks.map((track) => track.id),
+      )
+      const startMs = Math.max(0, Math.round(options.timelineStartMs))
+      const placed = await performTransaction(
+        [
+          {
+            op: 'add_item',
+            payload: {
+              kind: 'clip',
+              asset_id: asset.id,
+              track_id: null,
+              timeline_start_ms: startMs,
+              source_in_ms: 0,
+              source_out_ms: uploaded.duration_ms,
+              link_audio: false,
+              name: uploaded.name || takeName,
+            },
+          },
+        ],
+        `recording:${options.takeId}:${asset.id}:${startMs}`,
+        {
+          expectedRevision: latestRevision,
+          idempotencyKey: `recording:${options.takeId}`,
+          skipBusyCheck: true,
+        },
+      )
+      if (!placed) return null
+
+      const landedItemId = selectedItemId.value
+      const landedSequence = sequence.value
+      let trackName = ''
+      let createdTrack = false
+      let landedDurationMs = uploaded.duration_ms
+      if (landedItemId && landedSequence) {
+        for (const track of landedSequence.tracks) {
+          const item = track.items.find((entry) => entry.id === landedItemId)
+          if (!item) continue
+          trackName = track.name
+          createdTrack = !trackIdsBefore.has(track.id)
+          if (item.duration_ms > 0) landedDurationMs = item.duration_ms
+          break
+        }
+      }
+      saveState.value = 'saved'
+      return {
+        assetId: asset.id,
+        itemId: landedItemId ?? '',
+        trackName,
+        durationMs: landedDurationMs,
+        createdTrack,
+      }
+    } catch (raw) {
+      error.value = extractErrorMessage(raw)
+      saveState.value = 'error'
+      return null
     } finally {
       saving.value = false
     }
@@ -1685,6 +1816,8 @@ export const useEditingStore = defineStore('editing', () => {
     renderJobs.value = []
     currentRender.value = null
     clipboard.value = []
+    recordingLocked.value = false
+    uploadedRecordings.clear()
   }
 
   // Workspace can only be saved after the first load has applied its state.
@@ -1706,6 +1839,7 @@ export const useEditingStore = defineStore('editing', () => {
     saveState,
     error,
     conflict,
+    recordingLocked,
     selectedItemId,
     selectedItemIds,
     selectedAssetId,
@@ -1746,6 +1880,7 @@ export const useEditingStore = defineStore('editing', () => {
     syncAssets,
     importLibraryAsset,
     replaceAsset,
+    landRecording,
     undo,
     selectItem,
     selectItemOnly,

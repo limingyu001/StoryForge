@@ -5,6 +5,7 @@ import {
   transitionParam,
   transitionVisual,
   transitionWindow,
+  wipeSoftnessPercent,
 } from '@/utils/transitionPreview'
 
 function transition(overrides: Partial<EditingTransition> = {}): EditingTransition {
@@ -64,5 +65,19 @@ describe('transition preview compatibility', () => {
   it('reads params with fallback without mutating unknown values', () => {
     expect(transitionParam({ blur: 4 }, 'blur', 0)).toBe(4)
     expect(transitionParam({}, 'blur', 0)).toBe(0)
+  })
+
+  it('maps wipe softness from project pixels to frame percentage', () => {
+    expect(wipeSoftnessPercent(16, 1920)).toBeCloseTo(0.83333, 4)
+    expect(wipeSoftnessPercent(16, 960)).toBeCloseTo(1.66667, 4)
+    expect(wipeSoftnessPercent(0, 1920)).toBe(0)
+    const mask = transitionVisual(
+      'wipe',
+      0.5,
+      { direction: 'right', softness_px: 16 },
+      1920,
+    ).incoming.maskImage
+    expect(String(mask)).toContain('#000 50%')
+    expect(String(mask)).toMatch(/transparent 50\.833/)
   })
 })

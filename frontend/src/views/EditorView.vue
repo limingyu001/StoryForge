@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -19,15 +19,27 @@ import LeftDock from '@/components/editor/shell/LeftDock.vue'
 import RightDock from '@/components/editor/shell/RightDock.vue'
 import TimelinePanel from '@/components/editor/shell/TimelinePanel.vue'
 import VersionPanel from '@/components/editor/VersionPanel.vue'
+import { useRecordingSession } from '@/composables/useRecordingSession'
 import { useAgentStore } from '@/stores/agent'
 import { useEditingStore } from '@/stores/editing'
-import type { AssetSubTab, LeftCategory } from '@/utils/editorDock'
+import {
+  LAYOUT_RESIZE_STEP,
+  clampLeftPanelWidth,
+  clampRightPanelWidth,
+  clampTimelinePanelHeight,
+  editorLayoutStyle,
+  readEditorPanelSizes,
+  writeEditorPanelSizes,
+  type AssetSubTab,
+  type EditorPanelSizes,
+  type LeftCategory,
+} from '@/utils/editorDock'
 import { formatTimecode, msToPx, pxToMs } from '@/utils/time'
 import { validateVideoFile } from '@/utils/upload'
 
 type LeftTab = AssetSubTab
 type RightTab = InspectorTab
-type MobileTab = 'assets' | 'library' | 'storyboard' | 'transcript' | 'inspector' | 'versions' | 'ai'
+type MobileTab = 'assets' | 'library' | 'storyboard' | 'inspector' | 'versions' | 'ai'
 
 const route = useRoute()
 const router = useRouter()
@@ -89,6 +101,9 @@ const selectionLocked = computed(() => {
 })
 
 const previewRef = ref<InstanceType<typeof CenterStage> | null>(null)
+const { barProps: recordingBarProps, startRecording } = useRecordingSession({
+  getPlayer: () => previewRef.value,
+})
 
 function handleSlateCommand(command: string): void {
   if (command === 'ai') openAgent()
@@ -110,13 +125,12 @@ const rightTab = ref<RightTab>('clip')
 const shortcutsVisible = ref(false)
 const renderVisible = ref(false)
 const mobileTab = ref<MobileTab>('assets')
-// 左栏一级分类：素材（内含 素材池/素材库/分镜/转录 子项） / 字幕 / 转场。
+// 左栏一级分类：素材（内含 素材池/素材库/分镜 子项） / 字幕 / 转场。
 const leftCategory = ref<LeftCategory>('assets')
 const mobileTabs: Array<{ key: MobileTab; label: string }> = [
   { key: 'assets', label: '素材' },
   { key: 'library', label: '素材库' },
   { key: 'storyboard', label: '分镜' },
-  { key: 'transcript', label: '转录' },
   { key: 'inspector', label: '检查' },
   { key: 'versions', label: '版本' },
   { key: 'ai', label: 'AI' },
@@ -124,8 +138,7 @@ const mobileTabs: Array<{ key: MobileTab; label: string }> = [
 const mobileLeftTab = computed<LeftPanelTab>(() =>
   mobileTab.value === 'assets' ||
   mobileTab.value === 'library' ||
-  mobileTab.value === 'storyboard' ||
-  mobileTab.value === 'transcript'
+  mobileTab.value === 'storyboard'
     ? mobileTab.value
     : 'assets',
 )
@@ -135,6 +148,185 @@ let phoneQuery: MediaQueryList | null = null
 function syncPhoneMode(): void {
   isPhone.value = Boolean(phoneQuery?.matches)
 }
+
+/* ---------- 分栏拖拽：左栏宽度 / 右栏宽度（预览区宽）/ 时间线高度 ---------- */
+type LayoutResizeTarget = 'left' | 'right' | 'timeline'
+
+const layoutRef = ref<HTMLElement | null>(null)
+const leftColRef = ref<HTMLElement | null>(null)
+const rightColRef = ref<HTMLElement | null>(null)
+const timelineDockRef = ref<HTMLElement | null>(null)
+const panelSizes = reactive<EditorPanelSizes>(readEditorPanelSizes())
+const layoutViewport = reactive({ width: 0, height: 0 })
+const resizingPanel = ref<LayoutResizeTarget | null>(null)
+let resizeStart: {
+  x: number
+  y: number
+  left: number
+  right: number
+  timeline: number
+} | null = null
+let resizePrevious: EditorPanelSizes | null = null
+let resizeMoved = false
+let layoutObserver: ResizeObserver | null = null
+
+const panelSizesCustomized = computed(
+  () =>
+    panelSizes.left !== null &&
+    panelSizes.right !== null &&
+    panelSizes.timeline !== null,
+)
+
+const layoutStyle = computed(() => {
+  if (isPhone.value) return {}
+  return editorLayoutStyle(panelSizes, layoutViewport.width, layoutViewport.height)
+})
+
+function measureLayoutPanels(): EditorPanelSizes {
+  return {
+    left: leftColRef.value?.getBoundingClientRect().width ?? null,
+    right: rightColRef.value?.getBoundingClientRect().width ?? null,
+    timeline: timelineDockRef.value?.getBoundingClientRect().height ?? null,
+  }
+}
+
+/** 第一次拖动时把当前（CSS 默认）尺寸量下来，之后改的就是像素值。 */
+function capturePanelSizes(): boolean {
+  const measured = measureLayoutPanels()
+  if (!measured.left || !measured.right || !measured.timeline) return false
+  panelSizes.left = measured.left
+  panelSizes.right = measured.right
+  panelSizes.timeline = measured.timeline
+  return true
+}
+
+function clampedPanelSizes(): EditorPanelSizes {
+  if (panelSizes.left === null || panelSizes.right === null || panelSizes.timeline === null) {
+    return { left: panelSizes.left, right: panelSizes.right, timeline: panelSizes.timeline }
+  }
+  if (!(layoutViewport.width > 0) || !(layoutViewport.height > 0)) {
+    return { left: panelSizes.left, right: panelSizes.right, timeline: panelSizes.timeline }
+  }
+  const left = clampLeftPanelWidth(panelSizes.left, layoutViewport.width, panelSizes.right)
+  const right = clampRightPanelWidth(panelSizes.right, layoutViewport.width, left)
+  const timeline = clampTimelinePanelHeight(panelSizes.timeline, layoutViewport.height)
+  return { left, right, timeline }
+}
+
+function applyClampedSizes(): void {
+  const clamped = clampedPanelSizes()
+  panelSizes.left = clamped.left
+  panelSizes.right = clamped.right
+  panelSizes.timeline = clamped.timeline
+}
+
+function persistPanelSizes(): void {
+  applyClampedSizes()
+  writeEditorPanelSizes({
+    left: panelSizes.left,
+    right: panelSizes.right,
+    timeline: panelSizes.timeline,
+  })
+}
+
+function resetPanelSizes(): void {
+  panelSizes.left = null
+  panelSizes.right = null
+  panelSizes.timeline = null
+  writeEditorPanelSizes({ left: null, right: null, timeline: null })
+}
+
+function onLayoutPointerMove(event: PointerEvent): void {
+  const target = resizingPanel.value
+  const start = resizeStart
+  if (!target || !start) return
+  const dx = event.clientX - start.x
+  const dy = event.clientY - start.y
+  if (dx !== 0 || dy !== 0) resizeMoved = true
+  if (target === 'left') panelSizes.left = start.left + dx
+  else if (target === 'right') panelSizes.right = start.right - dx
+  else panelSizes.timeline = start.timeline - dy
+}
+
+function stopLayoutResize(): void {
+  if (!resizingPanel.value) return
+  resizingPanel.value = null
+  resizeStart = null
+  window.removeEventListener('pointermove', onLayoutPointerMove)
+  window.removeEventListener('pointerup', stopLayoutResize)
+  window.removeEventListener('pointercancel', stopLayoutResize)
+  if (!resizeMoved && resizePrevious) {
+    // 只是点了一下分隔条（例如为了双击复位）：恢复拖动前状态，不写持久化记录。
+    panelSizes.left = resizePrevious.left
+    panelSizes.right = resizePrevious.right
+    panelSizes.timeline = resizePrevious.timeline
+  } else {
+    persistPanelSizes()
+  }
+  resizePrevious = null
+  resizeMoved = false
+}
+
+function startLayoutResize(target: LayoutResizeTarget, event: PointerEvent): void {
+  if (event.button !== 0 || isPhone.value) return
+  event.preventDefault()
+  // preventDefault 会挡住默认聚焦，手动聚焦后方向键才能接着微调。
+  ;(event.currentTarget as HTMLElement | null)?.focus?.()
+  const previous: EditorPanelSizes = {
+    left: panelSizes.left,
+    right: panelSizes.right,
+    timeline: panelSizes.timeline,
+  }
+  if (panelSizesCustomized.value) {
+    applyClampedSizes()
+  } else if (!capturePanelSizes()) {
+    return
+  }
+  resizePrevious = previous
+  resizeMoved = false
+  resizingPanel.value = target
+  resizeStart = {
+    x: event.clientX,
+    y: event.clientY,
+    left: panelSizes.left ?? 0,
+    right: panelSizes.right ?? 0,
+    timeline: panelSizes.timeline ?? 0,
+  }
+  window.addEventListener('pointermove', onLayoutPointerMove)
+  window.addEventListener('pointerup', stopLayoutResize)
+  window.addEventListener('pointercancel', stopLayoutResize)
+}
+
+function nudgeLayoutPanel(target: LayoutResizeTarget, delta: number): void {
+  if (isPhone.value) return
+  if (!panelSizesCustomized.value && !capturePanelSizes()) return
+  applyClampedSizes()
+  if (!(layoutViewport.width > 0) || !(layoutViewport.height > 0)) return
+  const left = panelSizes.left ?? 0
+  const right = panelSizes.right ?? 0
+  const timeline = panelSizes.timeline ?? 0
+  if (target === 'left') {
+    panelSizes.left = clampLeftPanelWidth(left + delta, layoutViewport.width, right)
+  } else if (target === 'right') {
+    panelSizes.right = clampRightPanelWidth(right + delta, layoutViewport.width, left)
+  } else {
+    panelSizes.timeline = clampTimelinePanelHeight(timeline + delta, layoutViewport.height)
+  }
+  writeEditorPanelSizes(clampedPanelSizes())
+}
+
+watch(layoutRef, (element) => {
+  layoutObserver?.disconnect()
+  layoutObserver = null
+  if (!element || typeof ResizeObserver === 'undefined') return
+  layoutObserver = new ResizeObserver((entries) => {
+    const rect = entries[0]?.contentRect
+    if (!rect) return
+    layoutViewport.width = rect.width
+    layoutViewport.height = rect.height
+  })
+  layoutObserver.observe(element)
+})
 
 function openAgent(): void {
   // AI 导演面板常驻右栏上块；手机端仍走底部面板切换。
@@ -289,6 +481,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('pagehide', flushWorkspace)
   phoneQuery?.removeEventListener('change', syncPhoneMode)
+  stopLayoutResize()
+  layoutObserver?.disconnect()
+  layoutObserver = null
   agent.reset()
   flushWorkspace()
 })
@@ -860,6 +1055,10 @@ function handleKeydown(event: KeyboardEvent): void {
   if (store.saveState === 'conflict') return
   if (draftMode.value && event.key !== 'Escape') return
   if (shortcutsVisible.value && event.key !== 'Escape') return
+  if (store.recordingLocked) {
+    if (event.key === ' ') event.preventDefault()
+    return
+  }
 
   const plain = !event.ctrlKey && !event.metaKey && !event.altKey
 
@@ -964,25 +1163,19 @@ function handleKeydown(event: KeyboardEvent): void {
         :conflict="store.conflict"
         :error="store.error"
         :recovered-from="project.recovered_from"
-        :draft-available="draftAvailable"
-        :draft-mode="draftMode"
-        :agent-running="agent.running"
-        :agent-status="agent.status"
-        :draft-revision="agent.draftRevision ?? 0"
-        :agent-open="true"
-        :is-phone="isPhone"
         :project-check="projectCheck"
         :project-check-open="projectCheckOpen"
         @refresh="handleRefresh"
-        @toggle-draft="draftHidden = !draftHidden"
-        @open-agent="openAgent"
-        @cancel="agent.cancel(projectId)"
-        @discard="agent.discardDraft(projectId)"
         @close-check="projectCheckOpen = false"
       />
 
-      <div class="editor-layout">
-        <aside v-if="!isPhone" class="left-column">
+      <div
+        ref="layoutRef"
+        class="editor-layout"
+        :data-resizing="resizingPanel ?? undefined"
+        :style="layoutStyle"
+      >
+        <aside v-if="!isPhone" ref="leftColRef" class="left-column">
           <LeftDock
             v-model:category="leftCategory"
             v-model:tab="leftTab"
@@ -1019,13 +1212,14 @@ function handleKeydown(event: KeyboardEvent): void {
             :draft-mode="draftMode"
             :draft-revision="agent.draftRevision ?? 0"
             :conflict="store.saveState === 'conflict'"
+            :recording-locked="store.recordingLocked"
             @update-playhead="store.setPlayheadQuiet"
             @seek-playhead="store.setPlayhead"
             @show-shortcuts="shortcutsVisible = true"
           />
         </main>
 
-        <aside v-if="!isPhone" class="right-column">
+        <aside v-if="!isPhone" ref="rightColRef" class="right-column">
           <RightDock
             v-model:tab="rightTab"
             :project-id="projectId"
@@ -1039,15 +1233,17 @@ function handleKeydown(event: KeyboardEvent): void {
             :inspector-disabled="disabled || selectedTrackLocked"
             :track-type="store.selectedTrack?.type ?? null"
             :linked="Boolean(store.selectedGroup)"
+            :draft-mode="draftMode"
             @split="handleSplit"
             @delete="handleDelete"
             @unlink="handleUnlink"
             @agent-completed="handleAgentCompleted"
+            @toggle-draft="draftHidden = !draftHidden"
           />
         </aside>
 
+        <div ref="timelineDockRef" class="timeline-dock">
         <TimelinePanel
-          class="timeline-dock"
           :project-id="projectId"
           :sequence="displaySequence"
           :assets-by-id="displayAssetsById"
@@ -1071,6 +1267,8 @@ function handleKeydown(event: KeyboardEvent): void {
           :zoom-disabled="disabled && !draftMode"
           :checking="checkingProject"
           :fps="fps"
+          :recording-bar="recordingBarProps"
+          :recording-locked="store.recordingLocked"
           @select-item="store.selectItem"
           @select-item-only="store.selectItemOnly"
           @toggle-select="store.toggleItemSelection"
@@ -1106,18 +1304,61 @@ function handleKeydown(event: KeyboardEvent): void {
           @unlink="handleUnlink"
           @create-text="handleCreateText"
           @add-marker="handleAddMarker"
+          @record="startRecording"
           @check="handleCheckProject"
           @zoom-in="zoomIn"
           @zoom-out="zoomOut"
         />
+        </div>
+
+        <template v-if="!isPhone">
+          <div
+            class="layout-splitter layout-splitter--left"
+            :class="{ 'layout-splitter--active': resizingPanel === 'left' }"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖动调整左侧面板宽度，双击恢复默认"
+            title="拖动调整左侧面板宽度，双击恢复默认"
+            tabindex="0"
+            @pointerdown.stop="startLayoutResize('left', $event)"
+            @keydown.left.prevent="nudgeLayoutPanel('left', -LAYOUT_RESIZE_STEP)"
+            @keydown.right.prevent="nudgeLayoutPanel('left', LAYOUT_RESIZE_STEP)"
+            @dblclick="resetPanelSizes"
+          ><span class="layout-splitter__grip" aria-hidden="true"></span></div>
+          <div
+            class="layout-splitter layout-splitter--right"
+            :class="{ 'layout-splitter--active': resizingPanel === 'right' }"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖动调整预览区和右侧面板的宽度，双击恢复默认"
+            title="拖动调整预览区和右侧面板的宽度，双击恢复默认"
+            tabindex="0"
+            @pointerdown.stop="startLayoutResize('right', $event)"
+            @keydown.left.prevent="nudgeLayoutPanel('right', LAYOUT_RESIZE_STEP)"
+            @keydown.right.prevent="nudgeLayoutPanel('right', -LAYOUT_RESIZE_STEP)"
+            @dblclick="resetPanelSizes"
+          ><span class="layout-splitter__grip" aria-hidden="true"></span></div>
+          <div
+            class="layout-splitter layout-splitter--timeline"
+            :class="{ 'layout-splitter--active': resizingPanel === 'timeline' }"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="拖动调整时间线高度，双击恢复默认"
+            title="拖动调整时间线高度，双击恢复默认"
+            tabindex="0"
+            @pointerdown.stop="startLayoutResize('timeline', $event)"
+            @keydown.up.prevent="nudgeLayoutPanel('timeline', LAYOUT_RESIZE_STEP)"
+            @keydown.down.prevent="nudgeLayoutPanel('timeline', -LAYOUT_RESIZE_STEP)"
+            @dblclick="resetPanelSizes"
+          ><span class="layout-splitter__grip" aria-hidden="true"></span></div>
+        </template>
 
         <section v-if="isPhone" class="mobile-panel" aria-live="polite">
           <LeftPanelHost
             v-if="
               mobileTab === 'assets' ||
               mobileTab === 'library' ||
-              mobileTab === 'storyboard' ||
-              mobileTab === 'transcript'
+              mobileTab === 'storyboard'
             "
             :tab="mobileLeftTab"
             :project="project"
@@ -1159,6 +1400,8 @@ function handleKeydown(event: KeyboardEvent): void {
             :assets-by-id="store.assetsById"
             :selected-item-ids="store.selectedItemIds"
             :playhead-ms="store.playheadMs"
+            :draft-mode="draftMode"
+            @toggle-draft="draftHidden = !draftHidden"
           />
         </section>
 
@@ -1218,7 +1461,7 @@ function handleKeydown(event: KeyboardEvent): void {
   display: grid;
   min-height: 0;
   flex: 1 1 auto;
-  grid-template-columns: minmax(292px, 21.5vw) minmax(0, 1fr) minmax(326px, 24.5vw);
+  grid-template-columns: minmax(336px, 24vw) minmax(0, 1fr) minmax(326px, 24.5vw);
   grid-template-rows: minmax(0, 1fr) minmax(228px, 30vh);
   gap: 10px;
   padding: 10px 12px 12px;
@@ -1257,14 +1500,104 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 .timeline-dock {
+  display: flex;
   grid-column: 1 / 3;
   grid-row: 2;
   min-height: 0;
+  flex-direction: column;
   overflow: hidden;
   background: var(--ed-surface);
   border: 1px solid var(--ed-line-strong);
   border-radius: 6px;
   box-shadow: 0 12px 26px -22px rgba(35, 28, 22, 0.75);
+}
+
+.timeline-dock > :deep(*) {
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+/* ---------- 分栏分隔条：拖左栏宽度 / 右栏宽度（预览区宽）/ 时间线高度 ---------- */
+.layout-splitter {
+  position: relative;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  outline: none;
+}
+
+.layout-splitter--left {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: end;
+  width: 10px;
+  /* 正好盖住 .editor-layout 的 10px 列间距 */
+  margin-right: -10px;
+  cursor: col-resize;
+}
+
+.layout-splitter--right {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  justify-self: end;
+  width: 10px;
+  margin-right: -10px;
+  cursor: col-resize;
+}
+
+.layout-splitter--timeline {
+  grid-column: 1 / 3;
+  grid-row: 2;
+  align-self: start;
+  height: 10px;
+  margin-top: -10px;
+  cursor: row-resize;
+}
+
+.layout-splitter__grip {
+  background: var(--ed-line-strong);
+  border-radius: 999px;
+  transition: background-color var(--dur-fast, 120ms) ease;
+}
+
+.layout-splitter--left .layout-splitter__grip,
+.layout-splitter--right .layout-splitter__grip {
+  width: 3px;
+  height: 30px;
+}
+
+.layout-splitter--timeline .layout-splitter__grip {
+  width: 34px;
+  height: 3px;
+}
+
+.layout-splitter:hover .layout-splitter__grip,
+.layout-splitter:focus-visible .layout-splitter__grip,
+.layout-splitter--active .layout-splitter__grip {
+  background: var(--thread-600);
+}
+
+.layout-splitter:focus-visible {
+  outline: 2px solid var(--thread-600);
+  outline-offset: -2px;
+}
+
+/* 拖动时统一光标并禁止选中文字 */
+.editor-layout[data-resizing='left'],
+.editor-layout[data-resizing='left'] *,
+.editor-layout[data-resizing='right'],
+.editor-layout[data-resizing='right'] * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
+.editor-layout[data-resizing='timeline'],
+.editor-layout[data-resizing='timeline'] * {
+  cursor: row-resize !important;
+  user-select: none;
 }
 
 /* ---------- 手机竖屏 ---------- */
@@ -1403,21 +1736,21 @@ function handleKeydown(event: KeyboardEvent): void {
 @media (max-width: 1440px) {
   .editor-layout,
   .skeleton-grid {
-    grid-template-columns: minmax(280px, 21vw) minmax(0, 1fr) minmax(310px, 24vw);
+    grid-template-columns: minmax(320px, 23.5vw) minmax(0, 1fr) minmax(310px, 24vw);
   }
 }
 
 @media (max-width: 1280px) {
   .editor-layout,
   .skeleton-grid {
-    grid-template-columns: minmax(254px, 20vw) minmax(0, 1fr) minmax(290px, 24vw);
+    grid-template-columns: minmax(288px, 23vw) minmax(0, 1fr) minmax(290px, 24vw);
   }
 }
 
 @media (max-width: 1100px) {
   .editor-layout,
   .skeleton-grid {
-    grid-template-columns: 252px minmax(0, 1fr) 296px;
+    grid-template-columns: 284px minmax(0, 1fr) 296px;
   }
 }
 

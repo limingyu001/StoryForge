@@ -44,8 +44,6 @@ _OPERATION_STAGE = {
     "audio_edit": "audio",
     "duck_audio": "audio",
     "tts": "audio",
-    "import_transcript": "subtitles",
-    "generate_subtitles": "subtitles",
     "import_asset": "visual",
     "replace_clip_source": "fine_cut",
 }
@@ -58,8 +56,6 @@ TARGET_OPTIONAL_OPERATIONS = {
     "update_text_style",
     "import_asset",
     "tts",
-    "import_transcript",
-    "generate_subtitles",
     "replace_clip_source",
 }
 
@@ -72,8 +68,6 @@ COMPOSITE_OPERATIONS = {
     "duck_audio",
     "tts",
     "import_asset",
-    "import_transcript",
-    "generate_subtitles",
     "update_text_style",
     "replace_clip_source",
     # Animation is intentionally implemented by the editor agent, which

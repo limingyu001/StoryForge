@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Callable
 
 from app.editing.schema import EditingDocument, item_timeline_end_ms, sequence_duration_ms
-from app.rendering.compositor import TimelineRenderer
+from app.rendering.audio_mix import render_audio_mix
 from app.rendering.media import ffmpeg_bin
+from app.rendering.resources import asset_file_path
 
 
 #: backend/: the directory that holds both ``app/`` and ``model_gateway/``.
@@ -57,7 +58,12 @@ class TimelineSubtitleService:
     ) -> TimelineSubtitleResult:
         self._check_cancelled(cancelled)
         snapshot = document.model_copy(deep=True)
-        sequence = next(item for item in snapshot.sequences if item.id == sequence_id)
+        sequence = next(
+            (item for item in snapshot.sequences if item.id == sequence_id),
+            None,
+        )
+        if sequence is None:
+            raise TimelineSubtitleError("找不到时间线")
         snapshot.sequences = [sequence]
         # Old subtitle items can extend past the selected media. Use the media
         # timeline and the renderer's real audio composition for recognition.
@@ -81,7 +87,7 @@ class TimelineSubtitleService:
                 cuts.update((item.timeline_start_ms, item_timeline_end_ms(item)))
 
         if not audio_ids or duration_ms <= 0:
-            return TimelineSubtitleResult([], duration_ms, "ok", snapshot.settings.language, ["时间线没有可转录的原声"])
+            return TimelineSubtitleResult([], duration_ms, "ok", snapshot.settings.language, ["时间线没有可用于生成字幕的原声"])
 
         with tempfile.TemporaryDirectory(
             prefix="subtitle-asr-", dir=self.storage.project_dir(document.project_id)
@@ -89,16 +95,31 @@ class TimelineSubtitleService:
             root = Path(directory)
             mixed = root / "mixed.wav"
             mono = root / "dialogue.wav"
-            renderer = TimelineRenderer(
-                snapshot, project_id=document.project_id,
-                storage=self.storage, config=self.settings,
+            items_by_id = {
+                item.id: item
+                for track in snapshot.sequences[0].tracks
+                for item in track.items
+            }
+            assets = {asset.id: asset for asset in snapshot.assets.items}
+            if any(
+                asset_file_path(
+                    self.storage,
+                    document.project_id,
+                    assets.get(items_by_id[item_id].source.asset_id),
+                )
+                is None
+                for item_id in audio_ids
+                if item_id in items_by_id
+            ):
+                raise TimelineSubtitleError("时间线原声素材缺失，无法生成可靠字幕")
+            render_audio_mix(
+                snapshot,
+                project_id=document.project_id,
+                storage=self.storage,
+                config=self.settings,
+                output_path=mixed,
+                duration_ms=duration_ms,
             )
-            try:
-                if any(renderer.asset_path(renderer.items_by_id[item_id]) is None for item_id in audio_ids):
-                    raise TimelineSubtitleError("时间线原声素材缺失，无法生成可靠字幕")
-                renderer.render_audio(mixed, duration_ms)
-            finally:
-                renderer.close()
             self._check_cancelled(cancelled)
             self._run([
                 ffmpeg_bin(self.settings), "-v", "error", "-nostdin", "-y",
@@ -116,12 +137,12 @@ class TimelineSubtitleService:
                 # Unified model settings forwarded to the engine subprocess.
                 "--model-settings", str(self._model_settings_file()),
                 "--gateway-root", str(BACKEND_DIR),
-            ], cancelled=cancelled, error="剪后音轨 VAD/ASR 转录失败")
+            ], cancelled=cancelled, error="时间线音频 VAD/ASR 字幕识别失败")
             try:
                 payload = json.loads((root / "timeline_subtitles.json").read_text(encoding="utf-8"))
                 return self._parse_result(payload, duration_ms)
             except (OSError, ValueError, KeyError, TypeError) as error:
-                raise TimelineSubtitleError("剪后音轨转录结果无效") from error
+                raise TimelineSubtitleError("时间线字幕识别结果无效") from error
 
     def _model_settings_file(self) -> Path:
         """storage/model_settings.json shared with FastAPI (Settings default)."""
@@ -134,7 +155,7 @@ class TimelineSubtitleService:
     @staticmethod
     def _check_cancelled(cancelled: Callable[[], bool]) -> None:
         if cancelled():
-            raise TimelineSubtitleCancelled("已取消剪后音轨字幕转录")
+            raise TimelineSubtitleCancelled("已取消时间线字幕识别")
 
     def _run(self, command: list[str], *, cancelled, error: str) -> None:
         self._check_cancelled(cancelled)

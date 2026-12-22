@@ -158,6 +158,10 @@ class UpdateItemRequest(BaseModel):
     fade_out_ms: int | None = Field(default=None, ge=0)
     audio_envelope: list[AudioEnvelopePoint] | None = None
     linked: bool = True
+    # When a source/speed edit changes a clip's timeline duration, ripple
+    # shifts later items on the same track and on the linked A/V track by the
+    # same delta so cuts stay tight instead of overlapping.
+    ripple: bool = False
     expected_revision: int = Field(ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
 
@@ -314,7 +318,9 @@ class UpdateEffectRequest(BaseModel):
 
 
 class AddTransitionRequest(BaseModel):
-    track_id: str
+    # Optional: when omitted the track is inferred from the two items, which
+    # must still be adjacent clips on the same track.
+    track_id: str | None = None
     from_item_id: str
     to_item_id: str
     type: str | None = Field(default=None, min_length=1, max_length=64)
@@ -477,30 +483,7 @@ class BindStoryboardRequest(BaseModel):
 # --- Subtitle requests ----------------------------------------------------
 
 
-class ImportTranscriptRequest(BaseModel):
-    force: bool = False
-    expected_revision: int | None = Field(default=None, ge=1)
-    idempotency_key: str | None = Field(default=None, max_length=200)
-
-
-class UpdateSegmentRequest(BaseModel):
-    text: str | None = None
-    start_ms: int | None = Field(default=None, ge=0)
-    end_ms: int | None = None
-    speaker: str | None = None
-    expected_revision: int = Field(ge=1)
-    idempotency_key: str | None = Field(default=None, max_length=200)
-
-
 class GenerateSubtitlesRequest(BaseModel):
-    transcript_id: str
-    track_id: str | None = None
-    max_chars: int = Field(default=18, ge=1)
-    max_cps: float = Field(default=9.0, gt=0)
-    min_duration_ms: int = Field(default=800, ge=1)
-    max_duration_ms: int = Field(default=6000, ge=1)
-    gap_ms: int = Field(default=80, ge=0)
-    replace: bool = False
     expected_revision: int = Field(ge=1)
     idempotency_key: str | None = Field(default=None, max_length=200)
 

@@ -14,9 +14,52 @@ from app.effect_library.expressions import (
     evaluate_expression,
 )
 from app.effect_library.registry import PACKAGE_ROOT, set_effect_library
-from app.rendering.filters import apply_filter_chain, compile_filter_chain
+import shutil
+import subprocess
+import tempfile
+
+from app.rendering.ffmpeg_filters import build_ffmpeg_filter_plan
+from app.rendering.filters import compile_filter_chain
 from app.schemas.editing import EffectParam
 from editing_helpers import make_item
+
+
+def _render_filter_via_ffmpeg(frame: Image.Image, item) -> Image.Image:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is required")
+    with tempfile.TemporaryDirectory(prefix="sf-filter-test-") as directory:
+        root = Path(directory)
+        source = root / "in.png"
+        target = root / "out.png"
+        frame.convert("RGBA").save(source)
+        plan = build_ffmpeg_filter_plan(
+            compile_filter_chain(item),
+            pixel_scale=1.0,
+            directory=root,
+            stem=item.id,
+        )
+        command = [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(source),
+            "-vf",
+            ",".join(["format=rgba", *plan.filters]),
+            "-frames:v",
+            "1",
+            "-update",
+            "1",
+            str(target),
+        ]
+        subprocess.run(
+            command,
+            cwd=str(plan.cwd) if plan.cwd is not None else None,
+            check=True,
+        )
+        with Image.open(target) as opened:
+            return opened.convert("RGBA").copy()
 
 
 @pytest.fixture
@@ -211,16 +254,19 @@ def test_filter_matrix_and_curve_render() -> None:
             },
         )
     ]
-    chain = compile_filter_chain(item)
     frame = Image.new("RGBA", (1, 1), (255, 0, 0, 255))
-    result = apply_filter_chain(frame, chain).getpixel((0, 0))
+    result = _render_filter_via_ffmpeg(frame, item).getpixel((0, 0))
     # Rec.709 red luma = 0.2126 -> 54/255 after rounding.
     assert result[0] == result[1] == result[2] == pytest.approx(54, abs=1)
     assert result[3] == 255
 
     item.effects[0].params["strength"] = EffectParam(mode="static", value=0.0)
-    chain = compile_filter_chain(item)
-    assert apply_filter_chain(frame, chain).getpixel((0, 0)) == (255, 0, 0, 255)
+    assert _render_filter_via_ffmpeg(frame, item).getpixel((0, 0)) == (
+        255,
+        0,
+        0,
+        255,
+    )
 
 def test_add_library_filter_effect(
     sqlite_factory, project_media, analysis_run, editing_service
@@ -381,27 +427,21 @@ def test_blur_sharpen_lut_and_color_correct_render() -> None:
 
     canvas = Image.new("RGB", (41, 41), (20, 20, 20))
     canvas.putpixel((20, 20), (255, 255, 255))
-    blurred = apply_filter_chain(
-        canvas.convert("RGBA"), compile_filter_chain(blur_item)
-    )
+    blurred = _render_filter_via_ffmpeg(canvas.convert("RGBA"), blur_item)
     assert blurred.getpixel((18, 20))[0] > 20
     assert blurred.getpixel((0, 0))[0] <= blurred.getpixel((18, 20))[0]
 
-    sharpened = apply_filter_chain(
-        canvas.convert("RGBA"), compile_filter_chain(sharp_item)
-    )
+    sharpened = _render_filter_via_ffmpeg(canvas.convert("RGBA"), sharp_item)
     assert sharpened.getpixel((20, 20))[0] >= 255
 
     red = Image.new("RGBA", (1, 1), (255, 0, 0, 255))
-    lutted = apply_filter_chain(red, compile_filter_chain(lut_item)).getpixel((0, 0))
+    lutted = _render_filter_via_ffmpeg(red, lut_item).getpixel((0, 0))
     assert lutted[0] == 255
     assert lutted[1] < lutted[0]
     assert lutted[2] < lutted[1]
 
     grey = Image.new("RGBA", (1, 1), (64, 64, 64, 255))
-    corrected = apply_filter_chain(
-        grey, compile_filter_chain(correct_item)
-    ).getpixel((0, 0))
+    corrected = _render_filter_via_ffmpeg(grey, correct_item).getpixel((0, 0))
     assert corrected[0] == pytest.approx(128, abs=2)
     assert corrected[1] == pytest.approx(128, abs=2)
     assert corrected[2] == pytest.approx(128, abs=2)

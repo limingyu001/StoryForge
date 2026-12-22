@@ -5,11 +5,15 @@ import ElementPlus, { ID_INJECTION_KEY, ZINDEX_INJECTION_KEY } from 'element-plu
 import { describe, expect, it } from 'vitest'
 
 import RightDock from '@/components/editor/shell/RightDock.vue'
+import { useAgentStore } from '@/stores/agent'
 import { rightDockStyleFor } from '@/utils/editorDock'
 
 type RightDockProps = InstanceType<typeof RightDock>['$props']
 
-async function render(props: RightDockProps): Promise<string> {
+async function render(
+  props: RightDockProps,
+  seed?: () => void,
+): Promise<string> {
   const app = createSSRApp(
     defineComponent({ setup: () => () => h(RightDock, props) }),
   )
@@ -19,6 +23,7 @@ async function render(props: RightDockProps): Promise<string> {
   app.provide(ID_INJECTION_KEY, { prefix: 1, current: 0 })
   app.provide(ZINDEX_INJECTION_KEY, { current: 0 })
   setActivePinia(pinia)
+  seed?.()
   return renderToString(app)
 }
 
@@ -35,6 +40,7 @@ const base = {
   inspectorDisabled: false,
   trackType: null,
   linked: false,
+  draftMode: false,
 }
 
 describe('RightDock', () => {
@@ -66,6 +72,59 @@ describe('RightDock', () => {
     expect(html).toContain('版本')
     expect(html).toContain('inspector-tabs')
     expect(html).not.toContain('inspector-rail')
+  })
+
+  it('shows the working strip inside the AI panel while a turn runs', async () => {
+    const html = await render({ ...base, projectId: 'p1' }, () => {
+      const agent = useAgentStore()
+      agent.turn = {
+        turn_id: 't1',
+        project_id: 'p1',
+        session_id: 's1',
+        status: 'running',
+        stage: null,
+        draft_id: null,
+        input: {},
+        result: {},
+        error_code: null,
+        error_message: null,
+        tokens_in: 0,
+        tokens_out: 0,
+        cost_usd: 0,
+        model: '',
+        prompt_version: '',
+        started_at: null,
+        finished_at: null,
+        updated_at: null,
+      }
+    })
+    expect(html).toContain('AI 正在工作')
+    expect(html).toContain('ai-working')
+  })
+
+  it('hides the working strip when the agent is idle', async () => {
+    const html = await render({ ...base, projectId: 'p1' })
+    expect(html).not.toContain('AI 正在工作')
+  })
+
+  it('carries the draft switch inside the AI panel instead of a top banner', async () => {
+    const html = await render({ ...base, projectId: 'p1' }, () => {
+      const agent = useAgentStore()
+      agent.draftProject = {
+        project_id: 'p1',
+        project_name: '港口黄昏',
+        schema_version: 1,
+        revision: 1,
+        assets: [],
+        fonts: [],
+        text_styles: [],
+        sequences: [],
+      } as never
+      agent.draftRevision = 4
+    })
+    expect(html).toContain('查看 AI 草稿')
+    expect(html).toContain('AI 草稿 r4')
+    expect(html).not.toContain('editor-banner')
   })
 })
 

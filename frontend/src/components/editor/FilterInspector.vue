@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Delete, Plus, Refresh } from '@element-plus/icons-vue'
+import { Delete, Plus } from '@element-plus/icons-vue'
 
 import { useEditingStore } from '@/stores/editing'
 import {
@@ -170,17 +170,6 @@ function paramPercent(
 
 <template>
   <section class="filter-inspector">
-    <header class="filter-head">
-      <div>
-        <h2>滤镜</h2>
-        <p>颜色矩阵、曲线、模糊/锐化与 3D LUT；按列表顺序叠加。</p>
-      </div>
-      <el-button size="small" text @click="editing.refreshLibraries">
-        <el-icon><Refresh /></el-icon>
-        刷新素材库
-      </el-button>
-    </header>
-
     <div v-if="!videoClip" class="filter-empty">
       <span class="empty-mark">镜</span>
       <strong>先选中一个视频片段</strong>
@@ -190,7 +179,7 @@ function paramPercent(
     <template v-else>
       <div class="filter-section">
         <div class="section-head">
-          <span>当前滤镜</span>
+          <span>当前滤镜<em v-if="applied.length">{{ applied.length }}</em></span>
           <button
             v-if="applied.length"
             type="button"
@@ -230,13 +219,15 @@ function paramPercent(
               <el-icon><Delete /></el-icon>
             </button>
           </div>
-          <p v-if="entry.description" class="applied-desc">{{ entry.description }}</p>
+          <p v-if="entry.description" class="applied-desc" :title="entry.description">{{ entry.description }}</p>
           <div class="param-list">
-            <label v-for="(_param, name) in effect.params" :key="name">
-              <div class="param-label">
-                <span>{{ definition(entry, String(name))?.label ?? name }}</span>
-                <em>{{ draftValue(effect, String(name)).toFixed(2) }}</em>
-              </div>
+            <label v-for="(_param, name) in effect.params" :key="name" class="param-row">
+              <span
+                class="param-name"
+                :title="definition(entry, String(name))?.label ?? String(name)"
+              >
+                {{ definition(entry, String(name))?.label ?? name }}
+              </span>
               <el-slider
                 :model-value="paramPercent(entry, effect, String(name))"
                 :min="0"
@@ -267,13 +258,24 @@ function paramPercent(
                   )
                 "
               />
+              <em>{{ draftValue(effect, String(name)).toFixed(2) }}</em>
             </label>
           </div>
         </article>
       </div>
 
       <div class="filter-section">
-        <div class="section-head"><span>可用滤镜</span></div>
+        <div class="section-head">
+          <span>可用滤镜<em v-if="filters.length">{{ filters.length }}</em></span>
+          <button
+            type="button"
+            class="text-button"
+            title="刷新在线素材库目录"
+            @click="editing.refreshLibraries"
+          >
+            刷新素材库
+          </button>
+        </div>
         <div class="filter-gallery">
           <button
             v-for="entry in filters"
@@ -372,7 +374,7 @@ function paramPercent(
 }
 
 .filter-empty--inline {
-  padding: 12px 4px;
+  padding: 4px 2px;
   align-items: flex-start;
   font-size: 9px;
   text-align: left;
@@ -386,9 +388,18 @@ function paramPercent(
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 7px;
+  margin-bottom: 4px;
   color: var(--text-soft);
   font-size: 10px;
+  font-weight: 600;
+}
+
+.section-head em {
+  margin-left: 4px;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-style: normal;
   font-weight: 600;
 }
 
@@ -406,8 +417,8 @@ function paramPercent(
 }
 
 .applied-filter {
-  margin-bottom: 8px;
-  padding: 9px;
+  margin-bottom: 4px;
+  padding: 6px 7px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: #fbfcfa;
@@ -420,15 +431,15 @@ function paramPercent(
 .applied-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
 }
 
 .filter-swatch {
   flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
+  width: 20px;
+  height: 20px;
   border: 1px solid rgba(38, 50, 45, 0.12);
-  border-radius: 8px;
+  border-radius: 6px;
 }
 
 .applied-title {
@@ -465,60 +476,76 @@ function paramPercent(
 }
 
 .applied-desc {
-  margin-top: 5px;
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 2px;
   color: var(--faint);
   font-size: 8px;
-  line-height: 1.5;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
 }
 
+/* 参数行：标签 | 滑块 | 数值 三列并排一行，比上下两行省一半高度。 */
 .param-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin-top: 7px;
+  gap: 0;
+  margin-top: 3px;
 }
 
-.param-label {
-  display: flex;
+.param-row {
+  display: grid;
+  min-height: 22px;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 9px;
+  grid-template-columns: 60px minmax(0, 1fr) 34px;
 }
 
-.param-label em {
+.param-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.param-row em {
   color: var(--text-soft);
   font-family: var(--font-mono);
+  font-size: 9px;
   font-style: normal;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
-.param-list :deep(.el-slider) {
+.param-row :deep(.el-slider) {
   height: 18px;
 }
 
-.param-list :deep(.el-slider__button) {
+.param-row :deep(.el-slider__button) {
   width: 10px;
   height: 10px;
 }
 
-.param-list :deep(.el-slider__runway) {
+.param-row :deep(.el-slider__runway) {
   height: 4px;
 }
 
 .filter-gallery {
   display: grid;
-  gap: 6px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
 }
 
 .filter-card {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
-  padding: 7px;
+  padding: 4px 5px;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: 6px;
   text-align: left;
   background: #ffffff;
   cursor: pointer;

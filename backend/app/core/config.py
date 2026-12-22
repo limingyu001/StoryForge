@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     analysis_max_concurrency: int = Field(default=1, ge=1, le=4)
     analysis_keep_runs: int = Field(default=2, ge=1, le=20)
     analysis_auto_start: bool = False
+    # Feature flag: allow image media to enter the analysis queue.
+    enable_image_analysis: bool = False
 
     # --- Rendering / media tooling ---
     ffmpeg_bin: str = "ffmpeg"
@@ -70,6 +72,11 @@ class Settings(BaseSettings):
     # resvg CLI used to rasterize SVG art-text templates for export.
     resvg_bin: str = "resvg"
     resvg_timeout_seconds: float = Field(default=20.0, ge=1)
+    # Write render_stats.json next to output.mp4 with per-stage timings.
+    render_stats_enabled: bool = False
+    # Encoder overrides for benchmarking; defaults match the render contract.
+    render_video_encoder: str = "libx264"
+    render_video_preset: str = "veryfast"
 
     # --- Unified model settings (single source of truth) ---------------
     # Runtime model configuration lives ONLY in storage/model_settings.json.
@@ -92,6 +99,11 @@ class Settings(BaseSettings):
     # Optional fallback font used by the export renderer when a text style
     # does not reference a project font and the legacy family map misses.
     editing_default_font_path: str = ""
+    # --- Voice recordings saved from the editing workbench ----------------
+    # The browser encodes recordings as 48 kHz 16-bit PCM WAV. These caps
+    # bound upload size and duration on the server.
+    max_recording_duration_ms: int = Field(default=600_000, ge=1)
+    max_recording_bytes: int = Field(default=100 * 1024 * 1024, ge=1)
 
     # --- Director / editor agents ---------------------------------------
     # The agent loop uses an OpenAI-compatible chat-completions endpoint and a

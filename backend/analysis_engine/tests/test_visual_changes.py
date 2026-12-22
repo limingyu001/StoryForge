@@ -8,6 +8,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import cv2
+import numpy as np
+
 from storyforge.config import load_config
 from storyforge.contracts import Frame, Segment, TimeSpan
 from storyforge.keys import ApiKeys
@@ -325,6 +328,140 @@ class VisualCacheTests(unittest.TestCase):
         with patch("storyforge.visual._FRAME_PROMPT_VERSION", "changed-test-prompt"):
             self.run_summary()
         self.assertEqual(self.client.calls, 4)
+
+
+class NearDuplicateCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.out = Path(self.temp.name)
+        self.config = replace(
+            load_config(ROOT / "config.json").visual,
+            enable_model_frame_compression=False,
+        )
+        self.segment = Segment("s", TimeSpan(0, 4000))
+        self.frames = self.make_frames()
+        self.client = FakeClient(self.summary_payload())
+
+    def make_frames(self):
+        frames_dir = self.out / "frames"
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        colors = ((0, 0, 255), (0, 0, 255), (255, 0, 0))
+        frames = []
+        for index, color in enumerate(colors):
+            timestamp = index * 1000
+            relative = f"frames/f{timestamp:08d}.jpg"
+            image = np.full((180, 320, 3), color, dtype=np.uint8)
+            ok, encoded = cv2.imencode(".jpg", image)
+            self.assertTrue(ok)
+            encoded.tofile(str(self.out / relative))
+            frames.append(
+                Frame(
+                    timestamp,
+                    relative,
+                    frame_id=f"f{timestamp:08d}",
+                )
+            )
+        return frames
+
+    @staticmethod
+    def summary_payload():
+        return json.dumps(
+            {
+                "summary": "固定摘要",
+                "changes": [
+                    {
+                        "start_ms": 0,
+                        "end_ms": 2000,
+                        "frame_ids": ["f00000000", "f00002000"],
+                        "description": "画面由红变蓝",
+                        "confidence": 0.9,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    def run_summary(self, config=None, client=None, *, no_client=False):
+        fake = client or self.client
+        if no_client:
+            vision = patch(
+                "storyforge.visual._vision_client",
+                side_effect=AssertionError("no model client on hit"),
+            )
+        else:
+            vision = patch(
+                "storyforge.visual._vision_client", return_value=fake
+            )
+        with patch(
+            "storyforge.visual._model_name",
+            return_value=self.config.dashscope_model,
+        ), vision:
+            return summarize_segment(
+                self.segment,
+                self.frames,
+                self.out,
+                config or self.config,
+                ApiKeys(dashscope="fake"),
+            )
+
+    def test_near_duplicate_warm_run_restores_mapping_and_hits_summary_cache(self):
+        first = self.run_summary()
+        self.assertEqual(self.client.calls, 2)
+        first_by_id = {frame.frame_id: frame for frame in first.frames}
+        self.assertEqual(
+            first_by_id["f00001000"].near_duplicate_of, "f00000000"
+        )
+        self.assertIsNone(first_by_id["f00000000"].near_duplicate_of)
+        self.assertIsNone(first_by_id["f00002000"].near_duplicate_of)
+        self.assertEqual(
+            first_by_id["f00001000"].description,
+            first_by_id["f00000000"].description,
+        )
+
+        cache = json.loads(
+            (self.out / "cache/frame_descriptions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            cache["frames/f00001000.jpg"]["near_duplicate_of"], "f00000000"
+        )
+        self.assertIsNone(cache["frames/f00000000.jpg"]["near_duplicate_of"])
+
+        calls_before = self.client.calls
+        second = self.run_summary(no_client=True)
+        self.assertEqual(self.client.calls, calls_before)
+        self.assertEqual(second, first)
+        second_by_id = {frame.frame_id: frame for frame in second.frames}
+        self.assertEqual(
+            second_by_id["f00001000"].near_duplicate_of, "f00000000"
+        )
+        audit = json.loads(
+            (self.out / "debug/visual_change_audit.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(audit["segments"]["s"]["source"], "cache")
+
+    def test_old_cache_entries_without_near_duplicate_field_still_hit(self):
+        config = replace(self.config, enable_near_duplicate_filter=False)
+        first = self.run_summary(config)
+        self.assertEqual(self.client.calls, 2)
+        path = self.out / "cache/frame_descriptions.json"
+        cache = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(len(cache), 3)
+        for entry in cache.values():
+            entry.pop("near_duplicate_of", None)
+        path.write_text(json.dumps(cache), encoding="utf-8")
+
+        calls_before = self.client.calls
+        second = self.run_summary(config, no_client=True)
+        self.assertEqual(self.client.calls, calls_before)
+        self.assertEqual(second, first)
+        self.assertTrue(
+            all(frame.near_duplicate_of is None for frame in second.frames)
+        )
+        audit = json.loads(
+            (self.out / "debug/visual_change_audit.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(audit["segments"]["s"]["source"], "cache")
 
 
 if __name__ == "__main__":

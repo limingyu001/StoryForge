@@ -120,11 +120,57 @@ def validate(root: Path, *, max_index_bytes: int = 8192) -> dict:
     if not isinstance(meta.get("warnings"), list):
         raise ValueError("meta.warnings 必须是数组")
     demo = meta.get("processing_mode") == "demo"
+    media_type = meta.get("media_type", "video")
+    if media_type not in ("video", "image"):
+        raise ValueError("meta.media_type 不安全")
+    image = media_type == "image"
 
     scenes = detail["scenes"]
     visual = detail["dimensions"]["visual"]
     audio = detail["dimensions"]["audio"]
     speech = detail["dimensions"]["speech"]
+    if image:
+        if duration is not None:
+            raise ValueError("图片结果 meta.duration_ms 必须为 null")
+        if meta.get("has_audio") is not False:
+            raise ValueError("图片结果 meta.has_audio 必须为 false")
+        overall = detail.get("overall")
+        if (
+            not isinstance(overall, dict)
+            or not isinstance(overall.get("summary"), str)
+            or not overall["summary"].strip()
+        ):
+            raise ValueError("图片结果缺少 overall.summary")
+        if index.get("media_type") != "image":
+            raise ValueError("图片索引缺少 media_type=image")
+        index_overall = index.get("overall")
+        if (
+            not isinstance(index_overall, dict)
+            or not isinstance(index_overall.get("summary"), str)
+            or not index_overall["summary"].strip()
+        ):
+            raise ValueError("图片索引缺少 overall.summary")
+        if scenes or detail.get("key_moments") or detail.get("timeline"):
+            raise ValueError("图片结果的 scenes/key_moments/timeline 必须为空数组")
+        if (
+            visual.get("segments")
+            or visual.get("changes")
+            or visual.get("change_signals")
+            or audio.get("events")
+            or audio.get("clips")
+            or speech.get("utterances")
+        ):
+            raise ValueError("图片结果不应包含视频/音频/语音明细")
+        if index.get("scenes") or index.get("key_moments") or index.get("transcript_outline"):
+            raise ValueError("图片索引的 scenes/key_moments/transcript_outline 必须为空数组")
+        stats = index.get("stats", {})
+        if any(
+            stats.get(key, 0) != 0
+            for key in ("scene_count", "utterance_count", "audio_event_count", "key_moment_count")
+        ):
+            raise ValueError("图片索引 stats 必须全为 0")
+    elif type(duration) is not int or duration < 0:
+        raise ValueError("meta.duration_ms 必须是整数毫秒")
     scene_ids = [scene["scene_id"] for scene in scenes]
     if len(scene_ids) != len(set(scene_ids)):
         raise ValueError("scene_id 重复")

@@ -12,8 +12,7 @@ from app.editing.schema import (
     TransformKeyframe,
 )
 from app.editing.text_layout import migrate_text_positions
-from app.rendering.text_render import render_text_block, render_text_layer
-from app.rendering.compositor import TimelineRenderer
+from app.rendering.engine import render_frame
 from editing_helpers import NOW, SUBTITLE_TRACK_ID, make_document
 
 
@@ -150,55 +149,64 @@ def test_inline_style_is_baked_and_keeps_anchor() -> None:
     assert migrated.text_styles[0].position.y_pct == 50
 
 
-def test_subtitle_position_survives_reduced_export_resolution(storage, editing_config) -> None:
+def _bright_bbox(image) -> tuple[int, int, int, int]:
+    import numpy as np
+
+    array = np.asarray(image.convert("RGB"), dtype=np.int16)
+    mask = array.max(axis=2) > 40
+    ys, xs = np.where(mask)
+    assert len(xs) > 0
+    return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+
+
+def _frame(document, storage, editing_config, *, width, height, time_ms=0):
+    return render_frame(
+        document,
+        project_id=document.project_id,
+        storage=storage,
+        config=editing_config,
+        time_ms=time_ms,
+        width=width,
+        height=height,
+    )
+
+
+def test_subtitle_position_survives_reduced_export_resolution(
+    storage, editing_config
+) -> None:
     document, style, item = _text_document()
     style.position.anchor = "center"
     item.transform = ItemTransform(y=614.4)
-    renderer = TimelineRenderer(document, project_id=document.project_id, storage=storage, config=editing_config)
-    smaller = TimelineRenderer(document, project_id=document.project_id, storage=storage, config=editing_config, width=540, height=960)
-    original = renderer.text_frame(1000)
-    reduced = smaller.text_frame(1000)
-    assert original is not None and reduced is not None
-    original_box = original.getchannel("A").getbbox()
-    reduced_box = reduced.getchannel("A").getbbox()
-    assert original_box is not None and reduced_box is not None
-    assert reduced.size == (540, 960)
-    assert all(abs(a / 2 - b) <= 4 for a, b in zip(original_box, reduced_box))
-
-
-def test_render_ignores_legacy_style_position() -> None:
-    item = TextItem(
-        id="itm_000000000002",
-        kind="text",
-        timeline_start_ms=0,
-        duration_ms=2000,
-        text=TextItemText(content="居中测试"),
-        created_at=NOW,
-        updated_at=NOW,
+    original_box = _bright_bbox(
+        _frame(document, storage, editing_config, width=1080, height=1920, time_ms=1000)
     )
-    legacy = TextVisualStyle(font=TextStyleFont(size_px=40))
-    legacy.position.x_pct = 20
-    legacy.position.y_pct = 82
-    centered = TextVisualStyle(font=TextStyleFont(size_px=40))
-
-    legacy_block = render_text_block(item, legacy, 640, 360)
-    centered_block = render_text_block(item, centered, 640, 360)
-    assert (
-        legacy_block.image.tobytes() == centered_block.image.tobytes()
+    reduced_box = _bright_bbox(
+        _frame(document, storage, editing_config, width=540, height=960, time_ms=1000)
+    )
+    assert all(
+        abs(a / 2 - b) <= 4 for a, b in zip(original_box, reduced_box)
     )
 
-    legacy_layer = render_text_layer(item, legacy, 640, 360, 0, legacy_block)
-    centered_layer = render_text_layer(
-        item, centered, 640, 360, 0, centered_block
-    )
-    assert legacy_layer.tobytes() == centered_layer.tobytes()
-    assert legacy_layer.getbbox() is not None
 
+def test_render_ignores_legacy_style_position(storage, editing_config) -> None:
+    document, style, item = _text_document()
+    document.sequences[0].format.width = 640
+    document.sequences[0].format.height = 360
+    item.transform = ItemTransform()
+    style.position.anchor = "center"
+
+    style.position.x_pct = 20
+    style.position.y_pct = 82
+    legacy = _frame(document, storage, editing_config, width=640, height=360)
+
+    style.position.x_pct = 50
+    style.position.y_pct = 50
+    centered = _frame(document, storage, editing_config, width=640, height=360)
+    assert legacy.tobytes() == centered.tobytes()
+
+    centered_box = _bright_bbox(centered)
     item.transform.y = 0.32 * 360
-    moved_layer = render_text_layer(item, centered, 640, 360, 0, centered_block)
-    centered_bbox = centered_layer.getbbox()
-    moved_bbox = moved_layer.getbbox()
-    assert centered_bbox is not None and moved_bbox is not None
-    assert moved_bbox[1] - centered_bbox[1] == pytest.approx(
-        0.32 * 360, abs=2
+    moved_box = _bright_bbox(
+        _frame(document, storage, editing_config, width=640, height=360)
     )
+    assert moved_box[1] - centered_box[1] == pytest.approx(0.32 * 360, abs=2)

@@ -97,27 +97,30 @@ async function removeCheckpoint(id: string): Promise<void> {
 
 <template>
   <section class="version-panel">
-    <header class="panel-head">
-      <div>
-        <h2>版本</h2>
-        <p>项目级完整快照，可随时回退</p>
-      </div>
-      <el-button size="small" text @click="versions.load">
-        <el-icon><Refresh /></el-icon>
-      </el-button>
-    </header>
-
     <div class="version-create">
-      <el-input v-model="name" size="small" placeholder="版本名，比如：粗剪 v1" />
-      <el-input
-        v-model="description"
-        size="small"
-        placeholder="描述（可选）"
-        class="version-desc"
-      />
-      <el-button size="small" type="primary" :loading="versions.busy" @click="create">
-        创建版本
-      </el-button>
+      <div class="version-create__row">
+        <el-input v-model="name" size="small" placeholder="版本名，比如：粗剪 v1" />
+        <el-button size="small" type="primary" :loading="versions.busy" @click="create">
+          创建版本
+        </el-button>
+      </div>
+      <div class="version-create__row">
+        <el-input
+          v-model="description"
+          size="small"
+          placeholder="描述（可选）"
+          class="version-desc"
+        />
+        <el-button
+          size="small"
+          text
+          title="刷新版本列表"
+          aria-label="刷新版本列表"
+          @click="versions.load"
+        >
+          <el-icon><Refresh /></el-icon>
+        </el-button>
+      </div>
     </div>
 
     <div class="version-list">
@@ -505,4 +508,109 @@ async function removeCheckpoint(id: string): Promise<void> {
   background: var(--bold-paper, #f3f0e4);
   border: 2px solid var(--bold-ink, #0a0a0a);
   box-shadow: none;
-}</style>
+}
+/* —— 紧凑重排：去掉只剩刷新按钮的标题行；创建区收成两行 —— */
+.version-panel {
+  gap: 4px;
+}
+
+.version-create {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0;
+  color: var(--ink-900);
+  background: transparent;
+  border: 0;
+  font-size: 10px;
+  font-weight: 500;
+  cursor: default;
+}
+
+.version-create__row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.version-create__row :deep(.el-input) {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+
+.version-create__row :deep(.el-button) {
+  flex: 0 0 auto;
+}
+
+.version-create__row :deep(.el-button.is-text) {
+  width: 24px;
+  padding: 0;
+}
+
+.version-list {
+  gap: 3px;
+  padding: 0;
+}
+
+.version-row {
+  gap: 4px;
+  border-width: 1px;
+  border-radius: 4px;
+}
+
+.version-row:last-child {
+  border-bottom-width: 1px;
+}
+
+.version-copy strong {
+  font-size: 10px;
+}
+
+.version-copy span {
+  font-size: 8px;
+}
+
+.version-actions :deep(.el-button) {
+  min-height: 20px !important;
+  padding: 0 4px !important;
+}
+
+.advanced-toggle {
+  padding: 2px 0;
+  border-bottom-width: 1px;
+  font-size: 9px;
+}
+
+.checkpoint-block,
+.change-block {
+  gap: 2px;
+  padding: 4px 6px;
+  border-width: 1px;
+  border-radius: 4px;
+}
+
+.checkpoint-row,
+.change-row {
+  padding: 2px 4px;
+  border-width: 0 0 1px 0;
+  font-size: 9px;
+}
+
+.checkpoint-row:last-child,
+.change-row:last-child {
+  border-bottom-width: 0;
+}
+
+.version-empty {
+  padding: 8px;
+  font-size: 10px;
+}
+
+.version-error {
+  margin: 0;
+  padding: 4px 6px;
+  font-size: 9px;
+}
+</style>

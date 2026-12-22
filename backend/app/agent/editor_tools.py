@@ -39,7 +39,6 @@ from app.editing.text_layout import (
     transform_for_position,
 )
 from app.schemas.editing import (
-    GenerateSubtitlesRequest,
     TransactionOperation,
     UpdateTextStyleRequest,
 )
@@ -939,6 +938,35 @@ def _execute(
                 f"再修改 {candidate or '当前片段'}；"
                 "不能靠排在后面的操作消除前面已经产生的重叠。"
             )
+        try:
+            sequence = ctx.current_sequence()
+            located = {
+                item.id: item
+                for track in (sequence.tracks if sequence is not None else [])
+                for item in track.items
+            }
+            touched_ids = {
+                str(operation.item_id or operation.payload.get("item_id") or "")
+                for operation in operations
+            }
+            if any(
+                located[item_id].linked_group_id
+                for item_id in touched_ids
+                if item_id in located
+            ):
+                hint += (
+                    " 视频与原声是联动片段（linked_group），改任一方会同步"
+                    "另一方；错误已按你正在编辑的片段报告，不要改用另一条"
+                    "联动轨的 item_id 重试。"
+                )
+        except Exception:
+            pass
+        if conflict:
+            hint += (
+                " 修剪/延长片段时可保持时长不变（source_in_ms 与 "
+                "source_out_ms 同量增减），或给 update_item 加 ripple=true "
+                "顺移同轨和联动轨的后续片段。"
+            )
         raise AgentToolError(
             message,
             code="EDITING_ITEM_OVERLAP",
@@ -951,7 +979,22 @@ def _execute(
     except EditingValidationError as exc:
         issues = list(exc.issues)
         hint = "按 issues 修正参数；不要原样重复同一批操作。"
-        if any(
+        if any("同轨片段重叠" in issue for issue in issues):
+            hint = (
+                "按 issues 修正：同轨片段重叠说明这批操作结束后仍有片段"
+                "重叠，整批未生效。修剪/延长片段时保持时长不变（source_in_ms "
+                "与 source_out_ms 同量增减），或给 update_item 加 ripple=true "
+                "顺移同轨和联动轨的后续片段；不要原样重发同一批操作。"
+            )
+        elif any("首尾相接" in issue for issue in issues):
+            hint = (
+                "按 issues 修正：修改片段出入点/时长后切点位置变了，导致转场两端"
+                "不再首尾相接（出现空隙或重叠）。保持片段时长不变（source_in_ms 与 "
+                "source_out_ms 同量增减），或给 update_item 加 ripple=true 让同轨和"
+                "联动轨的后续片段顺移，切点就会保持相接；不要只改一侧出入点，"
+                "也不要原样重发同一批操作。"
+            )
+        elif any(
             "效果参数" in issue
             and ("必须是数字" in issue or "keyframes" in issue)
             for issue in issues
@@ -1502,80 +1545,6 @@ def _duck_audio(
             )
         ],
         tool="duck_audio",
-    )
-
-
-def _import_transcript(
-    ctx: AgentContext, args: dict[str, Any]
-) -> dict[str, Any]:
-    asset_id = str(args.get("asset_id") or "").strip()
-    if not asset_id:
-        raise AgentToolError(
-            "import_transcript 需要 asset_id",
-            code="AGENT_INVALID_ARGUMENT",
-        )
-    draft = ctx.require_draft()
-    result = ctx.editing_service.import_draft_transcript(
-        ctx.db,
-        ctx.project,
-        draft.draft_id,
-        asset_id=asset_id,
-        force=bool(args.get("force")),
-    )
-    _announce_draft(ctx, result)
-    transcript = result.payload.get("transcript") or {}
-    return ok(
-        "import_transcript",
-        f"导入转录 {transcript.get('id')}，{len(transcript.get('segments') or [])} 个句段",
-        {
-            "draft_id": draft.draft_id,
-            "draft_revision": result.draft_revision,
-            "transcript": transcript,
-        },
-        warnings=list(result.warnings),
-        next_hint="调用 generate_subtitles 生成字幕片段",
-    )
-
-
-def _generate_subtitles(
-    ctx: AgentContext, args: dict[str, Any]
-) -> dict[str, Any]:
-    _require_subtitle_stage(ctx)
-    transcript_id = str(args.get("transcript_id") or "").strip()
-    if not transcript_id:
-        raise AgentToolError(
-            "generate_subtitles 需要 transcript_id",
-            code="AGENT_INVALID_ARGUMENT",
-        )
-    request = GenerateSubtitlesRequest(
-        transcript_id=transcript_id,
-        track_id=args.get("track_id"),
-        max_chars=int(args.get("max_chars") or 18),
-        max_cps=float(args.get("max_cps") or 9.0),
-        min_duration_ms=int(args.get("min_duration_ms") or 800),
-        max_duration_ms=int(args.get("max_duration_ms") or 6000),
-        gap_ms=int(args.get("gap_ms") or 80),
-        replace=bool(args.get("replace")),
-        expected_revision=1,
-    )
-    draft = ctx.require_draft()
-    result = ctx.editing_service.generate_draft_subtitles(
-        ctx.project.id, draft.draft_id, request
-    )
-    _announce_draft(ctx, result)
-    created_ids = _item_ids(result.created_items)
-    return ok(
-        "generate_subtitles",
-        f"生成 {len(created_ids)} 条字幕（草稿 r{result.draft_revision}）",
-        {
-            "draft_id": draft.draft_id,
-            "draft_revision": result.draft_revision,
-            "transcript_id": transcript_id,
-            "created_item_ids": created_ids,
-            "deleted_item_ids": list(result.deleted_item_ids),
-        },
-        warnings=list(result.warnings),
-        next_hint="检查字幕轨是否重叠；需要样式时用 update_text_style",
     )
 
 
@@ -2219,10 +2188,6 @@ def _run_operation(
         return _audio_edit(ctx, params)
     if name == "duck_audio":
         return _duck_audio(ctx, params)
-    if name == "import_transcript":
-        return _import_transcript(ctx, params)
-    if name == "generate_subtitles":
-        return _generate_subtitles(ctx, params)
     if name == "update_text_style":
         return _update_text_style(ctx, params)
     if name == "tts":
@@ -2557,47 +2522,6 @@ def build_editor_toolbox(stage: str = "first_cut") -> Toolbox:
                 _update_text_style,
                 category="write",
                 stage=["subtitles", "visual"],
-            )
-        )
-    if stage == "subtitles":
-        box.register(
-            ToolSpec(
-                "import_transcript",
-                "把素材分析的语音句段导入为工程转录",
-                {
-                    "type": "object",
-                    "properties": {
-                        "asset_id": {"type": "string"},
-                        "force": {"type": "boolean"},
-                    },
-                    "required": ["asset_id"],
-                },
-                _import_transcript,
-                category="write",
-                stage=["subtitles"],
-            )
-        )
-        box.register(
-            ToolSpec(
-                "generate_subtitles",
-                "按转录生成字幕片段",
-                {
-                    "type": "object",
-                    "properties": {
-                        "transcript_id": {"type": "string"},
-                        "track_id": {"type": "string"},
-                        "max_chars": {"type": "integer"},
-                        "max_cps": {"type": "number"},
-                        "min_duration_ms": {"type": "integer"},
-                        "max_duration_ms": {"type": "integer"},
-                        "gap_ms": {"type": "integer"},
-                        "replace": {"type": "boolean"},
-                    },
-                    "required": ["transcript_id"],
-                },
-                _generate_subtitles,
-                category="write",
-                stage=["subtitles"],
             )
         )
     return box

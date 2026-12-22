@@ -15,7 +15,7 @@ import type {
 
 export type LeftCategory = 'assets' | 'subtitle' | 'transition'
 
-export type AssetSubTab = 'assets' | 'library' | 'storyboard' | 'transcript'
+export type AssetSubTab = 'assets' | 'library' | 'storyboard'
 
 export const LEFT_CATEGORIES: ReadonlyArray<{ key: LeftCategory; label: string }> = [
   { key: 'assets', label: '素材' },
@@ -27,7 +27,6 @@ export const ASSET_SUB_TABS: ReadonlyArray<{ key: AssetSubTab; label: string }> 
   { key: 'assets', label: '素材池' },
   { key: 'library', label: '素材库' },
   { key: 'storyboard', label: '分镜' },
-  { key: 'transcript', label: '转录' },
 ]
 
 export const RIGHT_DOCK_STORAGE_KEY = 'storyforge.editor.rightDock.ratio'
@@ -144,3 +143,141 @@ export function subtitleItemsForTracks(
     .filter((item): item is EditingTextItem => isTextItem(item))
     .sort((a, b) => a.timeline_start_ms - b.timeline_start_ms)
 }
+
+/* ===== 工作台分栏拖拽：左栏宽度 / 右栏宽度 / 时间线高度 =====
+   桌面端（>1023px）允许拖动三处分隔：左栏右缘、预览区右缘（右栏左缘）、时间线上缘。
+   尺寸以像素持久化；拖动时按当前布局容器尺寸夹紧，保证预览区永远留得下。 */
+
+export const EDITOR_LAYOUT_STORAGE_KEY = 'storyforge.editor.layout.sizes'
+/** 与 EditorView 中 .editor-layout 的 gap 保持一致。 */
+export const EDITOR_LAYOUT_GAP = 10
+export const LEFT_PANEL_MIN_WIDTH = 240
+export const CENTER_STAGE_MIN_WIDTH = 360
+export const RIGHT_PANEL_MIN_WIDTH = 300
+export const TIMELINE_MIN_HEIGHT = 160
+/** 时间线上方至少要留出的高度（预览区 + 工具栏）。 */
+export const TIMELINE_MAIN_MIN_HEIGHT = 220
+/** 键盘方向键每次调整的像素。 */
+export const LAYOUT_RESIZE_STEP = 16
+
+export interface EditorPanelSizes {
+  left: number | null
+  right: number | null
+  timeline: number | null
+}
+
+export function emptyEditorPanelSizes(): EditorPanelSizes {
+  return { left: null, right: null, timeline: null }
+}
+
+function positiveOrNull(value: unknown): number | null {
+  const numeric = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(numeric) && numeric > 0 ? Math.round(numeric) : null
+}
+
+/** 读取上次拖好的分栏尺寸；没有记录或内容损坏时返回全 null（走 CSS 默认响应式尺寸）。 */
+export function readEditorPanelSizes(): EditorPanelSizes {
+  try {
+    const raw = globalThis.localStorage?.getItem(EDITOR_LAYOUT_STORAGE_KEY)
+    if (!raw) return emptyEditorPanelSizes()
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null
+    if (!parsed || typeof parsed !== 'object') return emptyEditorPanelSizes()
+    return {
+      left: positiveOrNull(parsed.left),
+      right: positiveOrNull(parsed.right),
+      timeline: positiveOrNull(parsed.timeline),
+    }
+  } catch {
+    return emptyEditorPanelSizes()
+  }
+}
+
+export function writeEditorPanelSizes(sizes: EditorPanelSizes): void {
+  try {
+    if (sizes.left === null && sizes.right === null && sizes.timeline === null) {
+      globalThis.localStorage?.removeItem(EDITOR_LAYOUT_STORAGE_KEY)
+      return
+    }
+    globalThis.localStorage?.setItem(
+      EDITOR_LAYOUT_STORAGE_KEY,
+      JSON.stringify({
+        left: sizes.left === null ? null : Math.round(sizes.left),
+        right: sizes.right === null ? null : Math.round(sizes.right),
+        timeline: sizes.timeline === null ? null : Math.round(sizes.timeline),
+      }),
+    )
+  } catch {
+    // 偏好写不进去不影响编辑，忽略即可。
+  }
+}
+
+export function clampLeftPanelWidth(
+  value: number,
+  layoutWidth: number,
+  rightWidth: number,
+  gap = EDITOR_LAYOUT_GAP,
+): number {
+  if (!Number.isFinite(value)) return LEFT_PANEL_MIN_WIDTH
+  const max = layoutWidth - rightWidth - CENTER_STAGE_MIN_WIDTH - gap * 2
+  const upper = Math.max(LEFT_PANEL_MIN_WIDTH, max)
+  return Math.round(Math.min(upper, Math.max(LEFT_PANEL_MIN_WIDTH, value)))
+}
+
+export function clampRightPanelWidth(
+  value: number,
+  layoutWidth: number,
+  leftWidth: number,
+  gap = EDITOR_LAYOUT_GAP,
+): number {
+  if (!Number.isFinite(value)) return RIGHT_PANEL_MIN_WIDTH
+  const max = layoutWidth - leftWidth - CENTER_STAGE_MIN_WIDTH - gap * 2
+  const upper = Math.max(RIGHT_PANEL_MIN_WIDTH, max)
+  return Math.round(Math.min(upper, Math.max(RIGHT_PANEL_MIN_WIDTH, value)))
+}
+
+export function clampTimelinePanelHeight(
+  value: number,
+  layoutHeight: number,
+  gap = EDITOR_LAYOUT_GAP,
+): number {
+  if (!Number.isFinite(value)) return TIMELINE_MIN_HEIGHT
+  const max = layoutHeight - gap - TIMELINE_MAIN_MIN_HEIGHT
+  const upper = Math.max(TIMELINE_MIN_HEIGHT, max)
+  return Math.round(Math.min(upper, Math.max(TIMELINE_MIN_HEIGHT, value)))
+}
+
+/**
+ * 把尺寸夹进当前布局容器后生成内联网格模板。
+ * 三个尺寸任一缺失（用户没拖过）或容器还没测量出来时返回空对象，沿用 CSS 里的响应式列宽/行高。
+ */
+export function editorLayoutStyle(
+  sizes: EditorPanelSizes,
+  layoutWidth: number,
+  layoutHeight: number,
+  gap = EDITOR_LAYOUT_GAP,
+): { gridTemplateColumns?: string; gridTemplateRows?: string } {
+  if (sizes.left === null || sizes.right === null || sizes.timeline === null) return {}
+  if (!(layoutWidth > 0) || !(layoutHeight > 0)) return {}
+  const budget = layoutWidth - gap * 2 - CENTER_STAGE_MIN_WIDTH
+  const minSum = LEFT_PANEL_MIN_WIDTH + RIGHT_PANEL_MIN_WIDTH
+  let left = Math.max(LEFT_PANEL_MIN_WIDTH, sizes.left)
+  let right = Math.max(RIGHT_PANEL_MIN_WIDTH, sizes.right)
+  if (left + right > budget) {
+    // 换了更小的屏幕：按左右各自高出下限的余量等比例收缩，而不是让一侧单独被压到最小。
+    const slackLeft = left - LEFT_PANEL_MIN_WIDTH
+    const slackRight = right - RIGHT_PANEL_MIN_WIDTH
+    const slackBudget = Math.max(0, budget - minSum)
+    const totalSlack = slackLeft + slackRight
+    if (totalSlack > 0 && totalSlack > slackBudget) {
+      const ratio = slackBudget / totalSlack
+      left = LEFT_PANEL_MIN_WIDTH + slackLeft * ratio
+      right = RIGHT_PANEL_MIN_WIDTH + slackRight * ratio
+    }
+  }
+  const timeline = clampTimelinePanelHeight(sizes.timeline, layoutHeight, gap)
+  return {
+    gridTemplateColumns: `${Math.round(left)}px minmax(0, 1fr) ${Math.round(right)}px`,
+    gridTemplateRows: `minmax(0, 1fr) ${timeline}px`,
+  }
+}
+

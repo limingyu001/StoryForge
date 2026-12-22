@@ -7,23 +7,12 @@ defineProps<{
   conflict: ParsedEditingError | null
   error: string
   recoveredFrom: RecoveredFrom
-  draftAvailable: boolean
-  draftMode: boolean
-  agentRunning: boolean
-  agentStatus: string
-  draftRevision: number
-  agentOpen: boolean
-  isPhone: boolean
   projectCheck: { valid: boolean; issues: string[]; warnings: string[] } | null
   projectCheckOpen: boolean
 }>()
 
 const emit = defineEmits<{
   (event: 'refresh'): void
-  (event: 'toggle-draft'): void
-  (event: 'open-agent'): void
-  (event: 'cancel'): void
-  (event: 'discard'): void
   (event: 'close-check'): void
 }>()
 </script>
@@ -42,53 +31,6 @@ const emit = defineEmits<{
       </ul>
     </div>
     <el-button size="small" type="primary" @click="emit('refresh')">刷新</el-button>
-  </div>
-
-  <div v-if="draftAvailable" class="editor-banner editor-banner--draft">
-    <div>
-      <span v-if="agentRunning">
-        <template v-if="draftMode">
-          AI 正在剪辑草稿 r{{ draftRevision ?? 0 }}，正式文档未变。
-        </template>
-        <template v-else>
-          AI 草稿 r{{ draftRevision ?? 0 }} 在后台继续更新；你正在编辑正式文档。
-        </template>
-      </span>
-      <span v-else>
-        <template v-if="draftMode">
-          {{ agentStatus === 'awaiting_user' ? 'AI 正在等你的回答' : 'AI 草稿已停止但未提交' }}（r{{ draftRevision ?? 0 }}）。
-        </template>
-        <template v-else>
-          AI 草稿未提交（r{{ draftRevision ?? 0 }}）；你正在编辑正式文档。
-        </template>
-      </span>
-      <small v-if="draftMode">当前预览和时间线是 AI 草稿，可以拖动播放头；要手动编辑请切回正式文档。</small>
-      <small v-else>切回草稿可以预览 AI 的剪辑结果。</small>
-    </div>
-    <div class="draft-banner-actions">
-      <el-button size="small" @click="emit('toggle-draft')">
-        {{ draftMode ? '查看正式文档' : '查看 AI 草稿' }}
-      </el-button>
-      <el-button v-if="!agentOpen && !isPhone" size="small" @click="emit('open-agent')">查看 AI 进度</el-button>
-      <el-button
-        v-if="agentRunning"
-        size="small"
-        text
-        type="warning"
-        @click="emit('cancel')"
-      >
-        停止
-      </el-button>
-      <el-button
-        v-else
-        size="small"
-        text
-        type="danger"
-        @click="emit('discard')"
-      >
-        丢弃草稿
-      </el-button>
-    </div>
   </div>
 
   <div v-if="recoveredFrom" class="editor-banner editor-banner--recover">
@@ -145,23 +87,6 @@ const emit = defineEmits<{
   border-color: rgba(182, 58, 46, 0.5);
 }
 
-.editor-banner--draft {
-  color: var(--ink-900);
-  background: var(--note-yellow);
-  border-color: rgba(165, 102, 20, 0.45);
-}
-
-.editor-banner--draft span {
-  display: block;
-  font-weight: 600;
-}
-
-.editor-banner--draft small {
-  display: block;
-  margin-top: 1px;
-  color: var(--ink-700);
-}
-
 .editor-banner--recover {
   color: var(--ink-700);
   background: var(--paper-100);
@@ -185,13 +110,6 @@ const emit = defineEmits<{
   border-color: rgba(165, 102, 20, 0.4);
 }
 
-.draft-banner-actions {
-  display: flex;
-  flex: 0 0 auto;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
 .changed-list {
   margin: 3px 0 0;
   padding-left: 16px;
@@ -206,10 +124,6 @@ const emit = defineEmits<{
     gap: 5px;
     margin: 4px 6px 0;
     padding: 6px 8px;
-  }
-
-  .draft-banner-actions {
-    width: 100%;
   }
 }
 </style>

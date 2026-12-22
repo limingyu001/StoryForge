@@ -147,10 +147,19 @@ STAGE_SPECS: dict[str, StageSpec] = {
         rules=(
             "修剪用 update_item 的 source_in_ms / source_out_ms，"
             "时间线位置用 timeline_start_ms。",
+            "修剪/延长片段会改变时长时，用 update_item 的 ripple=true 顺移同轨和"
+            "联动轨的后续片段；source_in_ms / source_out_ms 同量增减则保持时长不变。"
+            "视频与原声是联动片段，改任一方会同步另一方，读/写都用同一轨的 item_id。",
             "删停顿优先 delete_item 且 mode=ripple，让后续片段前移，"
             "避免留下空洞。",
             "加转场前先用 read_capabilities(stage=...) 看可用类型和时长范围；"
             "转场两端必须同轨、首尾相接。",
+            "validate_timeline 报转场素材余量不足时，可用 update_item 把两端片段的 "
+            "source_in_ms 前移 / source_out_ms 后移留出余量（保持片段时长不变，或用 "
+            "ripple=true）；素材不够或需要缩短片段时改用 update_transition 调 alignment"
+            "（start 只需 from 右侧余量、end 只需 to 左侧余量）或缩短 duration_ms，"
+            "或保留 warning 直接 report_stage——余量 warning 不阻断提交，"
+            "不要为了清 warning 反复改同一批片段。",
             "变速用 update_item 的 speed（0.25–4.0）；带转场的片段不能直接 split。",
             "read_window 已经给出片段列表；只对真正要改的片段用 read_item，"
             "不要逐条遍历整条时间线，也不要反复读同一个 item。",
@@ -260,12 +269,10 @@ STAGE_SPECS: dict[str, StageSpec] = {
         code="S5",
         label="字幕",
         goal=(
-            "根据剪后音轨转录生成字幕，或调整现有字幕的样式；"
-            "字幕不重叠、跟语音区间对齐。"
+            "对最终时间线音频做 VAD/ASR 生成字幕（由系统字幕阶段内部完成），"
+            "或调整现有字幕/手动增删文本；字幕不重叠、跟语音区间对齐。"
         ),
         allowed_operations=(
-            "import_transcript",
-            "generate_subtitles",
             "add_text",
             "update_text_style",
             "update_item",
@@ -274,13 +281,12 @@ STAGE_SPECS: dict[str, StageSpec] = {
         rules=(
             "自动口播字幕由系统先对最终音轨做 VAD/ASR 并按时间线生成；"
             "样式和文案编辑阶段只处理用户明确要求的文字或样式。",
-            "先 read_dependencies 看已有转录和文本样式。",
-            "有分析转录时用 import_transcript + generate_subtitles；"
-            "没有转录时才逐条 add_text。",
+            "先 read_dependencies 看已有字幕和文本样式。",
+            "不要从素材转录或分析窗口切分字幕；需要自动生成口播字幕时"
+            "在 subtitles 阶段触发系统时间线字幕生成，否则根据现有字幕用 "
+            "update_item / add_text / delete_item 调整或增删文本。",
             "字幕阶段不要用 probe_asset 找台词：它只返回分析窗口，"
-            "不会生成字幕。没有转录时对时间线上有台词的素材用 "
-            "import_transcript，再 generate_subtitles；无可识别语音时"
-            "用 add_text 写文案或 report_stage。",
+            "不会生成字幕。无可识别语音时用 add_text 写文案或 report_stage。",
             "只改目标字幕时用 update_item 的 text_style 写独立样式；"
             "text_style 是完整快照，先 read_item 取当前 style 再改，"
             "未写的字段会回到默认值。",

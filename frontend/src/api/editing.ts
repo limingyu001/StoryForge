@@ -25,7 +25,6 @@ import type {
   EditingSubtitleGenerateResponse,
   EditingTextStyleMutationResponse,
   EditingTransactionResponse,
-  EditingTranscriptMutationResponse,
   EditingValidateResponse,
   EditingVersionCreateResponse,
   EditingVersionEntry,
@@ -33,9 +32,11 @@ import type {
   EditingWorkspaceState,
   EffectCatalogResponse,
   GenerateSubtitlesPayload,
-  ImportTranscriptPayload,
   LinkGroupPayload,
   MoveToTrackPayload,
+  RecordingAssetRenamePayload,
+  RecordingAssetRenameResult,
+  RecordingUploadResult,
   RippleMode,
   RippleScope,
   SpeechIntervalsResponse,
@@ -44,7 +45,6 @@ import type {
   UpdateEffectPayload,
   UpdateItemPayload,
   UpdateMarkerPayload,
-  UpdateSegmentPayload,
   UpdateShotPayload,
   UpdateStoryboardPayload,
   UpdateTextStylePayload,
@@ -96,6 +96,58 @@ export async function synthesizeTextToSpeech(
     `${base(projectId)}/tts`,
     payload,
     { timeout: 180_000 },
+  )
+  return data
+}
+
+function sanitizeRecordingFileName(name: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+  const fallback = cleaned.length > 0 ? cleaned : '录音'
+  return fallback.slice(0, 80)
+}
+
+export interface RecordingUploadOptions {
+  name?: string
+  durationMs?: number
+  fileName?: string
+}
+
+export async function uploadRecording(
+  projectId: string,
+  blob: Blob,
+  options: RecordingUploadOptions = {},
+): Promise<RecordingUploadResult> {
+  const name = options.name?.trim() || undefined
+  const fileName =
+    options.fileName ?? `${sanitizeRecordingFileName(name ?? '录音')}.wav`
+  const file = new File([blob], fileName, { type: 'audio/wav' })
+  const form = new FormData()
+  form.append('file', file, fileName)
+  if (name) form.append('name', name)
+  if (options.durationMs != null && Number.isFinite(options.durationMs)) {
+    form.append('duration_ms', String(Math.max(0, Math.round(options.durationMs))))
+  }
+  const { data } = await apiClient.post<RecordingUploadResult>(
+    `${base(projectId)}/recordings`,
+    form,
+    { timeout: 120_000 },
+  )
+  return data
+}
+
+export async function renameEditingAsset(
+  projectId: string,
+  assetId: string,
+  name: string,
+  expectedRevision?: number | null,
+): Promise<RecordingAssetRenameResult> {
+  const payload: RecordingAssetRenamePayload = { name }
+  if (expectedRevision != null) payload.expected_revision = expectedRevision
+  const { data } = await apiClient.patch<RecordingAssetRenameResult>(
+    `${base(projectId)}/assets/${encodeURIComponent(assetId)}`,
+    payload,
   )
   return data
 }
@@ -623,31 +675,6 @@ export async function reconcileStoryboard(
 }
 
 // --- Subtitles ------------------------------------------------------------
-
-export async function importTranscript(
-  projectId: string,
-  assetId: string,
-  payload: ImportTranscriptPayload,
-): Promise<EditingTranscriptMutationResponse> {
-  const { data } = await apiClient.post<EditingTranscriptMutationResponse>(
-    `${base(projectId)}/assets/${encodeURIComponent(assetId)}/transcript/import`,
-    payload,
-  )
-  return data
-}
-
-export async function updateTranscriptSegment(
-  projectId: string,
-  transcriptId: string,
-  segmentId: string,
-  payload: UpdateSegmentPayload,
-): Promise<EditingTranscriptMutationResponse> {
-  const { data } = await apiClient.patch<EditingTranscriptMutationResponse>(
-    `${base(projectId)}/transcripts/${encodeURIComponent(transcriptId)}/segments/${encodeURIComponent(segmentId)}`,
-    payload,
-  )
-  return data
-}
 
 export async function generateSubtitles(
   projectId: string,

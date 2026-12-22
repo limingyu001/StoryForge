@@ -216,27 +216,19 @@ class Phase2LLM(_BaseLLM):
         raise AssertionError("no audio item in read_window result")
 
     def _subtitles(self, messages, model, call):
-        context = "\n".join(message["content"] for message in messages)
-        transcripts = re.findall(r"trs_[a-f0-9]{12}", context)
-        if not transcripts:
-            asset = re.search(r"ast_[a-f0-9]{12}", context)
-            assert asset is not None
+        if call <= 1:
             return self._respond(
                 {
                     "action": "tool",
-                    "tool": "import_transcript",
-                    "arguments": {"asset_id": asset.group(0)},
-                },
-                model,
-            )
-        if call <= 2:
-            return self._respond(
-                {
-                    "action": "tool",
-                    "tool": "generate_subtitles",
+                    "tool": "add_text",
                     "arguments": {
-                        "transcript_id": transcripts[0],
-                        "max_chars": 18,
+                        "items": [
+                            {
+                                "text": "成片字幕",
+                                "start_ms": 0,
+                                "end_ms": 3000,
+                            }
+                        ]
                     },
                 },
                 model,
@@ -401,7 +393,7 @@ def test_post_stages_run_in_order_and_checkpoint_each(
             point.gain_db for point in audio.items[0].audio_envelope
         ) == -12
         assert subtitle.items
-        assert loaded.document.transcripts
+        assert subtitle.items[0].text.content == "成片字幕"
 
 
 @pytest.mark.parametrize("recognition_status", ["ok", "partial"])
@@ -1377,8 +1369,7 @@ def test_subtitle_removal_is_deterministic_and_never_regenerates(
         assert len(removals) == 1
         assert removals[0]["ok"] is True
         assert all(
-            item.get("tool")
-            not in {"transcribe_timeline", "import_transcript", "generate_subtitles"}
+            item.get("tool") != "transcribe_timeline"
             for item in tool_events
         )
         completed = json.loads(second.result_json)

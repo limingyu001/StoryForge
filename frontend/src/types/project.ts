@@ -129,4 +129,5 @@ export interface HealthResponse {
   version: string
   database: 'ok' | 'error'
   storage: 'ok' | 'error'
+  image_analysis_enabled?: boolean
 }

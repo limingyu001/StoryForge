@@ -17,7 +17,7 @@ from app.editing.schema import (
     OverlayItem,
 )
 from app.editing.validation import validate_document
-from app.rendering.compositor import TimelineRenderer
+from app.rendering.engine import render_frame
 from editing_helpers import NOW, PROJECT_ID, make_document
 
 OVERLAY_TRACK_ID = "trk_" + "7" * 12
@@ -102,18 +102,28 @@ def test_overlay_rejects_unknown_effect() -> None:
 def test_overlay_effect_is_rendered(storage, editing_config) -> None:
     _write_red_square(storage)
     plain = _document_with_overlay()
-    renderer = TimelineRenderer(
-        plain, project_id=PROJECT_ID, storage=storage, config=editing_config
+    frame = render_frame(
+        plain,
+        project_id=PROJECT_ID,
+        storage=storage,
+        config=editing_config,
+        time_ms=500,
+        width=1920,
+        height=1080,
     )
-    frame = renderer.compose_frame(500, 15)
     red = frame.getpixel((960, 540))
     assert red[0] > 200 and red[1] < 20 and red[2] < 20
 
     filtered = _document_with_overlay(effect=_mono_effect())
-    filtered_renderer = TimelineRenderer(
-        filtered, project_id=PROJECT_ID, storage=storage, config=editing_config
-    )
-    mono = filtered_renderer.compose_frame(500, 15).getpixel((960, 540))
-    assert mono[3] > 200
+    mono = render_frame(
+        filtered,
+        project_id=PROJECT_ID,
+        storage=storage,
+        config=editing_config,
+        time_ms=500,
+        width=1920,
+        height=1080,
+    ).getpixel((960, 540))
+    assert mono[0] > 40
     assert abs(mono[0] - mono[1]) <= 2
     assert abs(mono[1] - mono[2]) <= 2

@@ -57,6 +57,7 @@ export interface AnalysisBatchResponse {
 export interface AnalysisOverall {
   title?: string
   one_line_summary?: string
+  summary?: string
   content_type?: string
   tone?: string[]
   keywords?: string[]
@@ -78,7 +79,8 @@ export interface AnalysisScene {
 export interface AnalysisIndex {
   schema_version?: string
   source_video?: string
-  duration_ms?: number
+  media_type?: string
+  duration_ms?: number | null
   status?: string
   overall?: AnalysisOverall
   scenes?: AnalysisScene[]

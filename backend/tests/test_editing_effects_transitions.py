@@ -5,6 +5,7 @@ import pytest
 from app.core.exceptions import (
     EditingEffectUnsupportedError,
     EditingKeyframesNotSupportedError,
+    EditingValidationError,
 )
 from app.editing.schema import EffectParam
 from app.models.project import Project
@@ -14,6 +15,7 @@ from app.schemas.editing import (
     AddTransitionRequest,
     SplitClipRequest,
     UpdateEffectRequest,
+    UpdateItemRequest,
     UpdateTransitionRequest,
 )
 
@@ -365,6 +367,208 @@ def test_transition_accepts_insufficient_handle_with_warning(
     )
     assert added.sequence.transitions
     assert any("冻结画面" in warning for warning in added.warnings)
+
+
+def test_add_transition_infers_track_when_omitted(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id, seq_rev = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    first = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_out_ms=5000,
+                link_audio=False,
+                expected_revision=seq_rev,
+            ),
+        ),
+    )
+    second = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                timeline_start_ms=5000,
+                source_in_ms=5000,
+                source_out_ms=10000,
+                link_audio=False,
+                expected_revision=seq_rev + 1,
+            ),
+        ),
+    )
+    track_id = next(
+        track.id
+        for track in first.sequence.tracks
+        for item in track.items
+        if item.id == first.created_item.id
+    )
+    added = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_transition(
+            db,
+            project,
+            sequence_id,
+            AddTransitionRequest(
+                from_item_id=first.created_item.id,
+                to_item_id=second.created_item.id,
+                type="cross_dissolve",
+                duration_ms=500,
+                alignment="center",
+                expected_revision=seq_rev + 2,
+            ),
+        ),
+    )
+    assert len(added.sequence.transitions) == 1
+    assert added.sequence.transitions[0].track_id == track_id
+
+
+def _two_adjacent_clips_with_transition(
+    editing_service, sqlite_factory, project_id
+):
+    asset_id, sequence_id, seq_rev = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    first = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_out_ms=5000,
+                link_audio=False,
+                expected_revision=seq_rev,
+            ),
+        ),
+    )
+    second = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                timeline_start_ms=5000,
+                source_in_ms=5000,
+                source_out_ms=10000,
+                link_audio=False,
+                expected_revision=seq_rev + 1,
+            ),
+        ),
+    )
+    added = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_transition(
+            db,
+            project,
+            sequence_id,
+            AddTransitionRequest(
+                track_id=first.sequence.tracks[0].id,
+                from_item_id=first.created_item.id,
+                to_item_id=second.created_item.id,
+                type="cross_dissolve",
+                duration_ms=500,
+                alignment="center",
+                expected_revision=seq_rev + 2,
+            ),
+        ),
+    )
+    return (
+        sequence_id,
+        first.created_item.id,
+        second.created_item.id,
+        seq_rev + 3,
+    )
+
+
+def test_trim_without_ripple_reports_transition_adjacency_detail(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    sequence_id, first_id, second_id, revision = (
+        _two_adjacent_clips_with_transition(
+            editing_service, sqlite_factory, project_id
+        )
+    )
+    with pytest.raises(EditingValidationError) as excinfo:
+        _call(
+            editing_service,
+            sqlite_factory,
+            project_id,
+            lambda db, project: editing_service.update_item(
+                db,
+                project,
+                sequence_id,
+                first_id,
+                UpdateItemRequest(
+                    source_out_ms=4500, expected_revision=revision
+                ),
+            ),
+        )
+    issues = "\n".join(excinfo.value.issues)
+    assert "转场两端必须首尾相接" in issues
+    assert first_id in issues
+    assert second_id in issues
+    assert "空隙 500ms" in issues
+
+
+def test_trim_with_ripple_keeps_transition_adjacent(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    sequence_id, first_id, second_id, revision = (
+        _two_adjacent_clips_with_transition(
+            editing_service, sqlite_factory, project_id
+        )
+    )
+    updated = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.update_item(
+            db,
+            project,
+            sequence_id,
+            first_id,
+            UpdateItemRequest(
+                source_out_ms=4500,
+                ripple=True,
+                expected_revision=revision,
+            ),
+        ),
+    )
+    items = {
+        item.id: item
+        for track in updated.sequence.tracks
+        for item in track.items
+    }
+    assert items[first_id].source.out_ms == 4500
+    assert items[second_id].timeline_start_ms == 4500
+    assert len(updated.sequence.transitions) == 1
 
 
 def test_delete_item_removes_related_transition(

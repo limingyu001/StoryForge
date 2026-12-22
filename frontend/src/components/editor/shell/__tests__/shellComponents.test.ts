@@ -28,13 +28,6 @@ const baseBanners = {
   conflict: null,
   error: '',
   recoveredFrom: null,
-  draftAvailable: false,
-  draftMode: false,
-  agentRunning: false,
-  agentStatus: 'idle',
-  draftRevision: 0,
-  agentOpen: true,
-  isPhone: false,
   projectCheck: null,
   projectCheckOpen: false,
 }
@@ -104,7 +97,8 @@ describe('EditorStatusBanners', () => {
     expect(html).toContain('已从备份恢复')
   })
 
-  it('renders the AI draft banner with draft revision', async () => {
+  it('never renders an AI draft banner above the workspace', async () => {
+    // 草稿状态现在只在右栏 AI 对话区显示，顶部不再出现黄色提示条。
     const html = await render(EditorStatusBanners, {
       ...baseBanners,
       draftAvailable: true,
@@ -112,17 +106,9 @@ describe('EditorStatusBanners', () => {
       draftRevision: 3,
       agentRunning: true,
     })
-    expect(html).toContain('AI 正在剪辑草稿 r3')
-    expect(html).toContain('查看正式文档')
-  })
-
-  it('hides the open-agent shortcut when the panel is always visible', async () => {
-    const html = await render(EditorStatusBanners, {
-      ...baseBanners,
-      draftAvailable: true,
-      agentOpen: true,
-    })
-    expect(html).not.toContain('查看 AI 进度')
+    expect(html).not.toContain('editor-banner')
+    expect(html).not.toContain('AI 正在剪辑草稿')
+    expect(html).not.toContain('查看 AI 草稿')
   })
 })
 

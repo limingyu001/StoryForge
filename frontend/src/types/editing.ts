@@ -504,13 +504,6 @@ export interface EditingStoryboardMutationResponse {
   recovered_from: RecoveredFrom
 }
 
-export interface EditingTranscriptMutationResponse {
-  revision: number
-  transcript: EditingTranscript
-  warnings: string[]
-  idempotent_replay: boolean
-}
-
 export interface EditingSubtitleGenerateResponse {
   revision: number
   created_items: EditingItem[]
@@ -784,6 +777,33 @@ export interface TTSSynthesisResult {
   size_bytes: number
   voice: string
   model: string
+}
+
+export interface RecordingUploadResult {
+  media_id: string
+  file_name: string
+  name: string
+  duration_ms: number
+  size_bytes: number
+  sample_rate: number
+  channels: number
+}
+
+export interface RecordingAssetRenamePayload {
+  name: string
+  expected_revision?: number | null
+}
+
+export interface RecordingAssetRenameResult extends EditingAsset {
+  revision: number
+}
+
+export interface RecordingLandingResult {
+  assetId: string
+  itemId: string
+  trackName: string
+  durationMs: number
+  createdTrack: boolean
 }
 
 export interface AddItemPayload {
@@ -1069,32 +1089,9 @@ export interface BindStoryboardPayload {
   idempotency_key?: string | null
 }
 
-export interface ImportTranscriptPayload {
-  force?: boolean
-  expected_revision?: number | null
-  idempotency_key?: string | null
-}
-
-export interface UpdateSegmentPayload {
-  text?: string
-  start_ms?: number
-  end_ms?: number
-  speaker?: string
-  expected_revision: number
-  idempotency_key?: string | null
-}
-
 export interface GenerateSubtitlesPayload {
-  transcript_id: string
-  track_id?: string | null
-  max_chars?: number
-  max_cps?: number
-  min_duration_ms?: number
-  max_duration_ms?: number
-  gap_ms?: number
-  replace?: boolean
   expected_revision: number
-  idempotency_key?: string | null
+  idempotency_key?: string
 }
 
 export interface UpdateTextStylePayload {

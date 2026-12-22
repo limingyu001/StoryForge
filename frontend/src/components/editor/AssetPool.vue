@@ -232,6 +232,16 @@ function durationLabel(asset: EditingAsset): string {
     : formatDuration(asset.duration_ms)
 }
 
+/** 卡片底部的补充提示：只有离线、无音轨、时长未知等特殊情况才占一行，其余不占位。 */
+function assetNote(asset: EditingAsset): string {
+  if (asset.availability === 'offline') return '素材离线，暂时不能加入时间线。'
+  if (asset.type === 'image') return '图片素材，可放到叠加轨。'
+  if (asset.type === 'art_text') return '艺术字模板，可编辑文字并放到叠加轨。'
+  if (asset.has_audio === false) return '素材没有音轨，不会创建音频片段。'
+  if (asset.duration_ms === null) return '时长未知，默认按 5 秒加入，加入后再修剪。'
+  return ''
+}
+
 function canDrag(asset: EditingAsset): boolean {
   return asset.availability === 'online' && !props.busy
 }
@@ -328,94 +338,88 @@ function handleChange(uploadFile: UploadFile): void {
         @click="emit('select', asset.id)"
         @contextmenu.stop.prevent="openAssetMenu($event, asset)"
       >
-        <div class="asset-top">
-          <div class="asset-thumb">
-            <img
-              v-if="asset.type === 'image' || asset.type === 'art_text'"
-              :src="mediaUrl(asset)"
-              alt=""
-              loading="lazy"
-              draggable="false"
-            />
-            <img
-              v-else-if="thumbnailFor(asset)"
-              :src="thumbnailFor(asset)"
-              alt=""
-              loading="lazy"
-              draggable="false"
-            />
-            <span v-else class="asset-thumb-fallback">
-              {{ asset.type === 'audio' ? '音频' : '视频' }}
-            </span>
-            <span class="asset-thumb-play" aria-hidden="true">
-              {{ asset.type === 'audio' ? '♪' : '▶' }}
-            </span>
-            <span v-if="asset.availability === 'offline'" class="asset-thumb-offline">离线</span>
-          </div>
-          <div class="asset-copy">
-            <strong :title="asset.name">{{ asset.name }}</strong>
-            <span>{{ durationLabel(asset) }} · {{ sizeLabel(asset) }}</span>
-            <span
-              v-if="asset.library"
-              class="asset-source"
-              :title="
-                [asset.library.license, asset.library.attribution]
-                  .filter(Boolean)
-                  .join(' · ') || '来自在线素材库'
-              "
-            >
-              素材库 · {{ asset.library.type }}
-            </span>
-          </div>
+        <div class="asset-thumb">
+          <img
+            v-if="asset.type === 'image' || asset.type === 'art_text'"
+            :src="mediaUrl(asset)"
+            alt=""
+            loading="lazy"
+            draggable="false"
+          />
+          <img
+            v-else-if="thumbnailFor(asset)"
+            :src="thumbnailFor(asset)"
+            alt=""
+            loading="lazy"
+            draggable="false"
+          />
+          <span v-else class="asset-thumb-fallback">
+            {{ asset.type === 'audio' ? '音频' : '视频' }}
+          </span>
+          <span class="asset-thumb-play" aria-hidden="true">
+            {{ asset.type === 'audio' ? '♪' : '▶' }}
+          </span>
+          <span v-if="asset.availability === 'offline'" class="asset-thumb-offline">离线</span>
           <span class="asset-status" :class="`asset-status--${statusTone(asset.analysis_status)}`">
             {{ statusLabel(asset.analysis_status, asset) }}
           </span>
         </div>
+        <div class="asset-copy">
+          <strong :title="asset.name">{{ asset.name }}</strong>
+          <span class="asset-meta">{{ durationLabel(asset) }} · {{ sizeLabel(asset) }}</span>
+          <span
+            v-if="asset.library"
+            class="asset-source"
+            :title="
+              [asset.library.license, asset.library.attribution]
+                .filter(Boolean)
+                .join(' · ') || '来自在线素材库'
+            "
+          >
+            素材库 · {{ asset.library.type }}
+          </span>
+        </div>
 
         <div class="asset-foot">
-          <span v-if="asset.availability === 'offline'" class="asset-note asset-note--offline">
-            素材离线，暂时不能加入时间线。
-          </span>
-          <span v-else-if="asset.type === 'image' || asset.type === 'art_text'" class="asset-note">
-            {{ asset.type === 'art_text' ? '艺术字模板，可编辑文字并放到叠加轨。' : '图片素材，可放到叠加轨。' }}
-          </span>
-          <span v-else-if="asset.has_audio === false" class="asset-note">
-            素材没有音轨，不会创建音频片段。
-          </span>
-          <span v-else-if="asset.duration_ms === null" class="asset-note">
-            时长未知，默认按 5 秒加入，加入后再修剪。
-          </span>
-          <span v-else class="asset-time">{{ formatDuration(asset.duration_ms) }}</span>
-
-          <el-button
-            size="small"
-            type="primary"
-            plain
-            :disabled="asset.availability === 'offline' || busy"
-            @click.stop="emit('add', {
-              assetId: asset.id,
-              linkAudio:
-                asset.type === 'audio' || asset.has_audio === false
-                  ? false
-                  : linkAudio,
-            })"
+          <span
+            v-if="assetNote(asset)"
+            class="asset-note"
+            :class="{ 'asset-note--offline': asset.availability === 'offline' }"
+            :title="assetNote(asset)"
           >
-            {{
-              asset.type === 'image' || asset.type === 'art_text'
-                ? '加入叠加轨'
-                : '加入时间线'
-            }}
-          </el-button>
-          <el-button
-            size="small"
-            text
-            type="danger"
-            title="删除素材"
-            :disabled="busy"
-            @click.stop="emit('delete', asset)"
-          >
-            <el-icon><Delete /></el-icon>
-          </el-button>
+            {{ assetNote(asset) }}
+          </span>
+          <div class="asset-actions">
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              :disabled="asset.availability === 'offline' || busy"
+              @click.stop="emit('add', {
+                assetId: asset.id,
+                linkAudio:
+                  asset.type === 'audio' || asset.has_audio === false
+                    ? false
+                    : linkAudio,
+              })"
+            >
+              {{
+                asset.type === 'image' || asset.type === 'art_text'
+                  ? '加入叠加轨'
+                  : '加入时间线'
+              }}
+            </el-button>
+            <el-button
+              size="small"
+              text
+              type="danger"
+              title="删除素材"
+              :disabled="busy"
+              @click.stop="emit('delete', asset)"
+            >
+              <el-icon><Delete /></el-icon>
+            </el-button>
+          </div>
         </div>
       </article>
     </div>
@@ -1019,5 +1023,152 @@ function handleChange(uploadFile: UploadFile): void {
   color: var(--bold-acid-ink, #080b20);
   background: var(--bold-acid, #6f8cff);
   border-color: var(--bold-ink, #0a0a0a);
+}
+
+/* —— 网格：按面板宽度排 1/2/3 列；封面用 4:3 大窗口，看得清画面 —— */
+.asset-pool {
+  container-type: inline-size;
+}
+
+.asset-list {
+  display: grid;
+  /* 滚动容器高度固定，行高必须按内容走，否则 auto 行会被压成 0（只剩边框） */
+  grid-auto-rows: max-content;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  align-content: start;
+  gap: 8px;
+  padding: 8px;
+}
+
+@container (min-width: 316px) {
+  .asset-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 560px) {
+  .asset-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.asset-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.asset-thumb {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  border-right: 0;
+  border-bottom: 1px solid var(--ed-line);
+  border-radius: 0;
+}
+
+.asset-thumb-fallback {
+  font-size: 10px;
+}
+
+.asset-thumb-play {
+  right: 4px;
+  bottom: 4px;
+  width: 15px;
+  height: 15px;
+  font-size: 7px;
+}
+
+.asset-thumb-offline {
+  top: 4px;
+  right: 4px;
+  left: auto;
+}
+
+.asset-status {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 0 4px;
+  font-size: 8px;
+  line-height: 1.55;
+}
+
+.asset-copy {
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 5px 6px 0;
+}
+
+.asset-copy strong {
+  font-size: 12px;
+}
+
+.asset-copy span,
+.asset-copy .asset-source {
+  font-size: 9px;
+}
+
+.asset-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin-top: auto;
+  padding: 4px 6px 6px;
+  border-top: 0;
+}
+
+.asset-note {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 9px;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.asset-note--offline {
+  padding: 0;
+  color: #a04c42;
+  background: transparent;
+  border: 0;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.asset-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.asset-actions :deep(.el-button) {
+  min-height: 24px !important;
+  height: 24px !important;
+  padding: 0 5px !important;
+  font-size: 11px !important;
+}
+
+.asset-actions :deep(.el-button--primary) {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.asset-actions :deep(.el-button--primary span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-actions :deep(.el-button.is-text) {
+  width: 24px;
+  flex: 0 0 24px;
+  padding: 0 !important;
 }
 </style>

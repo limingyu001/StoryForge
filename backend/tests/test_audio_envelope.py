@@ -15,7 +15,7 @@ from app.rendering.audio_envelope import (
     envelope_factor_array,
     fade_factor,
 )
-from app.rendering.compositor import TimelineRenderer
+from app.rendering.audio_mix import render_audio_mix
 from editing_helpers import make_asset, make_document, make_item
 
 ffmpeg_required = pytest.mark.skipif(
@@ -540,14 +540,28 @@ def test_render_audio_applies_fade(tmp_path, storage, editing_config) -> None:
     audio_track = next(track for track in sequence.tracks if track.type == "audio")
     audio_track.items = [item]
 
-    renderer = TimelineRenderer(
-        document,
-        project_id=project_id,
-        storage=storage,
-        config=editing_config,
-    )
     output = tmp_path / "audio.wav"
-    assert renderer.render_audio(output, duration_ms=2000) is True
+    progress_events: list[tuple[float, str]] = []
+    assert (
+        render_audio_mix(
+            document,
+            project_id=project_id,
+            storage=storage,
+            config=editing_config,
+            output_path=output,
+            duration_ms=2000,
+            on_progress=lambda value, message: progress_events.append(
+                (value, message)
+            ),
+        )
+        is True
+    )
+    assert progress_events and progress_events[0][0] == 0.0
+    assert progress_events[-1][0] == pytest.approx(1.0)
+    assert all(
+        earlier[0] <= later[0]
+        for earlier, later in zip(progress_events, progress_events[1:])
+    )
 
     samples, rate = _read_wave(output)
     assert rate == 48000

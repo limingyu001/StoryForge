@@ -39,6 +39,7 @@ import {
   type ItemFilterPlan,
 } from '@/utils/filterPipeline'
 import { evaluateTransform } from '@/utils/keyframes'
+import { overlayImageTransform } from '@/utils/previewGeometry'
 import { evaluateTextAnimation } from '@/utils/textAnimation'
 import { formatTimecode } from '@/utils/time'
 
@@ -209,6 +210,8 @@ const {
   play,
   pause,
   toggle,
+  getPositionMs,
+  setMonitorMuted,
 } = useTimelinePlayer({
   projectId: () => props.projectId,
   sequence: () => props.sequence,
@@ -216,6 +219,7 @@ const {
   transitionCatalog: () => editing.transitionCatalog,
   playheadMs: () => props.playheadMs,
   frameScale: () => frameScale.value,
+  projectWidth: () => props.sequence?.format.width ?? 1920,
   onPlayhead: (ms) => emit('update-playhead', ms),
   onError: (message) => {
     playbackError.value = message
@@ -427,7 +431,11 @@ const overlayLayers = computed<OverlayLayer[]>(() => {
         objectFit:
           item.overlay.fit === 'original' ? 'none' : item.overlay.fit,
         objectPosition: 'center',
-        transform: `translate(${transform.x * scaleFactor}px, ${transform.y * scaleFactor}px) scale(${transform.scale}) rotate(${transform.rotation}deg)`,
+        transform: overlayImageTransform(
+          transform,
+          scaleFactor,
+          item.overlay.fit,
+        ),
         transformOrigin: 'center center',
         opacity: String(transform.opacity),
         mixBlendMode: blendMode,
@@ -554,23 +562,40 @@ watch(
 let resumeAfterScrub = false
 
 function beginScrub(): void {
+  if (editing.recordingLocked) return
   resumeAfterScrub = isPlaying.value
   if (isPlaying.value) pause()
 }
 
 function handleScrubInput(event: Event): void {
+  if (editing.recordingLocked) return
   const target = event.target as HTMLInputElement | null
   if (!target) return
   emit('seek-playhead', Number(target.value))
 }
 
 function endScrub(): void {
+  if (editing.recordingLocked) {
+    resumeAfterScrub = false
+    return
+  }
   if (resumeAfterScrub) play()
   resumeAfterScrub = false
 }
 
 function handleFrameClick(): void {
+  if (editing.recordingLocked) return
   if (canPlay.value) toggle()
+}
+
+function handleFramePlayClick(): void {
+  if (editing.recordingLocked) return
+  play()
+}
+
+function handleTransportToggle(): void {
+  if (editing.recordingLocked) return
+  toggle()
 }
 
 const menuVisible = ref(false)
@@ -582,8 +607,8 @@ function openPreviewMenu(event: MouseEvent): void {
   event.preventDefault()
   event.stopPropagation()
   menuItems.value = [
-    { id: 'toggle', label: isPlaying.value ? '暂停播放' : '播放时间线', hint: '空格', disabled: !canPlay.value },
-    { id: 'restart', label: '回到时间线开头', disabled: !canPlay.value },
+    { id: 'toggle', label: isPlaying.value ? '暂停播放' : '播放时间线', hint: '空格', disabled: !canPlay.value || editing.recordingLocked },
+    { id: 'restart', label: '回到时间线开头', disabled: !canPlay.value || editing.recordingLocked },
     { id: 'divider-help', divider: true },
     { id: 'shortcuts', label: '快捷键说明', hint: '?' },
   ]
@@ -597,6 +622,7 @@ function closeMenu(): void {
 }
 
 function handleMenuSelect(id: string): void {
+  if (editing.recordingLocked) return
   if (id === 'toggle') {
     if (canPlay.value) toggle()
   } else if (id === 'restart') {
@@ -616,7 +642,14 @@ watch(isPlaying, (value) => {
   emit('update:playing', value)
 })
 
-defineExpose({ togglePlayback: toggle, pausePlayback: pause, isPlaying })
+defineExpose({
+  togglePlayback: toggle,
+  playPlayback: play,
+  pausePlayback: pause,
+  getPositionMs,
+  setMonitorMuted,
+  isPlaying,
+})
 </script>
 
 <template>
@@ -772,7 +805,7 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause, isPlaying })
           type="button"
           class="frame-play"
           aria-label="播放时间线"
-          @click.stop="play"
+          @click.stop="handleFramePlayClick"
         >
           <el-icon :size="22"><VideoPlay /></el-icon>
         </button>
@@ -785,10 +818,10 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause, isPlaying })
       <button
         type="button"
         class="transport-play"
-        :disabled="!canPlay"
+        :disabled="!canPlay || editing.recordingLocked"
         :aria-label="isPlaying ? '暂停' : '播放'"
         :title="isPlaying ? '暂停（空格）' : '播放（空格）'"
-        @click="toggle"
+        @click="handleTransportToggle"
       >
         <el-icon :size="16">
           <VideoPause v-if="isPlaying" />
@@ -808,7 +841,7 @@ defineExpose({ togglePlayback: toggle, pausePlayback: pause, isPlaying })
         :max="Math.max(1, duration)"
         step="1"
         :value="playheadMs"
-        :disabled="!canPlay"
+        :disabled="!canPlay || editing.recordingLocked"
         :style="{ '--progress': `${progressPercent}%` }"
         aria-label="播放进度"
         @pointerdown="beginScrub"

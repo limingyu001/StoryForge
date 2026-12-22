@@ -23,6 +23,7 @@ class HealthResponse(BaseModel):
     version: str
     database: Literal["ok", "error"]
     storage: Literal["ok", "error"]
+    image_analysis_enabled: bool = False
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -55,4 +56,5 @@ def health_check(
         version=settings.app_version,
         database=database_status,
         storage=storage_status,
+        image_analysis_enabled=settings.enable_image_analysis,
     )

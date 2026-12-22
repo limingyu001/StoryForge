@@ -64,12 +64,14 @@ class AnalysisEngineRunner:
         source_path: Path,
         output_dir: Path,
         progress_path: Path,
+        media_type: str = "video",
     ) -> list[str]:
         engine_root = Path(self.settings.analysis_engine_root)
+        mode_flag = "--image" if media_type == "image" else "--video"
         return [
             str(self.settings.analysis_python),
             str(engine_root / "main.py"),
-            "--video",
+            mode_flag,
             str(source_path),
             "--output",
             str(output_dir),
@@ -94,6 +96,7 @@ class AnalysisEngineRunner:
         source_path: Path,
         output_dir: Path,
         progress_path: Path,
+        media_type: str = "video",
         on_tick: TickCallback | None = None,
     ) -> EngineRunResult:
         python_path = Path(self.settings.analysis_python)
@@ -104,7 +107,7 @@ class AnalysisEngineRunner:
         if not main_path.is_file():
             raise AnalysisEngineError("分析引擎 main.py 不存在")
         if not source_path.is_file():
-            raise AnalysisEngineError("源视频文件不存在")
+            raise AnalysisEngineError("源素材文件不存在")
 
         output_dir.mkdir(parents=True, exist_ok=True)
         progress_path.parent.mkdir(parents=True, exist_ok=True)
@@ -113,6 +116,7 @@ class AnalysisEngineRunner:
             source_path=source_path,
             output_dir=output_dir,
             progress_path=progress_path,
+            media_type=media_type,
         )
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"

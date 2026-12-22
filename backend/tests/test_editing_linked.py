@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import pytest
 
-from app.core.exceptions import EditingLinkedGroupInvalidError
+from app.core.exceptions import (
+    EditingLinkedGroupInvalidError,
+    EditingValidationError,
+)
 from app.models.project import Project
 from app.schemas.editing import (
     AddItemRequest,
     AddMarkerRequest,
     LinkGroupRequest,
     SplitClipRequest,
+    TransactionOperation,
+    TransactionRequest,
     UpdateItemRequest,
 )
 
@@ -447,3 +452,125 @@ def test_link_group_rejects_different_assets(
                 ),
             ),
         )
+
+
+def _two_linked_clips(editing_service, sqlite_factory, project_id):
+    asset_id, sequence_id, _, seq_rev = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    first = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_out_ms=6000,
+                expected_revision=seq_rev,
+            ),
+        ),
+    )
+    second = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                timeline_start_ms=6000,
+                source_in_ms=6000,
+                source_out_ms=9000,
+                expected_revision=seq_rev + 1,
+            ),
+        ),
+    )
+    return sequence_id, second.sequence, seq_rev + 2
+
+
+def _items_by_track(sequence, track_type):
+    return next(
+        track.items for track in sequence.tracks if track.type == track_type
+    )
+
+
+def test_update_item_ripple_shifts_linked_tracks(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    sequence_id, sequence, revision = _two_linked_clips(
+        editing_service, sqlite_factory, project_id
+    )
+    video_first = _items_by_track(sequence, "video")[0]
+
+    updated = _call(
+        editing_service,
+        sqlite_factory,
+        project_id,
+        lambda db, project: editing_service.update_item(
+            db,
+            project,
+            sequence_id,
+            video_first.id,
+            UpdateItemRequest(
+                source_out_ms=6250,
+                ripple=True,
+                expected_revision=revision,
+            ),
+        ),
+    )
+    video_items = _items_by_track(updated.sequence, "video")
+    audio_items = _items_by_track(updated.sequence, "audio")
+    assert [item.timeline_start_ms for item in video_items] == [0, 6250]
+    assert [item.timeline_start_ms for item in audio_items] == [0, 6250]
+    assert video_items[0].source.out_ms == 6250
+    assert audio_items[0].source.out_ms == 6250
+    assert audio_items[1].source.in_ms == 6000
+    assert audio_items[1].source.out_ms == 9000
+
+
+def test_linked_batch_overlap_reports_primary_track(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    sequence_id, sequence, revision = _two_linked_clips(
+        editing_service, sqlite_factory, project_id
+    )
+    video_items = _items_by_track(sequence, "video")
+    first_video, second_video = video_items[0], video_items[1]
+
+    with pytest.raises(EditingValidationError) as excinfo:
+        _call(
+            editing_service,
+            sqlite_factory,
+            project_id,
+            lambda db, project: editing_service.execute_transaction(
+                db,
+                project,
+                TransactionRequest(
+                    operations=[
+                        TransactionOperation(
+                            op="update_item",
+                            item_id=first_video.id,
+                            payload={"source_out_ms": 6250},
+                        ),
+                        TransactionOperation(
+                            op="update_item",
+                            item_id=second_video.id,
+                            payload={"source_out_ms": 8750},
+                        ),
+                    ],
+                    expected_revision=revision,
+                ),
+            ),
+        )
+    issues = "\n".join(excinfo.value.issues)
+    # The batch ends in an overlap on the edited (video) track; the error must
+    # name the video items the caller asked about, not only the linked twins.
+    assert first_video.id in issues
+    assert second_video.id in issues

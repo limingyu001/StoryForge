@@ -21,7 +21,7 @@ from app.editing.schema import (
 )
 from app.models.media_file import MediaFile
 from app.models.project import Project
-from app.rendering.compositor import TimelineRenderer
+from app.rendering.audio_mix import render_audio_mix
 from app.rendering.service import RenderService
 from app.services.timeline_subtitles import TimelineSubtitleService
 from app.schemas.editing import AddItemRequest
@@ -126,16 +126,32 @@ def test_render_audio_range_offsets_samples(storage, editing_config) -> None:
             updated_at=NOW,
         )
     ]
-    renderer = TimelineRenderer(
-        document,
-        project_id=project_id,
-        storage=storage,
-        config=editing_config,
-    )
     silence = Path(storage.project_dir(project_id)) / "silence.wav"
     speech = Path(storage.project_dir(project_id)) / "speech.wav"
-    assert renderer.render_audio(silence, 1000, start_ms=0) is True
-    assert renderer.render_audio(speech, 1000, start_ms=1000) is True
+    assert (
+        render_audio_mix(
+            document,
+            project_id=project_id,
+            storage=storage,
+            config=editing_config,
+            output_path=silence,
+            duration_ms=1000,
+            start_ms=0,
+        )
+        is True
+    )
+    assert (
+        render_audio_mix(
+            document,
+            project_id=project_id,
+            storage=storage,
+            config=editing_config,
+            output_path=speech,
+            duration_ms=1000,
+            start_ms=1000,
+        )
+        is True
+    )
     assert _rms(silence) < 0.02
     assert _rms(speech) > 0.1
 

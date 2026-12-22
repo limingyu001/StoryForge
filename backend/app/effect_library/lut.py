@@ -115,10 +115,12 @@ def apply_lut3d(rgb: np.ndarray, lut: Lut3D, *, chunk: int = 150_000) -> np.ndar
     base = np.minimum(base, lut.size - 1)
     frac = (scaled - base).astype(np.float32)
     r, g, b = base[:, 0], base[:, 1], base[:, 2]
-    fr, fg, fb = frac[:, 0:1], frac[:, 1:2], frac[:, 2:3]
 
     for start in range(0, flat.shape[0], chunk):
         end = min(flat.shape[0], start + chunk)
+        fr = frac[start:end, 0:1]
+        fg = frac[start:end, 1:2]
+        fb = frac[start:end, 2:3]
         r0 = r[start:end]
         g0 = g[start:end]
         b0 = b[start:end]

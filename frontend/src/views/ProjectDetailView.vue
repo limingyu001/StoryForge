@@ -28,6 +28,7 @@ import {
 } from '@/api/analysis'
 import { extractErrorMessage } from '@/api/client'
 import { deleteMedia, getMediaContentUrl, getProject } from '@/api/projects'
+import { getHealth } from '@/api/system'
 import AnalysisDetailDrawer from '@/components/detail/AnalysisDetailDrawer.vue'
 import AnalysisSearchPanel from '@/components/detail/AnalysisSearchPanel.vue'
 import AssetCardsPanel from '@/components/detail/AssetCardsPanel.vue'
@@ -50,6 +51,7 @@ import {
   ORIENTATION_LABELS,
   STATUS_META,
   type MediaFile,
+  type Project,
   type ProjectStatus,
 } from '@/types/project'
 import {
@@ -120,6 +122,7 @@ const project = computed(() => {
 
 const previewMode = ref<PreviewMode>('source')
 const selectedMediaId = ref('')
+const imageAnalysisEnabled = ref(false)
 const playbackError = ref('')
 const videoRef = ref<HTMLVideoElement | null>(null)
 const audioRef = ref<HTMLAudioElement | null>(null)
@@ -143,6 +146,39 @@ let polling = false
 let pendingUploads: File[] = []
 let uploadFlushTimer: number | null = null
 let indexRequestSequence = 0
+
+async function loadHealth() {
+  try {
+    const health = await getHealth()
+    imageAnalysisEnabled.value = health?.image_analysis_enabled === true
+  } catch {
+    imageAnalysisEnabled.value = false
+  }
+}
+
+function isAnalyzableMedia(media: MediaFile): boolean {
+  return (
+    media.file_type === 'video' ||
+    (imageAnalysisEnabled.value && media.file_type === 'image')
+  )
+}
+
+function getInitialSelectedMediaId(loaded: Project): string {
+  const files = loaded.media_files
+  const hasVideo = files.some((media) => media.file_type === 'video')
+  if (hasVideo) return getPrimaryVideo(loaded)?.id ?? ''
+  const firstImage = files.find((media) => media.file_type === 'image')
+  if (imageAnalysisEnabled.value && firstImage) {
+    const firstPreviewable = files.find(
+      (media) =>
+        media.file_type === 'video' ||
+        media.file_type === 'image' ||
+        media.file_type === 'audio',
+    )
+    return firstPreviewable?.id ?? firstImage.id
+  }
+  return getPrimaryVideo(loaded)?.id ?? ''
+}
 
 watch(
   projectId,
@@ -172,13 +208,23 @@ watch(
       uploadFlushTimer = null
     }
 
+    void loadHealth()
     const loaded = await store.loadProject(id)
     if (!loaded) return
-    selectedMediaId.value = getPrimaryVideo(loaded)?.id ?? ''
+    selectedMediaId.value = getInitialSelectedMediaId(loaded)
     await loadProjectAnalysis(id)
   },
   { immediate: true },
 )
+
+watch(imageAnalysisEnabled, (enabled) => {
+  if (!enabled || selectedMediaId.value || !project.value) return
+  const files = project.value.media_files
+  if (files.some((media) => media.file_type === 'video')) return
+  if (!files.some((media) => media.file_type === 'image')) return
+  const fallback = getInitialSelectedMediaId(project.value)
+  if (fallback) selectedMediaId.value = fallback
+})
 
 watch(selectedMediaId, () => {
   playbackError.value = ''
@@ -223,6 +269,9 @@ const isImageMedia = computed(() => {
     (fileType !== undefined && fileType !== 'video' && fileType !== 'audio')
   )
 })
+const isImageAnalysis = computed(
+  () => isImageMedia.value || analysisIndex.value?.media_type === 'image',
+)
 const isAudioMedia = computed(
   () => selectedMedia.value?.file_type === 'audio',
 )
@@ -246,11 +295,17 @@ const mediaRows = computed(() =>
 const analysisActive = computed(() =>
   Object.values(analysisRuns.value).some(isRunActive),
 )
-const videoMedia = computed(
-  () => project.value?.media_files.filter((media) => media.file_type === 'video') ?? [],
+const analyzableMedia = computed(
+  () => project.value?.media_files.filter(isAnalyzableMedia) ?? [],
+)
+const analysisMediaNoun = computed(() =>
+  imageAnalysisEnabled.value &&
+  analyzableMedia.value.some((media) => media.file_type === 'image')
+    ? '素材'
+    : '视频',
 )
 const pendingAnalysisMedia = computed(() =>
-  videoMedia.value.filter((media) => {
+  analyzableMedia.value.filter((media) => {
     const run = analysisRuns.value[media.id]
     if (!run) return true
     if (isRunActive(run)) return false
@@ -260,7 +315,7 @@ const pendingAnalysisMedia = computed(() =>
 const analyzableMediaCount = computed(() => pendingAnalysisMedia.value.length)
 const analyzeAllLabel = computed(() => {
   if (analyzableMediaCount.value) {
-    return `一键分析 ${analyzableMediaCount.value} 个视频`
+    return `一键分析 ${analyzableMediaCount.value} 个${analysisMediaNoun.value}`
   }
   if (analysisActive.value) return '分析进行中'
   return '都已分析'
@@ -522,9 +577,11 @@ async function handleStartAnalysis(mediaId: string, force = false) {
 }
 
 async function handleReanalyze(mediaId: string) {
+  const target = project.value?.media_files.find((media) => media.id === mediaId)
+  const noun = target?.file_type === 'image' ? '图片' : '视频'
   try {
     await ElMessageBox.confirm(
-      '重新分析会再看一遍视频，完成后会换成新的结果。要现在重新分析吗？',
+      `重新分析会再看一遍${noun}，完成后会换成新的结果。要现在重新分析吗？`,
       '重新分析',
       { type: 'warning', confirmButtonText: '重新分析', cancelButtonText: '先不用' },
     )
@@ -572,26 +629,41 @@ async function handleAnalyzeAll() {
       // The run list already reflects the queue; status refresh is best effort.
     }
 
+    const noun = analysisMediaNoun.value
     if (result.failed > 0) {
       const firstFailure = result.items.find((item) => item.action === 'failed')
       ElMessage.warning(
-        `${result.started + result.reindexed} 个视频已加入，${result.failed} 个失败${
+        `${result.started + result.reindexed} 个${noun}已加入，${result.failed} 个失败${
           firstFailure?.message ? `：${firstFailure.message}` : ''
         }`,
       )
     } else if (result.started || result.reindexed) {
       const parts: string[] = []
-      if (result.started) parts.push(`${result.started} 个视频加入分析队列`)
-      if (result.reindexed) parts.push(`${result.reindexed} 个视频重新整理索引`)
+      if (result.started) parts.push(`${result.started} 个${noun}加入分析队列`)
+      if (result.reindexed) parts.push(`${result.reindexed} 个${noun}重新整理索引`)
       ElMessage.success(parts.join('，'))
     } else {
-      ElMessage.info('所有视频都已经分析过了')
+      ElMessage.info(`所有${noun}都已经分析过了`)
     }
   } catch (error) {
     ElMessage.error(extractErrorMessage(error))
   } finally {
     startingAllAnalysis.value = false
   }
+}
+
+function revealMediaRow(mediaId: string) {
+  if (typeof document === 'undefined') return
+  const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-media-id]'))
+  const row = rows.find((item) => item.dataset.mediaId === mediaId)
+  row?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+}
+
+async function selectMediaAndReveal(mediaId: string) {
+  selectMedia(mediaId)
+  previewMode.value = 'source'
+  await nextTick()
+  revealMediaRow(mediaId)
 }
 
 async function seekToMedia(mediaId: string, startMs: number) {
@@ -607,7 +679,10 @@ async function seekToMedia(mediaId: string, startMs: number) {
     await nextTick()
   }
   const media = project.value.media_files.find((item) => item.id === targetId)
-  if (!media || media.file_type !== 'video') return
+  if (!media || media.file_type !== 'video') {
+    if (media) revealMediaRow(targetId)
+    return
+  }
   const video = videoRef.value
   if (!video) return
   const safeStart = Math.max(0, startMs)
@@ -642,11 +717,17 @@ function handleSearchSelect(payload: {
   startMs: number
   endMs: number | null
 }) {
-  if (!project.value?.media_files.some((media) => media.id === payload.mediaId)) {
+  const media = project.value?.media_files.find((item) => item.id === payload.mediaId)
+  if (!project.value || !media) {
     ElMessage.warning('这条结果对应的素材不在当前项目里，可能已经被删除了。')
     return
   }
-  void seekToMedia(payload.mediaId, payload.startMs)
+  if (media.file_type === 'video') {
+    void seekToMedia(payload.mediaId, payload.startMs)
+    return
+  }
+  previewMode.value = 'source'
+  void selectMediaAndReveal(media.id)
 }
 
 function handleAssetSeek(payload: { name: string; startMs: number }) {
@@ -657,7 +738,8 @@ function handleAssetSeek(payload: { name: string; startMs: number }) {
     return
   }
   if (media.file_type !== 'video') {
-    selectMedia(media.id)
+    previewMode.value = 'source'
+    void selectMediaAndReveal(media.id)
     return
   }
   void seekToMedia(media.id, payload.startMs)
@@ -1117,11 +1199,13 @@ function retryLoad() {
               <div class="panel-head">
                 <div>
                   <h2 id="analysis-heading">内容分析</h2>
-                  <p class="panel-sub">看看视频里有什么</p>
+                  <p class="panel-sub">
+                    {{ imageAnalysisEnabled ? '看看视频和图片里有什么' : '看看视频里有什么' }}
+                  </p>
                 </div>
                 <div class="analysis-head-actions">
                   <el-button
-                    v-if="videoMedia.length"
+                    v-if="analyzableMedia.length"
                     size="small"
                     class="analysis-all-button"
                     :loading="startingAllAnalysis"
@@ -1154,6 +1238,7 @@ function retryLoad() {
                     :key="row.media.id"
                     class="analysis-video-row"
                     :class="{ 'analysis-video-row--active': row.media.id === selectedMediaId }"
+                    :data-media-id="row.media.id"
                   >
                     <button
                       type="button"
@@ -1163,7 +1248,7 @@ function retryLoad() {
                       <span class="media-badge">{{ formatFileExtension(row.media.file_name) }}</span>
                       <span class="media-copy">
                         <strong :title="row.media.file_name">{{ row.media.file_name }}</strong>
-                        <span v-if="row.media.file_type !== 'video'">
+                        <span v-if="!isAnalyzableMedia(row.media)">
                           {{ mediaTypeLabel(row.media.file_type) }}素材，无需内容分析
                         </span>
                         <span v-else-if="row.run">
@@ -1183,7 +1268,7 @@ function retryLoad() {
                         {{ runMeta(row.run).label }}
                       </span>
 
-                      <span v-if="row.media.file_type !== 'video'" class="run-status">
+                      <span v-if="!isAnalyzableMedia(row.media)" class="run-status">
                         {{ mediaTypeLabel(row.media.file_type) }}
                       </span>
                       <template v-else>
@@ -1346,7 +1431,7 @@ function retryLoad() {
                     <div class="overall-card">
                       <div class="overall-head">
                         <span class="overall-label">整体摘要</span>
-                        <span class="overall-stats">
+                        <span v-if="!isImageAnalysis" class="overall-stats">
                           {{ analysisIndex.stats?.scene_count ?? analysisIndex.scenes?.length ?? 0 }} 个场景，
                           {{ analysisIndex.stats?.utterance_count ?? 0 }} 句对白<template
                             v-if="analysisIndex.stats?.key_moment_count"
@@ -1358,6 +1443,9 @@ function retryLoad() {
                       <h3>{{ analysisIndex.overall?.title || selectedAnalysis.media_file_name }}</h3>
                       <p v-if="analysisIndex.overall?.one_line_summary" class="overall-one-line">
                         {{ analysisIndex.overall.one_line_summary }}
+                      </p>
+                      <p v-if="analysisIndex.overall?.summary" class="overall-summary">
+                        {{ analysisIndex.overall.summary }}
                       </p>
                       <div class="overall-tags">
                         <span v-if="analysisIndex.overall?.content_type" class="tag tag--accent">
@@ -1399,11 +1487,12 @@ function retryLoad() {
                       </dl>
                     </div>
 
-                    <div class="scene-list-head">
-                      <span>场景</span>
-                      <span>共 {{ analysisIndex.scenes?.length ?? 0 }} 段</span>
-                    </div>
-                    <div class="scene-list">
+                    <template v-if="!isImageAnalysis">
+                      <div class="scene-list-head">
+                        <span>场景</span>
+                        <span>共 {{ analysisIndex.scenes?.length ?? 0 }} 段</span>
+                      </div>
+                      <div class="scene-list">
                       <button
                         v-for="(scene, sceneIndex) in analysisIndex.scenes ?? []"
                         :key="scene.scene_id"
@@ -1429,7 +1518,8 @@ function retryLoad() {
                         </span>
                         <span class="scene-seek">播放这段</span>
                       </button>
-                    </div>
+                      </div>
+                    </template>
                   </template>
 
                   <div
@@ -1457,7 +1547,7 @@ function retryLoad() {
                   <el-button size="small" @click="retryLoad">重试</el-button>
                 </div>
                 <div v-else class="analysis-placeholder">
-                  选一个视频看看分析状态，点“开始分析”就可以。
+                  选一个{{ imageAnalysisEnabled ? '素材' : '视频' }}看看分析状态，点“开始分析”就可以。
                 </div>
               </div>
 
@@ -1591,6 +1681,7 @@ function retryLoad() {
                           class="media-item"
                           :class="{ 'media-item--active': media.id === selectedMediaId }"
                           :aria-pressed="media.id === selectedMediaId"
+                          :data-media-id="media.id"
                           @click="selectMedia(media.id)"
                         >
                           <span class="media-badge">{{ formatFileExtension(media.file_name) }}</span>
@@ -1672,6 +1763,7 @@ function retryLoad() {
                 <AnalysisSearchPanel
                   :project-id="project.id"
                   :media-files="project.media_files"
+                  :image-analysis-enabled="imageAnalysisEnabled"
                   @select-result="handleSearchSelect"
                 />
               </div>
@@ -2779,6 +2871,14 @@ function retryLoad() {
   color: var(--ink-700);
   font-size: 13px;
   line-height: 1.65;
+}
+
+.overall-summary {
+  color: var(--ink-700);
+  font-size: 12.5px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .overall-tags {
@@ -4289,6 +4389,11 @@ function retryLoad() {
 .overall-one-line {
   font-size: 12.5px;
   line-height: 1.68;
+}
+
+.overall-summary {
+  font-size: 12px;
+  line-height: 1.72;
 }
 
 .overall-keywords {

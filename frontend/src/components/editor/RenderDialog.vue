@@ -295,30 +295,42 @@ function stopPolling(): void {
 function startPolling(jobId: string): void {
   stopPolling()
   let missing = 0
-  pollTimer = window.setInterval(() => {
-    void store.pollRenderJob(jobId).then((latest) => {
-      if (!latest) {
-        missing += 1
-        if (missing >= 5) {
-          // The job vanished (backend restart / deleted job). Stop pretending
-          // it is still running and fall back to the server's render list.
-          stopPolling()
-          ElMessage.warning('导出任务已丢失，请刷新导出列表后重试')
-          void store.refreshRenders()
+  let inFlight = false
+  const poll = (): void => {
+    if (inFlight) return
+    inFlight = true
+    void store
+      .pollRenderJob(jobId)
+      .then((latest) => {
+        if (!latest) {
+          missing += 1
+          if (missing >= 5) {
+            // The job vanished (backend restart / deleted job). Stop pretending
+            // it is still running and fall back to the server's render list.
+            stopPolling()
+            ElMessage.warning('导出任务已丢失，请刷新导出列表后重试')
+            void store.refreshRenders()
+          }
+          return
         }
-        return
-      }
-      missing = 0
-      if (
-        latest.status === 'completed' ||
-        latest.status === 'failed'
-      ) {
-        stopPolling()
-        if (latest.status === 'completed') ElMessage.success('成片已经生成')
-        else ElMessage.error(latest.error || '导出失败')
-      }
-    })
-  }, 1000)
+        missing = 0
+        if (
+          latest.status === 'completed' ||
+          latest.status === 'failed'
+        ) {
+          stopPolling()
+          if (latest.status === 'completed') ElMessage.success('成片已经生成')
+          else ElMessage.error(latest.error || '导出失败')
+        }
+      })
+      .finally(() => {
+        inFlight = false
+      })
+  }
+  // Poll frequently during the short preparation stage so the progress bar
+  // reacts as soon as the worker starts planning/mixing.
+  pollTimer = window.setInterval(poll, 300)
+  poll()
 }
 
 function clearBlobPreview(): void {

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import RecordingBar from '@/components/editor/RecordingBar.vue'
 import TimelineCanvas from '@/components/editor/TimelineCanvas.vue'
 import TimelineToolbar from '@/components/editor/shell/TimelineToolbar.vue'
+import type { RecordingBarBinding } from '@/composables/useRecordingSession'
 import type {
   EditingAsset,
   EditingSequence,
@@ -37,6 +39,8 @@ const props = defineProps<{
   zoomDisabled: boolean
   checking: boolean
   fps: number
+  recordingBar?: RecordingBarBinding | null
+  recordingLocked?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -95,6 +99,7 @@ const emit = defineEmits<{
   (event: 'unlink'): void
   (event: 'create-text'): void
   (event: 'add-marker'): void
+  (event: 'record'): void
   (event: 'check'): void
   (event: 'zoom-in'): void
   (event: 'zoom-out'): void
@@ -105,6 +110,7 @@ const selectedCount = computed(() => props.selectedItemIds.length)
 
 <template>
   <section class="timeline-panel" aria-label="时间线">
+    <RecordingBar v-if="recordingBar" v-bind="recordingBar" />
     <TimelineToolbar
       :disabled="disabled"
       :can-split="canSplit"
@@ -118,12 +124,14 @@ const selectedCount = computed(() => props.selectedItemIds.length)
       :px-per-second="pxPerSecond"
       :ripple-mode="rippleMode"
       :ripple-scope="rippleScope"
+      :recording="Boolean(recordingLocked)"
       @undo="emit('undo')"
       @split="emit('split')"
       @delete="emit('delete')"
       @unlink="emit('unlink')"
       @create-text="emit('create-text')"
       @add-marker="emit('add-marker')"
+      @record="emit('record')"
       @add-track="emit('add-track', $event)"
       @check="emit('check')"
       @update:ripple-mode="emit('update:rippleMode', $event)"
@@ -150,6 +158,7 @@ const selectedCount = computed(() => props.selectedItemIds.length)
         :warnings="warnings"
         :speech-intervals="speechIntervals"
         :has-clipboard="hasClipboard"
+        :recording-locked="Boolean(recordingLocked)"
         @select-item="emit('select-item', $event)"
         @select-item-only="emit('select-item-only', $event)"
         @toggle-select="emit('toggle-select', $event)"

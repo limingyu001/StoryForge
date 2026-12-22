@@ -274,7 +274,8 @@ class OperationRegistry:
         self._add(
             OperationSpec(
                 "update_item",
-                "改片段时间线位置、源出入点、速度、文本、样式、音频包络等；文字绝对位置用 position",
+                "改片段时间线位置、源出入点、速度、文本、样式、音频包络等；"
+                "文字绝对位置用 position；ripple=true 时片段时长变化会顺移同轨及联动轨后续片段",
                 _obj(
                     item_id=_ITEM_ID,
                     timeline_start_ms={"type": "integer"},
@@ -305,6 +306,13 @@ class OperationRegistry:
                     fade_in_ms={"type": "integer"},
                     fade_out_ms={"type": "integer"},
                     audio_envelope={"type": "array"},
+                    ripple={
+                        "type": "boolean",
+                        "description": (
+                            "片段时长变化时是否顺移同轨与联动轨后续片段；"
+                            "补转场余量、修剪出入点时按需使用"
+                        ),
+                    },
                 ),
                 examples=[
                     {
@@ -314,6 +322,7 @@ class OperationRegistry:
                             "source_in_ms": 1200,
                             "source_out_ms": 7400,
                             "speed": 1.2,
+                            "ripple": True,
                         },
                     },
                     {
@@ -341,7 +350,11 @@ class OperationRegistry:
                     },
                 ],
                 errors=["EDITING_ITEM_NOT_FOUND", "EDITING_ITEM_OVERLAP"],
-                recovery="先用 read_item 确认 item id 和当前字段",
+                recovery=(
+                    "先用 read_item 确认 item id 和当前字段；修剪后时长变化"
+                    "会让相邻片段重叠时，用 ripple=true 顺移后续片段，"
+                    "或让 source_in_ms / source_out_ms 同量增减保持时长不变"
+                ),
             )
         )
         self._add(
@@ -483,7 +496,10 @@ class OperationRegistry:
                 "add_transition",
                 "在相邻片段间加转场",
                 _obj(
-                    track_id=_ITEM_ID,
+                    track_id={
+                        "type": "string",
+                        "description": "可选；省略时取两端片段所在轨道",
+                    },
                     from_item_id=_ITEM_ID,
                     to_item_id=_ITEM_ID,
                     type={"type": "string"},
@@ -509,7 +525,12 @@ class OperationRegistry:
                     }
                 ],
                 errors=["EDITING_TRANSITION_HANDLE"],
-                recovery="先用 read_capabilities(stage=\"fine_cut\") 查类型和时长范围",
+                recovery=(
+                    "先用 read_capabilities(stage=\"fine_cut\") 查类型和时长范围；"
+                    "余量不足时用 update_item 调 source_in_ms/source_out_ms 给切点"
+                    "两侧留余量（保持片段时长不变，或用 ripple=true 顺移后续片段）；"
+                    "素材不够时改 alignment 或缩短 duration_ms，余量 warning 不阻断提交"
+                ),
             )
         )
         self._add(
@@ -661,41 +682,6 @@ class OperationRegistry:
                     }
                 ],
                 recovery="先确认字幕/人声区间存在；没有人声时直接调低整体音量",
-            )
-        )
-        self._add(
-            OperationSpec(
-                "import_transcript",
-                "把素材分析里的语音句段导入为工程转录",
-                _obj(
-                    asset_id={"type": "string"},
-                    force={"type": "boolean"},
-                ),
-                category="subtitle",
-                stage=["subtitles"],
-                errors=["EDITING_TRANSCRIPT_EXISTS", "EDITING_ANALYSIS_NOT_READY"],
-                recovery="已有转录时传 force=true，或直接 generate_subtitles",
-            )
-        )
-        self._add(
-            OperationSpec(
-                "generate_subtitles",
-                "按转录和字幕轨规则生成字幕片段",
-                _obj(
-                    transcript_id={"type": "string"},
-                    track_id={"type": "string"},
-                    max_chars={"type": "integer"},
-                    max_cps={"type": "number"},
-                    min_duration_ms={"type": "integer"},
-                    max_duration_ms={"type": "integer"},
-                    gap_ms={"type": "integer"},
-                    replace={"type": "boolean"},
-                ),
-                category="subtitle",
-                stage=["subtitles"],
-                errors=["EDITING_TRANSCRIPT_NOT_FOUND", "EDITING_ITEM_OVERLAP"],
-                recovery="先用 read_dependencies 确认 transcript_id 和字幕轨；"
-                "已有同一转录的字幕时传 replace=true",
             )
         )
         self._add(

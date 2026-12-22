@@ -672,6 +672,8 @@ class TimelineMixin:
     def _update_text_locked(self, loaded, sequence, track, item: TextItem, request):
         # ``linked`` is a client default for clip edits; text items can never
         # belong to an A/V group, so it is simply ignored here.
+        if request.ripple:
+            raise EditingValidationError(["字幕片段不支持 ripple 顺移"])
         if request.source_in_ms is not None or request.source_out_ms is not None:
             raise EditingValidationError(["字幕片段没有素材入出点"])
         if request.speed is not None:
@@ -759,6 +761,8 @@ class TimelineMixin:
     def _update_overlay_locked(
         self, loaded, sequence, track, item: OverlayItem, request
     ):
+        if request.ripple:
+            raise EditingValidationError(["叠加片段不支持 ripple 顺移"])
         if request.source_in_ms is not None or request.source_out_ms is not None:
             raise EditingValidationError(["叠加片段没有素材入出点"])
         if request.speed is not None or "speed_curve" in request.model_fields_set:
@@ -868,6 +872,76 @@ class TimelineMixin:
             idempotency_key=request.idempotency_key,
             updated_items=[item],
             change_extra={"item_id": item.id},
+        )
+
+    def _ripple_shift_after(
+        self,
+        track,
+        anchor_item,
+        old_end_ms: int,
+        delta_ms: int,
+        shifts: list[tuple[Any, Any]],
+    ) -> None:
+        """Shift items starting at/after the anchor's old end by delta."""
+        for entry in track.items:
+            if entry.id == anchor_item.id:
+                continue
+            if entry.timeline_start_ms < old_end_ms:
+                continue
+            entry.timeline_start_ms = max(0, entry.timeline_start_ms + delta_ms)
+            shifts.append((track, entry))
+
+    def _linked_overlap_as_primary(
+        self,
+        sequence,
+        primary_track,
+        primary_item,
+        primary_candidate,
+        exc: EditingItemOverlapError,
+    ) -> EditingItemOverlapError:
+        """Re-express a linked-twin overlap against the edited item's track.
+
+        An update with ``linked=True`` is mirrored onto the twin clip. If the
+        twin track overlaps, the raw error names the twin item id, which made
+        the agent switch to the other track's ids and retry forever. Report
+        the edited item and its own-track neighbour instead.
+        """
+        conflict_id = exc.conflict_item_id
+        conflict_start = exc.conflict_start_ms
+        conflict_end = exc.conflict_end_ms
+        if conflict_id:
+            conflict_item = None
+            for candidate_track in sequence.tracks:
+                for entry in candidate_track.items:
+                    if entry.id == conflict_id:
+                        conflict_item = entry
+                        break
+                if conflict_item is not None:
+                    break
+            group_id = getattr(conflict_item, "linked_group_id", None)
+            if conflict_item is not None and group_id:
+                for entry in primary_track.items:
+                    if (
+                        entry.id != primary_item.id
+                        and getattr(entry, "linked_group_id", None) == group_id
+                    ):
+                        conflict_id = entry.id
+                        conflict_start = entry.timeline_start_ms
+                        conflict_end = item_timeline_end_ms(entry)
+                        break
+        return EditingItemOverlapError(
+            path=(
+                f"/tracks/{primary_track.id}/items/{primary_item.id}"
+                "/timeline_start_ms"
+            ),
+            current_revision=exc.current_revision,
+            track_id=primary_track.id,
+            candidate_item_id=primary_item.id,
+            conflict_item_id=conflict_id,
+            conflict_start_ms=conflict_start,
+            conflict_end_ms=conflict_end,
+            candidate_start_ms=primary_candidate.timeline_start_ms,
+            candidate_end_ms=item_timeline_end_ms(primary_candidate),
         )
 
     def _update_clip_locked(self, loaded, sequence, track, item: ClipItem, request):
@@ -987,6 +1061,16 @@ class TimelineMixin:
                 candidate.audio_envelope = trim_envelope(
                     candidate.audio_envelope, new_duration
                 )
+        ripple_shifts: list[tuple[Any, Any]] = []
+        ripple_delta = new_duration - old_duration if request.ripple else 0
+        if ripple_delta:
+            self._ripple_shift_after(
+                track,
+                item,
+                item_timeline_end_ms(item),
+                ripple_delta,
+                ripple_shifts,
+            )
         self._assert_no_overlap(
             track,
             candidate,
@@ -1039,12 +1123,30 @@ class TimelineMixin:
                 if other_duration < frame_ms:
                     raise EditingTimeRangeError("联动片段时长至少需要 1 帧")
                 fit_audio_controls(other_candidate, other_duration)
-                self._assert_no_overlap(
-                    other_track,
-                    other_candidate,
-                    ignore_item_id=other_item.id,
-                    current_revision=sequence.revision,
+                other_ripple_delta = (
+                    other_duration - item_timeline_duration_ms(other_item)
+                    if request.ripple
+                    else 0
                 )
+                if other_ripple_delta and other_track.id != track.id:
+                    self._ripple_shift_after(
+                        other_track,
+                        other_item,
+                        item_timeline_end_ms(other_item),
+                        other_ripple_delta,
+                        ripple_shifts,
+                    )
+                try:
+                    self._assert_no_overlap(
+                        other_track,
+                        other_candidate,
+                        ignore_item_id=other_item.id,
+                        current_revision=sequence.revision,
+                    )
+                except EditingItemOverlapError as exc:
+                    raise self._linked_overlap_as_primary(
+                        sequence, track, item, candidate, exc
+                    ) from exc
                 group_updates.append((other_track, other_item, other_candidate))
 
         now = utc_now_iso()
@@ -1086,6 +1188,12 @@ class TimelineMixin:
             self._sort_track(other_track)
             updated.append(other_item)
 
+        for _shift_track, shifted_item in ripple_shifts:
+            shifted_item.updated_at = now
+            shifted_item.provenance.updated_by = current_actor()
+            updated.append(shifted_item)
+        for shift_track, _shifted_item in ripple_shifts:
+            self._sort_track(shift_track)
         self._sort_track(track)
         return self._finalize(
             loaded,
@@ -2078,7 +2186,11 @@ class TimelineMixin:
         if from_item.kind != "clip" or to_item.kind != "clip":
             raise EditingTransitionInvalidCutError("转场两端必须是片段")
         if item_timeline_end_ms(from_item) != to_item.timeline_start_ms:
-            raise EditingTransitionInvalidCutError("转场两端必须首尾相接")
+            raise EditingTransitionInvalidCutError(
+                f"转场两端必须首尾相接：{from_item.id} 结束于 "
+                f"{item_timeline_end_ms(from_item)}ms，{to_item.id} 起始于 "
+                f"{to_item.timeline_start_ms}ms"
+            )
         if track.type == "subtitle":
             raise EditingTransitionInvalidCutError("字幕轨不支持转场")
         spec = get_spec(transition_type)
@@ -2114,11 +2226,17 @@ class TimelineMixin:
         return normalized
 
     def _transition_targets(self, sequence, track_id, from_id, to_id):
-        track = self._find_track(sequence, track_id)
         from_track, from_item = self._find_item(sequence, from_id)
         to_track, to_item = self._find_item(sequence, to_id)
-        if from_track.id != track.id or to_track.id != track.id:
+        if from_track.id != to_track.id:
             raise EditingTransitionInvalidCutError("转场两端必须在同一轨道")
+        if track_id:
+            track = self._find_track(sequence, track_id)
+            if from_track.id != track.id:
+                raise EditingTransitionInvalidCutError("转场两端必须在同一轨道")
+        else:
+            # track_id may be omitted when the two items already pin one track.
+            track = from_track
         return track, from_item, to_item
 
     def add_transition(

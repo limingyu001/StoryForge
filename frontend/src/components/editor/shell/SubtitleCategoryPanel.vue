@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { useEditingStore } from '@/stores/editing'
 import { useSubtitleStore } from '@/stores/subtitles'
@@ -12,19 +12,182 @@ const props = defineProps<{
   disabled?: boolean
 }>()
 
-const emit = defineEmits<{
-  (event: 'goto-transcript'): void
-}>()
-
 const editing = useEditingStore()
 const subtitles = useSubtitleStore()
 
 const items = computed<EditingTextItem[]>(() =>
   subtitleItemsForTracks(editing.sequence?.tracks),
 )
+const locked = computed(() => Boolean(props.disabled) || editing.readOnly)
 
-function durationOf(item: EditingTextItem): number {
-  return Math.max(0, item.timeline_end_ms - item.timeline_start_ms)
+/** edits[id] 是用户当前输入框里的草稿；known 记录草稿同步时对应的服务端内容。 */
+const edits = reactive<Record<string, string>>({})
+const known = reactive<Record<string, string>>({})
+const savingIds = reactive<Record<string, boolean>>({})
+const pendingSaves: Record<string, Promise<void>> = {}
+const savingAll = ref(false)
+
+function syncDrafts(list: EditingTextItem[]): void {
+  const present = new Set(list.map((item) => item.id))
+  for (const key of Object.keys(edits)) {
+    if (!present.has(key)) {
+      delete edits[key]
+      delete known[key]
+    }
+  }
+  for (const item of list) {
+    const content = item.text.content
+    const previous = known[item.id]
+    if (previous === undefined) {
+      known[item.id] = content
+      edits[item.id] = content
+      continue
+    }
+    if (previous !== content) {
+      known[item.id] = content
+      if (edits[item.id] === undefined || edits[item.id] === previous) {
+        edits[item.id] = content
+      }
+    } else if (edits[item.id] === undefined) {
+      edits[item.id] = content
+    }
+  }
+}
+
+watch(
+  () =>
+    items.value.map(
+      (item) =>
+        [item.id, item.text.content, item.timeline_start_ms, item.timeline_end_ms] as const,
+    ),
+  () => syncDrafts(items.value),
+  { immediate: true },
+)
+
+function isDirty(item: EditingTextItem): boolean {
+  return edits[item.id] !== undefined && edits[item.id] !== item.text.content
+}
+
+const dirtyCount = computed(
+  () => items.value.filter((item) => isDirty(item)).length,
+)
+
+function seekItem(item: EditingTextItem): void {
+  editing.selectItem(item.id)
+  editing.setPlayhead(item.timeline_start_ms)
+}
+
+function resetDraft(item: EditingTextItem): void {
+  known[item.id] = item.text.content
+  edits[item.id] = item.text.content
+}
+
+async function saveItem(item: EditingTextItem): Promise<void> {
+  if (locked.value || savingIds[item.id] || savingAll.value) return
+  const raw = edits[item.id] ?? item.text.content
+  const content = raw.trim()
+  if (!content) {
+    ElMessage.warning('字幕文字不能为空')
+    resetDraft(item)
+    return
+  }
+  if (content === item.text.content) {
+    edits[item.id] = item.text.content
+    return
+  }
+  savingIds[item.id] = true
+  const task = (async () => {
+    try {
+      const ok = await editing.updateClip(item.id, { content })
+      if (ok) {
+        known[item.id] = content
+        edits[item.id] = content
+      } else {
+        ElMessage.error(editing.error || '字幕保存失败，请稍后重试')
+      }
+    } finally {
+      savingIds[item.id] = false
+      delete pendingSaves[item.id]
+    }
+  })()
+  pendingSaves[item.id] = task
+  await task
+}
+
+async function saveAll(): Promise<void> {
+  if (locked.value || savingAll.value || subtitles.busy) return
+  savingAll.value = true
+  try {
+    // 点击“保存全部”会先让输入框失焦并触发单句保存，先等在途请求落库再收集脏行。
+    const pending = Object.values(pendingSaves)
+    if (pending.length) await Promise.all(pending)
+    const dirty = items.value.filter((item) => isDirty(item))
+    if (!dirty.length) return
+    const updates: Array<{ itemId: string; content: string }> = []
+    const applied: Record<string, string> = {}
+    const emptyIds: string[] = []
+    for (const item of dirty) {
+      const content = (edits[item.id] ?? item.text.content).trim()
+      if (!content) {
+        emptyIds.push(item.id)
+        continue
+      }
+      if (content === item.text.content) {
+        edits[item.id] = item.text.content
+        continue
+      }
+      updates.push({ itemId: item.id, content })
+      applied[item.id] = content
+    }
+    if (emptyIds.length) {
+      for (const id of emptyIds) {
+        const item = items.value.find((entry) => entry.id === id)
+        if (item) resetDraft(item)
+      }
+      ElMessage.warning('字幕文字不能为空，已跳过空行')
+    }
+    if (!updates.length) return
+    const ok = await subtitles.saveTexts(updates)
+    if (ok) {
+      for (const [id, content] of Object.entries(applied)) {
+        known[id] = content
+        edits[id] = content
+      }
+      ElMessage.success('字幕已保存')
+    } else {
+      ElMessage.error(subtitles.error || editing.error || '字幕保存失败，请稍后重试')
+    }
+  } finally {
+    savingAll.value = false
+  }
+}
+
+async function generateSubtitles(): Promise<void> {
+  if (locked.value || subtitles.busy) return
+  if (items.value.length) {
+    try {
+      await ElMessageBox.confirm(
+        '重新生成会替换现有字幕轨上的字幕句，其他文字不受影响。继续吗？',
+        '重新生成字幕',
+        {
+          confirmButtonText: '重新生成',
+          cancelButtonText: '取消',
+          type: 'warning',
+        },
+      )
+    } catch {
+      return
+    }
+  }
+  const ok = await subtitles.generate()
+  if (ok) {
+    for (const key of Object.keys(edits)) delete edits[key]
+    for (const key of Object.keys(known)) delete known[key]
+    syncDrafts(items.value)
+    ElMessage.success('字幕已生成到时间线')
+  } else if (subtitles.error) {
+    ElMessage.error(subtitles.error)
+  }
 }
 
 async function exportSrt(): Promise<void> {
@@ -41,10 +204,6 @@ async function exportSrt(): Promise<void> {
   link.click()
   URL.revokeObjectURL(url)
 }
-
-function generate(): void {
-  emit('goto-transcript')
-}
 </script>
 
 <template>
@@ -56,9 +215,19 @@ function generate(): void {
       </div>
       <div class="subtitle-panel__actions">
         <el-button
+          v-if="dirtyCount > 0"
+          size="small"
+          type="primary"
+          :loading="savingAll"
+          :disabled="locked"
+          @click="saveAll"
+        >
+          保存全部
+        </el-button>
+        <el-button
           size="small"
           :loading="subtitles.busy"
-          :disabled="props.disabled"
+          :disabled="locked || !items.length"
           @click="exportSrt"
         >
           导出 SRT
@@ -67,52 +236,86 @@ function generate(): void {
           size="small"
           type="primary"
           text
-          :disabled="props.disabled"
-          title="去转录面板生成"
-          @click="generate"
+          :loading="subtitles.busy"
+          :disabled="locked || subtitles.busy"
+          :title="items.length ? '识别当前时间线音频并重新生成字幕' : '识别当前时间线音频并生成字幕'"
+          @click="generateSubtitles"
         >
-          生成字幕
+          {{ items.length ? '重新生成' : '生成字幕' }}
         </el-button>
       </div>
     </header>
 
-    <p class="subtitle-panel__tip">字幕在转录面板生成，这里只列已经铺到时间线上的字幕。</p>
-
     <p v-if="subtitles.error" class="subtitle-panel__error">{{ subtitles.error }}</p>
+    <p
+      v-for="(warning, index) in subtitles.warnings.slice(0, 3)"
+      :key="index"
+      class="subtitle-panel__warning"
+    >
+      {{ warning }}
+    </p>
 
     <div v-if="!items.length" class="subtitle-panel__empty">
       <h3>还没有字幕</h3>
-      <p>先导入转录，再让系统按句段铺到 S1 字幕轨上。</p>
+      <p>点击生成字幕，会识别当前时间线音频并写入字幕轨。</p>
       <el-button
         size="small"
         type="primary"
-        :disabled="props.disabled"
-        @click="generate"
+        :loading="subtitles.busy"
+        :disabled="locked || subtitles.busy"
+        @click="generateSubtitles"
       >
-        去转录面板生成
+        生成字幕
       </el-button>
     </div>
 
     <ul v-else class="subtitle-panel__list">
-      <li v-for="(item, index) in items" :key="item.id">
+      <li
+        v-for="(item, index) in items"
+        :key="item.id"
+        class="subtitle-panel__row"
+        :title="edits[item.id] ?? item.text.content"
+        :class="{
+          'is-active': editing.selectedItemId === item.id,
+          'is-dirty': isDirty(item),
+        }"
+      >
+        <span class="subtitle-panel__order">{{ index + 1 }}</span>
         <button
           type="button"
-          class="subtitle-panel__row"
-          :class="{ 'is-active': editing.selectedItemId === item.id }"
-          :aria-current="editing.selectedItemId === item.id"
-          @click="editing.selectItem(item.id)"
+          class="subtitle-panel__time"
+          title="点击定位到这句字幕"
+          @click="seekItem(item)"
         >
-          <span class="subtitle-panel__order">{{ index + 1 }}</span>
-          <span class="subtitle-panel__content" :title="item.text.content">
-            {{ item.text.content }}
-          </span>
-          <span class="subtitle-panel__time">
-            {{ formatDuration(item.timeline_start_ms) }}–{{ formatDuration(item.timeline_end_ms) }}
-          </span>
-          <span class="subtitle-panel__duration">{{ formatDuration(durationOf(item)) }}</span>
+          {{ formatDuration(item.timeline_start_ms) }} – {{ formatDuration(item.timeline_end_ms) }}
         </button>
+        <el-input
+          v-model="edits[item.id]"
+          class="subtitle-panel__input"
+          size="small"
+          :disabled="locked"
+          placeholder="字幕文字"
+          @blur="saveItem(item)"
+          @keyup.enter="saveItem(item)"
+        />
+        <span class="subtitle-panel__state">
+          <span v-if="savingIds[item.id]" class="subtitle-panel__saving">保存中…</span>
+          <button
+            v-else-if="isDirty(item)"
+            type="button"
+            class="subtitle-panel__save"
+            :disabled="locked"
+            @click="saveItem(item)"
+          >
+            保存
+          </button>
+        </span>
       </li>
     </ul>
+
+    <footer class="subtitle-panel__foot">
+      时间码只读；调整字幕时间请在时间线上拖动片段。
+    </footer>
   </section>
 </template>
 
@@ -163,29 +366,31 @@ function generate(): void {
 .subtitle-panel__actions {
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 4px;
 }
 
-.subtitle-panel__tip {
+.subtitle-panel__error,
+.subtitle-panel__warning {
   flex: 0 0 auto;
-  margin: 0;
-  padding: 6px 10px;
-  color: var(--ink-500);
-  border-bottom: 1px solid var(--ed-line);
-  font-size: 10px;
+  margin: 6px 10px 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 11px;
   line-height: 1.5;
 }
 
 .subtitle-panel__error {
-  flex: 0 0 auto;
-  margin: 6px 10px 0;
-  padding: 6px 8px;
   color: var(--thread-700);
   background: var(--thread-100);
   border: 1px solid rgba(182, 58, 46, 0.4);
-  border-radius: 4px;
-  font-size: 11px;
-  line-height: 1.5;
+}
+
+.subtitle-panel__warning {
+  color: var(--ink-700);
+  background: var(--paper-100);
+  border: 1px solid var(--ed-line);
 }
 
 .subtitle-panel__empty {
@@ -218,7 +423,7 @@ function generate(): void {
   min-height: 0;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   margin: 0;
   padding: 8px 8px 10px;
   overflow-y: auto;
@@ -236,10 +441,8 @@ function generate(): void {
   background: transparent;
   border: 1px solid transparent;
   border-radius: 4px;
-  cursor: pointer;
   font-size: 11px;
-  grid-template-columns: 20px minmax(0, 1fr) auto auto;
-  text-align: left;
+  grid-template-columns: 20px auto minmax(0, 1fr) auto;
   transition:
     background-color var(--dur-fast),
     border-color var(--dur-fast);
@@ -251,11 +454,13 @@ function generate(): void {
 }
 
 .subtitle-panel__row.is-active {
-  color: var(--ink-900);
   background: var(--paper-50);
   border-color: var(--ed-line-strong);
   box-shadow: inset 2px 0 0 var(--thread-600);
-  font-weight: 700;
+}
+
+.subtitle-panel__row.is-dirty {
+  border-color: var(--ed-line-strong);
 }
 
 .subtitle-panel__order {
@@ -265,21 +470,83 @@ function generate(): void {
   text-align: right;
 }
 
-.subtitle-panel__content {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.subtitle-panel__time {
+  padding: 1px 2px;
+  color: var(--ink-500);
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1.4;
   white-space: nowrap;
 }
 
-.subtitle-panel__time,
-.subtitle-panel__duration {
+.subtitle-panel__time:hover,
+.subtitle-panel__time:focus-visible {
+  color: var(--ink-900);
+  background: var(--ed-surface-2);
+  outline: 1px solid var(--ed-line-strong);
+}
+
+.subtitle-panel__input {
+  min-width: 0;
+}
+
+.subtitle-panel__input :deep(.el-input__wrapper) {
+  min-height: 24px;
+  padding: 0 7px;
+  background: var(--paper-50);
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px var(--ed-line) inset;
+}
+
+.subtitle-panel__input :deep(.el-input__inner) {
+  color: var(--ink-900);
+  font-size: 11px;
+}
+
+.subtitle-panel__state {
+  display: inline-flex;
+  min-width: 34px;
+  justify-content: flex-end;
   color: var(--ink-500);
-  font-family: var(--font-mono);
   font-size: 9px;
   white-space: nowrap;
 }
 
-.subtitle-panel__duration {
-  color: var(--ink-300);
+.subtitle-panel__saving {
+  color: var(--ink-500);
+}
+
+.subtitle-panel__save {
+  padding: 2px 6px;
+  color: var(--thread-700);
+  background: var(--paper-50);
+  border: 1px solid var(--ed-line-strong);
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 9px;
+}
+
+.subtitle-panel__save:hover:not(:disabled) {
+  color: var(--paper-50);
+  background: var(--thread-700);
+}
+
+.subtitle-panel__save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.subtitle-panel__foot {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  color: var(--ink-500);
+  background: var(--ed-surface-2);
+  border-top: 1px solid var(--ed-line);
+  font-size: 10px;
+  line-height: 1.5;
 }
 </style>

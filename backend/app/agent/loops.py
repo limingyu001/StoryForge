@@ -696,7 +696,8 @@ class BaseLoop:
                 f"你已经用相同参数重复调用 {decision.tool} {repeat} 次，"
                 "或反复在少数几个值之间改动同一对象。请立即停止试探："
                 "先调用 validate_timeline / reconcile_storyboard 看精确的"
-                "硬性 issues。若没有 issues，直接 report_stage；若仍被拒绝，"
+                "硬性 issues。若没有 issues（哪怕有 warning），直接 report_stage；"
+                "warning 不阻断提交，不要为了消除 warning 反复改写。若仍被拒绝，"
                 "按 issue 给出的边界一次修正，不要再次改回旧值。",
             )
         elif fail_repeat >= 3 and "fail_repeat" not in self._guard_nudges:

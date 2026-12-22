@@ -980,12 +980,19 @@ def test_import_art_text_and_create_overlay(
     assert updated.updated_items[0].art_text.slots["text_1"] == "UPDATED"
     assert updated.updated_items[0].art_text.slots["text_2"] == "SUBLINE"
 
-    from app.rendering.compositor import TimelineRenderer
+    from app.rendering.layers import LayerBuilder
 
     with sqlite_factory() as db:
         project = db.get(Project, project_id)
         document = editing_service.ensure_document(db, project).document
-    renderer = TimelineRenderer(
+    item = next(
+        entry
+        for track in document.sequences[0].tracks
+        if track.type == "overlay"
+        for entry in track.items
+        if entry.id == added.created_item.id
+    )
+    builder = LayerBuilder(
         document,
         project_id=project_id,
         storage=storage,
@@ -994,9 +1001,12 @@ def test_import_art_text_and_create_overlay(
             resvg_timeout_seconds=20,
             resolved_editing_default_font_path=None,
         ),
+        width=document.sequences[0].format.width,
+        height=document.sequences[0].format.height,
+        fps=document.sequences[0].format.fps,
     )
-    renderer.rasterizer = _FakeRasterizer()
-    layer = renderer.overlay_frame(100)
+    builder.rasterizer = _FakeRasterizer()
+    layer = builder.overlay_base_image(item)
     assert layer is not None
     assert layer.getbbox() is not None
 
@@ -1074,12 +1084,19 @@ def test_import_overlay_image_and_render(
         )
     assert added.created_item is not None
 
-    from app.rendering.compositor import TimelineRenderer
+    from app.rendering.layers import LayerBuilder
 
     with sqlite_factory() as db:
         project = db.get(Project, project_id)
         document = editing_service.ensure_document(db, project).document
-    renderer = TimelineRenderer(
+    item = next(
+        entry
+        for track in document.sequences[0].tracks
+        if track.type == "overlay"
+        for entry in track.items
+        if entry.id == added.created_item.id
+    )
+    builder = LayerBuilder(
         document,
         project_id=project_id,
         storage=storage,
@@ -1088,8 +1105,11 @@ def test_import_overlay_image_and_render(
             resvg_timeout_seconds=20,
             resolved_editing_default_font_path=None,
         ),
+        width=document.sequences[0].format.width,
+        height=document.sequences[0].format.height,
+        fps=document.sequences[0].format.fps,
     )
-    layer = renderer.overlay_frame(100)
+    layer = builder.overlay_base_image(item)
     assert layer is not None
     assert layer.getbbox() is not None
 

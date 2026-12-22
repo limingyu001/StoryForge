@@ -12,11 +12,13 @@ const props = defineProps<{
   selectedItemIds: string[]
   playheadMs: number
   selectedItemLabel?: string
+  draftMode?: boolean
 }>()
 
 const emit = defineEmits<{
   (event: 'completed'): void
   (event: 'discarded'): void
+  (event: 'toggle-draft'): void
 }>()
 
 const store = useAgentStore()
@@ -49,6 +51,14 @@ const statusLabel = computed(() => {
 })
 
 const visibleEvents = computed(() => store.events.slice(-40).reverse())
+
+// 草稿预览开关原先挂在顶部横幅上；横幅去掉后收到 AI 对话区里。
+const draftAvailable = computed(() => Boolean(store.draftProject))
+
+const workingHint = computed(() => {
+  const latest = store.events[store.events.length - 1]
+  return latest ? eventText(latest) : '正在准备这一轮剪辑…'
+})
 
 const canDiscard = computed(
   () => Boolean(store.draftId) && !store.running,
@@ -311,6 +321,21 @@ function toggleEvents(): void {
 
 <template>
   <section class="ai-panel" :class="{ 'ai-panel--busy': store.running }">
+    <div v-if="store.running" class="ai-working" role="status" aria-live="polite">
+      <span class="ai-working__dot" aria-hidden="true"></span>
+      <strong>AI 正在工作</strong>
+      <small>{{ workingHint }}</small>
+    </div>
+    <div v-if="draftAvailable" class="ai-draft">
+      <span class="ai-draft__label">
+        AI 草稿 r{{ store.draftRevision ?? 0 }}
+        <template v-if="draftMode"> · 正在预览草稿，正式文档未变</template>
+        <template v-else> · 正在看正式文档</template>
+      </span>
+      <button type="button" class="ai-link" @click="emit('toggle-draft')">
+        {{ draftMode ? '查看正式文档' : '查看 AI 草稿' }}
+      </button>
+    </div>
     <div class="ai-panel__main">
       <div ref="logRef" class="ai-panel__log" aria-live="polite">
         <section v-if="turnSummary || store.artifact" class="ai-recap">
@@ -468,6 +493,79 @@ function toggleEvents(): void {
   padding: 10px 12px 10px;
   color: var(--ink-900);
   font-family: var(--font-body);
+}
+
+.ai-working {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  color: var(--ink-900);
+  background: var(--paper-50);
+  border: 1px solid var(--ed-line);
+  border-left: 3px solid var(--thread-600);
+  border-radius: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.ai-working__dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  background: var(--thread-600);
+  border-radius: 50%;
+  animation: ai-working-pulse 1.1s ease-in-out infinite;
+}
+
+.ai-working strong {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ai-working small {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-500);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes ai-working-pulse {
+  0%,
+  100% {
+    opacity: 0.22;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+.ai-draft {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px;
+  background: var(--ed-surface-2);
+  border: 1px solid var(--ed-line);
+  border-radius: 2px;
+}
+
+.ai-draft__label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-700);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-panel__main {

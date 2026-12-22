@@ -88,12 +88,11 @@ describe('left dock categories', () => {
     ])
   })
 
-  it('keeps the asset sub tabs so no existing panel disappears', () => {
+  it('keeps the remaining asset sub tabs without the retired transcript tab', () => {
     expect(ASSET_SUB_TABS.map((entry) => entry.key)).toEqual([
       'assets',
       'library',
       'storyboard',
-      'transcript',
     ])
   })
 })

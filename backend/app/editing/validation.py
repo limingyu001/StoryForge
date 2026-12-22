@@ -550,7 +550,18 @@ def _collect_errors(
             if from_track.id != track.id or to_track.id != track.id:
                 errors.append(f"转场两端必须在同一轨道：{transition.id}")
             if item_timeline_end_ms(from_item) != to_item.timeline_start_ms:
-                errors.append(f"转场两端必须首尾相接：{transition.id}")
+                gap_ms = to_item.timeline_start_ms - item_timeline_end_ms(from_item)
+                relation = (
+                    f"空隙 {gap_ms}ms"
+                    if gap_ms > 0
+                    else f"重叠 {abs(gap_ms)}ms"
+                )
+                errors.append(
+                    f"转场两端必须首尾相接：{transition.id} 连接的 "
+                    f"{from_item.id}（结束于 {item_timeline_end_ms(from_item)}ms）"
+                    f"与 {to_item.id}（起始于 {to_item.timeline_start_ms}ms）"
+                    f"之间有{relation}"
+                )
             spec = get_spec(transition.type)
             if spec is None:
                 errors.append(f"不支持的转场类型：{transition.type}")
@@ -826,7 +837,8 @@ def _collect_warnings(
             )
             if issues:
                 warnings.append(
-                    f"转场 {transition.id} 的素材余量不足，预览/导出将冻结画面"
+                    f"转场 {transition.id} 的素材余量不足"
+                    f"（{'；'.join(issues)}），预览/导出将冻结画面"
                 )
 
         marker_duration = max(

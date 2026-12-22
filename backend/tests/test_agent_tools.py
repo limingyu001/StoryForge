@@ -1269,7 +1269,6 @@ def test_rough_cut_defers_dialogue_when_subtitles_are_scheduled(
                 ]},
                 ctx,
             ),
-            box.call("generate_subtitles", {"transcript_id": "trs_example"}, ctx),
         )
         assert all(
             result["error"]["code"] == "AGENT_SUBTITLES_DEFERRED"
@@ -2031,7 +2030,7 @@ def test_probe_asset_is_rejected_in_subtitles_stage(
         assert result["ok"] is False
         assert result["error"]["code"] == "AGENT_PROBE_NOT_FOR_SUBTITLES"
         assert "probe_asset" in result["error"]["message"]
-        assert "import_transcript" in result["error"]["hint"]
+        assert "add_text" in result["error"]["hint"]
     finally:
         ctx.db.close()
 

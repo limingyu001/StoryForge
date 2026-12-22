@@ -8,10 +8,14 @@ import type { AnalysisSearchRequest, RetrievalResult } from '@/types/analysis'
 import type { MediaFile } from '@/types/project'
 import { formatScore, formatSpan, kindLabel, SEARCH_KIND_OPTIONS } from './format'
 
-const props = defineProps<{
-  projectId: string
-  mediaFiles: MediaFile[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    projectId: string
+    mediaFiles: MediaFile[]
+    imageAnalysisEnabled?: boolean
+  }>(),
+  { imageAnalysisEnabled: false },
+)
 
 const emit = defineEmits<{
   (event: 'select-result', payload: { mediaId: string; startMs: number; endMs: number | null }): void
@@ -32,9 +36,15 @@ const results = ref<RetrievalResult[]>([])
 const activeIndex = ref<number | null>(null)
 const lastQuery = ref('')
 
-const videoMedia = computed(() =>
-  props.mediaFiles.filter((media) => media.file_type === 'video'),
+const searchableMedia = computed(() =>
+  props.mediaFiles.filter(
+    (media) =>
+      media.file_type === 'video' ||
+      (props.imageAnalysisEnabled && media.file_type === 'image'),
+  ),
 )
+
+const allMediaLabel = computed(() => (props.imageAnalysisEnabled ? '全部素材' : '全部视频'))
 
 const hasFilters = computed(
   () =>
@@ -124,6 +134,12 @@ async function submit() {
   }
 }
 
+function isImageResult(result: RetrievalResult): boolean {
+  if (result.metadata?.media_type === 'image') return true
+  const media = props.mediaFiles.find((item) => item.id === result.media_id)
+  return media?.file_type === 'image'
+}
+
 function chooseResult(result: RetrievalResult, index: number) {
   activeIndex.value = index
   emit('select-result', {
@@ -139,7 +155,13 @@ function chooseResult(result: RetrievalResult, index: number) {
     <header class="panel-head">
       <div>
         <h2 id="search-heading">语义检索</h2>
-        <p class="panel-sub">用一句话找片段，点结果直接跳到对应画面</p>
+        <p class="panel-sub">
+          {{
+            imageAnalysisEnabled
+              ? '用一句话找片段或图片，点结果直接查看对应素材'
+              : '用一句话找片段，点结果直接跳到对应画面'
+          }}
+        </p>
       </div>
       <span class="panel-kicker">SEMANTIC SEARCH</span>
     </header>
@@ -166,14 +188,14 @@ function chooseResult(result: RetrievalResult, index: number) {
           <span class="field-label">素材</span>
           <el-select
             v-model="mediaFilter"
-            placeholder="全部视频"
+            :placeholder="allMediaLabel"
             clearable
             :disabled="loading"
             aria-label="限定素材"
           >
-            <el-option label="全部视频" value="" />
+            <el-option :label="allMediaLabel" value="" />
             <el-option
-              v-for="media in videoMedia"
+              v-for="media in searchableMedia"
               :key="media.id"
               :label="media.file_name"
               :value="media.id"
@@ -203,7 +225,9 @@ function chooseResult(result: RetrievalResult, index: number) {
         </div>
 
         <div class="filter-field filter-field--time">
-          <span class="field-label">时间窗（秒）</span>
+          <span class="field-label">
+            时间窗（秒）<template v-if="imageAnalysisEnabled"> · 仅视频</template>
+          </span>
           <div class="time-range">
             <el-input-number
               v-model="startSec"
@@ -291,21 +315,28 @@ function chooseResult(result: RetrievalResult, index: number) {
             <strong class="result-media" :title="result.media_file_name">
               {{ result.media_file_name }}
             </strong>
-            <span class="result-time">{{ formatSpan(result.span) }}</span>
+            <span class="result-time">
+              {{ isImageResult(result) ? '整张图片' : formatSpan(result.span) }}
+            </span>
             <span class="result-score" title="相似度分数">{{ formatScore(result.score) }}</span>
           </span>
           <span class="result-text">{{ result.text }}</span>
           <span class="result-foot">
             <span v-if="result.scene_id">场景 {{ result.scene_id }}</span>
+            <span v-else-if="isImageResult(result)">整体摘要</span>
             <span v-else>片段 {{ result.ref }}</span>
-            <span class="result-jump">跳到这段</span>
+            <span class="result-jump">{{ isImageResult(result) ? '查看图片' : '跳到这段' }}</span>
           </span>
         </button>
       </div>
     </div>
 
     <p v-else class="search-hint">
-      检索只会查看已经分析并建好索引的视频。按回车或者点“检索”开始。
+      {{
+        imageAnalysisEnabled
+          ? '检索只会查看已经分析并建好索引的视频和图片。'
+          : '检索只会查看已经分析并建好索引的视频。'
+      }}按回车或者点“检索”开始。
     </p>
   </section>
 </template>

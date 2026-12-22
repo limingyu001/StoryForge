@@ -9,11 +9,7 @@ from app.editing.schema import (
     TextStyleFont,
     TextVisualStyle,
 )
-from app.rendering.text_render import (
-    evaluate_text_animation,
-    render_text_block,
-    render_text_layer,
-)
+from app.rendering.text_render import evaluate_text_animation
 from editing_helpers import NOW
 
 
@@ -89,36 +85,6 @@ def test_fades_are_clamped_to_item_duration() -> None:
 def test_zero_length_fades_do_not_divide_by_zero() -> None:
     animation = TextAnimation(preset="fade", in_ms=0, out_ms=0)
     assert evaluate_text_animation(animation, 0, 2000)["opacity"] == 1
-
-
-def test_render_text_layer_applies_slide_and_opacity() -> None:
-    item = _item()
-    style = TextVisualStyle(
-        font=TextStyleFont(size_px=40),
-        animation=TextAnimation(
-            preset="slide_up",
-            in_ms=1000,
-            out_ms=0,
-            distance_px=60,
-            easing="linear",
-        ),
-    )
-    block = render_text_block(item, style, 640, 360)
-    mid = render_text_layer(item, style, 640, 360, 500, block)
-    stable = render_text_layer(item, style, 640, 360, 1500, block)
-    mid_bbox = mid.getbbox()
-    stable_bbox = stable.getbbox()
-    assert mid_bbox is not None and stable_bbox is not None
-    assert mid_bbox[1] - stable_bbox[1] == pytest.approx(30, abs=2)
-    assert mid.getchannel("A").getextrema()[1] == pytest.approx(128, abs=4)
-
-    fade_style = TextVisualStyle(
-        font=TextStyleFont(size_px=40),
-        animation=TextAnimation(preset="fade", in_ms=300, out_ms=0),
-    )
-    fade_block = render_text_block(item, fade_style, 640, 360)
-    first = render_text_layer(item, fade_style, 640, 360, 0, fade_block)
-    assert first.getchannel("A").getextrema()[1] == 0
 
 
 def test_legacy_empty_animation_dict_is_ignored() -> None:

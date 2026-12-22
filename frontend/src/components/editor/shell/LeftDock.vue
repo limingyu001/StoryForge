@@ -33,11 +33,6 @@ const emit = defineEmits<{
   (event: 'replace', payload: { assetId: string; file: File }): void
   (event: 'update-library', asset: EditingAsset): void
 }>()
-
-function gotoTranscript(): void {
-  emit('update:category', 'assets')
-  emit('update:tab', 'transcript')
-}
 </script>
 
 <template>
@@ -83,7 +78,6 @@ function gotoTranscript(): void {
       <SubtitleCategoryPanel
         v-else-if="category === 'subtitle'"
         :disabled="disabled"
-        @goto-transcript="gotoTranscript"
       />
       <TransitionCategoryPanel v-else :disabled="disabled" />
     </div>

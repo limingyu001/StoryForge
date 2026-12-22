@@ -490,3 +490,77 @@ def test_rebuild_reapplies_storyboard_constraints() -> None:
         "1.没有返程 2.为什么已经到了宴会厅你又放在在路上的镜头？",
         plan,
     ) == ["visual", "audio", "subtitles"]
+
+
+def test_answer_mode_done_finishes_turn_as_completed(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+) -> None:
+    project_id, _ = project_media
+    settings = get_settings().model_copy(
+        update={
+            "agent_run_inline": True,
+            "agent_turn_planner_enabled": False,
+            "agent_director_storyboard_steps": 4,
+        }
+    )
+    service = _editing_service(storage, editing_config)
+    store = AgentStore()
+    answer_text = "这是朋友婚礼的记录，不强调是谁的婚礼。"
+
+    class AnswerLLM:
+        def chat(self, *, model, messages, temperature, max_tokens, timeout):
+            system = messages[0]["content"]
+            assert "导演 agent" in system, system[:80]
+            return LLMResponse(
+                content=json.dumps(
+                    {"action": "done", "message": answer_text},
+                    ensure_ascii=False,
+                ),
+                model=model,
+                tokens_in=120,
+                tokens_out=20,
+            )
+
+    orchestrator = TurnOrchestrator(
+        settings=settings,
+        editing_service=service,
+        analysis_service=StubAnalysis(),
+        retrieval_service=StubRetrieval(),
+        session_factory=sqlite_factory,
+        store=store,
+        llm_factory=lambda: AnswerLLM(),
+    )
+
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        session = store.get_or_create_session(db, project_id)
+        job, duplicate = orchestrator.start_turn(
+            db,
+            project,
+            session,
+            text="你就非要说谁的婚礼吗....",
+            mode_hint="answer",
+        )
+        assert duplicate is False
+        db.refresh(job)
+        assert job.status == "completed", job.error_message
+        result = json.loads(job.result_json)
+        assert result["answer"] is True
+        assert result["human_summary"] == answer_text
+        assert result["committed_checkpoints"] == []
+
+        events = store.list_events(db, job.id)
+        names = [event.event for event in events]
+        assert "turn.completed" in names
+        assert "turn.failed" not in names
+
+        messages = store.list_messages(db, session.id)
+        assert messages[-1].role == "assistant"
+        assert messages[-1].text == answer_text
+
+        session = store.get_session(db, project_id, session.id)
+        assert session.active_draft_id is None

@@ -50,6 +50,7 @@ STAGE_MESSAGES = {
     "split_tracks": "音画分离中",
     "visual": "画面分析中",
     "audio": "声音与语言分析中",
+    "image": "图片内容识别中",
     "aggregation": "跨模态汇总中",
     "write_results": "写入分析结果",
     "frames": "抽帧中",
@@ -64,6 +65,7 @@ STAGE_MESSAGES = {
 # invalidates previously produced documents. The engine config file is hashed
 # separately, so model/threshold changes are picked up automatically.
 ANALYSIS_PIPELINE_VERSION = "analysis-pipeline-1"
+ANALYSIS_IMAGE_PIPELINE_VERSION = "analysis-image-pipeline-1"
 
 
 @lru_cache(maxsize=4)
@@ -152,6 +154,7 @@ def compute_progress(events: list[dict[str, Any]]) -> tuple[str | None, int, str
             "demo",
             "analysis",
             "frames_only",
+            "image_analysis",
         ):
             continue
         base = stage.split(".", 1)[0]
@@ -172,7 +175,7 @@ def compute_progress(events: list[dict[str, Any]]) -> tuple[str | None, int, str
         progress = max(progress, 5)
     if "split_tracks" in ended:
         progress = max(progress, 10)
-    if "visual" in started or "audio" in started or "frames" in started:
+    if "visual" in started or "audio" in started or "frames" in started or "image" in started:
         progress = max(progress, 15)
     if "frames" in ended:
         progress = max(progress, 20)
@@ -180,6 +183,8 @@ def compute_progress(events: list[dict[str, Any]]) -> tuple[str | None, int, str
         progress = max(progress, 35)
     if "audio" in ended:
         progress = max(progress, 55)
+    if "image" in ended:
+        progress = max(progress, 60)
     if "visual" in ended and "audio" in ended:
         progress = max(progress, 60)
     if "aggregation" in started:
@@ -191,7 +196,9 @@ def compute_progress(events: list[dict[str, Any]]) -> tuple[str | None, int, str
     if "write_results" in ended:
         progress = max(progress, 90)
 
-    branch_active = active & {"visual", "audio", "frames"}
+    branch_active = active & {"visual", "audio", "frames", "image"}
+    if "image" in branch_active:
+        return "image", progress, "图片内容识别中"
     if branch_active == {"visual", "audio"}:
         return "visual", progress, "画面与声音分析中"
     if "visual" in branch_active:
@@ -233,6 +240,10 @@ class AnalysisService:
         self.pipeline_signature = compute_pipeline_signature(
             str(settings.analysis_config), ANALYSIS_PIPELINE_VERSION
         )
+        self.enable_image_analysis = bool(settings.enable_image_analysis)
+        self.image_pipeline_signature = compute_pipeline_signature(
+            str(settings.analysis_config), ANALYSIS_IMAGE_PIPELINE_VERSION
+        )
 
     # --- public queries ---------------------------------------------------
 
@@ -265,12 +276,13 @@ class AnalysisService:
         per-video record the API can summarise.
         """
 
+        media_types = ["video", "image"] if self.enable_image_analysis else ["video"]
         media_files = list(
             db.scalars(
                 select(MediaFile)
                 .where(
                     MediaFile.project_id == project.id,
-                    MediaFile.file_type == "video",
+                    MediaFile.file_type.in_(media_types),
                 )
                 .order_by(MediaFile.created_at.asc(), MediaFile.id.asc())
             ).all()
@@ -390,8 +402,16 @@ class AnalysisService:
             allow_reuse = not force
         if media.file_type == "audio":
             raise AnalysisConflictError("音频素材不支持内容分析")
-        if media.file_type != "video":
-            raise AnalysisConflictError("图片/字体等素材不支持内容分析")
+        if media.file_type == "image":
+            if not self.enable_image_analysis:
+                raise AnalysisConflictError("图片分析功能未开启")
+            if media.file_name.lower().endswith(".svg"):
+                raise AnalysisConflictError("SVG 图片暂不支持内容分析，请使用 PNG/JPG/WebP 等位图")
+            pipeline_signature = self.image_pipeline_signature
+        elif media.file_type == "video":
+            pipeline_signature = self.pipeline_signature
+        else:
+            raise AnalysisConflictError("该素材类型不支持内容分析")
         with self._start_lock:
             in_progress = db.scalar(
                 select(AnalysisRun)
@@ -404,7 +424,7 @@ class AnalysisService:
                 .limit(1)
             )
             if in_progress is not None:
-                raise AnalysisConflictError("该视频已有分析任务进行中，请等待完成")
+                raise AnalysisConflictError("该素材已有分析任务进行中，请等待完成")
 
             active = db.scalar(
                 select(AnalysisRun)
@@ -415,7 +435,7 @@ class AnalysisService:
                 .limit(1)
             )
             if active is not None and not force:
-                raise AnalysisConflictError("该视频已有分析结果，如需更新请选择重新分析")
+                raise AnalysisConflictError("该素材已有分析结果，如需更新请选择重新分析")
 
             run_id = generate_run_id()
             work_dir = f"analysis/{media.id}/{run_id}"
@@ -435,7 +455,7 @@ class AnalysisService:
                 message=STAGE_MESSAGES["queued"],
                 work_dir=work_dir,
                 warnings=[],
-                pipeline_signature=self.pipeline_signature,
+                pipeline_signature=pipeline_signature,
                 reuse_allowed=allow_reuse,
             )
             project.status = ProjectStatus.ANALYZING.value
@@ -523,7 +543,7 @@ class AnalysisService:
                 self._update_progress(run_id, stage, progress, message)
 
         try:
-            result = self.runner.run(
+            run_kwargs = dict(
                 project_id=project.id,
                 run_id=run.id,
                 source_path=source_path,
@@ -531,6 +551,9 @@ class AnalysisService:
                 progress_path=progress_path,
                 on_tick=on_tick,
             )
+            if media.file_type != "video":
+                run_kwargs["media_type"] = media.file_type
+            result = self.runner.run(**run_kwargs)
         except AnalysisEngineTimeout as error:
             self._mark_engine_failed(run_id, str(error))
             return
@@ -654,6 +677,7 @@ class AnalysisService:
             content_sha256=content_sha256,
             pipeline_signature=run.pipeline_signature,
             exclude_run_id=run.id,
+            file_type=media.file_type,
         )
         if source is None:
             db.rollback()
@@ -761,12 +785,14 @@ class AnalysisService:
         content_sha256: str,
         pipeline_signature: str,
         exclude_run_id: str,
+        file_type: str = "video",
     ) -> AnalysisRun | None:
         statement = (
             select(AnalysisRun)
             .join(MediaFile, MediaFile.id == AnalysisRun.media_id)
             .where(
                 MediaFile.content_sha256 == content_sha256,
+                MediaFile.file_type == file_type,
                 AnalysisRun.pipeline_signature == pipeline_signature,
                 AnalysisRun.engine_status.in_(
                     [EngineStatus.SUCCEEDED.value, EngineStatus.PARTIAL.value]

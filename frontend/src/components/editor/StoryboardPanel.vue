@@ -393,6 +393,7 @@ async function runValidate(): Promise<void> {
       </div>
     </header>
 
+    <div class="board-body">
     <template v-if="!storyboard">
     <div v-if="!showCreateForm" class="board-empty">
       <h3>还没有故事板</h3>
@@ -802,6 +803,7 @@ async function runValidate(): Promise<void> {
         </span>
       </div>
     </template>
+    </div>
   </section>
 </template>
 
@@ -814,6 +816,21 @@ async function runValidate(): Promise<void> {
   border: 1px solid var(--line);
   border-radius: 16px;
   background: #ffffff;
+}
+
+/* 标题栏固定，其余内容统一在一个滚动区里，滚轮/触控板都能滚动故事板。 */
+.board-body {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.board-body > * {
+  flex: 0 0 auto;
 }
 
 .panel-head {
@@ -914,7 +931,6 @@ async function runValidate(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  overflow-y: auto;
   padding: 6px 10px;
 }
 

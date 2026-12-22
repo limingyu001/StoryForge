@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import socket
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -128,7 +129,36 @@ class HttpxTransport:
 
 
 class RequestsTransport:
-    """Adapter over requests.post (used inside the analysis engine venv)."""
+    """Adapter over requests (used inside the analysis engine venv).
+
+    Each thread lazily creates and reuses its own ``requests.Session`` so
+    consecutive calls keep the HTTP connection alive. Sessions are never
+    shared across threads. Retries stay disabled: the gateway owns retries.
+    """
+
+    def __init__(
+        self, *, pool_connections: int = 10, pool_maxsize: int = 10
+    ) -> None:
+        self._pool_connections = pool_connections
+        self._pool_maxsize = pool_maxsize
+        self._local = threading.local()
+
+    def _session_for_current_thread(self):
+        session = getattr(self._local, "session", None)
+        if session is None:
+            import requests
+            from requests.adapters import HTTPAdapter
+
+            session = requests.Session()
+            adapter = HTTPAdapter(
+                pool_connections=self._pool_connections,
+                pool_maxsize=self._pool_maxsize,
+                max_retries=0,
+            )
+            session.mount("http://", adapter)
+            session.mount("https://", adapter)
+            self._local.session = session
+        return session
 
     def post_json(
         self,
@@ -142,8 +172,9 @@ class RequestsTransport:
         import requests
 
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        session = self._session_for_current_thread()
         try:
-            response = requests.post(
+            response = session.post(
                 url,
                 headers={**headers, "Content-Type": "application/json"},
                 data=body,
@@ -153,11 +184,14 @@ class RequestsTransport:
             raise TransportTimeout(f"请求超时：{error}") from error
         except requests.RequestException as error:
             raise TransportError(f"网络错误：{error}") from error
-        return TransportResponse(
-            status_code=int(response.status_code),
-            text=response.text,
-            headers=dict(response.headers),
-        )
+        try:
+            return TransportResponse(
+                status_code=int(response.status_code),
+                text=response.text,
+                headers=dict(response.headers),
+            )
+        finally:
+            response.close()
 
 
 class MockTransport:

@@ -1,7 +1,7 @@
 export const DEFAULT_THUMBNAIL_WIDTH = 320
 const THUMB_HEIGHT = 180
 const MAX_THUMBNAIL_WIDTH = 960
-const MAX_CACHE_ENTRIES = 120
+const MAX_CACHE_ENTRIES = 360
 /**
  * 同时在解码的视频数。
  *
@@ -48,6 +48,33 @@ function pumpQueue(): void {
 /** 取帧位置的单位：`ratio` 是整段时长的比例（0–1），`seconds` 是视频里的绝对秒数。 */
 export type ThumbnailSeekUnit = 'ratio' | 'seconds'
 
+export interface ThumbnailFrameOptions {
+  /**
+   * 按素材自身宽高比建画布：竖屏素材得到竖向缩略图（整幅画面可见），
+   * 而不是被 16:9 画布裁成中间一条。默认 false，保持卡片封面等旧调用方的 16:9 输出。
+   */
+  nativeAspect?: boolean
+}
+
+/**
+ * 缩略图画布尺寸。默认输出 16:9（宽 320 → 高 180，和卡片封面一致）；
+ * 开启 nativeAspect 时按素材比例出图：横屏宽为 width、高度随比例，
+ * 竖屏高为 width、宽度随比例（1080×1920 → 180×320）。
+ */
+export function thumbnailCanvasSize(
+  width: number,
+  videoWidth: number,
+  videoHeight: number,
+  nativeAspect = false,
+): { width: number; height: number } {
+  if (!nativeAspect || videoWidth <= 0 || videoHeight <= 0) {
+    return { width, height: Math.round((width * THUMB_HEIGHT) / DEFAULT_THUMBNAIL_WIDTH) }
+  }
+  const aspect = videoWidth / videoHeight
+  if (aspect >= 1) return { width, height: Math.max(1, Math.round(width / aspect)) }
+  return { width: Math.max(1, Math.round(width * aspect)), height: width }
+}
+
 /** 片库主卡会比普通卡片大得多，允许按需生成更宽的封面，同时守住内存上限。 */
 export function normalizeThumbnailWidth(width: number = DEFAULT_THUMBNAIL_WIDTH): number {
   if (!Number.isFinite(width)) return DEFAULT_THUMBNAIL_WIDTH
@@ -64,8 +91,9 @@ function cacheKey(
   at: number,
   unit: ThumbnailSeekUnit,
   width: number = DEFAULT_THUMBNAIL_WIDTH,
+  nativeAspect = false,
 ): string {
-  return `${url}#${unit}:${at.toFixed(3)}@${normalizeThumbnailWidth(width)}`
+  return `${url}#${unit}:${at.toFixed(3)}@${normalizeThumbnailWidth(width)}${nativeAspect ? ':native' : ''}`
 }
 
 export function cachedThumbnail(
@@ -73,8 +101,9 @@ export function cachedThumbnail(
   at = 0.1,
   unit: ThumbnailSeekUnit = 'ratio',
   width: number = DEFAULT_THUMBNAIL_WIDTH,
+  options: ThumbnailFrameOptions = {},
 ): string | null {
-  return cache.get(cacheKey(url, at, unit, width)) ?? null
+  return cache.get(cacheKey(url, at, unit, width, Boolean(options.nativeAspect))) ?? null
 }
 
 function remember(key: string, data: string): void {
@@ -84,11 +113,16 @@ function remember(key: string, data: string): void {
   if (oldest) cache.delete(oldest)
 }
 
-function drawFrame(video: HTMLVideoElement, width: number): string | null {
+function drawFrame(
+  video: HTMLVideoElement,
+  width: number,
+  nativeAspect = false,
+): string | null {
   if (!video.videoWidth || !video.videoHeight) return null
+  const size = thumbnailCanvasSize(width, video.videoWidth, video.videoHeight, nativeAspect)
   const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = Math.round((width * THUMB_HEIGHT) / DEFAULT_THUMBNAIL_WIDTH)
+  canvas.width = size.width
+  canvas.height = size.height
   const context = canvas.getContext('2d')
   if (!context) return null
   context.fillStyle = '#111713'
@@ -135,6 +169,7 @@ function generate(
   at: number,
   unit: ThumbnailSeekUnit,
   width: number,
+  nativeAspect = false,
 ): Promise<string | null> {
   return new Promise((resolve) => {
     const video = document.createElement('video')
@@ -156,7 +191,7 @@ function generate(
     }
 
     const capture = (): void => {
-      finish(drawFrame(video, width))
+      finish(drawFrame(video, width, nativeAspect))
     }
 
     let captureQueued = false
@@ -217,10 +252,12 @@ export function loadThumbnail(
   at = 0.1,
   unit: ThumbnailSeekUnit = 'ratio',
   width: number = DEFAULT_THUMBNAIL_WIDTH,
+  options: ThumbnailFrameOptions = {},
 ): Promise<string | null> {
   if (!url) return Promise.resolve(null)
   const normalizedWidth = normalizeThumbnailWidth(width)
-  const key = cacheKey(url, at, unit, normalizedWidth)
+  const nativeAspect = Boolean(options.nativeAspect)
+  const key = cacheKey(url, at, unit, normalizedWidth, nativeAspect)
   const hit = cache.get(key)
   if (hit) return Promise.resolve(hit)
   const pending = inflight.get(key)
@@ -229,7 +266,7 @@ export function loadThumbnail(
   const job = new Promise<string | null>((resolve) => {
     const start = (): void => {
       void Promise.resolve()
-        .then(() => generate(url, at, unit, normalizedWidth))
+        .then(() => generate(url, at, unit, normalizedWidth, nativeAspect))
         .then((data) => {
           if (data) remember(key, data)
           resolve(data)

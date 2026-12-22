@@ -15,8 +15,9 @@ class TimeSpan:
 @dataclass(frozen=True)
 class MediaInfo:
     source_video: Path
-    duration_ms: int
+    duration_ms: int | None
     has_audio: bool
+    media_type: str = "video"
 
 
 @dataclass(frozen=True)

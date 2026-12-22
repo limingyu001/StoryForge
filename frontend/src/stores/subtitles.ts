@@ -2,20 +2,19 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
 import {
+  executeTransaction,
   exportSrt,
   generateSubtitles,
-  importTranscript,
   parseEditingError,
   updateTextStyle,
-  updateTranscriptSegment,
 } from '@/api/editing'
 import { useEditingStore } from '@/stores/editing'
 import type {
   EditingTextItem,
-  GenerateSubtitlesPayload,
-  UpdateSegmentPayload,
+  TransactionOperation,
   UpdateTextStylePayload,
 } from '@/types/editing'
+import { subtitleItemsForTracks } from '@/utils/editorDock'
 
 function newKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -30,26 +29,12 @@ export const useSubtitleStore = defineStore('subtitles', () => {
   const error = ref('')
   const warnings = ref<string[]>([])
 
-  const transcript = computed(() => {
-    if (!editing.project || !editing.selectedAssetId) return null
-    return (
-      editing.project.transcripts.find(
-        (entry) => entry.asset_id === editing.selectedAssetId,
-      ) ?? null
-    )
-  })
-
-  const segments = computed(() => transcript.value?.segments ?? [])
-
   const subtitleTrack = computed(
     () => editing.sequence?.tracks.find((track) => track.type === 'subtitle') ?? null,
   )
 
-  const subtitleItems = computed<EditingTextItem[]>(
-    () =>
-      (subtitleTrack.value?.items ?? []).filter(
-        (item): item is EditingTextItem => item.kind === 'text',
-      ),
+  const subtitleItems = computed<EditingTextItem[]>(() =>
+    subtitleItemsForTracks(editing.sequence?.tracks),
   )
 
   const subtitleWarnings = computed(() =>
@@ -64,64 +49,8 @@ export const useSubtitleStore = defineStore('subtitles', () => {
     return false
   }
 
-  async function importForSelectedAsset(force = false): Promise<boolean> {
-    if (!editing.selectedAssetId || !editing.project || busy.value) return false
-    busy.value = true
-    error.value = ''
-    try {
-      const result = await importTranscript(
-        editing.projectId,
-        editing.selectedAssetId,
-        {
-          force,
-          expected_revision: editing.project.revision,
-          idempotency_key: newKey(),
-        },
-      )
-      warnings.value = result.warnings
-      await editing.reload()
-      return true
-    } catch (raw) {
-      return fail(raw)
-    } finally {
-      busy.value = false
-    }
-  }
-
-  async function updateSegment(
-    segmentId: string,
-    patch: Omit<UpdateSegmentPayload, 'expected_revision' | 'idempotency_key'>,
-  ): Promise<boolean> {
-    if (!transcript.value || busy.value) return false
-    busy.value = true
-    error.value = ''
-    try {
-      const result = await updateTranscriptSegment(
-        editing.projectId,
-        transcript.value.id,
-        segmentId,
-        {
-          ...patch,
-          expected_revision: transcript.value.revision,
-          idempotency_key: newKey(),
-        },
-      )
-      warnings.value = result.warnings
-      await editing.reload()
-      return true
-    } catch (raw) {
-      return fail(raw)
-    } finally {
-      busy.value = false
-    }
-  }
-
-  async function generate(
-    options: Partial<
-      Omit<GenerateSubtitlesPayload, 'transcript_id' | 'expected_revision'>
-    > = {},
-  ): Promise<boolean> {
-    if (!transcript.value || !editing.sequence || busy.value) return false
+  async function generate(): Promise<boolean> {
+    if (!editing.sequence || busy.value) return false
     busy.value = true
     error.value = ''
     try {
@@ -129,19 +58,46 @@ export const useSubtitleStore = defineStore('subtitles', () => {
         editing.projectId,
         editing.sequence.id,
         {
-          transcript_id: transcript.value.id,
-          track_id: subtitleTrack.value?.id ?? null,
-          max_chars: options.max_chars ?? 18,
-          max_cps: options.max_cps ?? 9,
-          min_duration_ms: options.min_duration_ms ?? 800,
-          max_duration_ms: options.max_duration_ms ?? 6000,
-          gap_ms: options.gap_ms ?? 80,
-          replace: options.replace ?? false,
           expected_revision: editing.sequence.revision,
           idempotency_key: newKey(),
         },
       )
       warnings.value = result.warnings
+      await editing.reload()
+      return true
+    } catch (raw) {
+      return fail(raw)
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function saveTexts(
+    updates: Array<{ itemId: string; content: string }>,
+  ): Promise<boolean> {
+    if (!editing.sequence || busy.value) return false
+    if (!updates.length) return true
+    busy.value = true
+    error.value = ''
+    try {
+      const operations: TransactionOperation[] = updates.map(
+        ({ itemId, content }) => ({
+          op: 'update_item',
+          item_id: itemId,
+          payload: { content },
+        }),
+      )
+      const response = await executeTransaction(editing.projectId, {
+        operations,
+        sequence_id: editing.sequence.id,
+        expected_revision: editing.sequence.revision,
+        idempotency_key: newKey(),
+      })
+      if (!response.valid) {
+        error.value = response.issues.join('；') || '批量保存失败'
+        return false
+      }
+      warnings.value = response.warnings
       await editing.reload()
       return true
     } catch (raw) {
@@ -192,14 +148,11 @@ export const useSubtitleStore = defineStore('subtitles', () => {
     busy,
     error,
     warnings,
-    transcript,
-    segments,
     subtitleTrack,
     subtitleItems,
     subtitleWarnings,
-    importForSelectedAsset,
-    updateSegment,
     generate,
+    saveTexts,
     updateStyle,
     exportText,
   }

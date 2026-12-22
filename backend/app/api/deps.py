@@ -14,6 +14,7 @@ from app.services.embedding_service import create_embedding_service
 from app.services.media_service import MediaService
 from app.services.project_service import ProjectService
 from app.services.retrieval_service import RetrievalService
+from app.services.recording_service import RecordingService
 from app.services.tts_service import TTSService
 from app.services.timeline_subtitles import TimelineSubtitleService
 from app.storage.local import LocalStorageService
@@ -78,6 +79,12 @@ def get_tts_service() -> TTSService:
 
 
 @lru_cache
+def get_recording_service() -> RecordingService:
+    settings = get_settings()
+    return RecordingService(settings=settings, storage=get_storage_service())
+
+
+@lru_cache
 def get_editing_service() -> EditingService:
     settings = get_settings()
     return EditingService(
@@ -86,6 +93,11 @@ def get_editing_service() -> EditingService:
         lock_timeout_seconds=settings.editing_lock_timeout_seconds,
         max_document_bytes=settings.editing_max_document_bytes,
     )
+
+
+@lru_cache
+def get_timeline_subtitle_service() -> TimelineSubtitleService:
+    return TimelineSubtitleService(get_storage_service(), get_settings())
 
 
 @lru_cache

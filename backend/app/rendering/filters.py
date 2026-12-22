@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import threading
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageFilter
 
 from app.editing.effect_catalog import effect_specs
 from app.editing.schema import ClipItem, OverlayItem
@@ -236,101 +234,27 @@ def _apply_color_ops(rgb: np.ndarray, ops: list[ColorOperation]) -> np.ndarray:
     return rgb
 
 
-def _apply_spatial_rgb(
-    rgb: Image.Image, ops: list[SpatialOperation]
-) -> Image.Image:
-    for operation in ops:
-        if operation.kind == "gaussian_blur":
-            radius = max(0.0, min(128.0, operation.value))
-            if radius > 0:
-                rgb = rgb.filter(ImageFilter.GaussianBlur(radius=radius))
-        elif operation.kind == "sharpen":
-            amount = max(0.0, min(4.0, operation.value))
-            if amount > 0:
-                kernel = [
-                    0.0, -amount, 0.0,
-                    -amount, 1.0 + 4.0 * amount, -amount,
-                    0.0, -amount, 0.0,
-                ]
-                rgb = rgb.filter(ImageFilter.Kernel((3, 3), kernel, scale=1.0))
-    return rgb
+def bake_color_lut_cube(
+    color_ops: list[ColorOperation], size: int = 33
+) -> str:
+    """Bake matrix/curve/3D-LUT color ops into an FFmpeg .cube file text.
 
-
-def _apply_spatial_ops(
-    frame: Image.Image, ops: list[SpatialOperation]
-) -> Image.Image:
-    if not ops:
-        return frame
-    alpha = frame.getchannel("A")
-    rgb = _apply_spatial_rgb(frame.convert("RGB"), ops)
-    result = rgb.convert("RGBA")
-    result.putalpha(alpha)
-    return result
-
-
-# A 33³ grid resolves matrix/curve filters to within ~1/255 of the direct
-# numpy path while letting PIL's C implementation apply the color transform.
-# Building one LUT per distinct filter chain is far cheaper than converting
-# every 1080×1920 frame to float32 RGBA and back.
-_COLOR_LUT_SIZE = 33
-_COLOR_LUT_CACHE: dict[tuple, ImageFilter.Color3DLUT] = {}
-_COLOR_LUT_LOCK = threading.Lock()
-
-
-def _color_lut(color_ops: list[ColorOperation]) -> ImageFilter.Color3DLUT | None:
-    signature: list[tuple] = []
-    for operation in color_ops:
-        if operation.kind == "matrix" and operation.matrix is not None:
-            signature.append(("matrix", operation.matrix))
-        elif operation.kind == "curves" and operation.curves is not None:
-            signature.append(("curves", operation.curves))
-        else:
-            # 3D LUT payloads are large and already grid-sampled; keep the
-            # numpy path for those instead of nesting another approximation.
-            return None
-    key = tuple(signature)
-    with _COLOR_LUT_LOCK:
-        cached = _COLOR_LUT_CACHE.get(key)
-    if cached is not None:
-        return cached
-    size = _COLOR_LUT_SIZE
-    coordinates = np.linspace(0.0, 1.0, size, dtype=np.float32)
+    Every op uses the same _apply_color_ops implementation as the rest of the
+    color pipeline, including its per-op clipping and mix. Cube order is blue
+    outer, green middle, red inner (red changes fastest).
+    """
+    if not color_ops:
+        raise ValueError("color_ops must not be empty")
+    resolution = max(2, int(size))
+    coordinates = np.linspace(0.0, 1.0, resolution, dtype=np.float32)
     red, green, blue = np.meshgrid(
         coordinates, coordinates, coordinates, indexing="ij"
     )
     grid = np.stack([red, green, blue], axis=-1)
     transformed = _apply_color_ops(grid, list(color_ops))
-    # PIL's table order is blue-major, then green, then red.
-    table = np.clip(
-        transformed.transpose(2, 1, 0, 3).reshape(-1), 0.0, 1.0
-    ).tolist()
-    lut = ImageFilter.Color3DLUT(size, table, channels=3)
-    with _COLOR_LUT_LOCK:
-        if len(_COLOR_LUT_CACHE) >= 8:
-            _COLOR_LUT_CACHE.clear()
-        _COLOR_LUT_CACHE[key] = lut
-    return lut
-
-
-def apply_filter_chain(frame: Image.Image, chain: list[CompiledFilter]) -> Image.Image:
-    if not chain:
-        return frame
-    color_ops = [op for compiled in chain for op in compiled.color_ops]
-    spatial_ops = [op for compiled in chain for op in compiled.spatial_ops]
-    if not color_ops:
-        return _apply_spatial_ops(frame, spatial_ops)
-    lut = _color_lut(color_ops)
-    if lut is not None:
-        alpha = frame.getchannel("A")
-        rgb = frame.convert("RGB").filter(lut)
-        rgb = _apply_spatial_rgb(rgb, spatial_ops)
-        result = rgb.convert("RGBA")
-        result.putalpha(alpha)
-        return result
-    array = np.asarray(frame.convert("RGBA"), dtype=np.float32) / 255.0
-    rgb_array = array[..., :3]
-    rgb_array = _apply_color_ops(rgb_array, color_ops)
-    array[..., :3] = rgb_array
-    result = np.clip(array * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
-    image = Image.fromarray(result)
-    return _apply_spatial_ops(image, spatial_ops)
+    ordered = np.clip(transformed, 0.0, 1.0).transpose(2, 1, 0, 3).reshape(-1, 3)
+    lines = ['TITLE "storyforge"', f"LUT_3D_SIZE {resolution}"]
+    lines.extend(
+        f"{r:.6f} {g:.6f} {b:.6f}" for r, g, b in ordered.tolist()
+    )
+    return "\n".join(lines) + "\n"

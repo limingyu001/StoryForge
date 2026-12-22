@@ -4,6 +4,7 @@ import logging
 import queue
 import re
 import threading
+import time
 import traceback
 from io import BytesIO
 from pathlib import Path
@@ -12,12 +13,13 @@ from typing import Any
 from app.editing.ids import COVER_ID_PATTERN, new_id
 from app.editing.schema import EditingDocument, sequence_duration_ms
 from app.editing.time import utc_now_iso
-from app.rendering.compositor import TimelineRenderer
 from app.rendering.covers import fit_cover
+from app.rendering.engine import render_frame, render_video
 from app.rendering.jobs import RenderJobStore
 from app.storage.local import LocalStorageService
 
 AUDIO_BITRATE_KBPS = 192
+ASPECT_RATIO_TOLERANCE = 0.005
 logger = logging.getLogger(__name__)
 
 
@@ -39,6 +41,26 @@ def estimate_size_bytes(
     seconds = max(0, duration_ms) / 1000
     bits = (video_bitrate_kbps + audio_bitrate_kbps) * 1000 * seconds
     return int(bits / 8 * 1.03)
+
+
+def aspect_ratio_matches(
+    project_width: int,
+    project_height: int,
+    out_width: int,
+    out_height: int,
+    tolerance: float = ASPECT_RATIO_TOLERANCE,
+) -> bool:
+    """Return True when output keeps the project's aspect ratio.
+
+    Authoring geometry lives in the project frame; exporting a different
+    aspect ratio would stretch text and shift every off-centre element.
+    Presets such as 854x480 (0.08% off 16:9) stay accepted via tolerance.
+    """
+    if min(project_width, project_height, out_width, out_height) <= 0:
+        return False
+    project_ratio = project_width / project_height
+    out_ratio = out_width / out_height
+    return abs(out_ratio - project_ratio) / project_ratio <= tolerance
 
 
 class RenderService:
@@ -102,6 +124,13 @@ class RenderService:
             raise ValueError("导出分辨率需要在 16-8192 像素之间")
         if out_width % 2 or out_height % 2:
             raise ValueError("导出宽高必须是偶数")
+        if not aspect_ratio_matches(
+            int(sequence.format.width),
+            int(sequence.format.height),
+            out_width,
+            out_height,
+        ):
+            raise ValueError("导出宽高比需要与工程比例一致")
         if out_fps < 1 or out_fps > 120:
             raise ValueError("导出帧率需要在 1-120 fps 之间")
         default_bitrate = default_video_bitrate_kbps(
@@ -135,6 +164,7 @@ class RenderService:
             "message": "等待渲染",
             "error": None,
             "output": None,
+            "render_engine": None,
             "cover": None,
             "cover_mode": cover.get("mode") if cover else None,
             "revision": revision,
@@ -214,22 +244,34 @@ class RenderService:
         output_spec: dict[str, int],
     ) -> None:
         last_progress = -1.0
+        last_progress_write = 0.0
+        progress_lock = threading.Lock()
         status["status"] = "running"
-        status["message"] = "开始合成"
+        status["message"] = "开始准备导出"
         self.jobs.write_status(project_id, status)
 
         def progress(value: float, message: str) -> None:
-            nonlocal last_progress
-            rounded = round(max(0.0, min(1.0, value)), 4)
-            if rounded - last_progress < 0.01 and rounded < 1.0:
-                return
-            last_progress = rounded
-            status["progress"] = rounded
-            status["message"] = message
-            self.jobs.write_status(project_id, status)
+            nonlocal last_progress, last_progress_write
+            with progress_lock:
+                rounded = round(max(0.0, min(1.0, value)), 4)
+                if rounded - last_progress < 0.002 and rounded < 1.0:
+                    return
+                now = time.monotonic()
+                # Throttle status.json rewrites while keeping the preparation
+                # stage visibly responsive to the 300 ms frontend poll.
+                if rounded < 1.0 and now - last_progress_write < 0.12:
+                    return
+                last_progress = rounded
+                last_progress_write = now
+                status["progress"] = rounded
+                status["message"] = message
+                self.jobs.write_status(project_id, status)
 
+        progress(0.003, "开始准备导出")
         try:
             output = self.jobs.output_path(project_id, job_id)
+            if cover is not None:
+                progress(0.006, "准备封面")
             cover_path = self._prepare_cover(
                 project_id,
                 job_id,
@@ -243,23 +285,29 @@ class RenderService:
             if cover_path is not None:
                 status["cover"] = cover_path.name
                 self.jobs.write_status(project_id, status)
-            renderer = TimelineRenderer(
+            stats_path = (
+                output.with_name("render_stats.json")
+                if getattr(self.config, "render_stats_enabled", False)
+                else None
+            )
+            engine_result = render_video(
                 document,
                 project_id=project_id,
                 storage=self.storage,
                 config=self.config,
+                output_path=output,
                 width=output_spec["width"],
                 height=output_spec["height"],
                 fps=output_spec["fps"],
-            )
-            renderer.render(
-                output,
-                progress,
-                cover_path=cover_path,
                 video_bitrate_kbps=output_spec["video_bitrate_kbps"],
                 start_ms=output_spec["start_ms"],
                 end_ms=output_spec["end_ms"],
+                cover_path=cover_path,
+                progress=progress,
+                collect_stats=stats_path is not None,
+                stats_path=stats_path,
             )
+            status["render_engine"] = engine_result.engine
             status["status"] = "completed"
             status["progress"] = 1.0
             status["message"] = "导出完成"
@@ -302,24 +350,21 @@ class RenderService:
                 height or sequence.format.height,
             )
         else:
-            renderer = TimelineRenderer(
+            time_ms = float(cover.get("time_ms", 0))
+            if end_ms is not None and end_ms > start_ms:
+                time_ms = max(
+                    float(start_ms),
+                    min(time_ms, float(max(start_ms, end_ms - 1))),
+                )
+            image = render_frame(
                 document,
                 project_id=project_id,
                 storage=self.storage,
                 config=self.config,
+                time_ms=time_ms,
                 width=width,
                 height=height,
             )
-            try:
-                time_ms = float(cover.get("time_ms", 0))
-                if end_ms is not None and end_ms > start_ms:
-                    time_ms = max(
-                        float(start_ms),
-                        min(time_ms, float(max(start_ms, end_ms - 1))),
-                    )
-                image = renderer.render_cover_frame(time_ms)
-            finally:
-                renderer.close()
         image.save(target, format="JPEG", quality=92, optimize=True)
         return target
 
@@ -332,18 +377,15 @@ class RenderService:
         width: int | None = None,
         height: int | None = None,
     ) -> bytes:
-        renderer = TimelineRenderer(
+        image = render_frame(
             document,
             project_id=project_id,
             storage=self.storage,
             config=self.config,
+            time_ms=float(time_ms),
             width=width,
             height=height,
         )
-        try:
-            image = renderer.render_cover_frame(float(time_ms))
-        finally:
-            renderer.close()
         output = BytesIO()
         image.save(output, format="PNG")
         return output.getvalue()

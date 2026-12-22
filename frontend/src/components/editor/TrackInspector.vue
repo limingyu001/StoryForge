@@ -182,7 +182,10 @@ async function deleteMarker(marker: EditingMarker): Promise<void> {
     </div>
 
     <div v-if="editing.error" class="track-error">{{ editing.error }}</div>
-    <p class="track-note">
+    <p
+      class="track-note"
+      title="P1 只持久化独奏状态，不做完整混音；锁定轨道后拖拽、删除、分割会被拒绝。"
+    >
       P1 只持久化独奏状态，不做完整混音；锁定轨道后拖拽、删除、分割会被拒绝。
     </p>
   </section>
@@ -602,5 +605,99 @@ async function deleteMarker(marker: EditingMarker): Promise<void> {
   display: flex;
   justify-content: flex-end;
   gap: 4px;
+}
+
+/* —— 紧凑重排：轨道卡片一行放完（名称 + 类型 + 段数 + 开关），标记区去掉整块外框 —— */
+.track-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+
+.track-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 4px;
+}
+
+.track-title strong {
+  overflow: hidden;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-title span {
+  flex: 0 0 auto;
+  font-size: 8px;
+}
+
+.track-title .track-count {
+  margin-left: 0;
+  padding: 0;
+  color: var(--ink-500);
+  background: transparent;
+  border: 0;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  line-height: 1.2;
+}
+
+.track-toggles {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 2px;
+  margin-top: 0;
+}
+
+.track-toggles button {
+  padding: 1px 5px;
+  border: 1px solid var(--ed-line-strong);
+  border-radius: 3px;
+  color: var(--ink-700);
+  font-size: 9px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.track-toggles button.active {
+  color: var(--paper-50);
+  background: var(--ink-900);
+  border-color: var(--ink-900);
+}
+
+.marker-block {
+  gap: 3px;
+  margin-top: 2px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font-size: 9px;
+}
+
+.marker-row {
+  gap: 2px;
+  padding: 2px 4px;
+  border-width: 1px;
+  border-radius: 4px;
+}
+
+.marker-jump {
+  font-size: 9px;
+}
+
+.track-note {
+  display: -webkit-box;
+  overflow: hidden;
+  padding: 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.track-error {
+  margin: 0;
 }
 </style>

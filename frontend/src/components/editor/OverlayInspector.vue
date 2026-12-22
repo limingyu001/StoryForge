@@ -33,6 +33,13 @@ const overlayAsset = computed(() => {
   return assetId ? editing.assetsById[assetId] ?? null : null
 })
 
+const effectNote = computed(() => {
+  const count = overlayItem.value?.effects.length ?? 0
+  return count
+    ? `已应用 ${count} 个效果；到右侧「滤镜 / 效果」标签继续管理。`
+    : '叠加层支持滤镜和效果：切到右侧「滤镜 / 效果」标签即可添加，只影响叠加层本身。'
+})
+
 const slotDraft = reactive<Record<string, string>>({})
 const durationMs = ref(3000)
 const fit = ref<'contain' | 'cover' | 'original'>('contain')
@@ -268,16 +275,13 @@ const metaWarnings = computed(() => templateMeta.value?.warnings ?? [])
 
       <TransformInspector :item="overlayItem" :disabled="editing.saving" />
 
-      <p class="overlay-note">
+      <p
+        class="overlay-note"
+        title="艺术字由服务端 resvg 渲染；槽位文字变化后预览会自动刷新。"
+      >
         艺术字由服务端 resvg 渲染；槽位文字变化后预览会自动刷新。
       </p>
-      <p class="overlay-note">
-        {{
-          overlayItem.effects.length
-            ? `已应用 ${overlayItem.effects.length} 个效果；到右侧「滤镜 / 效果」标签继续管理。`
-            : '叠加层支持滤镜和效果：切到右侧「滤镜 / 效果」标签即可添加，只影响叠加层本身。'
-        }}
-      </p>
+      <p class="overlay-note" :title="effectNote">{{ effectNote }}</p>
       <div v-if="editing.error" class="overlay-error">{{ editing.error }}</div>
     </div>
   </section>
@@ -565,4 +569,68 @@ const metaWarnings = computed(() => templateMeta.value?.warnings ?? [])
   background: var(--bold-paper, #f3f0e4);
   border: 2px solid var(--bold-ink, #0a0a0a);
   box-shadow: none;
-}</style>
+}
+/* —— 紧凑重排：表单行去掉多余下边距；槽位改为 标签 | 输入 并排一行 —— */
+.overlay-empty {
+  padding: 6px 8px;
+  font-size: 10px;
+  text-align: left;
+}
+
+.overlay-meta {
+  border-width: 1px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+.overlay-row {
+  padding: 2px 0;
+  border-bottom: 0;
+}
+
+.overlay-row > span {
+  flex: 0 0 48px;
+  color: var(--ink-500);
+  font-size: 9px;
+}
+
+.overlay-section {
+  gap: 4px;
+}
+
+.section-title {
+  font-size: 10px;
+}
+
+.slot-field {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-700);
+  background: transparent;
+  border: 0;
+  font-size: 9px;
+  font-weight: 500;
+}
+
+.slot-field > span {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0;
+  min-width: 0;
+}
+
+.slot-field em {
+  max-width: 100%;
+}
+
+.overlay-note {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+</style>
