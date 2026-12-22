@@ -9,11 +9,16 @@ from urllib.parse import quote
 
 import httpx
 
+from app.asset_library.settings import (
+    AssetLibraryRuntimeConfig,
+    current_asset_library_config,
+)
 from app.core.config import Settings
 from app.core.exceptions import (
+    AssetLibraryAgentKeyNotConfiguredError,
     AssetLibraryAuthError,
+    AssetLibraryBaseUrlNotConfiguredError,
     AssetLibraryInvalidContentError,
-    AssetLibraryNotConfiguredError,
     AssetLibraryNotFoundError,
     AssetLibraryTimeoutError,
     AssetLibraryTooLargeError,
@@ -43,9 +48,11 @@ _CONTENT_HEADERS = {
 class AssetLibraryClient:
     """Thin authenticated adapter over the upstream read-only Agent API.
 
-    ``asset_library_base_url`` must be the full API root (for example
-    ``https://host/storyforge/api/v1``). The client only ever calls fixed
-    paths under that root, so the proxy cannot be pointed at arbitrary URLs.
+    The base URL and AI Agent read-only key are read from the shared settings
+    store on every call, so settings changes take effect without a restart.
+    Deployment options (TLS verification, Host header, timeout) still come from
+    app Settings / .env. The client only ever calls fixed paths under that
+    root, so the proxy cannot be pointed at arbitrary URLs.
     """
 
     def __init__(
@@ -55,17 +62,30 @@ class AssetLibraryClient:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.settings = settings
-        self.base_url = settings.asset_library_base_url.rstrip("/")
-        self._key = settings.asset_library_agent_key.strip()
         self._transport = transport
 
     @property
-    def configured(self) -> bool:
-        return bool(self.base_url and self._key)
+    def config(self) -> AssetLibraryRuntimeConfig:
+        return current_asset_library_config()
 
-    def _ensure_configured(self) -> None:
-        if not self.configured:
-            raise AssetLibraryNotConfiguredError()
+    @property
+    def base_url(self) -> str:
+        return self.config.base_url
+
+    @property
+    def configured(self) -> bool:
+        return self.config.configured
+
+    def _require_config(self) -> AssetLibraryRuntimeConfig:
+        config = self.config
+        if not config.base_url:
+            raise AssetLibraryBaseUrlNotConfiguredError()
+        if not config.agent_key:
+            raise AssetLibraryAgentKeyNotConfiguredError()
+        return config
+
+    def _ensure_configured(self) -> AssetLibraryRuntimeConfig:
+        return self._require_config()
 
     @staticmethod
     def _ensure_time_left() -> None:
@@ -73,12 +93,18 @@ class AssetLibraryClient:
         if deadline is not None and time.monotonic() >= deadline:
             raise AssetLibraryTimeoutError()
 
-    def _url(self, path: str) -> str:
-        return f"{self.base_url}/{path.lstrip('/')}"
+    @staticmethod
+    def _url(path: str, base_url: str) -> str:
+        return f"{base_url}/{path.lstrip('/')}"
 
-    def _headers(self, *, range_header: str | None = None) -> dict[str, str]:
+    def _headers(
+        self,
+        config: AssetLibraryRuntimeConfig,
+        *,
+        range_header: str | None = None,
+    ) -> dict[str, str]:
         headers = {
-            "Authorization": f"Bearer {self._key}",
+            "Authorization": f"Bearer {config.agent_key}",
             "Accept": "application/json, */*",
             # Keep Content-Length equal to the bytes we forward. Without this
             # httpx transparently decodes gzip, but the upstream
@@ -104,7 +130,7 @@ class AssetLibraryClient:
 
     @staticmethod
     def _raise_status(status_code: int, asset_id: str | None = None) -> None:
-        if status_code == 401:
+        if status_code in (401, 403):
             raise AssetLibraryAuthError()
         if status_code == 404:
             raise AssetLibraryNotFoundError(asset_id or "unknown")
@@ -116,13 +142,97 @@ class AssetLibraryClient:
             f"在线素材库返回 HTTP {status_code}"
         )
 
+    def test_connection(self) -> dict[str, Any]:
+        """Probe the saved config with GET {base_url}/asset-types.
+
+        Bypasses the catalog and its memory/disk caches, and never writes a
+        cache file. Missing settings return explicit codes without any network
+        request. The returned payload never contains the raw key.
+        """
+
+        started = time.monotonic()
+
+        def result(ok: bool, code: str | None, message: str) -> dict[str, Any]:
+            return {
+                "ok": ok,
+                "code": code,
+                "message": message,
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+            }
+
+        config = self.config
+        if not config.base_url:
+            return result(
+                False,
+                "ASSET_LIBRARY_BASE_URL_NOT_CONFIGURED",
+                "尚未配置在线素材库地址，请先保存素材库地址",
+            )
+        if not config.agent_key:
+            return result(
+                False,
+                "ASSET_LIBRARY_AGENT_KEY_NOT_CONFIGURED",
+                "尚未配置在线素材库 AI Agent Key，请先保存 Agent Key",
+            )
+        try:
+            with self._new_client() as client:
+                response = client.get(
+                    self._url("/asset-types", config.base_url),
+                    headers=self._headers(config),
+                )
+        except httpx.TimeoutException:
+            return result(
+                False,
+                "ASSET_LIBRARY_TIMEOUT",
+                "连接在线素材库超时，请检查网络或稍后重试",
+            )
+        except httpx.HTTPError:
+            return result(
+                False,
+                "ASSET_LIBRARY_UNREACHABLE",
+                "无法连接在线素材库，请检查素材库地址和网络",
+            )
+        if response.status_code in (401, 403):
+            return result(
+                False,
+                "ASSET_LIBRARY_AUTH_FAILED",
+                "在线素材库 AI Agent Key 认证失败，请检查 Agent Key 是否正确或已失效",
+            )
+        if response.status_code == 404:
+            return result(
+                False,
+                "ASSET_LIBRARY_ENDPOINT_NOT_FOUND",
+                "在线素材库接口不存在（HTTP 404），请检查素材库地址是否为正确的 API 根地址",
+            )
+        if response.status_code >= 500:
+            return result(
+                False,
+                "ASSET_LIBRARY_UPSTREAM_ERROR",
+                f"在线素材库服务异常（HTTP {response.status_code}），请稍后重试",
+            )
+        if response.status_code != 200:
+            return result(
+                False,
+                "ASSET_LIBRARY_HTTP_ERROR",
+                f"在线素材库返回异常状态（HTTP {response.status_code}）",
+            )
+        try:
+            response.json()
+        except ValueError:
+            return result(
+                False,
+                "ASSET_LIBRARY_INVALID_RESPONSE",
+                "在线素材库返回了非 JSON 响应，请检查素材库地址",
+            )
+        return result(True, None, "连接成功，AI Agent Key 有效")
+
     def _get_json(self, path: str) -> dict[str, Any]:
-        self._ensure_configured()
+        config = self._ensure_configured()
         self._ensure_time_left()
         try:
             with self._new_client() as client:
                 response = client.get(
-                    self._url(path), headers=self._headers()
+                    self._url(path, config.base_url),
+                    headers=self._headers(config),
                 )
         except httpx.HTTPError as exc:
             logger.warning("Asset library request failed: %s", exc)
@@ -167,13 +277,15 @@ class AssetLibraryClient:
         or when the caller stops iterating.
         """
 
-        self._ensure_configured()
+        config = self._ensure_configured()
         self._ensure_time_left()
-        url = self._url(f"/assets/{quote(asset_id)}/content")
+        url = self._url(f"/assets/{quote(asset_id)}/content", config.base_url)
         client = self._new_client()
         try:
             request = client.build_request(
-                "GET", url, headers=self._headers(range_header=range_header)
+                "GET",
+                url,
+                headers=self._headers(config, range_header=range_header),
             )
             response = client.send(request, stream=True)
         except httpx.HTTPError as exc:
@@ -205,15 +317,15 @@ class AssetLibraryClient:
     def download_content(
         self, asset_id: str, *, max_bytes: int
     ) -> tuple[bytes, dict[str, str]]:
-        self._ensure_configured()
+        config = self._ensure_configured()
         self._ensure_time_left()
-        url = self._url(f"/assets/{quote(asset_id)}/content")
+        url = self._url(f"/assets/{quote(asset_id)}/content", config.base_url)
         chunks: list[bytes] = []
         total = 0
         try:
             with self._new_client() as client:
                 with client.stream(
-                    "GET", url, headers=self._headers()
+                    "GET", url, headers=self._headers(config)
                 ) as response:
                     if response.status_code != 200:
                         self._raise_status(response.status_code, asset_id)
@@ -239,15 +351,15 @@ class AssetLibraryClient:
         return b"".join(chunks), headers
 
     def download_bytes(self, path: str, *, max_bytes: int) -> bytes:
-        self._ensure_configured()
+        config = self._ensure_configured()
         self._ensure_time_left()
-        url = self._url(path)
+        url = self._url(path, config.base_url)
         chunks: list[bytes] = []
         total = 0
         try:
             with self._new_client() as client:
                 with client.stream(
-                    "GET", url, headers=self._headers()
+                    "GET", url, headers=self._headers(config)
                 ) as response:
                     if response.status_code != 200:
                         self._raise_status(response.status_code)

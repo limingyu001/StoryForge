@@ -407,6 +407,27 @@ svg {
   border-color: var(--ink-100);
 }
 
+/* 左下角设置入口的纸墨提示条：ElTooltip 默认 teleport 到 body，不会被侧栏滚动裁剪。 */
+.el-popper.is-light.settings-entry-tooltip {
+  --el-popper-border-radius: 3px;
+  padding: 5px 10px 4px;
+  color: var(--paper-50);
+  background: var(--ink-900);
+  border: 1px solid var(--ink-900);
+  border-radius: 3px;
+  box-shadow: 2px 2px 0 var(--thread-600);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+}
+
+.el-popper.is-light.settings-entry-tooltip .el-popper__arrow::before {
+  background: var(--ink-900);
+  border: 1px solid var(--ink-900);
+}
+
 .el-dropdown-menu__item:not(.is-disabled):hover {
   color: var(--ink-900);
   background: var(--paper-200);

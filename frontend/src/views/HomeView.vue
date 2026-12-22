@@ -215,8 +215,8 @@ function handleCreated(project: Project): void {
 
   position: relative;
   display: flex;
-  height: calc(100vh - var(--topbar-h));
-  height: calc(100dvh - var(--topbar-h));
+  height: calc(100vh - var(--topbar-h) - var(--tabbar-h, 0px));
+  height: calc(100dvh - var(--topbar-h) - var(--tabbar-h, 0px));
   flex-direction: column;
   /* 桌面道具会探出台面下沿：在这里裁掉，别让它们把整页撑出滚动条（右方、下方的「边边」） */
   overflow: hidden;

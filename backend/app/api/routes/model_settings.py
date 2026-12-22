@@ -98,6 +98,7 @@ def update_model_settings(payload: ModelSettingsUpdate) -> ModelSettingsRead:
             entry["api_key"] = item.api_key.strip()
         errors.extend(f"{name}: {message}" for message in validate_entry(name, entry))
         entry["updated_at"] = _now_iso()
+        entry["source"] = "settings"
         prepared.append((name, entry))
     if errors:
         raise HTTPException(

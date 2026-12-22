@@ -104,8 +104,10 @@ def apply_static_transform(
     if abs(values["scale"] - 1.0) > 0.001:
         result = zoom_image(result, values["scale"], width, height)
     if abs(values["rotation"]) > 0.01:
+        # Preview CSS uses clockwise-positive degrees; Pillow's rotate() is
+        # counter-clockwise-positive, so invert to keep preview and export aligned.
         rotated = result.rotate(
-            values["rotation"], resample=Image.Resampling.BICUBIC, expand=True
+            -values["rotation"], resample=Image.Resampling.BICUBIC, expand=True
         )
         canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         canvas.alpha_composite(

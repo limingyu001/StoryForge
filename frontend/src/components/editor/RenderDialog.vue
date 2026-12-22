@@ -10,6 +10,7 @@ import {
   uploadCoverImage,
   uploadedCoverUrl,
 } from '@/api/rendering'
+import { usePortrait } from '@/composables/usePortrait'
 import { useEditingStore } from '@/stores/editing'
 import type {
   CoverSelection,
@@ -22,6 +23,8 @@ import { formatDuration } from '@/utils/time'
 
 const visible = defineModel<boolean>({ default: false })
 const store = useEditingStore()
+// 竖屏整屏显示，桌面仍是 620px 弹窗。
+const { isPortrait } = usePortrait()
 
 type CoverMode = 'none' | 'frame' | 'image'
 
@@ -533,7 +536,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="导出成片" width="620px" append-to-body>
+  <el-dialog
+    v-model="visible"
+    title="导出成片"
+    :width="isPortrait ? '100%' : '620px'"
+    :fullscreen="isPortrait"
+    append-to-body
+    :class="{ 'render-dialog--portrait': isPortrait }"
+  >
     <div class="render-summary">
       <div>
         <span>输出规格</span>
@@ -1542,4 +1552,26 @@ onBeforeUnmount(() => {
   background: var(--bold-paper, #f3f0e4);
   border: 2px solid var(--bold-ink, #0a0a0a);
   box-shadow: none;
-}</style>
+}
+/* ---------- 竖屏：整屏导出面板（append-to-body，用 :global 才能命中 teleport 出去的节点） ---------- */
+:global(.render-dialog--portrait .el-dialog__body) {
+  padding: 0 12px 12px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+:global(.render-dialog--portrait .render-summary) {
+  gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+:global(.render-dialog--portrait .output-panel) {
+  padding: 8px;
+}
+
+:global(.render-dialog--portrait .output-chip),
+:global(.render-dialog--portrait .render-output button),
+:global(.render-dialog--portrait .render-output .el-button) {
+  min-height: 44px;
+}
+</style>

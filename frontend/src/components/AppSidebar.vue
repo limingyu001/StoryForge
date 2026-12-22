@@ -10,7 +10,6 @@ const primaryItems: SidebarItem[] = [
   { key: 'home', label: '首页', to: '/' },
   { key: 'projects', label: '我的项目', to: '/projects' },
   { key: 'library', label: '素材库' },
-  { key: 'settings', label: '设置', to: '/settings' },
 ]
 
 const trashItems: SidebarItem[] = [{ key: 'trash', label: '回收站' }]
@@ -61,7 +60,8 @@ const trashItems: SidebarItem[] = [{ key: 'trash', label: '回收站' }]
   flex: 0 0 var(--sidebar-w);
   flex-direction: column;
   align-self: flex-start;
-  padding: 22px 14px 20px;
+  /* 底部留白给左下角的固定设置入口（44px + 14px 边距 + 间隙 + 安全区）。 */
+  padding: 22px 14px calc(76px + env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
   background: var(--paper-50);
   border-right: 1px solid rgba(35, 28, 22, 0.24);
@@ -140,7 +140,7 @@ const trashItems: SidebarItem[] = [{ key: 'trash', label: '回收站' }]
 
 @media (max-width: 900px) {
   .app-sidebar {
-    padding: 18px 10px 16px;
+    padding: 18px 10px calc(76px + env(safe-area-inset-bottom, 0px));
   }
 
   .app-sidebar__item {

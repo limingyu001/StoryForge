@@ -1,25 +1,26 @@
 <script setup lang="ts">
 import type { UploadFile } from 'element-plus'
-import {
-  ArrowLeft,
-  RefreshLeft,
-  Upload,
-  VideoCamera,
-} from '@element-plus/icons-vue'
+import { MoreFilled, RefreshLeft, Upload, VideoCamera } from '@element-plus/icons-vue'
 
+import BackButton from '@/components/BackButton.vue'
 import type { SaveState } from '@/types/editing'
 import { MEDIA_ACCEPT } from '@/utils/upload'
 
-defineProps<{
-  projectName: string
-  revision: number
-  saveState: SaveState
-  saveLabel: string
-  saving: boolean
-  uploading: boolean
-  canExport: boolean
-  isPhone?: boolean
-}>()
+withDefaults(
+  defineProps<{
+    projectName: string
+    revision: number
+    saveState: SaveState
+    saveLabel: string
+    saving: boolean
+    uploading: boolean
+    canExport: boolean
+    isPhone?: boolean
+    /** 竖屏剪辑工作台：顶栏收成手机 App 形状（返回 + 标题 + 撤销 + 更多 + 导出）。 */
+    portrait?: boolean
+  }>(),
+  { isPhone: false, portrait: false },
+)
 
 const emit = defineEmits<{
   (event: 'back'): void
@@ -42,11 +43,17 @@ function handleUploadChange(uploadFile: UploadFile): void {
 </script>
 
 <template>
-  <header class="editor-head">
+  <header class="editor-head" :class="{ 'editor-head--portrait': portrait }">
     <div class="slate-left">
-      <button type="button" class="back-link" title="返回项目" aria-label="返回项目" @click="emit('back')">
-        <el-icon><ArrowLeft /></el-icon>
-      </button>
+      <BackButton
+        class="back-link"
+        compact
+        :touch="portrait"
+        label="返回项目"
+        aria-label="返回项目"
+        title="返回项目"
+        @back="emit('back')"
+      />
       <div class="slate-title">
         <span class="slate-kicker">STORYFORGE · EDIT BAY</span>
         <div class="slate-title-row">
@@ -73,6 +80,16 @@ function handleUploadChange(uploadFile: UploadFile): void {
 
       <el-dropdown trigger="click" @command="handleSlateCommand">
         <button
+          v-if="portrait"
+          type="button"
+          class="slate-btn slate-btn--icon slate-btn--ghost"
+          aria-label="更多操作"
+          title="更多操作"
+        >
+          <el-icon><MoreFilled /></el-icon>
+        </button>
+        <button
+          v-else
           type="button"
           class="slate-btn slate-btn--ghost desktop-only"
           aria-label="更多操作"
@@ -101,10 +118,11 @@ function handleUploadChange(uploadFile: UploadFile): void {
         @click="emit('export')"
       >
         <el-icon><VideoCamera /></el-icon>
-        <span class="slate-btn__label">导出成片</span>
+        <span class="slate-btn__label">{{ portrait ? '导出' : '导出成片' }}</span>
       </button>
 
       <el-upload
+        v-if="!portrait"
         class="head-upload desktop-only"
         :auto-upload="false"
         :show-file-list="false"
@@ -162,30 +180,6 @@ function handleUploadChange(uploadFile: UploadFile): void {
   flex: 1 1 auto;
   align-items: center;
   gap: 12px;
-}
-
-.back-link {
-  display: grid;
-  width: 34px;
-  height: 34px;
-  flex: 0 0 auto;
-  padding: 0;
-  place-items: center;
-  color: var(--ink-900);
-  background: var(--paper-50);
-  border: 1px solid var(--ink-900);
-  border-radius: 3px;
-  box-shadow: 2px 2px 0 rgba(35, 28, 22, 0.78);
-  transition:
-    transform var(--dur-fast) var(--ease-paper),
-    box-shadow var(--dur-fast) var(--ease-paper),
-    color var(--dur-fast);
-}
-
-.back-link:hover {
-  color: var(--thread-600);
-  box-shadow: 3px 3px 0 rgba(35, 28, 22, 0.82);
-  transform: translate(-1px, -1px);
 }
 
 .slate-title {
@@ -336,6 +330,60 @@ function handleUploadChange(uploadFile: UploadFile): void {
   display: inline-flex;
 }
 
+/* ---------- 竖屏剪辑工作台：手机 App 形状顶栏 ---------- */
+.editor-head--portrait {
+  min-height: 52px;
+  gap: 6px;
+  padding: calc(4px + env(safe-area-inset-top)) 8px 4px;
+}
+
+.editor-head--portrait .slate-left {
+  gap: 8px;
+}
+
+.editor-head--portrait .slate-kicker,
+.editor-head--portrait .slate-title .revision {
+  display: none;
+}
+
+.editor-head--portrait .slate-title h1 {
+  max-width: 100%;
+  font-size: 15px;
+}
+
+.editor-head--portrait .save-state {
+  max-width: 62px;
+  overflow: hidden;
+  font-size: 9px;
+  text-overflow: ellipsis;
+}
+
+.editor-head--portrait .slate-actions {
+  gap: 6px;
+}
+
+.editor-head--portrait .slate-btn {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+
+.editor-head--portrait .slate-btn--export {
+  width: auto;
+  padding: 0 12px;
+}
+
+.editor-head--portrait .slate-btn--export .slate-btn__label {
+  display: inline;
+  font-size: 12px;
+}
+
+.editor-head--portrait .slate-btn--ghost {
+  color: var(--ink-900);
+  border-color: var(--ink-900);
+  box-shadow: 2px 2px 0 rgba(35, 28, 22, 0.78);
+}
+
 @media (max-width: 1023px) {
   .editor-head {
     min-height: 46px;
@@ -345,12 +393,6 @@ function handleUploadChange(uploadFile: UploadFile): void {
 
   .slate-left {
     gap: 7px;
-  }
-
-  .back-link {
-    width: 32px;
-    height: 32px;
-    box-shadow: 1px 1px 0 rgba(35, 28, 22, 0.7);
   }
 
   .slate-kicker,
@@ -384,6 +426,31 @@ function handleUploadChange(uploadFile: UploadFile): void {
     height: 32px;
     padding: 0;
     box-shadow: 1px 1px 0 rgba(35, 28, 22, 0.7);
+  }
+}
+
+@media (max-width: 1023px) {
+  /* 竖屏顶栏在 ≤1023 媒体查询之后仍要保住 44px 命中区和导出文字。 */
+  .editor-head--portrait {
+    padding-top: calc(4px + env(safe-area-inset-top));
+  }
+
+  .editor-head--portrait .slate-title h1 {
+    max-width: 100%;
+  }
+
+  .editor-head--portrait .slate-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .editor-head--portrait .slate-btn--export {
+    width: auto;
+    padding: 0 12px;
+  }
+
+  .editor-head--portrait .slate-btn--export .slate-btn__label {
+    display: inline;
   }
 }
 </style>

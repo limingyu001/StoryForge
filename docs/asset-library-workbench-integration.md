@@ -34,24 +34,42 @@ flowchart LR
 
 ## 2. 配置
 
-| 变量 | 说明 |
-| --- | --- |
-| `ASSET_LIBRARY_BASE_URL` | 上游 API 根地址，如 `https://host/storyforge/api/v1` |
-| `ASSET_LIBRARY_AGENT_KEY` | 只读 Bearer Key |
-| `ASSET_LIBRARY_VERIFY_TLS` | TLS 校验 |
-| `ASSET_LIBRARY_HOST_HEADER` | 本地联调时的 Host 覆盖 |
-| `ASSET_LIBRARY_TIMEOUT_SECONDS` | 单请求超时 |
-| `ASSET_LIBRARY_CACHE_TTL_SECONDS` | 索引缓存 TTL |
-| `ASSET_LIBRARY_MAX_BYTES` | 单素材下载上限 |
-| `ASSET_LIBRARY_CACHE_DIR` | 索引/类型缓存目录 |
+素材库地址与 AI Agent Key 属于运行时设置，和模型设置共用一个存储文件
+`storage/model_settings.json`（`ModelSettingsStore`，schema_version 2），
+由设置页读写；部署项（TLS/Host/超时/缓存）仍来自 `.env`。
 
-为空时在线素材库禁用，项目本地素材不受影响（`backend/app/core/config.py:34-49`、`backend/app/asset_library/client.py:54`）。
+| 变量 / 设置 | 来源 | 说明 |
+| --- | --- | --- |
+| `base_url` | 设置页（`/api/settings/asset-library`） | 上游 API 根地址，如 `https://host/storyforge/api/v1`；仅允许 http/https，去掉末尾 `/`，不允许内嵌用户名密码、query、fragment |
+| `agent_key` | 设置页（`/api/settings/asset-library`） | 只读 Agent Key（Bearer）。不返回明文，仅返回脱敏值；不存在管理 Key |
+| `ASSET_LIBRARY_BASE_URL` | `.env`，**仅首次迁移读取一次** | 首启时写入 `model_settings.json` 并标记 `asset_library.migrated_at`；之后改 `.env` 无效 |
+| `ASSET_LIBRARY_AGENT_KEY` | `.env`，**仅首次迁移读取一次** | 同上；已有非空值不会被覆盖，迁移后运行时不再读取 |
+| `ASSET_LIBRARY_VERIFY_TLS` | `.env` | TLS 校验 |
+| `ASSET_LIBRARY_HOST_HEADER` | `.env` | 本地联调时的 Host 覆盖 |
+| `ASSET_LIBRARY_TIMEOUT_SECONDS` | `.env` | 单请求超时 |
+| `ASSET_LIBRARY_CACHE_TTL_SECONDS` | `.env` | 索引缓存 TTL |
+| `ASSET_LIBRARY_MAX_BYTES` | `.env` | 单素材下载上限 |
+| `ASSET_LIBRARY_CACHE_DIR` | `.env` | 索引/类型缓存目录；缓存 meta 校验 base_url，不同地址不会串用 |
+
+未配置地址或 Agent Key 时在线素材库明确报未配置（`ASSET_LIBRARY_BASE_URL_NOT_CONFIGURED` /
+`ASSET_LIBRARY_AGENT_KEY_NOT_CONFIGURED`），项目本地素材不受影响，也不会回退读取 `.env`
+或用磁盘旧缓存冒充已配置。运行时通过 `backend/app/asset_library/settings.py` 只从
+`model_settings.json` 读取这两项；保存后热生效，无需重启。
+
+设置接口（前缀 `/api/settings/asset-library`）：
+
+- `GET`：返回 `base_url{configured,value,source}`、`agent_key{configured,masked,source}`、
+  `legacy_migrated_at`、`updated_at`、`apply_mode="hot"`、`restart_required=false`；不含明文 Key。
+- `PUT`：可选 `base_url` / `agent_key` / `clear_agent_key`（省略或 null 保持；空串/纯空白清空；
+  `clear_agent_key=true` 优先）。保存后清除 client/catalog/importer 缓存并立即生效。
+- `POST /test`：只用服务端已保存配置探测 `GET {base_url}/asset-types`（绕过且不写 catalog 缓存），
+  返回 `{ok,code,message,elapsed_ms}`，区分缺地址/缺 Key/认证失败/404/超时/不可达/上游 5xx。
 
 ## 3. 后端模块
 
 | 模块 | 职责 | 位置 |
 | --- | --- | --- |
-| `AssetLibraryClient` | 固定路径的 Bearer 代理；只代理内容，不允许任意 URL | `backend/app/asset_library/client.py:43` |
+| `AssetLibraryClient` | 固定路径的 Bearer 代理；只代理内容，不允许任意 URL；运行时读取设置存储 | `backend/app/asset_library/client.py` |
 | `AssetCatalog` | 拉取 `/index`、`/asset-types`，内存 + 磁盘缓存、搜索、卡片 | `backend/app/asset_library/catalog.py:45` |
 | `AssetImporter` | 按类型下载、校验、落盘、登记项目素材/字体/效果 | `backend/app/asset_library/importer.py:246` |
 | `InstallRegistry` | 记录哪些在线滤镜/转场已安装到本地库，文件 `.installs.json` | `backend/app/asset_library/installs.py:10` |

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft } from '@element-plus/icons-vue'
+import BackButton from '@/components/BackButton.vue'
 </script>
 
 <template>
@@ -18,12 +18,7 @@ import { ArrowLeft } from '@element-plus/icons-vue'
         回到工作台，继续看看别的故事吧。
       </p>
 
-      <RouterLink to="/" custom v-slot="{ navigate }">
-        <button type="button" class="nf-btn" @click="navigate">
-          <el-icon><ArrowLeft /></el-icon>
-          回到我的项目
-        </button>
-      </RouterLink>
+      <BackButton to="/projects" label="回到我的项目" class="nf-home" />
     </div>
   </section>
 </template>
@@ -129,41 +124,9 @@ import { ArrowLeft } from '@element-plus/icons-vue'
   line-height: 1.9;
 }
 
-.nf-btn {
+.nf-home {
   display: inline-flex;
-  align-items: center;
-  gap: 8px;
   min-height: 42px;
-  padding: 0 18px;
-  color: var(--bold-acid-ink, #080b20);
-  background: var(--bold-acid, #6f8cff);
-  border: 2px solid var(--bold-ink);
   box-shadow: 4px 4px 0 var(--bold-ink);
-  font-family: var(--bold-display);
-  font-size: 13px;
-  font-weight: 900;
-  letter-spacing: 0.02em;
-  cursor: pointer;
-  transition:
-    transform 0.16s var(--bold-ease),
-    box-shadow 0.16s var(--bold-ease),
-    background-color 0.16s var(--bold-ease),
-    color 0.16s var(--bold-ease);
-}
-
-.nf-btn:hover {
-  color: var(--bold-paper);
-  background: var(--bold-ink);
-  box-shadow: 6px 6px 0 var(--bold-ink);
-  transform: translate(-2px, -2px);
-}
-
-.nf-btn:active {
-  box-shadow: none;
-  transform: translate(2px, 2px);
-}
-
-.nf-btn :deep(.el-icon) {
-  font-size: 15px;
 }
 </style>

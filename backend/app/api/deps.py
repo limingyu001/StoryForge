@@ -72,6 +72,19 @@ def get_asset_importer() -> AssetImporter:
     )
 
 
+def clear_asset_library_caches() -> None:
+    """Drop cached asset library client/catalog/importer after settings change.
+
+    The client and catalog read the runtime config on every call, so this only
+    clears the cached object graph; clearing it guarantees the next request
+    builds a fresh client with the new base URL / Agent Key immediately.
+    """
+
+    get_asset_importer.cache_clear()
+    get_asset_catalog.cache_clear()
+    get_asset_library_client.cache_clear()
+
+
 @lru_cache
 def get_tts_service() -> TTSService:
     settings = get_settings()

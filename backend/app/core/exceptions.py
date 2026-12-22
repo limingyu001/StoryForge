@@ -45,7 +45,23 @@ class AssetLibraryNotConfiguredError(AssetLibraryError):
     http_status = 503
 
     def __init__(self) -> None:
-        super().__init__("在线素材库尚未配置，请检查服务端 ASSET_LIBRARY_* 配置")
+        super().__init__("在线素材库尚未配置，请在「设置 → 在线素材库」填写素材库地址和 AI Agent Key")
+
+
+class AssetLibraryBaseUrlNotConfiguredError(AssetLibraryError):
+    code = "ASSET_LIBRARY_BASE_URL_NOT_CONFIGURED"
+    http_status = 503
+
+    def __init__(self) -> None:
+        super().__init__("在线素材库地址尚未配置，请在「设置 → 在线素材库」填写素材库地址")
+
+
+class AssetLibraryAgentKeyNotConfiguredError(AssetLibraryError):
+    code = "ASSET_LIBRARY_AGENT_KEY_NOT_CONFIGURED"
+    http_status = 503
+
+    def __init__(self) -> None:
+        super().__init__("在线素材库 AI Agent Key 尚未配置，请在「设置 → 在线素材库」填写 Agent Key")
 
 
 class AssetLibraryAuthError(AssetLibraryError):
@@ -53,7 +69,7 @@ class AssetLibraryAuthError(AssetLibraryError):
     http_status = 502
 
     def __init__(self) -> None:
-        super().__init__("在线素材库认证失败，请检查服务端 Agent Key")
+        super().__init__("在线素材库 AI Agent Key 认证失败，请在「设置 → 在线素材库」检查 Agent Key")
 
 
 class AssetLibraryUnavailableError(AssetLibraryError):

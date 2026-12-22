@@ -1430,11 +1430,21 @@ def _search_library(
         }
         for item in result.items
     ]
+    if items:
+        next_hint = "选中后调用 import_asset(library_asset_id=...)"
+    elif asset_type in {"bgm", "sfx", "audio", "music"}:
+        next_hint = (
+            "素材库没有可用音频素材：不要用视频素材充当 BGM 加到音频轨；"
+            "可换关键词/类型再搜一次，仍没有就跳过该项，"
+            "把缺失写进 report_stage 的 issues/warnings"
+        )
+    else:
+        next_hint = "素材库暂无匹配结果：换关键词或类型，或改用工程已有素材"
     return ok(
         "search_library",
         f"素材库找到 {result.total} 条，返回 {len(items)} 条",
         {"items": items, "total": result.total, "stale": result.stale},
-        next_hint="选中后调用 import_asset(library_asset_id=...)",
+        next_hint=next_hint,
     )
 
 

@@ -580,7 +580,8 @@ class _GraphBuilder:
             )
         rotation = rotation_values[0] if rotation_values else 0.0
         if rotation_animated or abs(rotation) > 0.01:
-            angle_expr = f"-({rotation_expr})*PI/180"
+            # FFmpeg's rotate filter is clockwise-positive, matching CSS.
+            angle_expr = f"({rotation_expr})*PI/180"
             parts.append(
                 f"rotate=angle={_q(angle_expr)}:ow=iw:oh=ih"
                 ":c=none:bilinear=1"
@@ -1264,7 +1265,7 @@ class _GraphBuilder:
             total_scale_global = (
                 f"({scale_expr_global})*({anim_scale_global})"
             )
-            angle = f"(-({rotation_expr_global})*PI/180)"
+            angle = f"(({rotation_expr_global})*PI/180)"
             width_rot = (
                 f"({block.image.width}*({total_scale_global})"
                 f"*abs(cos({angle}))+{block.image.height}"
@@ -1313,7 +1314,7 @@ class _GraphBuilder:
         rotation = transform.rotation
         if abs(rotation) > 0.01:
             image = image.rotate(
-                rotation, resample=Image.Resampling.BICUBIC, expand=True
+                -rotation, resample=Image.Resampling.BICUBIC, expand=True
             )
         anchor_x = self.width / 2
         anchor_y = self.height / 2

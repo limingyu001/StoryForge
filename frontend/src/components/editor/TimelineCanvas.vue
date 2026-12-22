@@ -210,6 +210,7 @@ const menuItems = ref<ContextMenuItem[]>([])
 const menuAction = ref<((id: string) => void) | null>(null)
 
 let playheadDragging = false
+const playheadActive = ref(false)
 let wheelTarget: HTMLDivElement | null = null
 let headsWheelTarget: HTMLDivElement | null = null
 
@@ -916,6 +917,7 @@ function onPlayheadDragMove(event: PointerEvent): void {
 function endPlayheadDrag(): void {
   if (!playheadDragging) return
   playheadDragging = false
+  playheadActive.value = false
   document.body.style.removeProperty('user-select')
   window.removeEventListener('pointermove', onPlayheadDragMove)
   window.removeEventListener('pointerup', endPlayheadDrag)
@@ -928,6 +930,7 @@ function startPlayheadDrag(event: PointerEvent): void {
   event.preventDefault()
   event.stopPropagation()
   playheadDragging = true
+  playheadActive.value = true
   document.body.style.userSelect = 'none'
   window.addEventListener('pointermove', onPlayheadDragMove)
   window.addEventListener('pointerup', endPlayheadDrag)
@@ -1012,7 +1015,9 @@ function onLanePointerDown(event: PointerEvent): void {
   if (props.disabled || props.recordingLocked || event.button !== 0) return
   if (
     event.target instanceof HTMLElement &&
-    event.target.closest('.clip, .marker-dot, .transition-bar, .playhead')
+    event.target.closest(
+      '.clip, .marker-dot, .transition-bar, .playhead, .playhead-handle',
+    )
   ) {
     return
   }
@@ -1708,6 +1713,16 @@ onBeforeUnmount(() => {
           >
             <em>{{ tickLabel(tick.seconds) }}</em>
           </span>
+          <div
+            class="playhead-handle"
+            :class="{ 'playhead-handle--active': playheadActive }"
+            :style="{ left: `${playheadX}px` }"
+            title="拖动播放头"
+            @pointerdown.stop="startPlayheadDrag"
+          >
+            <span class="playhead-handle__tag" aria-hidden="true"></span>
+            <span class="playhead-handle__stem" aria-hidden="true"></span>
+          </div>
         </div>
 
         <div class="marker-lane" @pointerdown="onMarkerLaneClick" @contextmenu.stop.prevent="openLaneMenu($event)">
@@ -1854,7 +1869,6 @@ onBeforeUnmount(() => {
           :style="{ left: `${playheadX}px` }"
           @pointerdown.stop="startPlayheadDrag"
         >
-          <span class="playhead-grip" aria-hidden="true"></span>
         </div>
       </div>
     </div>
@@ -2464,28 +2478,75 @@ onBeforeUnmount(() => {
   content: '';
 }
 
-.playhead-grip {
+/* 播放头顶部手柄：朱砂五边形标签（上宽下尖），落在标尺上方，z-index 高于标尺。
+ * 它挂在 .ruler 内部（标尺 sticky），纵向滚动时跟着标尺一起停在顶部。 */
+.playhead-handle {
   position: absolute;
   top: 0;
+  z-index: 9;
+  width: 28px;
+  height: 30px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+/* 28px 宽整块可点：向上再扩 2px，保证触控热区足够大 */
+.playhead-handle::before {
+  position: absolute;
+  top: -2px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  content: '';
+}
+
+.playhead-handle__tag {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  box-sizing: border-box;
+  width: 26px;
+  height: 16px;
+  background: var(--thread-600);
+  border-radius: 5px 5px 3px 3px;
+  box-shadow: 0 1px 3px rgba(35, 28, 22, 0.3);
+  transition:
+    transform 120ms ease,
+    filter 120ms ease,
+    box-shadow 120ms ease;
+}
+
+/* 底部尖角指向竖线 */
+.playhead-handle__tag::after {
+  position: absolute;
+  bottom: -6px;
   left: 50%;
-  width: 9px;
-  height: 14px;
-  border-radius: 2px 2px 4px 4px;
-  background: var(--steel);
-  box-shadow: 0 1px 4px rgba(38, 50, 45, 0.28);
+  border-top: 7px solid var(--thread-600);
+  border-right: 5px solid transparent;
+  border-left: 5px solid transparent;
+  content: '';
+  transform: translateX(-50%);
+}
+
+/* 把手柄与下方 2px 竖线接起来：穿过 30px 标尺和 28px 标记道，
+ * 终点正好落在 .playhead 竖线重新露出的位置。仅视觉，不接指针事件。 */
+.playhead-handle__stem {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  width: 2px;
+  height: 36px;
+  background: var(--thread-600);
   transform: translateX(-50%);
   pointer-events: none;
 }
 
-.playhead-grip::after {
-  position: absolute;
-  bottom: -4px;
-  left: 50%;
-  border-top: 4px solid var(--steel);
-  border-right: 4px solid transparent;
-  border-left: 4px solid transparent;
-  content: '';
-  transform: translateX(-50%);
+.playhead-handle:hover .playhead-handle__tag,
+.playhead-handle--active .playhead-handle__tag {
+  filter: brightness(1.14);
+  transform: scale(1.08);
+  box-shadow: 0 2px 6px rgba(35, 28, 22, 0.42);
 }
 /* ===== Gether Bold UI 皮肤层（追加，靠后覆盖） =====
  * 时间线：轨道头墨黑、片段纸白描边、选中整块 acid、播放头 acid。
@@ -2725,11 +2786,17 @@ onBeforeUnmount(() => {
   background: var(--bold-acid, #6f8cff);
 }
 
-.playhead-grip {
-  width: 12px;
-  height: 12px;
+.playhead-handle__tag {
   background: var(--bold-acid, #6f8cff);
   border: 2px solid var(--bold-ink, #0a0a0a);
+}
+
+.playhead-handle__tag::after {
+  border-top-color: var(--bold-acid, #6f8cff);
+}
+
+.playhead-handle__stem {
+  background: var(--bold-acid, #6f8cff);
 }
 
 .marker-lane {

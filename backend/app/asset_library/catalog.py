@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from app.asset_library.client import AssetLibraryClient
+from app.asset_library.settings import current_asset_library_config
 from app.asset_library.schemas import (
     LibraryAssetCard,
     LibrarySearchResult,
@@ -15,9 +17,16 @@ from app.asset_library.schemas import (
     LibraryTypesResult,
 )
 from app.core.config import Settings
-from app.core.exceptions import AssetLibraryNotFoundError
+from app.core.exceptions import (
+    AssetLibraryAgentKeyNotConfiguredError,
+    AssetLibraryBaseUrlNotConfiguredError,
+    AssetLibraryNotFoundError,
+)
+from model_gateway.settings_store import normalize_base_url
 
 logger = logging.getLogger(__name__)
+
+_QUERY_SPLIT = re.compile(r"[\s,，、;；|/]+")
 
 
 def _iso_utc(value: datetime) -> str:
@@ -64,6 +73,7 @@ class AssetCatalog:
         self._types_payload: dict[str, Any] | None = None
         self._fetched_at: datetime | None = None
         self._stale = False
+        self._loaded_base_url: str | None = None
 
     # --- Public API ------------------------------------------------------
 
@@ -162,11 +172,21 @@ class AssetCatalog:
                 items = [
                     item for item in items if item.get("kind") == kind
                 ]
-            needle = (q or "").strip().casefold()
-            if needle:
-                items = [
-                    item for item in items if self._matches_query(item, needle)
+            tokens = self._query_tokens(q or "")
+            if tokens:
+                scored = [
+                    (score, item)
+                    for item in items
+                    if (score := self._match_score(item, tokens)) > 0
                 ]
+                scored.sort(
+                    key=lambda pair: (
+                        -pair[0],
+                        str(pair[1].get("type") or ""),
+                        str(pair[1].get("name") or "").casefold(),
+                    )
+                )
+                items = [item for _, item in scored]
             if tag:
                 expected = tag.strip().casefold()
                 items = [
@@ -197,12 +217,13 @@ class AssetCatalog:
                     == expected
                 ]
 
-            items.sort(
-                key=lambda item: (
-                    str(item.get("type") or ""),
-                    str(item.get("name") or "").casefold(),
+            if not tokens:
+                items.sort(
+                    key=lambda item: (
+                        str(item.get("type") or ""),
+                        str(item.get("name") or "").casefold(),
+                    )
                 )
-            )
             total = len(items)
             page = max(1, int(page))
             page_size = max(1, min(100, int(page_size)))
@@ -232,6 +253,7 @@ class AssetCatalog:
 
     def refresh(self) -> dict[str, Any]:
         with self._lock:
+            self._require_runtime_base_url()
             self._fetch_and_store()
             assert self._index is not None
             return {
@@ -242,9 +264,35 @@ class AssetCatalog:
 
     # --- Cache lifecycle -------------------------------------------------
 
+    def _current_base_url(self) -> str:
+        return current_asset_library_config().base_url
+
+    def _require_runtime_base_url(self) -> str:
+        config = current_asset_library_config()
+        if not config.base_url:
+            self._reset_memory_cache()
+            raise AssetLibraryBaseUrlNotConfiguredError()
+        if not config.agent_key:
+            self._reset_memory_cache()
+            raise AssetLibraryAgentKeyNotConfiguredError()
+        return config.base_url
+
+    def _reset_memory_cache(self) -> None:
+        self._index = None
+        self._types_payload = None
+        self._fetched_at = None
+        self._stale = False
+        self._loaded_base_url = None
+
     def _ensure_loaded(self, *, force: bool) -> None:
+        current_base_url = self._require_runtime_base_url()
+        if (
+            self._loaded_base_url is not None
+            and current_base_url != self._loaded_base_url
+        ):
+            self._reset_memory_cache()
         if self._index is None:
-            self._load_disk_cache()
+            self._load_disk_cache(current_base_url)
         if force or self._is_expired():
             try:
                 self._fetch_and_store()
@@ -272,16 +320,20 @@ class AssetCatalog:
         )
 
     def _fetch_and_store(self) -> None:
+        base_url = self._current_base_url()
         self._types_payload = self.client.fetch_types()
         index = self.client.fetch_index()
         self._index = index
         self._fetched_at = datetime.now(timezone.utc)
         self._stale = False
+        self._loaded_base_url = base_url
         self._write_disk_cache()
 
     # --- Disk cache ------------------------------------------------------
 
-    def _load_disk_cache(self) -> None:
+    def _load_disk_cache(self, base_url: str) -> None:
+        if not base_url:
+            return
         index_path = self.cache_dir / "index.json"
         types_path = self.cache_dir / "types.json"
         meta_path = self.cache_dir / "meta.json"
@@ -295,10 +347,21 @@ class AssetCatalog:
             return
         if not isinstance(index, dict) or "assets" not in index:
             return
+        meta_base_url = (
+            normalize_base_url(meta.get("base_url"))
+            if isinstance(meta, dict)
+            else ""
+        )
+        if meta_base_url != base_url:
+            logger.info(
+                "Ignoring asset library disk cache written for a different base URL"
+            )
+            return
         self._index = index
         self._types_payload = (
             types_payload if isinstance(types_payload, dict) else None
         )
+        self._loaded_base_url = base_url
         fetched_at = meta.get("fetched_at") if isinstance(meta, dict) else None
         if isinstance(fetched_at, str):
             try:
@@ -321,7 +384,8 @@ class AssetCatalog:
                 self.cache_dir / "meta.json",
                 {
                     "fetched_at": self.cached_at,
-                    "base_url": self.settings.asset_library_base_url,
+                    "base_url": self._loaded_base_url
+                    or self._current_base_url(),
                 },
             )
         except OSError:
@@ -343,7 +407,18 @@ class AssetCatalog:
     # --- Normalisation ---------------------------------------------------
 
     @staticmethod
-    def _matches_query(item: dict[str, Any], needle: str) -> bool:
+    def _query_tokens(text: str) -> list[str]:
+        tokens: list[str] = []
+        for token in _QUERY_SPLIT.split(str(text or "").casefold()):
+            token = token.strip()
+            if token and token not in tokens:
+                tokens.append(token)
+        return tokens
+
+    @staticmethod
+    def _match_score(item: dict[str, Any], tokens: list[str]) -> int:
+        if not tokens:
+            return 0
         extra = item.get("extra")
         extra = extra if isinstance(extra, dict) else {}
         haystacks = [
@@ -353,11 +428,16 @@ class AssetCatalog:
             extra.get("family"),
             *list(item.get("tags") or []),
         ]
-        return any(
-            needle in str(value).casefold()
-            for value in haystacks
-            if value is not None
+        folded = [
+            str(value).casefold() for value in haystacks if value is not None
+        ]
+        return sum(
+            1 for token in tokens if any(token in text for text in folded)
         )
+
+    @classmethod
+    def _matches_query(cls, item: dict[str, Any], needle: str) -> bool:
+        return cls._match_score(item, cls._query_tokens(needle)) > 0
 
     def _to_card(self, item: dict[str, Any]) -> LibraryAssetCard:
         asset_id = str(item.get("id") or "")

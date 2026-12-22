@@ -4,17 +4,32 @@ import { useRoute } from 'vue-router'
 
 import AppSidebar from '@/components/AppSidebar.vue'
 import BrandMark from '@/components/BrandMark.vue'
+import MobileTabBar from '@/components/MobileTabBar.vue'
+import SettingsEntry from '@/components/SettingsEntry.vue'
+import { usePortrait } from '@/composables/usePortrait'
 
 const route = useRoute()
+const { isPortrait } = usePortrait()
+
 const isEditor = computed(() => route.name === 'project-editor')
-/** 侧边栏只出现在声明了 meta.sidebar 的页面（主页、我的项目）。 */
-const showSidebar = computed(() => route.meta.sidebar === true)
-/** 项目片库在手机上把侧栏收成顶部导航，把整屏宽度留给作品卡片。 */
-const useCompactNav = computed(() => route.name === 'projects')
+/** 首页故事墙自己按 --tabbar-h 计算整屏高度，不再重复加底部内边距。 */
+const isHome = computed(() => route.name === 'home')
+/** 侧边栏只出现在声明了 meta.sidebar 的页面（首页、我的项目、设置）。 */
+const isNavRoute = computed(() => route.meta.sidebar === true)
+/** 横屏保留左侧导航栏；竖屏改为底部导航栏。 */
+const showSidebar = computed(() => isNavRoute.value && !isPortrait.value)
+const showTabBar = computed(() => isNavRoute.value && isPortrait.value)
 </script>
 
 <template>
-  <div class="app-frame" :class="{ 'app-frame--editor': isEditor }">
+  <div
+    class="app-frame"
+    :class="{
+      'app-frame--editor': isEditor,
+      'app-frame--portrait': showTabBar,
+      'app-frame--home': isHome,
+    }"
+  >
     <header v-if="!isEditor" class="site-header">
       <div class="site-header__inner">
         <RouterLink to="/" class="brand" aria-label="StoryForge 首页">
@@ -24,7 +39,7 @@ const useCompactNav = computed(() => route.name === 'projects')
       </div>
     </header>
 
-    <div class="site-body" :class="{ 'site-body--compact-nav': useCompactNav }">
+    <div class="site-body">
       <AppSidebar v-if="showSidebar" />
       <main class="site-main">
         <RouterView v-slot="{ Component }">
@@ -32,11 +47,16 @@ const useCompactNav = computed(() => route.name === 'projects')
         </RouterView>
       </main>
     </div>
+
+    <SettingsEntry v-if="showSidebar" />
+    <MobileTabBar v-if="showTabBar" />
   </div>
 </template>
 
 <style scoped>
 .app-frame {
+  --tabbar-h: 0px;
+
   display: flex;
   min-height: 100vh;
   flex-direction: column;
@@ -53,6 +73,17 @@ const useCompactNav = computed(() => route.name === 'projects')
   height: 100dvh;
   overflow: hidden;
   background: var(--ed-bg);
+}
+
+/* 竖屏：没有侧栏，故事墙/桌子按 --sidebar-w=0 铺满，底部给导航栏留出高度。 */
+.app-frame--portrait {
+  --tabbar-h: calc(56px + env(safe-area-inset-bottom, 0px));
+  --sidebar-w: 0px;
+}
+
+/* 首页故事墙按整屏高度自己扣掉底栏；其余页面用底部内边距给固定底栏让位。 */
+.app-frame--portrait:not(.app-frame--home) .site-main {
+  padding-bottom: var(--tabbar-h);
 }
 
 /* 顶栏整条盖在侧边栏上方：横向贯穿整个窗口，品牌只占左侧。 */
@@ -146,62 +177,6 @@ const useCompactNav = computed(() => route.name === 'projects')
 
   .brand__name {
     font-size: 17px;
-  }
-
-  .site-body--compact-nav {
-    flex-direction: column;
-  }
-
-  .site-body--compact-nav :deep(.app-sidebar) {
-    position: sticky;
-    top: var(--topbar-h);
-    z-index: 35;
-    width: 100%;
-    height: auto;
-    flex: 0 0 auto;
-    padding: 0 10px;
-    overflow-x: auto;
-    overflow-y: hidden;
-    border-right: 0;
-    border-bottom: 1px solid rgba(35, 28, 22, 0.2);
-    box-shadow: 0 8px 18px -16px rgba(35, 28, 22, 0.72);
-    scrollbar-width: none;
-  }
-
-  .site-body--compact-nav :deep(.app-sidebar::-webkit-scrollbar) {
-    display: none;
-  }
-
-  .site-body--compact-nav :deep(.app-sidebar__nav) {
-    min-height: 48px;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    gap: 4px;
-  }
-
-  .site-body--compact-nav :deep(.app-sidebar__list) {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-
-  .site-body--compact-nav :deep(.app-sidebar__item) {
-    display: inline-flex;
-    width: auto;
-    min-height: 34px;
-    align-items: center;
-    padding: 0 11px;
-    font-size: 12.5px;
-    white-space: nowrap;
-  }
-
-  .site-body--compact-nav :deep(.app-sidebar__divider) {
-    width: 1px;
-    height: 20px;
-    flex: 0 0 1px;
-    margin: 0 6px;
-    background: rgba(35, 28, 22, 0.2);
   }
 }
 </style>

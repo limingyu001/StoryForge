@@ -8,6 +8,7 @@ under a process-wide lock, mirroring app/asset_library/installs.py.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -17,9 +18,22 @@ from typing import Any
 
 from model_gateway.purposes import PURPOSE_ORDER
 
-SCHEMA_VERSION = 1
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 2
+ASSET_LIBRARY_SOURCES = ("none", "env_migration", "settings")
 
 _LOCK = threading.RLock()
+
+
+def empty_asset_library() -> dict[str, Any]:
+    return {
+        "base_url": "",
+        "agent_key": "",
+        "sources": {"base_url": "none", "agent_key": "none"},
+        "migrated_at": None,
+        "updated_at": None,
+    }
 
 
 def empty_settings() -> dict[str, Any]:
@@ -28,6 +42,7 @@ def empty_settings() -> dict[str, Any]:
         "legacy_migrated_at": None,
         "legacy_sources": [],
         "purposes": {purpose: {} for purpose in PURPOSE_ORDER},
+        "asset_library": empty_asset_library(),
     }
 
 
@@ -38,13 +53,64 @@ def normalize_base_url(value: str | None) -> str:
     return text.rstrip("/")
 
 
+def _normalize_source(value: Any, *, has_value: bool) -> str:
+    if not has_value:
+        return "none"
+    text = str(value or "").strip()
+    if text in ASSET_LIBRARY_SOURCES:
+        return text
+    return "settings"
+
+
+def _purpose_has_value(entry: dict[str, Any]) -> bool:
+    return any(
+        str(entry.get(key) or "").strip()
+        for key in ("api_key", "model", "base_url")
+    )
+
+
+def normalize_asset_library(payload: Any) -> dict[str, Any]:
+    """Coerce the asset_library section into its canonical shape."""
+
+    base = empty_asset_library()
+    if not isinstance(payload, dict):
+        return base
+    base_url = normalize_base_url(payload.get("base_url"))
+    agent_key = str(payload.get("agent_key") or "").strip()
+    raw_sources = payload.get("sources")
+    sources = raw_sources if isinstance(raw_sources, dict) else {}
+    base["base_url"] = base_url
+    base["agent_key"] = agent_key
+    base["sources"] = {
+        "base_url": _normalize_source(
+            sources.get("base_url"), has_value=bool(base_url)
+        ),
+        "agent_key": _normalize_source(
+            sources.get("agent_key"), has_value=bool(agent_key)
+        ),
+    }
+    migrated_at = payload.get("migrated_at")
+    updated_at = payload.get("updated_at")
+    base["migrated_at"] = (
+        migrated_at.strip()
+        if isinstance(migrated_at, str) and migrated_at.strip()
+        else None
+    )
+    base["updated_at"] = (
+        updated_at.strip()
+        if isinstance(updated_at, str) and updated_at.strip()
+        else None
+    )
+    return base
+
+
 def normalize_settings(payload: Any) -> dict[str, Any]:
     """Coerce any loaded JSON into the canonical shape."""
 
     base = empty_settings()
     if not isinstance(payload, dict):
         return base
-    base["schema_version"] = int(payload.get("schema_version") or SCHEMA_VERSION)
+    base["schema_version"] = SCHEMA_VERSION
     base["legacy_migrated_at"] = payload.get("legacy_migrated_at")
     sources = payload.get("legacy_sources")
     base["legacy_sources"] = list(sources) if isinstance(sources, list) else []
@@ -53,7 +119,12 @@ def normalize_settings(payload: Any) -> dict[str, Any]:
         for name in PURPOSE_ORDER:
             entry = purposes.get(name)
             if isinstance(entry, dict):
-                base["purposes"][name] = dict(entry)
+                normalized_entry = dict(entry)
+                normalized_entry["source"] = _normalize_source(
+                    entry.get("source"), has_value=_purpose_has_value(entry)
+                )
+                base["purposes"][name] = normalized_entry
+    base["asset_library"] = normalize_asset_library(payload.get("asset_library"))
     return base
 
 
@@ -65,6 +136,9 @@ class StoreSnapshot:
     def purpose(self, purpose: str) -> dict[str, Any]:
         entry = self.payload.get("purposes", {}).get(purpose)
         return dict(entry) if isinstance(entry, dict) else {}
+
+    def asset_library(self) -> dict[str, Any]:
+        return normalize_asset_library(self.payload.get("asset_library"))
 
 
 class ModelSettingsStore:
@@ -83,6 +157,21 @@ class ModelSettingsStore:
     def exists(self) -> bool:
         return self._path.is_file()
 
+    def file_state(self) -> str:
+        """Return 'missing', 'invalid' or 'ok' without mutating the cache."""
+
+        if not self._path.is_file():
+            return "missing"
+        try:
+            raw = self._path.read_text(encoding="utf-8-sig")
+        except OSError:
+            return "invalid"
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            return "invalid"
+        return "ok" if isinstance(payload, dict) else "invalid"
+
     # --- reading -------------------------------------------------------
 
     def _read_file(self) -> dict[str, Any]:
@@ -93,6 +182,16 @@ class ModelSettingsStore:
         try:
             payload = json.loads(raw)
         except ValueError:
+            logger.warning(
+                "Settings file %s is not valid JSON; treating settings as unconfigured",
+                self._path,
+            )
+            return empty_settings()
+        if not isinstance(payload, dict):
+            logger.warning(
+                "Settings file %s does not contain a JSON object; treating settings as unconfigured",
+                self._path,
+            )
             return empty_settings()
         return normalize_settings(payload)
 
@@ -120,6 +219,9 @@ class ModelSettingsStore:
 
     def purpose(self, purpose: str) -> dict[str, Any]:
         return self.snapshot().purpose(purpose)
+
+    def asset_library(self) -> dict[str, Any]:
+        return self.snapshot().asset_library()
 
     def invalidate(self) -> None:
         with _LOCK:
@@ -173,6 +275,14 @@ class ModelSettingsStore:
                 purposes[purpose] = dict(entry)
             return self.write_atomic(payload)
 
+    def save_asset_library(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """Replace the asset_library section, preserving model purposes."""
+
+        with _LOCK:
+            payload = self.load()
+            payload["asset_library"] = normalize_asset_library(entry)
+            return self.write_atomic(payload)
+
 
 _STORE: ModelSettingsStore | None = None
 _STORE_LOCK = threading.Lock()
@@ -206,12 +316,15 @@ def reset_store() -> None:
 
 
 __all__ = [
+    "ASSET_LIBRARY_SOURCES",
     "ModelSettingsStore",
     "SCHEMA_VERSION",
     "StoreSnapshot",
     "configure_store",
+    "empty_asset_library",
     "empty_settings",
     "get_store",
+    "normalize_asset_library",
     "normalize_base_url",
     "normalize_settings",
     "reset_store",

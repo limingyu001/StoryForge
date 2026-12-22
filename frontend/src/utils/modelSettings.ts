@@ -3,6 +3,7 @@ import type {
   ModelCapability,
   ModelProbeClamp,
   ModelPurpose,
+  ModelSettingSource,
   PurposeModelSettings,
   PurposeSettingsTestPayload,
   PurposeSettingsUpdatePayload,
@@ -118,6 +119,14 @@ export function maskApiKey(value: string | null | undefined): string {
 
 /** maskKey 是 maskApiKey 的短名，页面与测试都用它做显示脱敏。 */
 export const maskKey = maskApiKey
+
+/** 模型配置来源文案：settings→设置页保存，env_migration→首次迁移，none→未配置；缺失时回退为「未标注」。 */
+export function modelSourceLabel(source?: ModelSettingSource | string | null): string {
+  if (source === 'settings') return '设置页保存'
+  if (source === 'env_migration') return '首次迁移'
+  if (source === 'none') return '未配置'
+  return '未标注'
+}
 
 /** 卡片右上角的状态徽标：已配置显示脱敏值，未配置显示「未配置」。 */
 export function keyStatusBadge(entry: {

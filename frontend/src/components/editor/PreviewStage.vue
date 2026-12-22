@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   computed,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   reactive,
@@ -8,6 +9,7 @@ import {
   watch,
   type CSSProperties,
 } from 'vue'
+import { ElMessage } from 'element-plus'
 import { VideoPause, VideoPlay } from '@element-plus/icons-vue'
 
 import EditorContextMenu, {
@@ -15,6 +17,15 @@ import EditorContextMenu, {
 } from '@/components/editor/EditorContextMenu.vue'
 import LutImageCanvas from '@/components/editor/LutImageCanvas.vue'
 import LutVideoCanvas from '@/components/editor/LutVideoCanvas.vue'
+import PreviewInteractionLayer, {
+  type InteractionBox,
+  type InteractionGuide,
+} from '@/components/editor/PreviewInteractionLayer.vue'
+import {
+  usePreviewTransformSession,
+  visualTransformFromBase,
+} from '@/composables/usePreviewTransformSession'
+import type { PreviewTransformTarget } from '@/composables/usePreviewTransformSession'
 import { useTimelinePlayer } from '@/composables/useTimelinePlayer'
 import { useEditingStore } from '@/stores/editing'
 import { renderArtText } from '@/api/editing'
@@ -38,8 +49,26 @@ import {
   type FilterColorOperation,
   type ItemFilterPlan,
 } from '@/utils/filterPipeline'
-import { evaluateTransform } from '@/utils/keyframes'
+import {
+  clampTransformValue,
+  evaluateTransform,
+  type EvaluatedTransform,
+} from '@/utils/keyframes'
 import { overlayImageTransform } from '@/utils/previewGeometry'
+import {
+  artTextContentSize,
+  overlayContentSize,
+  pointInOrientedBox,
+  videoContentSize,
+  type OrientedBox,
+  type PreviewFrameMetrics,
+  type PreviewPoint,
+  type ProjectBox,
+} from '@/utils/previewInteractionGeometry'
+import {
+  applyPreviewTransformCommit,
+  type PreviewManipulationMode,
+} from '@/utils/previewTransformCommit'
 import { evaluateTextAnimation } from '@/utils/textAnimation'
 import { formatTimecode } from '@/utils/time'
 
@@ -52,6 +81,9 @@ const props = defineProps<{
   fonts: EditingFont[]
   textStyles: EditingTextStyle[]
   defaultStyleId: string | null
+  draftMode?: boolean
+  conflict?: boolean
+  recordingLocked?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -219,6 +251,7 @@ const {
   transitionCatalog: () => editing.transitionCatalog,
   playheadMs: () => props.playheadMs,
   frameScale: () => frameScale.value,
+  transformOverride: (itemId) => overrideTransform(itemId),
   projectWidth: () => props.sequence?.format.width ?? 1920,
   onPlayhead: (ms) => emit('update-playhead', ms),
   onError: (message) => {
@@ -257,6 +290,7 @@ const mediaUnavailable = computed(() => {
 
 interface TextLayer {
   key: string
+  itemId: string
   content: string
   style: CSSProperties
   zIndex: number
@@ -285,7 +319,9 @@ function textLayerStyle(item: EditingTextItem): CSSProperties {
   const style = effectiveTextStyle(item)
   if (!style) return {}
   const localMs = props.playheadMs - item.timeline_start_ms
-  const transform = evaluateTransform(item.transform, localMs)
+  const evaluated = evaluateTransform(item.transform, localMs)
+  const override = overrideTransform(item.id)
+  const transform = override ? { ...evaluated, ...override } : evaluated
   const animation = evaluateTextAnimation(
     style.animation,
     localMs,
@@ -357,6 +393,7 @@ const textLayers = computed<TextLayer[]>(() => {
       }
       layers.push({
         key: `${track.id}-${entry.id}`,
+        itemId: entry.id,
         content: entry.text.content,
         style: textLayerStyle(entry),
         zIndex: 1000 + track.index * 10,
@@ -379,10 +416,10 @@ const overlayLayers = computed<OverlayLayer[]>(() => {
   const scaleFactor = frameScale.value
   for (const entry of activeOverlayEntries.value) {
     const item = entry.item
-    const transform = evaluateTransform(
-      item.transform,
-      props.playheadMs - item.timeline_start_ms,
-    )
+    const localMs = props.playheadMs - item.timeline_start_ms
+    const evaluated = evaluateTransform(item.transform, localMs)
+    const override = overrideTransform(item.id)
+    const transform = override ? { ...evaluated, ...override } : evaluated
     const blendMode = item.blend_mode as CSSProperties['mixBlendMode']
     const plan = filterPlans.value[item.id]
     const filterValue =
@@ -479,7 +516,12 @@ let stageObserver: ResizeObserver | null = null
 
 const frameRef = ref<HTMLDivElement | null>(null)
 const frameWidth = ref(0)
+const frameHeight = ref(0)
+const frameChrome = reactive({ left: 0, top: 0, width: 0, height: 0 })
+const frameCursor = ref<'default' | 'move'>('default')
+const measuredTextSizes = ref<Record<string, { width: number; height: number }>>({})
 let frameObserver: ResizeObserver | null = null
+let suppressFrameClick = false
 
 const frameStyle = computed<CSSProperties>(() => {
   const width = props.sequence?.format.width ?? 1920
@@ -506,6 +548,688 @@ const frameScale = computed(() => {
   if (frameWidth.value > 0) return frameWidth.value / designWidth
   return 0.45
 })
+
+const frameInnerStyle: CSSProperties = { width: '100%', height: '100%' }
+
+function syncFrameChrome(): void {
+  const element = frameRef.value
+  if (!element) return
+  frameWidth.value = element.clientWidth
+  frameHeight.value = element.clientHeight
+  frameChrome.left = element.clientLeft
+  frameChrome.top = element.clientTop
+  frameChrome.width = element.clientWidth
+  frameChrome.height = element.clientHeight
+}
+
+function getFrameMetrics(): PreviewFrameMetrics | null {
+  const element = frameRef.value
+  const format = props.sequence?.format
+  if (!element || !format) return null
+  const rect = element.getBoundingClientRect()
+  const style = getComputedStyle(element)
+  const borderLeft = Number.parseFloat(style.borderLeftWidth || '0') || 0
+  const borderTop = Number.parseFloat(style.borderTopWidth || '0') || 0
+  const width = element.clientWidth
+  const height = element.clientHeight
+  if (!(width > 0) || !(height > 0) || !(format.width > 0)) return null
+  return {
+    left: rect.left + borderLeft,
+    top: rect.top + borderTop,
+    width,
+    height,
+    scale: width / format.width,
+  }
+}
+
+function measureTextLayers(): void {
+  const root = frameRef.value
+  if (!root) return
+  const next: Record<string, { width: number; height: number }> = {}
+  root.querySelectorAll<HTMLElement>('.text-overlay[data-item-id]').forEach((element) => {
+    const itemId = element.dataset.itemId
+    if (!itemId) return
+    const width = element.offsetWidth
+    const height = element.offsetHeight
+    if (width > 0 && height > 0) next[itemId] = { width, height }
+  })
+  const previous = measuredTextSizes.value
+  const keys = Object.keys(next)
+  if (
+    keys.length === Object.keys(previous).length &&
+    keys.every(
+      (key) =>
+        previous[key] &&
+        Math.abs(previous[key].width - next[key].width) < 0.5 &&
+        Math.abs(previous[key].height - next[key].height) < 0.5,
+    )
+  ) {
+    return
+  }
+  measuredTextSizes.value = next
+}
+
+const transitionItemIds = computed(() => {
+  const ids = new Set<string>()
+  for (const slot of videoSlots) {
+    if (
+      slot.visible &&
+      slot.itemId &&
+      Object.keys(slot.transitionStyle).length > 0
+    ) {
+      ids.add(slot.itemId)
+    }
+  }
+  return ids
+})
+
+const previewCandidates = computed<PreviewTransformTarget[]>(() => {
+  const sequence = props.sequence
+  if (!sequence) return []
+  const format = sequence.format
+  const sf = frameScale.value > 0 ? frameScale.value : 1
+  const candidates: PreviewTransformTarget[] = []
+
+  for (const track of sequence.tracks) {
+    if (track.state.hidden) continue
+    const trackLocked = Boolean(track.state.locked)
+
+    if (track.type === 'video') {
+      for (const entry of track.items) {
+        if (
+          !isClipItem(entry) ||
+          !entry.enabled ||
+          props.playheadMs < entry.timeline_start_ms ||
+          props.playheadMs >= entry.timeline_end_ms
+        ) {
+          continue
+        }
+        const asset = props.assetsById[entry.source.asset_id] ?? null
+        const size = videoContentSize(asset, format)
+        const localMs = Math.max(0, props.playheadMs - entry.timeline_start_ms)
+        const transitioning = transitionItemIds.value.has(entry.id)
+        candidates.push({
+          itemId: entry.id,
+          kind: 'clip',
+          item: entry,
+          trackId: track.id,
+          trackIndex: track.index,
+          zIndex: 10 + track.index * 4,
+          order: candidates.length,
+          editable: !trackLocked && !transitioning,
+          hint: trackLocked
+            ? '所在轨道已锁定，无法直接编辑'
+            : transitioning
+              ? '转场期间暂不支持画面直接操控'
+              : '',
+          baseWidth: size.width,
+          baseHeight: size.height,
+          animationOffsetY: 0,
+          animationScale: 1,
+          centerOffsetX: 0,
+          localMs,
+          inside:
+            props.playheadMs >= entry.timeline_start_ms &&
+            props.playheadMs <= entry.timeline_end_ms,
+          base: evaluateTransform(entry.transform, localMs),
+        })
+      }
+      continue
+    }
+
+    if (track.type === 'overlay') {
+      for (const entry of track.items) {
+        if (
+          !isOverlayItem(entry) ||
+          !entry.enabled ||
+          props.playheadMs < entry.timeline_start_ms ||
+          props.playheadMs >= entry.timeline_end_ms
+        ) {
+          continue
+        }
+        let size = { width: format.width, height: format.height }
+        if (entry.overlay.art_text) {
+          const template =
+            props.assetsById[entry.overlay.art_text.template_asset_id] ?? null
+          size = artTextContentSize(template, format)
+          if (!artTextUrls.value[artTextKey(entry)]) continue
+        } else {
+          const asset = entry.overlay.asset_id
+            ? props.assetsById[entry.overlay.asset_id] ?? null
+            : null
+          if (!asset || asset.type === 'video' || !asset.media_id) continue
+          size = overlayContentSize(asset, entry.overlay.fit, format)
+        }
+        const localMs = Math.max(0, props.playheadMs - entry.timeline_start_ms)
+        candidates.push({
+          itemId: entry.id,
+          kind: 'overlay',
+          item: entry,
+          trackId: track.id,
+          trackIndex: track.index,
+          zIndex: 500 + track.index * 10,
+          order: candidates.length,
+          editable: !trackLocked,
+          hint: trackLocked ? '所在轨道已锁定，无法直接编辑' : '',
+          baseWidth: size.width,
+          baseHeight: size.height,
+          animationOffsetY: 0,
+          animationScale: 1,
+          centerOffsetX: 0,
+          localMs,
+          inside:
+            props.playheadMs >= entry.timeline_start_ms &&
+            props.playheadMs <= entry.timeline_end_ms,
+          base: evaluateTransform(entry.transform, localMs),
+        })
+      }
+      continue
+    }
+
+    if (track.type === 'subtitle') {
+      for (const entry of track.items) {
+        if (
+          !isTextItem(entry) ||
+          !entry.enabled ||
+          props.playheadMs < entry.timeline_start_ms ||
+          props.playheadMs >= entry.timeline_end_ms
+        ) {
+          continue
+        }
+        const style = effectiveTextStyle(entry)
+        if (!style) continue
+        const measured = measuredTextSizes.value[entry.id]
+        const baseWidth = measured
+          ? measured.width / sf
+          : Math.max(1, (format.width * Math.min(style.safe_area.width_pct, 100)) / 200)
+        const baseHeight = measured
+          ? measured.height / sf
+          : Math.max(1, style.font.size_px * 1.2)
+        const localMs = Math.max(0, props.playheadMs - entry.timeline_start_ms)
+        const base = evaluateTransform(entry.transform, localMs)
+        const animation = evaluateTextAnimation(
+          style.animation,
+          localMs,
+          entry.duration_ms,
+        )
+        const anchor = style.position.anchor
+        const centerOffsetX =
+          anchor === 'left'
+            ? baseWidth / 2
+            : anchor === 'right'
+              ? -baseWidth / 2
+              : 0
+        const anchorHint =
+          anchor === 'center'
+            ? ''
+            : '左右锚点文字暂不支持画面直接操控，请在右侧面板调整'
+        candidates.push({
+          itemId: entry.id,
+          kind: 'text',
+          item: entry,
+          trackId: track.id,
+          trackIndex: track.index,
+          zIndex: 1000 + track.index * 10,
+          order: candidates.length,
+          editable: !trackLocked && anchor === 'center' && Boolean(measured),
+          hint: trackLocked
+            ? '所在轨道已锁定，无法直接编辑'
+            : anchorHint || (!measured ? '正在测量文字边界…' : ''),
+          baseWidth,
+          baseHeight,
+          animationOffsetY: animation.offsetY,
+          animationScale: animation.scale,
+          centerOffsetX,
+          localMs,
+          inside:
+            props.playheadMs >= entry.timeline_start_ms &&
+            props.playheadMs <= entry.timeline_end_ms,
+          base,
+        })
+      }
+    }
+  }
+  return candidates
+})
+
+function visualForTarget(
+  target: PreviewTransformTarget,
+  base: EvaluatedTransform = target.base,
+): EvaluatedTransform {
+  return visualTransformFromBase(target, base)
+}
+
+function projectBoxForTarget(
+  target: PreviewTransformTarget,
+  base: EvaluatedTransform = target.base,
+): ProjectBox {
+  const visual = visualForTarget(target, base)
+  return {
+    centerX: visual.x,
+    centerY: visual.y,
+    width: Math.max(0, target.baseWidth * visual.scale),
+    height: Math.max(0, target.baseHeight * visual.scale),
+    rotation: visual.rotation,
+  }
+}
+
+function snapTargetsFor(excludeItemId: string): ProjectBox[] {
+  return previewCandidates.value
+    .filter((candidate) => candidate.itemId !== excludeItemId)
+    .map((candidate) => projectBoxForTarget(candidate))
+}
+
+const {
+  isActive: isTransformSessionActive,
+  isCommitting: isTransformCommitting,
+  guides: transformGuides,
+  previewOverride: previewTransformOverride,
+  startGesture: startPreviewGesture,
+  addPointer: addTransformPointer,
+  cancel: cancelTransformSession,
+} = usePreviewTransformSession({
+  getSnapTargets: snapTargetsFor,
+  onCommit: async ({ target, transform }) => {
+    try {
+      const ok = await editing.commitPreviewTransform(target.itemId, transform)
+      if (!ok && editing.error) ElMessage.error(editing.error)
+      return ok
+    } catch {
+      ElMessage.error('变换提交失败，请重试')
+      return false
+    }
+  },
+})
+
+interface KeyboardNudgeState {
+  target: PreviewTransformTarget
+  startBase: EvaluatedTransform
+  preview: EvaluatedTransform
+}
+
+const keyboardNudge = ref<KeyboardNudgeState | null>(null)
+const keyboardNudgeCommitting = ref(false)
+let keyboardNudgeTimer: number | undefined
+
+function activeTransformOverride(): {
+  itemId: string
+  transform: EvaluatedTransform
+} | null {
+  const pointerOverride = previewTransformOverride.value
+  if (pointerOverride) return pointerOverride
+  const nudge = keyboardNudge.value
+  if (nudge) return { itemId: nudge.target.itemId, transform: nudge.preview }
+  return null
+}
+
+function overrideTransform(
+  itemId: string,
+): Pick<EvaluatedTransform, 'x' | 'y' | 'scale' | 'rotation'> | null {
+  const override = activeTransformOverride()
+  if (!override || override.itemId !== itemId) return null
+  const { x, y, scale, rotation } = override.transform
+  return { x, y, scale, rotation }
+}
+
+/**
+ * Video slots cache transformStyle inside the player, so reactive direct
+ * manipulation overrides are applied at render time instead of waiting for
+ * the next playhead/sequence sync.
+ */
+function slotDisplayTransformStyle(slot: {
+  itemId: string | null
+  transformStyle: CSSProperties
+}): CSSProperties {
+  const override = slot.itemId ? overrideTransform(slot.itemId) : null
+  if (!override) return slot.transformStyle
+  const scaleFactor = frameScale.value
+  return {
+    ...slot.transformStyle,
+    transform: `translate(${override.x * scaleFactor}px, ${override.y * scaleFactor}px) rotate(${override.rotation}deg) scale(${override.scale})`,
+  }
+}
+
+function clearKeyboardNudge(): void {
+  if (keyboardNudgeTimer !== undefined) {
+    window.clearTimeout(keyboardNudgeTimer)
+    keyboardNudgeTimer = undefined
+  }
+  keyboardNudge.value = null
+  keyboardNudgeCommitting.value = false
+}
+
+async function commitKeyboardNudge(): Promise<void> {
+  const current = keyboardNudge.value
+  if (!current) return
+  if (keyboardNudgeTimer !== undefined) {
+    window.clearTimeout(keyboardNudgeTimer)
+    keyboardNudgeTimer = undefined
+  }
+  const token = current
+  keyboardNudgeCommitting.value = true
+  const transform = applyPreviewTransformCommit(
+    current.target.item.transform,
+    current.target.localMs,
+    current.preview,
+    ['x', 'y'],
+    { inside: current.target.inside },
+  )
+  let ok = false
+  try {
+    ok = await editing.commitPreviewTransform(current.target.itemId, transform)
+  } catch {
+    ok = false
+  } finally {
+    if (keyboardNudge.value === token) {
+      keyboardNudge.value = null
+    }
+    keyboardNudgeCommitting.value = false
+  }
+  if (!ok && editing.error) ElMessage.error(editing.error)
+}
+
+function nudgeSelected(deltaX: number, deltaY: number): boolean {
+  if (
+    !canManipulateSelected.value ||
+    isTransformSessionActive.value ||
+    keyboardNudgeCommitting.value ||
+    editing.saving
+  ) {
+    return false
+  }
+  const target = selectedTarget.value
+  if (!target || !target.editable) return false
+  const current = keyboardNudge.value
+  if (current && current.target.itemId !== target.itemId) clearKeyboardNudge()
+  const base =
+    current?.target.itemId === target.itemId
+      ? current.preview
+      : { ...target.base }
+  const preview: EvaluatedTransform = {
+    ...base,
+    x: clampTransformValue('x', base.x + deltaX),
+    y: clampTransformValue('y', base.y + deltaY),
+  }
+  keyboardNudge.value = {
+    target,
+    startBase:
+      current?.target.itemId === target.itemId
+        ? current.startBase
+        : { ...target.base },
+    preview,
+  }
+  if (keyboardNudgeTimer !== undefined) {
+    window.clearTimeout(keyboardNudgeTimer)
+  }
+  keyboardNudgeTimer = window.setTimeout(() => {
+    keyboardNudgeTimer = undefined
+    void commitKeyboardNudge()
+  }, 220)
+  return true
+}
+
+const selectedTarget = computed<PreviewTransformTarget | null>(
+  () =>
+    previewCandidates.value.find(
+      (candidate) => candidate.itemId === editing.selectedItemId,
+    ) ?? null,
+)
+
+const selectedBase = computed<EvaluatedTransform | null>(() => {
+  const target = selectedTarget.value
+  if (!target) return null
+  const override = activeTransformOverride()
+  if (override && override.itemId === target.itemId) return override.transform
+  return target.base
+})
+
+const interactionBox = computed<InteractionBox | null>(() => {
+  const target = selectedTarget.value
+  const base = selectedBase.value
+  if (!target || !base) return null
+  const visual = visualForTarget(target, base)
+  const sf = frameScale.value
+  if (!(sf > 0)) return null
+  return {
+    centerX: frameWidth.value / 2 + visual.x * sf,
+    centerY: frameHeight.value / 2 + visual.y * sf,
+    width: Math.max(1, target.baseWidth * visual.scale * sf),
+    height: Math.max(1, target.baseHeight * visual.scale * sf),
+    rotation: visual.rotation,
+  }
+})
+
+const directEditBlockedReason = computed(() => {
+  if (props.draftMode) return 'AI 草稿只读'
+  if (props.conflict || editing.saveState === 'conflict') return '冲突只读，刷新后继续'
+  if (props.recordingLocked || editing.recordingLocked) return '录制中不可编辑画面元素'
+  if (editing.saving || isTransformCommitting.value) return '保存中…'
+  return ''
+})
+
+const canManipulateSelected = computed(
+  () =>
+    !directEditBlockedReason.value &&
+    !isPlaying.value &&
+    Boolean(selectedTarget.value?.editable),
+)
+
+const visibleInteractionBox = computed<InteractionBox | null>(() =>
+  isPlaying.value ? null : interactionBox.value,
+)
+
+const interactionHint = computed(() => {
+  const target = selectedTarget.value
+  if (!target || isPlaying.value) return ''
+  if (isTransformCommitting.value || editing.saving) return '保存中…'
+  if (directEditBlockedReason.value) return directEditBlockedReason.value
+  if (!target.editable) return target.hint || '当前元素暂不支持画面直接操控'
+  return ''
+})
+
+const interactionGuides = computed<InteractionGuide[]>(() => {
+  const sf = frameScale.value
+  if (!(sf > 0)) return []
+  return transformGuides.value.map((guide, index) => ({
+    axis: guide.axis,
+    local:
+      guide.axis === 'x'
+        ? frameWidth.value / 2 + guide.position * sf
+        : frameHeight.value / 2 + guide.position * sf,
+    key: `${guide.axis}-${index}-${guide.position}`,
+  }))
+})
+
+function targetBoxAt(
+  target: PreviewTransformTarget,
+  metrics: PreviewFrameMetrics,
+): OrientedBox {
+  const visual = visualForTarget(target)
+  return {
+    center: {
+      x: metrics.width / 2 + visual.x * metrics.scale,
+      y: metrics.height / 2 + visual.y * metrics.scale,
+    },
+    width: Math.max(1, target.baseWidth * visual.scale * metrics.scale),
+    height: Math.max(1, target.baseHeight * visual.scale * metrics.scale),
+    rotation: visual.rotation,
+  }
+}
+
+function hitTargetsAt(
+  clientX: number,
+  clientY: number,
+  paddingPx = 2,
+): PreviewTransformTarget[] {
+  const metrics = getFrameMetrics()
+  if (!metrics) return []
+  const point: PreviewPoint = {
+    x: clientX - metrics.left,
+    y: clientY - metrics.top,
+  }
+  return previewCandidates.value
+    .filter((target) =>
+      pointInOrientedBox(point, targetBoxAt(target, metrics), paddingPx),
+    )
+    .sort((left, right) => right.zIndex - left.zIndex || right.order - left.order)
+}
+
+function handleFramePointerDown(event: PointerEvent): void {
+  suppressFrameClick = false
+  if (editing.recordingLocked) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  if (isTransformSessionActive.value) {
+    if (event.pointerType === 'touch') {
+      event.preventDefault()
+      event.stopPropagation()
+      suppressFrameClick = true
+      addTransformPointer(event)
+    }
+    return
+  }
+  if (keyboardNudge.value) return
+
+  const hits = hitTargetsAt(
+    event.clientX,
+    event.clientY,
+    event.pointerType === 'touch' ? 6 : 2,
+  )
+  if (!hits.length) return
+
+  event.preventDefault()
+  event.stopPropagation()
+  suppressFrameClick = true
+
+  if (event.altKey) {
+    const currentIndex = hits.findIndex(
+      (candidate) => candidate.itemId === editing.selectedItemId,
+    )
+    const next = hits[(currentIndex + 1) % hits.length]
+    editing.selectItemOnly(next.itemId)
+    return
+  }
+
+  const target = hits[0]
+  if (isPlaying.value) {
+    pause()
+    editing.selectItemOnly(target.itemId)
+    return
+  }
+  if (editing.selectedItemId !== target.itemId) {
+    editing.selectItemOnly(target.itemId)
+  }
+  if (!canManipulateSelected.value || !target.editable) return
+  const format = props.sequence?.format
+  const metrics = getFrameMetrics()
+  if (!format || !metrics) return
+  startPreviewGesture({
+    event,
+    target,
+    mode: 'move',
+    frame: metrics,
+    format,
+  })
+  frameCursor.value = 'default'
+}
+
+function handleFramePointerMove(event: PointerEvent): void {
+  if (
+    isTransformSessionActive.value ||
+    isPlaying.value ||
+    editing.recordingLocked ||
+    event.pointerType === 'touch'
+  ) {
+    frameCursor.value = 'default'
+    return
+  }
+  const hits = hitTargetsAt(event.clientX, event.clientY, 2)
+  const top = hits[0]
+  frameCursor.value =
+    top && top.editable && !directEditBlockedReason.value ? 'move' : 'default'
+}
+
+function handleHandlePointerDown(payload: {
+  mode: PreviewManipulationMode
+  event: PointerEvent
+}): void {
+  if (isTransformSessionActive.value) {
+    if (payload.event.pointerType === 'touch') {
+      addTransformPointer(payload.event)
+    }
+    return
+  }
+  if (!canManipulateSelected.value || keyboardNudge.value) return
+  const target = selectedTarget.value
+  const format = props.sequence?.format
+  if (!target || !format || !target.editable) return
+  const metrics = getFrameMetrics()
+  if (!metrics) return
+  suppressFrameClick = true
+  startPreviewGesture({
+    event: payload.event,
+    target,
+    mode: payload.mode,
+    frame: metrics,
+    format,
+  })
+}
+
+watch(
+  () => [
+    props.playheadMs,
+    frameWidth.value,
+    frameHeight.value,
+    props.sequence?.id,
+    props.sequence?.revision,
+    props.fonts,
+    props.textStyles,
+  ],
+  () => {
+    void nextTick(measureTextLayers)
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.sequence?.revision,
+  () => {
+    if (isTransformSessionActive.value) cancelTransformSession()
+    if (keyboardNudge.value) clearKeyboardNudge()
+  },
+)
+
+watch(
+  () => props.playheadMs,
+  () => {
+    if (isTransformSessionActive.value) cancelTransformSession()
+    if (keyboardNudge.value) clearKeyboardNudge()
+  },
+)
+
+watch(
+  () => editing.selectedItemId,
+  (itemId) => {
+    if (
+      isTransformSessionActive.value &&
+      itemId !== selectedTarget.value?.itemId
+    ) {
+      cancelTransformSession()
+    }
+    if (keyboardNudge.value && itemId !== keyboardNudge.value.target.itemId) {
+      clearKeyboardNudge()
+    }
+  },
+)
+
+watch(
+  () => [props.draftMode, props.conflict],
+  () => {
+    if (props.draftMode || props.conflict) {
+      if (isTransformSessionActive.value) cancelTransformSession()
+      if (keyboardNudge.value) clearKeyboardNudge()
+    }
+  },
+)
 
 onMounted(() => {
   const stage = stageRef.value
@@ -535,12 +1259,20 @@ onMounted(() => {
 
   const element = frameRef.value
   if (!element) return
-  frameWidth.value = element.clientWidth
+  syncFrameChrome()
   frameObserver = new ResizeObserver((entries) => {
     const entry = entries[0]
-    if (entry) frameWidth.value = entry.contentRect.width
+    if (entry) {
+      frameWidth.value = entry.contentRect.width
+      frameHeight.value = entry.contentRect.height
+    }
+    syncFrameChrome()
   })
   frameObserver.observe(element)
+  void nextTick(measureTextLayers)
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    void document.fonts.ready.then(() => nextTick(measureTextLayers))
+  }
 })
 
 onBeforeUnmount(() => {
@@ -548,6 +1280,8 @@ onBeforeUnmount(() => {
   stageObserver = null
   frameObserver?.disconnect()
   frameObserver = null
+  cancelTransformSession()
+  clearKeyboardNudge()
 })
 
 watch(
@@ -585,7 +1319,11 @@ function endScrub(): void {
 
 function handleFrameClick(): void {
   if (editing.recordingLocked) return
-  if (canPlay.value) toggle()
+  if (suppressFrameClick) {
+    suppressFrameClick = false
+    return
+  }
+  if (editing.selectedItemId) editing.selectItemOnly(null)
 }
 
 function handleFramePlayClick(): void {
@@ -649,6 +1387,8 @@ defineExpose({
   getPositionMs,
   setMonitorMuted,
   isPlaying,
+  nudgeSelected,
+  cancelKeyboardNudge: clearKeyboardNudge,
 })
 </script>
 
@@ -670,10 +1410,14 @@ defineExpose({
     </header>
 
     <div ref="stageRef" class="video-stage">
+      <div class="preview-frame-host" :style="frameStyle">
       <div
         ref="frameRef"
         class="preview-frame"
-        :style="frameStyle"
+        :style="[frameInnerStyle, { cursor: frameCursor }]"
+        @pointerdown="handleFramePointerDown"
+        @pointermove="handleFramePointerMove"
+        @pointerleave="frameCursor = 'default'"
         @click="handleFrameClick"
         @contextmenu.stop.prevent="openPreviewMenu"
       >
@@ -736,7 +1480,7 @@ defineExpose({
         >
           <div
             class="video-transform"
-            :style="[slot.transformStyle, slotFilterStyle(slot)]"
+            :style="[slotDisplayTransformStyle(slot), slotFilterStyle(slot)]"
           >
             <video
               :ref="(el) => bindVideoElement(index, el)"
@@ -795,22 +1539,38 @@ defineExpose({
           v-for="layer in textLayers"
           :key="layer.key"
           class="text-overlay"
+          :data-item-id="layer.itemId"
           :style="{ zIndex: layer.zIndex, ...layer.style }"
         >
           {{ layer.content }}
         </div>
 
         <button
-          v-if="!isPlaying && canPlay && !timelineEmpty"
+          v-if="!isPlaying && canPlay && !timelineEmpty && previewCandidates.length === 0"
           type="button"
           class="frame-play"
           aria-label="播放时间线"
+          @pointerdown.stop
           @click.stop="handleFramePlayClick"
         >
           <el-icon :size="22"><VideoPlay /></el-icon>
         </button>
 
         <div v-if="playbackError" class="playback-error">{{ playbackError }}</div>
+      </div>
+
+      <PreviewInteractionLayer
+        :offset-x="frameChrome.left"
+        :offset-y="frameChrome.top"
+        :width="frameChrome.width"
+        :height="frameChrome.height"
+        :box="visibleInteractionBox"
+        :editable="canManipulateSelected"
+        :committing="isTransformCommitting"
+        :hint="interactionHint"
+        :guides="interactionGuides"
+        @handle-pointerdown="handleHandlePointerDown"
+      />
       </div>
     </div>
 
@@ -926,15 +1686,23 @@ defineExpose({
   background: #121815;
 }
 
-.preview-frame {
+.preview-frame-host {
   position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
   max-width: 100%;
   max-height: 100%;
-  flex: 0 0 auto;
+}
+
+.preview-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   background: #0c110f;
-  cursor: pointer;
+  cursor: default;
   isolation: isolate;
+  touch-action: none;
 }
 
 .preview-filter-defs {

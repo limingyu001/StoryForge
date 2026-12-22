@@ -995,6 +995,17 @@ def _execute(
                 "也不要原样重发同一批操作。"
             )
         elif any(
+            "只允许在" in issue and "添加该类片段" in issue for issue in issues
+        ):
+            hint = (
+                "add_item 的 clip 按素材类型决定入轨：视频/图片素材只能进视频轨，"
+                "音频轨只能放音频素材（type=audio）。不要在音频轨添加视频素材来充当 "
+                "BGM。先 list_assets 看工程里有没有音频素材；没有就 search_library"
+                '(type="bgm" 或 "sfx") 再 import_asset；素材库也没有音频素材时跳过 '
+                "BGM，把“缺少可用音频素材”写进 report_stage 的 issues/warnings，"
+                "不要重复提交同一调用。"
+            )
+        elif any(
             "效果参数" in issue
             and ("必须是数字" in issue or "keyframes" in issue)
             for issue in issues

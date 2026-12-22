@@ -12,7 +12,7 @@ import {
   type TransitionCatalogEntry,
 } from '@/types/editing'
 import { audioTimeGain } from '@/utils/audioEnvelope'
-import { evaluateTransform } from '@/utils/keyframes'
+import { evaluateTransform, type EvaluatedTransform } from '@/utils/keyframes'
 import {
   curveProgress,
   playbackRateFactor,
@@ -44,6 +44,11 @@ export interface TimelinePlayerOptions {
   transitionCatalog?: () => TransitionCatalogEntry[]
   playheadMs: () => number
   frameScale?: () => number
+  /** Transient direct-manipulation values keyed by item id; never persisted. */
+  transformOverride?: (itemId: string) => Pick<
+    EvaluatedTransform,
+    'x' | 'y' | 'scale' | 'rotation'
+  > | null
   projectWidth?: () => number
   onPlayhead: (ms: number) => void
   onError?: (message: string) => void
@@ -166,6 +171,7 @@ function transitionCurveGain(
 export function useTimelinePlayer(options: TimelinePlayerOptions) {
   const isPlaying = ref(false)
   const loadingFrame = ref(false)
+  const mounted = ref(false)
   const videoSlots = reactive<VideoSlotState[]>(
     Array.from({ length: VIDEO_SLOT_MIN }, (_, index) => ({
       id: index,
@@ -364,7 +370,9 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
   }
 
   function itemTransformStyle(item: EditingClipItem, localMs: number): CSSProperties {
-    const values = evaluateTransform(item.transform, localMs)
+    const evaluated = evaluateTransform(item.transform, localMs)
+    const override = options.transformOverride?.(item.id)
+    const values = override ? { ...evaluated, ...override } : evaluated
     const scaleFactor = options.frameScale?.() ?? 1
     const opacity = clamp(values.opacity * videoEffectOpacity(item), 0, 1)
     return {
@@ -1025,6 +1033,16 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     },
   )
 
+  // Video slots cache their CSS transform; a preview resize changes
+  // frameScale without touching playheadMs or sequence. Guard the getter
+  // until mount: PreviewStage defines frameScale after calling this composable.
+  watch(
+    () => (mounted.value ? (options.frameScale?.() ?? 1) : 0),
+    () => {
+      if (mounted.value) syncMedia(options.playheadMs(), true)
+    },
+  )
+
   watch(
     () => options.projectId(),
     () => {
@@ -1034,12 +1052,14 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
   )
 
   onMounted(() => {
+    mounted.value = true
     void nextTick(() => {
       syncMedia(options.playheadMs(), true)
     })
   })
 
   onBeforeUnmount(() => {
+    mounted.value = false
     isPlaying.value = false
     if (frameHandle) cancelAnimationFrame(frameHandle)
     frameHandle = 0

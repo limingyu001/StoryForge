@@ -32,9 +32,12 @@ class Settings(BaseSettings):
     storage_root: Path = PROJECT_ROOT / "storage" / "projects"
     asset_library_dir: Path = PROJECT_ROOT / "storage" / "asset_library"
     # --- Online asset library (server-side only) ---
-    # ``asset_library_base_url`` is the full API root, e.g.
-    # ``https://host/storyforge/api/v1``. The agent key is never exposed to the
-    # browser or written into project documents.
+    # LEGACY (first-start migration only): the base URL and AI Agent read-only
+    # key live in storage/model_settings.json and are edited in the settings
+    # panel. The two fields below are read exactly once by
+    # app.asset_library.settings.migrate_legacy_asset_library and never again;
+    # they stay declared so an existing backend/.env still parses.
+    # Deployment options below (TLS/Host/timeout/cache) still come from .env.
     asset_library_base_url: str = ""
     asset_library_agent_key: str = ""
     asset_library_verify_tls: bool = True
@@ -64,7 +67,8 @@ class Settings(BaseSettings):
     analysis_keep_runs: int = Field(default=2, ge=1, le=20)
     analysis_auto_start: bool = False
     # Feature flag: allow image media to enter the analysis queue.
-    enable_image_analysis: bool = False
+    # Enabled by default; set ENABLE_IMAGE_ANALYSIS=false to disable.
+    enable_image_analysis: bool = True
 
     # --- Rendering / media tooling ---
     ffmpeg_bin: str = "ffmpeg"
@@ -362,13 +366,6 @@ class Settings(BaseSettings):
             if local.is_file():
                 return str(local)
         return raw
-
-    @property
-    def asset_library_configured(self) -> bool:
-        return bool(
-            self.asset_library_base_url.strip()
-            and self.asset_library_agent_key.strip()
-        )
 
     @property
     def editing_max_document_bytes(self) -> int:

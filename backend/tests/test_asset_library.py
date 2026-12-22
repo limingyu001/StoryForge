@@ -31,6 +31,7 @@ from app.schemas.editing import AddItemRequest, UpdateItemRequest
 from app.editing.service import EditingService
 from app.models.media_file import MediaFile
 from app.models.project import Project
+from model_gateway.settings_store import ModelSettingsStore, configure_store, reset_store
 
 BGM_ID = "bgm_test00000001"
 AUDIO_BYTES = b"ID3" + b"\x00" * 256
@@ -344,11 +345,41 @@ class _FailingUpstream:
         raise AssetLibraryUnavailableError()
 
 
+@pytest.fixture(autouse=True)
+def _reset_asset_runtime_store():
+    yield
+    reset_store()
+
+
+def _configure_asset_runtime(
+    tmp_path: Path,
+    *,
+    base_url: str = "https://example.invalid/api/v1",
+    agent_key: str = "test-key",
+) -> None:
+    store = ModelSettingsStore(tmp_path / "model_settings.json")
+    store.write_atomic(
+        {
+            "asset_library": {
+                "base_url": base_url,
+                "agent_key": agent_key,
+                "sources": {
+                    "base_url": "settings" if base_url else "none",
+                    "agent_key": "settings" if agent_key else "none",
+                },
+                "migrated_at": "2026-01-01T00:00:00+00:00",
+                "updated_at": "2026-01-01T00:00:00+00:00",
+            }
+        }
+    )
+    configure_store(store.path)
+
+
 def _catalog_settings(tmp_path, ttl: int = 300) -> SimpleNamespace:
+    _configure_asset_runtime(tmp_path)
     return SimpleNamespace(
         asset_library_cache_dir=tmp_path / "cache",
         asset_library_cache_ttl_seconds=ttl,
-        asset_library_base_url="https://example.invalid/api/v1",
         api_prefix="/api",
     )
 
@@ -366,17 +397,16 @@ def _importer_settings(
     )
 
 
-def _client_settings() -> SimpleNamespace:
+def _client_settings(tmp_path: Path) -> SimpleNamespace:
+    _configure_asset_runtime(tmp_path)
     return SimpleNamespace(
-        asset_library_base_url="https://example.invalid/api/v1",
-        asset_library_agent_key="test-key",
         asset_library_host_header="",
         asset_library_timeout_seconds=10,
         asset_library_verify_tls=True,
     )
 
 
-def test_client_forwards_uncompressed_content_length() -> None:
+def test_client_forwards_uncompressed_content_length(tmp_path: Path) -> None:
     body = b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -391,7 +421,7 @@ def test_client_forwards_uncompressed_content_length() -> None:
         )
 
     client = AssetLibraryClient(
-        _client_settings(), transport=httpx.MockTransport(handler)
+        _client_settings(tmp_path), transport=httpx.MockTransport(handler)
     )
     status, headers, iterator = client.open_content("art_text_test")
     data = b"".join(iterator)
@@ -401,7 +431,7 @@ def test_client_forwards_uncompressed_content_length() -> None:
     assert data == body
 
 
-def test_client_aborts_when_import_deadline_passed() -> None:
+def test_client_aborts_when_import_deadline_passed(tmp_path: Path) -> None:
     called = False
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -410,7 +440,7 @@ def test_client_aborts_when_import_deadline_passed() -> None:
         return httpx.Response(200, content=b"data")
 
     client = AssetLibraryClient(
-        _client_settings(), transport=httpx.MockTransport(handler)
+        _client_settings(tmp_path), transport=httpx.MockTransport(handler)
     )
     token = IMPORT_DEADLINE_MONOTONIC.set(time.monotonic() - 1)
     try:
@@ -440,6 +470,64 @@ def test_catalog_search_normalizes_duration_and_tags(tmp_path) -> None:
     filtered = catalog.search(asset_type="bgm", tag="warm")
     assert filtered.total == 1
     assert catalog.search(asset_type="bgm", tag="missing").total == 0
+
+
+def test_catalog_search_splits_multi_keyword_query(tmp_path) -> None:
+    class MultiUpstream:
+        def fetch_types(self) -> dict:
+            return _StubUpstream().fetch_types()
+
+        def fetch_index(self) -> dict:
+            return {
+                "schema_version": "1.0.0",
+                "generated_at": "2026-12-06T00:00:00Z",
+                "asset_count": 3,
+                "assets": [
+                    {
+                        "id": "bgm_warm_romantic",
+                        "type": "bgm",
+                        "kind": "file",
+                        "name": "Warm Romantic",
+                        "tags": ["warm", "romantic"],
+                        "format": "mp3",
+                        "size": 10,
+                        "extra": {"duration": 10},
+                    },
+                    {
+                        "id": "bgm_warm_light",
+                        "type": "bgm",
+                        "kind": "file",
+                        "name": "Warm Light",
+                        "tags": ["warm"],
+                        "format": "mp3",
+                        "size": 10,
+                        "extra": {"duration": 10},
+                    },
+                    {
+                        "id": "bgm_other",
+                        "type": "bgm",
+                        "kind": "file",
+                        "name": "Metal",
+                        "tags": ["metal"],
+                        "format": "mp3",
+                        "size": 10,
+                        "extra": {"duration": 10},
+                    },
+                ],
+            }
+
+    catalog = AssetCatalog(
+        client=MultiUpstream(), settings=_catalog_settings(tmp_path)
+    )
+
+    result = catalog.search(asset_type="bgm", q="warm romantic 婚礼")
+    assert [item.id for item in result.items] == [
+        "bgm_warm_romantic",
+        "bgm_warm_light",
+    ]
+    assert result.total == 2
+    assert catalog.search(asset_type="bgm", q="warm，romantic").total == 2
+    assert catalog.search(asset_type="bgm", q="jazz folk").total == 0
 
 
 def test_catalog_falls_back_to_stale_disk_cache(tmp_path) -> None:
@@ -1293,12 +1381,12 @@ def test_asset_library_api_search_and_import(
     project_id, _ = project_media
     # The search endpoint only needs the catalog; the import endpoint needs an
     # importer bound to the same test storage/database fixtures.
+    _configure_asset_runtime(storage.root.parent)
     search_catalog = AssetCatalog(
         client=_StubUpstream(),
         settings=SimpleNamespace(
             asset_library_cache_dir=storage.root.parent / "asset-cache",
             asset_library_cache_ttl_seconds=300,
-            asset_library_base_url="https://example.invalid/api/v1",
             api_prefix="/api",
         ),
     )

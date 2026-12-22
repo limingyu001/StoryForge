@@ -207,7 +207,9 @@ class OperationRegistry:
             OperationSpec(
                 "add_item",
                 "加片段/字幕/叠加层；clip 必须给 asset_id 和 source_in_ms/source_out_ms"
-                "（不要写 source_start_ms/source_end_ms）；文字位置用 position",
+                "（不要写 source_start_ms/source_end_ms）；文字位置用 position；"
+                "clip 按素材类型入轨：视频/图片只能进视频轨，音频素材只能进音频轨，"
+                "音频轨不能放视频素材（加 BGM 需 type=audio 素材）",
                 _obj(
                     kind={
                         "type": "string",
@@ -268,7 +270,11 @@ class OperationRegistry:
                     "EDITING_ASSET_NOT_FOUND",
                     "EDITING_BEAT_NOT_FOUND",
                 ],
-                recovery="读 read_window 找空位；确认源范围在素材时长内",
+                recovery=(
+                    "读 read_window 找空位；确认源范围在素材时长内；"
+                    "加 BGM 先 search_library(type=bgm)→import_asset，"
+                    "素材库也没有音频素材就跳过并写 report_stage issues"
+                ),
             )
         )
         self._add(

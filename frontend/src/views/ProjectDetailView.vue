@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus'
 import {
-  ArrowLeft,
+  ArrowDown,
   Clock,
   CopyDocument,
   Delete,
@@ -11,6 +11,7 @@ import {
   Film,
   Headset,
   MagicStick,
+  MoreFilled,
   Scissor,
   Upload,
   UploadFilled,
@@ -37,7 +38,9 @@ import {
   formatSpan,
   mediaTypeLabel,
 } from '@/components/detail/format'
+import BackButton from '@/components/BackButton.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { usePortrait } from '@/composables/usePortrait'
 import { useProjectStore, type UploadFailure } from '@/stores/projects'
 import type {
   AnalysisBatchResponse,
@@ -113,6 +116,7 @@ const POLL_INTERVAL_MS = 2500
 const store = useProjectStore()
 const route = useRoute()
 const router = useRouter()
+const { isPortrait } = usePortrait()
 
 const projectId = computed(() => String(route.params.projectId ?? ''))
 const project = computed(() => {
@@ -141,6 +145,21 @@ const recentUploadErrors = ref<UploadFailure[]>([])
 const detailDrawerOpen = ref(false)
 const inspectorTab = ref<'overview' | 'workflow' | 'search' | 'assets'>('overview')
 
+type MobileTab = 'overview' | 'analysis' | 'assets' | 'search'
+
+const MOBILE_TABS: Array<{ key: MobileTab; label: string }> = [
+  { key: 'overview', label: '概览' },
+  { key: 'analysis', label: '分析' },
+  { key: 'assets', label: '素材' },
+  { key: 'search', label: '搜索' },
+]
+const MOBILE_SCENE_LIMIT = 3
+
+const mobileTab = ref<MobileTab>('overview')
+const mobileFlowOpen = ref(false)
+const mobileSceneExpanded = ref(false)
+const mobileFileInput = ref<HTMLInputElement | null>(null)
+
 let pollTimer: number | null = null
 let polling = false
 let pendingUploads: File[] = []
@@ -157,10 +176,9 @@ async function loadHealth() {
 }
 
 function isAnalyzableMedia(media: MediaFile): boolean {
-  return (
-    media.file_type === 'video' ||
-    (imageAnalysisEnabled.value && media.file_type === 'image')
-  )
+  if (media.file_type === 'video') return true
+  if (media.file_type !== 'image') return false
+  return imageAnalysisEnabled.value || Boolean(analysisRuns.value[media.id])
 }
 
 function getInitialSelectedMediaId(loaded: Project): string {
@@ -195,6 +213,9 @@ watch(
     analysisError.value = ''
     detailDrawerOpen.value = false
     inspectorTab.value = 'overview'
+    mobileTab.value = 'overview'
+    mobileFlowOpen.value = false
+    mobileSceneExpanded.value = false
     analyzeAllResult.value = null
     recentUploadErrors.value = []
     startingMediaId.value = ''
@@ -208,8 +229,9 @@ watch(
       uploadFlushTimer = null
     }
 
-    void loadHealth()
+    const healthPromise = loadHealth()
     const loaded = await store.loadProject(id)
+    await healthPromise
     if (!loaded) return
     selectedMediaId.value = getInitialSelectedMediaId(loaded)
     await loadProjectAnalysis(id)
@@ -229,6 +251,7 @@ watch(imageAnalysisEnabled, (enabled) => {
 watch(selectedMediaId, () => {
   playbackError.value = ''
   pendingSeekMs.value = null
+  mobileSceneExpanded.value = false
   analysisError.value = ''
   analysisIndex.value = null
   analysisIndexRunId.value = ''
@@ -299,7 +322,6 @@ const analyzableMedia = computed(
   () => project.value?.media_files.filter(isAnalyzableMedia) ?? [],
 )
 const analysisMediaNoun = computed(() =>
-  imageAnalysisEnabled.value &&
   analyzableMedia.value.some((media) => media.file_type === 'image')
     ? '素材'
     : '视频',
@@ -410,6 +432,14 @@ const pipelineSteps = computed<PipelineStep[]>(() => {
     },
   ]
 })
+
+const mobileScenes = computed<AnalysisScene[]>(() => {
+  const scenes = analysisIndex.value?.scenes ?? []
+  return mobileSceneExpanded.value ? scenes : scenes.slice(0, MOBILE_SCENE_LIMIT)
+})
+const mobileCurrentStep = computed<PipelineStep | undefined>(() =>
+  pipelineSteps.value.find((step) => step.state === 'current'),
+)
 
 function isRunActive(run: AnalysisRun | undefined): boolean {
   if (!run) return false
@@ -756,25 +786,61 @@ function handleDetailSeek(payload: { mediaId: string; startMs: number }) {
   void seekToMedia(payload.mediaId, payload.startMs)
 }
 
-function handleUpload(uploadFile: UploadFile) {
-  const raw = uploadFile.raw
-  if (!raw || !project.value) return
-
-  const error = validateVideoFile(raw)
-  if (error) {
-    ElMessage.error(`${raw.name}：${error}`)
-    return
+function enqueueUploadFiles(files: File[]) {
+  if (!project.value) return
+  let queued = 0
+  for (const raw of files) {
+    const error = validateVideoFile(raw)
+    if (error) {
+      ElMessage.error(`${raw.name}：${error}`)
+      continue
+    }
+    pendingUploads.push(raw)
+    queued += 1
   }
+  if (!queued) return
 
   // Element Plus emits one change event per selected file, so collect the
   // batch and flush it once after the picker finishes.
-  pendingUploads.push(raw)
   if (uploadFlushTimer !== null) {
     window.clearTimeout(uploadFlushTimer)
   }
   uploadFlushTimer = window.setTimeout(() => {
     void flushUploadQueue()
   }, 0)
+}
+
+function handleUpload(uploadFile: UploadFile) {
+  const raw = uploadFile.raw
+  if (!raw) return
+  enqueueUploadFiles([raw])
+}
+
+/** 竖屏顶栏「更多」菜单：上传素材 / 进入剪辑工作台 / 删除项目。 */
+function handleMobileMoreCommand(command: string | number | object) {
+  if (command === 'upload') {
+    openMobileUpload()
+    return
+  }
+  if (command === 'editor') {
+    goEditor()
+    return
+  }
+  if (command === 'delete') {
+    void handleDeleteProject()
+  }
+}
+
+function openMobileUpload() {
+  mobileFileInput.value?.click()
+}
+
+function handleMobileFilePick(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const files = input?.files ? Array.from(input.files) : []
+  if (input) input.value = ''
+  if (!files.length) return
+  enqueueUploadFiles(files)
 }
 
 async function flushUploadQueue() {
@@ -943,20 +1009,759 @@ function retryLoad() {
         <p>{{ store.detailError || '没有找到这个项目，或者服务暂时没有回应。' }}</p>
         <div class="error-actions">
           <el-button type="primary" @click="retryLoad">再试一次</el-button>
-          <RouterLink to="/projects" custom v-slot="{ navigate }">
-            <el-button @click="navigate">回到我的项目</el-button>
-          </RouterLink>
+          <BackButton to="/projects" label="回到我的项目" aria-label="回到我的项目" />
         </div>
       </section>
     </div>
 
     <template v-else>
-      <div class="detail-shell studio-shell">
+      <div v-if="isPortrait" class="detail-mobile">
+        <header class="m-topbar">
+          <BackButton
+            to="/projects"
+            label="我的项目"
+            aria-label="返回我的项目"
+            :compact="true"
+            :touch="true"
+          />
+          <div class="m-topbar__title">
+            <h1 :title="project.name">{{ project.name }}</h1>
+            <StatusBadge :status="project.status" />
+          </div>
+          <el-dropdown trigger="click" placement="bottom-end" @command="handleMobileMoreCommand">
+            <button type="button" class="m-more" aria-label="更多操作" title="更多操作">
+              <el-icon><MoreFilled /></el-icon>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="upload">
+                  <el-icon><Upload /></el-icon>
+                  上传素材
+                </el-dropdown-item>
+                <el-dropdown-item command="editor" :disabled="!project.media_files.length">
+                  <el-icon><Scissor /></el-icon>
+                  进入剪辑工作台
+                </el-dropdown-item>
+                <el-dropdown-item divided command="delete">
+                  <el-icon><Delete /></el-icon>
+                  删除项目
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <input
+            ref="mobileFileInput"
+            class="m-file-input"
+            type="file"
+            multiple
+            :accept="MEDIA_ACCEPT"
+            tabindex="-1"
+            aria-hidden="true"
+            @change="handleMobileFilePick"
+          />
+        </header>
+
+        <section class="m-hero" aria-label="素材预览">
+          <div class="m-stage">
+            <div v-if="selectedMedia && videoUrl && isImageMedia" class="m-stage__frame">
+              <img
+                :key="videoUrl"
+                :src="videoUrl"
+                class="m-stage__media"
+                alt=""
+                @error="handleImageError"
+              />
+            </div>
+
+            <div
+              v-else-if="selectedMedia && videoUrl && isAudioMedia"
+              class="m-stage__frame m-stage__frame--audio"
+            >
+              <span class="m-audio__icon" aria-hidden="true">
+                <el-icon :size="22"><Headset /></el-icon>
+              </span>
+              <strong :title="selectedMedia.file_name">{{ selectedMedia.file_name }}</strong>
+              <audio
+                :key="videoUrl"
+                ref="audioRef"
+                class="m-audio__player"
+                :src="videoUrl"
+                controls
+                preload="metadata"
+                @error="handleAudioError"
+              ></audio>
+            </div>
+
+            <div v-else-if="selectedMedia && videoUrl" class="m-stage__frame">
+              <video
+                :key="videoUrl"
+                ref="videoRef"
+                class="m-stage__media"
+                :src="videoUrl"
+                controls
+                preload="metadata"
+                playsinline
+                @loadedmetadata="handleVideoLoadedMetadata"
+                @error="handleVideoError"
+              ></video>
+            </div>
+
+            <div v-else class="m-stage__empty">
+              <span class="m-stage__empty-icon" aria-hidden="true">
+                <el-icon :size="22"><UploadFilled /></el-icon>
+              </span>
+              <h3>还没有素材</h3>
+              <p>上传视频、音频或图片，让这个项目开始。</p>
+              <el-button type="primary" :loading="store.uploading" @click="openMobileUpload">
+                <el-icon><Upload /></el-icon>
+                选择素材
+              </el-button>
+            </div>
+
+            <div v-if="playbackError" class="m-playback-error" role="alert">
+              {{ playbackError }}
+            </div>
+          </div>
+
+          <div v-if="store.uploading" class="m-upload-strip" aria-live="polite">
+            <div class="m-upload-strip__copy">
+              <span>
+                正在上传
+                {{ Math.min(store.uploadQueueCompleted + 1, store.uploadQueueTotal) }}/{{ store.uploadQueueTotal }}
+                <template v-if="store.uploadCurrentName"> · {{ store.uploadCurrentName }}</template>
+              </span>
+              <span class="upload-percent">{{ store.uploadProgress }}%</span>
+            </div>
+            <el-progress :percentage="store.uploadProgress" :show-text="false" :stroke-width="4" />
+          </div>
+        </section>
+
+        <div v-if="recentUploadErrors.length" class="m-upload-errors" role="alert">
+          <div class="m-upload-errors__head">
+            <span>有 {{ recentUploadErrors.length }} 个文件没有上传成功</span>
+            <button type="button" class="text-dismiss" @click="recentUploadErrors = []">知道了</button>
+          </div>
+          <ul>
+            <li
+              v-for="(item, errorIndex) in recentUploadErrors"
+              :key="`${item.fileName}-${errorIndex}`"
+            >
+              <strong>{{ item.fileName }}</strong>
+              <span>{{ item.message }}</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="m-meta">
+          <p class="m-status-hint">{{ statusHint }}</p>
+          <div class="m-chips">
+            <span>{{ ORIENTATION_LABELS[project.orientation] }}</span>
+            <span>{{ project.agent_mode ? AGENT_MODE_LABELS[project.agent_mode] : '导演每轮决定' }}</span>
+            <span>{{ mediaCount }} 个素材</span>
+            <span>{{ formatBytes(totalSize) }}</span>
+          </div>
+        </div>
+
+        <div v-if="project.media_files.length > 1" class="m-picker" role="group" aria-label="选择素材">
+          <button
+            v-for="media in project.media_files"
+            :key="media.id"
+            type="button"
+            class="m-pick"
+            :class="{ 'm-pick--active': media.id === selectedMediaId }"
+            :aria-pressed="media.id === selectedMediaId"
+            :title="media.file_name"
+            @click="selectMedia(media.id)"
+          >
+            <span class="m-pick__ext">{{ formatFileExtension(media.file_name) }}</span>
+            <span class="m-pick__name">{{ media.file_name }}</span>
+          </button>
+        </div>
+
+        <div class="m-cta">
+          <el-button
+            type="primary"
+            class="m-cta__primary"
+            :disabled="!project.media_files.length"
+            @click="goEditor"
+          >
+            <el-icon><Scissor /></el-icon>
+            进入剪辑工作台
+          </el-button>
+          <el-button class="m-cta__ghost" :loading="store.uploading" @click="openMobileUpload">
+            <el-icon><Upload /></el-icon>
+            上传素材
+          </el-button>
+        </div>
+
+        <nav class="m-tabs" role="tablist" aria-label="项目内容">
+          <button
+            v-for="tab in MOBILE_TABS"
+            :key="tab.key"
+            type="button"
+            role="tab"
+            class="m-tab"
+            :class="{ 'm-tab--active': mobileTab === tab.key }"
+            :aria-selected="mobileTab === tab.key"
+            @click="mobileTab = tab.key"
+          >
+            {{ tab.label }}
+            <span
+              v-if="tab.key === 'analysis' && analysisActive"
+              class="m-tab__dot"
+              aria-hidden="true"
+            ></span>
+          </button>
+        </nav>
+
+        <div class="m-panels">
+          <div v-show="mobileTab === 'overview'" class="m-panel" role="tabpanel" aria-label="概览">
+            <section class="m-card paper-grain" aria-labelledby="m-info-heading">
+              <div class="m-card__head">
+                <h2 id="m-info-heading">项目档案</h2>
+                <span class="m-card__sub">时间、编号与本地素材</span>
+              </div>
+              <dl class="m-kv">
+                <div class="m-kv__cell">
+                  <dt>方向</dt>
+                  <dd>{{ ORIENTATION_LABELS[project.orientation] }}</dd>
+                </div>
+                <div class="m-kv__cell">
+                  <dt>导演模式</dt>
+                  <dd>{{ project.agent_mode ? AGENT_MODE_LABELS[project.agent_mode] : '导演每轮决定' }}</dd>
+                </div>
+                <div class="m-kv__cell">
+                  <dt>素材数量</dt>
+                  <dd>{{ mediaCount }} 个</dd>
+                </div>
+                <div class="m-kv__cell">
+                  <dt>素材大小</dt>
+                  <dd>{{ formatBytes(totalSize) }}</dd>
+                </div>
+                <div class="m-kv__cell">
+                  <dt>创建时间</dt>
+                  <dd>{{ formatDateTime(project.created_at) }}</dd>
+                </div>
+                <div class="m-kv__cell">
+                  <dt>最近更新</dt>
+                  <dd>{{ formatDateTime(project.updated_at) }}</dd>
+                </div>
+                <div class="m-kv__cell m-kv__cell--wide">
+                  <dt>项目编号</dt>
+                  <dd class="id-cell">
+                    <code :title="project.id">{{ project.id }}</code>
+                    <button
+                      type="button"
+                      class="copy-id"
+                      aria-label="复制项目编号"
+                      @click="copyProjectId"
+                    >
+                      <el-icon><CopyDocument /></el-icon>
+                    </button>
+                  </dd>
+                </div>
+                <div class="m-kv__cell m-kv__cell--wide">
+                  <dt>项目名称</dt>
+                  <dd>{{ project.name }}</dd>
+                </div>
+              </dl>
+            </section>
+
+            <section class="m-card m-flow" aria-labelledby="m-flow-heading">
+              <button
+                type="button"
+                class="m-flow__toggle"
+                :aria-expanded="mobileFlowOpen"
+                aria-controls="m-flow-body"
+                @click="mobileFlowOpen = !mobileFlowOpen"
+              >
+                <span class="m-flow__copy">
+                  <strong id="m-flow-heading">剪辑流程</strong>
+                  <span>
+                    {{ mobileCurrentStep ? `正在进行：${mobileCurrentStep.title}` : '从素材到成片的小路线' }}
+                  </span>
+                </span>
+                <span class="m-flow__meta">
+                  {{ pipelineSteps.length }} 步
+                  <el-icon class="m-flow__caret" :class="{ 'm-flow__caret--open': mobileFlowOpen }">
+                    <ArrowDown />
+                  </el-icon>
+                </span>
+              </button>
+              <div v-show="mobileFlowOpen" id="m-flow-body" class="pipeline m-flow__body">
+                <div
+                  v-for="(step, index) in pipelineSteps"
+                  :key="step.code"
+                  class="pipeline-step"
+                  :class="`pipeline-step--${step.state}`"
+                >
+                  <div class="step-rail">
+                    <span class="step-dot">{{ index + 1 }}</span>
+                    <span v-if="index < pipelineSteps.length - 1" class="step-line"></span>
+                  </div>
+                  <div class="step-copy">
+                    <div class="step-title">
+                      <h3>{{ step.title }}</h3>
+                      <span v-if="step.tag" class="step-tag">{{ step.tag }}</span>
+                    </div>
+                    <p>{{ step.description }}</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="m-card m-media" aria-labelledby="m-media-heading">
+              <div class="media-head">
+                <strong id="m-media-heading">素材文件</strong>
+                <span>共 {{ mediaCount }} 个 · {{ formatBytes(totalSize) }}</span>
+              </div>
+
+              <div v-if="project.media_files.length" class="media-list">
+                <div
+                  v-for="media in project.media_files"
+                  :key="media.id"
+                  class="media-item-row"
+                >
+                  <button
+                    type="button"
+                    class="media-item"
+                    :class="{ 'media-item--active': media.id === selectedMediaId }"
+                    :aria-pressed="media.id === selectedMediaId"
+                    :data-media-id="mobileTab === 'overview' ? media.id : undefined"
+                    @click="selectMedia(media.id)"
+                  >
+                    <span class="media-badge">{{ formatFileExtension(media.file_name) }}</span>
+                    <span class="media-copy">
+                      <strong :title="media.file_name">{{ media.file_name }}</strong>
+                      <span>{{ formatBytes(media.file_size) }}，{{ formatShortDate(media.created_at) }}</span>
+                    </span>
+                    <span v-if="media.id === selectedMediaId" class="media-live">正在看</span>
+                    <el-icon v-else class="media-film"><Film /></el-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="media-delete"
+                    title="删除素材"
+                    :aria-label="`删除素材 ${media.file_name}`"
+                    @click.stop="handleDeleteMedia(media)"
+                  >
+                    <el-icon><Delete /></el-icon>
+                  </button>
+                </div>
+              </div>
+              <p v-else class="media-empty">还没有上传素材</p>
+
+              <el-button class="m-media__upload" :loading="store.uploading" @click="openMobileUpload">
+                <el-icon><Upload /></el-icon>
+                上传素材
+              </el-button>
+            </section>
+
+            <p class="m-foot-note">素材保存在本地项目文件夹里，网页只负责读取和展示。</p>
+          </div>
+
+          <div v-show="mobileTab === 'analysis'" class="m-panel" role="tabpanel" aria-label="分析">
+            <section class="m-analysis paper-grain" aria-labelledby="m-analysis-heading">
+              <div class="panel-head">
+                <div>
+                  <h2 id="m-analysis-heading">内容分析</h2>
+                  <p class="panel-sub">
+                    {{ imageAnalysisEnabled ? '看看视频和图片里有什么' : '看看视频里有什么' }}
+                  </p>
+                </div>
+                <span class="panel-state" :class="`panel-state--${analysisStateTone}`">
+                  {{ analysisStateLabel }}
+                </span>
+              </div>
+
+              <el-button
+                v-if="analyzableMedia.length"
+                class="m-analyze-all analysis-all-button"
+                :loading="startingAllAnalysis"
+                :disabled="!analyzableMediaCount"
+                @click="handleAnalyzeAll"
+              >
+                <el-icon v-if="!startingAllAnalysis"><MagicStick /></el-icon>
+                {{ analyzeAllLabel }}
+              </el-button>
+
+              <div v-if="!project.media_files.length" class="analysis-empty">
+                <span class="analysis-icon" aria-hidden="true">
+                  <el-icon :size="22"><MagicStick /></el-icon>
+                </span>
+                <div>
+                  <h3>还没有素材</h3>
+                  <p>上传一段视频，就能在这里看到画面、声音和对白。</p>
+                </div>
+              </div>
+
+              <div v-else class="analysis-body">
+                <div class="analysis-videos">
+                  <template v-for="row in mediaRows" :key="row.media.id">
+                    <div
+                      class="analysis-video-row"
+                      :class="{ 'analysis-video-row--active': row.media.id === selectedMediaId }"
+                      :data-media-id="mobileTab === 'analysis' ? row.media.id : undefined"
+                    >
+                      <button
+                        type="button"
+                        class="analysis-video-main"
+                        :aria-expanded="row.media.id === selectedMediaId"
+                        @click="selectMedia(row.media.id)"
+                      >
+                        <span class="media-badge">{{ formatFileExtension(row.media.file_name) }}</span>
+                        <span class="media-copy">
+                          <strong :title="row.media.file_name">{{ row.media.file_name }}</strong>
+                          <span v-if="!isAnalyzableMedia(row.media)">
+                            {{ mediaTypeLabel(row.media.file_type) }}素材，无需内容分析
+                          </span>
+                          <span v-else-if="row.run">
+                            {{ row.run.progress }}%<template v-if="isRunActive(row.run)">
+                              ，{{ row.run.message || runMeta(row.run).label }}</template>
+                          </span>
+                          <span v-else>还没开始分析</span>
+                        </span>
+                      </button>
+
+                      <div class="analysis-video-side">
+                        <span
+                          v-if="row.run"
+                          class="run-status"
+                          :class="`run-status--${runMeta(row.run).tone}`"
+                        >
+                          {{ runMeta(row.run).label }}
+                        </span>
+
+                        <span v-if="!isAnalyzableMedia(row.media)" class="run-status">
+                          {{ mediaTypeLabel(row.media.file_type) }}
+                        </span>
+                        <template v-else>
+                          <el-button
+                            v-if="!row.run"
+                            :loading="startingMediaId === row.media.id"
+                            @click="handleStartAnalysis(row.media.id)"
+                          >
+                            开始分析
+                          </el-button>
+                          <el-button
+                            v-else-if="row.run && isRunActive(row.run)"
+                            disabled
+                          >
+                            {{ row.run?.engine_status === 'queued' ? '排队中' : '分析中' }}
+                          </el-button>
+                          <el-button
+                            v-else-if="row.run?.engine_status === 'failed'"
+                            :loading="startingMediaId === row.media.id"
+                            @click="handleStartAnalysis(row.media.id, true)"
+                          >
+                            再试一次
+                          </el-button>
+                          <el-button
+                            v-else-if="row.run?.index_status === 'failed'"
+                            :loading="reindexingRunId === row.run?.run_id"
+                            @click="handleReindex(row.run?.run_id ?? '')"
+                          >
+                            重新整理
+                          </el-button>
+                          <el-button
+                            v-else-if="row.run?.index_available"
+                            @click="handleReanalyze(row.media.id)"
+                          >
+                            重新分析
+                          </el-button>
+                          <el-button
+                            v-else
+                            :loading="startingMediaId === row.media.id"
+                            @click="handleStartAnalysis(row.media.id, true)"
+                          >
+                            再试一次
+                          </el-button>
+                        </template>
+                      </div>
+
+                      <div
+                        v-if="selectedAnalysis && row.media.id === selectedAnalysis.media_id"
+                        class="analysis-detail analysis-detail--inline"
+                      >
+                        <div v-if="isRunActive(selectedAnalysis)" class="analysis-progress">
+                          <div class="analysis-progress-head">
+                            <span>{{ selectedAnalysis.media_file_name }}</span>
+                            <span>{{ selectedAnalysis.progress }}%</span>
+                          </div>
+                          <el-progress
+                            :percentage="selectedAnalysis.progress"
+                            :show-text="false"
+                            :stroke-width="4"
+                          />
+                          <div class="analysis-progress-meta">
+                            <span>{{ selectedAnalysis.message || runMeta(selectedAnalysis).label }}</span>
+                            <span>已用 {{ formatElapsed(selectedAnalysis.elapsed_seconds) }}</span>
+                          </div>
+                        </div>
+
+                        <div
+                          v-if="selectedAnalysis.engine_status === 'failed'"
+                          class="analysis-alert analysis-alert--danger"
+                        >
+                          <strong>这次分析没有成功</strong>
+                          <p>{{ selectedAnalysis.error || '分析引擎没能完成任务，可以再试一次。' }}</p>
+                          <el-button @click="handleStartAnalysis(selectedAnalysis.media_id, true)">
+                            再试一次
+                          </el-button>
+                        </div>
+                        <div
+                          v-else-if="selectedAnalysis.index_status === 'failed'"
+                          class="analysis-alert"
+                        >
+                          <strong>分析好了，但整理时出了点问题</strong>
+                          <p>{{ selectedAnalysis.error || '可以只重新整理一次，不用再分析视频。' }}</p>
+                          <el-button
+                            :loading="reindexingRunId === selectedAnalysis.run_id"
+                            @click="handleReindex(selectedAnalysis.run_id)"
+                          >
+                            重新整理
+                          </el-button>
+                        </div>
+
+                        <p v-if="selectedAnalysis.reused_from_run_id" class="analysis-reused">
+                          复用已有结果：<code>{{ selectedAnalysis.reused_from_run_id }}</code>
+                        </p>
+
+                        <div v-if="visibleWarnings.length" class="analysis-warnings">
+                          <span class="warning-label">小提示</span>
+                          <ul>
+                            <li
+                              v-for="(warning, warningIndex) in visibleWarnings"
+                              :key="warningIndex"
+                            >
+                              {{ warning }}
+                            </li>
+                          </ul>
+                        </div>
+
+                        <div class="analysis-tools">
+                          <el-button
+                            :disabled="!selectedAnalysis.detail_available || isRunActive(selectedAnalysis)"
+                            :title="detailAvailabilityText"
+                            @click="openDetailDrawer"
+                          >
+                            <el-icon><Document /></el-icon>
+                            完整分析详情
+                          </el-button>
+                          <span class="analysis-tool-hint">{{ detailAvailabilityText }}</span>
+                        </div>
+
+                        <div v-if="analysisError" class="analysis-alert analysis-alert--danger" role="alert">
+                          <p>{{ analysisError }}</p>
+                          <el-button @click="retryAnalysisIndex">重试</el-button>
+                        </div>
+
+                        <template v-if="analysisIndex">
+                          <div class="overall-card">
+                            <div class="overall-head">
+                              <span class="overall-label">整体摘要</span>
+                              <span v-if="!isImageAnalysis" class="overall-stats">
+                                {{ analysisIndex.stats?.scene_count ?? analysisIndex.scenes?.length ?? 0 }} 个场景，
+                                {{ analysisIndex.stats?.utterance_count ?? 0 }} 句对白<template
+                                  v-if="analysisIndex.stats?.key_moment_count"
+                                >，{{ analysisIndex.stats.key_moment_count }} 个关键瞬间</template><template
+                                  v-if="analysisIndex.stats?.audio_event_count"
+                                >，{{ analysisIndex.stats.audio_event_count }} 个声音事件</template>
+                              </span>
+                            </div>
+                            <h3>{{ analysisIndex.overall?.title || selectedAnalysis.media_file_name }}</h3>
+                            <p v-if="analysisIndex.overall?.one_line_summary" class="overall-one-line">
+                              {{ analysisIndex.overall.one_line_summary }}
+                            </p>
+                            <p v-if="analysisIndex.overall?.summary" class="overall-summary">
+                              {{ analysisIndex.overall.summary }}
+                            </p>
+                            <div class="overall-tags">
+                              <span v-if="analysisIndex.overall?.content_type" class="tag tag--accent">
+                                {{ analysisIndex.overall.content_type }}
+                              </span>
+                              <span
+                                v-for="tone in (analysisIndex.overall?.tone ?? []).slice(0, 4)"
+                                :key="tone"
+                                class="tag"
+                              >
+                                {{ tone }}
+                              </span>
+                            </div>
+                            <div v-if="analysisIndex.overall?.keywords?.length" class="overall-keywords">
+                              <span
+                                v-for="keyword in (analysisIndex.overall?.keywords ?? []).slice(0, 8)"
+                                :key="keyword"
+                              >
+                                # {{ keyword }}
+                              </span>
+                            </div>
+                            <dl v-if="mainSubjects.length || locations.length" class="overall-entities">
+                              <div v-if="mainSubjects.length">
+                                <dt>主要对象</dt>
+                                <dd>
+                                  <span v-for="subject in mainSubjects.slice(0, 6)" :key="subject">
+                                    {{ subject }}
+                                  </span>
+                                </dd>
+                              </div>
+                              <div v-if="locations.length">
+                                <dt>地点</dt>
+                                <dd>
+                                  <span v-for="location in locations.slice(0, 6)" :key="location">
+                                    {{ location }}
+                                  </span>
+                                </dd>
+                              </div>
+                            </dl>
+                          </div>
+
+                          <template v-if="!isImageAnalysis">
+                            <div class="scene-list-head">
+                              <span>场景</span>
+                              <span>共 {{ analysisIndex.scenes?.length ?? 0 }} 段</span>
+                            </div>
+                            <div class="scene-list">
+                              <button
+                                v-for="(scene, sceneIndex) in mobileScenes"
+                                :key="scene.scene_id"
+                                type="button"
+                                class="scene-item"
+                                @click="seekToScene(scene)"
+                              >
+                                <span class="scene-index">{{ String(sceneIndex + 1).padStart(2, '0') }}</span>
+                                <span class="scene-time">{{ formatSpan(scene.span) }}</span>
+                                <span class="scene-copy">
+                                  <strong>{{ scene.summary || scene.scene_id }}</strong>
+                                  <span class="scene-tags">
+                                    <span v-if="scene.narrative_role" class="tag">{{ scene.narrative_role }}</span>
+                                    <span v-if="scene.highlight" class="tag tag--accent">高光</span>
+                                    <span
+                                      v-for="tag in (scene.tags ?? []).slice(0, 3)"
+                                      :key="tag"
+                                      class="tag"
+                                    >
+                                      {{ tag }}
+                                    </span>
+                                  </span>
+                                </span>
+                                <span class="scene-seek">播放这段</span>
+                              </button>
+                            </div>
+                            <button
+                              v-if="(analysisIndex.scenes?.length ?? 0) > MOBILE_SCENE_LIMIT"
+                              type="button"
+                              class="m-scene-toggle"
+                              :aria-expanded="mobileSceneExpanded"
+                              @click="mobileSceneExpanded = !mobileSceneExpanded"
+                            >
+                              {{
+                                mobileSceneExpanded
+                                  ? '收起场景'
+                                  : `查看全部 ${analysisIndex.scenes?.length ?? 0} 段`
+                              }}
+                            </button>
+                          </template>
+                        </template>
+
+                        <div
+                          v-else-if="analysisIndexMissing"
+                          class="analysis-placeholder analysis-placeholder--missing"
+                        >
+                          <strong>分析摘要还没有生成</strong>
+                          <p>引擎已经完成，但索引里的摘要暂时取不到（404）。稍后刷新，或重新整理索引后再看。</p>
+                        </div>
+
+                        <div
+                          v-else-if="!isRunActive(selectedAnalysis) && !selectedAnalysis.error"
+                          class="analysis-placeholder"
+                        >
+                          {{
+                            selectedAnalysis.index_status === 'ready'
+                              ? '正在加载分析摘要…'
+                              : '分析完成后，这里会出现整体摘要和场景列表。'
+                          }}
+                        </div>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+
+                <div v-if="analyzeAllResult" class="batch-result" role="status">
+                  <div class="batch-head">
+                    <strong>一键分析结果</strong>
+                    <span class="batch-counts">
+                      共 {{ analyzeAllResult.total }} · 开始 {{ analyzeAllResult.started }} ·
+                      重建索引 {{ analyzeAllResult.reindexed }} · 跳过 {{ analyzeAllResult.skipped }} ·
+                      失败 {{ analyzeAllResult.failed }}
+                    </span>
+                    <button type="button" class="text-dismiss" @click="analyzeAllResult = null">
+                      收起
+                    </button>
+                  </div>
+                  <ul v-if="analyzeAllResult.items.length" class="batch-items">
+                    <li
+                      v-for="(item, itemIndex) in analyzeAllResult.items"
+                      :key="`${item.media_id}-${itemIndex}`"
+                      :class="`batch-item--${item.action}`"
+                    >
+                      <span class="batch-action">{{ batchActionLabel(item.action) }}</span>
+                      <strong :title="item.media_file_name">{{ item.media_file_name }}</strong>
+                      <span v-if="item.message" class="batch-message">{{ item.message }}</span>
+                    </li>
+                  </ul>
+                </div>
+
+                <div
+                  v-if="!selectedAnalysis && analysisError"
+                  class="analysis-alert analysis-alert--danger"
+                  role="alert"
+                >
+                  <p>{{ analysisError }}</p>
+                  <el-button @click="retryLoad">重试</el-button>
+                </div>
+                <div v-else-if="!selectedAnalysis" class="analysis-placeholder">
+                  选一个{{ imageAnalysisEnabled ? '素材' : '视频' }}看看分析状态，点“开始分析”就可以。
+                </div>
+              </div>
+
+              <div class="analysis-foot">
+                <el-icon><MagicStick /></el-icon>
+                分析结果会保存在这个项目里。
+                <el-button
+                  v-if="project.media_files.length"
+                  class="analysis-edit-link"
+                  @click="goEditor"
+                >
+                  <el-icon><Scissor /></el-icon>
+                  去剪辑
+                </el-button>
+              </div>
+            </section>
+          </div>
+
+          <div v-show="mobileTab === 'assets'" class="m-panel m-panel--tool" role="tabpanel" aria-label="素材卡">
+            <AssetCardsPanel
+              :project-id="project.id"
+              :media-files="project.media_files"
+              @seek="handleAssetSeek"
+            />
+          </div>
+
+          <div v-show="mobileTab === 'search'" class="m-panel m-panel--tool" role="tabpanel" aria-label="搜索">
+            <AnalysisSearchPanel
+              :project-id="project.id"
+              :media-files="project.media_files"
+              :image-analysis-enabled="imageAnalysisEnabled"
+              @select-result="handleSearchSelect"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div v-else class="detail-shell studio-shell">
         <header class="project-bar">
-          <RouterLink to="/projects" class="back-link" aria-label="返回我的项目">
-            <el-icon><ArrowLeft /></el-icon>
-            <span>我的项目</span>
-          </RouterLink>
+          <BackButton to="/projects" label="我的项目" aria-label="返回我的项目" />
 
           <div class="project-bar__copy">
             <div class="title-row">
@@ -1815,30 +2620,6 @@ function retryLoad() {
   width: min(1440px, 100%);
   margin: 0 auto;
   padding: 20px 30px 56px;
-}
-
-.back-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  margin-bottom: 14px;
-  padding: 4px 10px;
-  color: var(--ink-900);
-  background: var(--paper-100);
-  border: 1px solid rgba(35, 28, 22, 0.28);
-  border-radius: 3px;
-  box-shadow: var(--shadow-paper-sm);
-  font-size: 12px;
-  font-weight: 600;
-  transition:
-    color var(--dur-fast) var(--ease-paper),
-    background var(--dur-fast) var(--ease-paper);
-}
-
-.back-link:hover {
-  color: var(--paper-50);
-  background: var(--ink-900);
 }
 
 .project-hero {
@@ -3548,10 +4329,6 @@ function retryLoad() {
     padding: 12px 12px 36px;
   }
 
-  .back-link {
-    min-height: 44px;
-  }
-
   .project-hero {
     padding: 18px 14px 14px;
   }
@@ -3786,33 +4563,6 @@ function retryLoad() {
     0 1px 0 rgba(255, 255, 255, 0.8) inset,
     0 3px 6px rgba(35, 28, 22, 0.08),
     0 18px 32px -26px rgba(48, 29, 12, 0.62);
-}
-
-.back-link {
-  min-height: 40px;
-  margin: 0;
-  padding: 0 13px 0 10px;
-  gap: 6px;
-  color: var(--ink-700);
-  background: rgba(252, 248, 238, 0.8);
-  border: 1px solid rgba(35, 28, 22, 0.2);
-  border-radius: 999px;
-  box-shadow: none;
-  font-size: 12px;
-  transition:
-    color var(--dur-fast),
-    background-color var(--dur-fast),
-    border-color var(--dur-fast);
-}
-
-.back-link .el-icon {
-  font-size: 13px;
-}
-
-.back-link:hover {
-  color: var(--thread-700);
-  background: var(--thread-100);
-  border-color: rgba(182, 58, 46, 0.24);
 }
 
 .project-bar__copy {
@@ -5157,12 +5907,6 @@ function retryLoad() {
     border-radius: 9px;
   }
 
-  .back-link {
-    min-height: 38px;
-    padding: 0 10px 0 8px;
-    font-size: 11px;
-  }
-
   .title-row {
     flex-wrap: wrap;
     gap: 5px 7px;
@@ -5390,3 +6134,1115 @@ function retryLoad() {
   }
 }
 </style>
+
+<style scoped>
+/* ======================================================================
+   竖屏（手机）项目详情：吸顶标题栏 → 首屏预览 → CTA → 分段页签
+   仅 isPortrait 时由模板渲染；横屏桌面走上面的 studio 布局。
+   ====================================================================== */
+
+@media (max-width: 1023px) and (orientation: portrait) {
+  .detail-view {
+    background-color: #eadbc2;
+    background-image:
+      radial-gradient(circle at 12% 0%, rgba(255, 250, 236, 0.72), transparent 37%),
+      radial-gradient(circle at 94% 92%, rgba(190, 143, 95, 0.19), transparent 43%),
+      var(--grain);
+    background-size: auto, auto, 176px 176px;
+  }
+
+  .detail-skeleton {
+    display: grid;
+    gap: 10px;
+    height: auto;
+    padding: 12px 12px 30px;
+  }
+
+  .detail-skeleton .studio-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .detail-skeleton .skeleton-bar {
+    height: 56px;
+  }
+
+  .detail-skeleton .skeleton-preview {
+    height: 240px;
+  }
+
+  .detail-skeleton .skeleton-analysis,
+  .detail-skeleton .skeleton-inspector {
+    height: 220px;
+  }
+
+  .studio-error-shell {
+    height: auto;
+    min-height: calc(100dvh - var(--topbar-h));
+    align-items: flex-start;
+    padding: 18px 12px 30px;
+  }
+
+  .studio-error-shell .error-state {
+    padding: 24px 16px;
+  }
+
+  .studio-error-shell .error-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .studio-error-shell .error-actions > * {
+    width: 100%;
+  }
+
+  .studio-error-shell .error-actions :deep(.back-button) {
+    width: 100%;
+  }
+}
+
+.detail-mobile {
+  --m-topbar-h: 60px;
+
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+/* 通用触控下限（后面的具体规则可覆盖） */
+.detail-mobile :deep(.el-button) {
+  min-height: 44px;
+  border-radius: 5px;
+}
+
+.detail-mobile :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.detail-mobile :deep(.el-input__wrapper),
+.detail-mobile :deep(.el-select__wrapper) {
+  min-height: 44px;
+}
+
+/* ---------- 吸顶标题栏 ---------- */
+
+.m-topbar {
+  position: sticky;
+  top: var(--topbar-h);
+  z-index: 30;
+  display: flex;
+  height: var(--m-topbar-h);
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: linear-gradient(180deg, #fffaf0, #f6eedd);
+  border-bottom: 1px solid rgba(49, 35, 22, 0.24);
+  box-shadow: 0 8px 16px -14px rgba(48, 29, 12, 0.7);
+}
+
+.m-topbar__title {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 7px;
+}
+
+.m-topbar__title h1 {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-900);
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-topbar__title :deep(.status-pill) {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  font-size: 9px;
+  box-shadow: none;
+}
+
+.m-more {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  color: var(--ink-900);
+  background: var(--paper-50);
+  border: 1px solid var(--ink-900);
+  border-radius: 3px;
+  box-shadow: 2px 2px 0 rgba(35, 28, 22, 0.78);
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-paper),
+    box-shadow var(--dur-fast) var(--ease-paper),
+    transform var(--dur-fast) var(--ease-paper);
+}
+
+.m-more:active {
+  box-shadow: 1px 1px 0 rgba(35, 28, 22, 0.82);
+  transform: translate(1px, 1px);
+}
+
+.m-more .el-icon {
+  font-size: 19px;
+}
+
+.m-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+
+/* ---------- 首屏预览 ---------- */
+
+.m-hero {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 0 12px;
+}
+
+.m-stage {
+  position: relative;
+  display: flex;
+  height: 240px;
+  height: clamp(200px, 34dvh, 320px);
+  min-width: 0;
+  overflow: hidden;
+  background: var(--ed-stage);
+  border: 1px solid rgba(35, 28, 22, 0.55);
+  border-radius: 6px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.24) inset,
+    0 12px 22px -20px rgba(35, 28, 22, 0.9);
+}
+
+.m-stage__frame {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.m-stage__media {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  background: var(--ed-stage);
+  object-fit: contain;
+}
+
+.m-stage__frame--audio {
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px 18px;
+  text-align: center;
+  background:
+    radial-gradient(80% 120% at 26% 10%, rgba(235, 203, 112, 0.3), transparent 55%),
+    #f4ead8;
+}
+
+.m-audio__icon {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  color: var(--paper-50);
+  background: var(--thread-600);
+  border-radius: 6px;
+}
+
+.m-stage__frame--audio strong {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ink-900);
+  font-family: var(--font-display);
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-audio__player {
+  width: 100%;
+  accent-color: var(--thread-600);
+}
+
+.m-stage__empty {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 16px;
+  text-align: center;
+  background: rgba(252, 248, 238, 0.72);
+  border: 1px dashed var(--ink-300);
+  border-radius: 5px;
+}
+
+.m-stage__empty-icon {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  color: var(--ink-900);
+  background: var(--note-yellow);
+  border-radius: 50%;
+}
+
+.m-stage__empty h3 {
+  color: var(--ink-900);
+  font-family: var(--font-display);
+  font-size: 17px;
+}
+
+.m-stage__empty p {
+  max-width: 240px;
+  margin: 0;
+  color: var(--ink-500);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.m-stage__empty :deep(.el-button) {
+  min-height: 44px;
+}
+
+.m-playback-error {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  z-index: 2;
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--danger);
+  background: rgba(253, 242, 238, 0.96);
+  border: 1px solid rgba(166, 47, 37, 0.3);
+  border-left: 3px solid var(--danger);
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.m-upload-strip {
+  padding: 9px 10px;
+  color: var(--ink-700);
+  background: #fbf1d4;
+  border: 1px solid rgba(165, 102, 20, 0.28);
+  border-radius: 5px;
+}
+
+.m-upload-strip__copy {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 5px;
+  font-size: 12px;
+}
+
+.m-upload-strip__copy > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.m-upload-errors {
+  margin: 0 12px;
+  padding: 10px 11px;
+  background: var(--paper-50);
+  border: 1px solid rgba(166, 47, 37, 0.35);
+  border-left: 3px solid var(--danger);
+  border-radius: 4px;
+}
+
+.m-upload-errors__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.m-upload-errors ul {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  color: var(--ink-700);
+  font-size: 11px;
+  list-style: none;
+}
+
+.m-upload-errors li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  overflow-wrap: anywhere;
+}
+
+.m-upload-errors strong {
+  color: var(--ink-900);
+}
+
+.m-upload-errors .text-dismiss {
+  min-height: 32px;
+  padding: 0 8px;
+}
+
+/* ---------- 状态提示 + 元信息 ---------- */
+
+.m-meta {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  padding: 0 12px;
+}
+
+.m-status-hint {
+  margin: 0;
+  color: var(--ink-500);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.m-chips {
+  display: flex;
+  min-width: 0;
+  gap: 5px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.m-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.m-chips > span {
+  display: inline-flex;
+  min-height: 26px;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 3px 9px;
+  color: var(--ink-700);
+  background: rgba(252, 248, 238, 0.8);
+  border: 1px solid rgba(35, 28, 22, 0.14);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* ---------- 素材选择 chips ---------- */
+
+.m-picker {
+  display: flex;
+  min-width: 0;
+  gap: 6px;
+  padding: 0 12px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.m-picker::-webkit-scrollbar {
+  display: none;
+}
+
+.m-pick {
+  display: inline-flex;
+  min-height: 44px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  max-width: 62vw;
+  padding: 0 10px;
+  color: var(--ink-700);
+  background: rgba(252, 248, 238, 0.82);
+  border: 1px solid rgba(35, 28, 22, 0.18);
+  border-radius: 5px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.m-pick--active {
+  color: var(--ink-900);
+  background: #fffdf8;
+  border-color: rgba(35, 28, 22, 0.3);
+  box-shadow: inset 0 -2px 0 var(--thread-600);
+}
+
+.m-pick__ext {
+  flex: 0 0 auto;
+  color: var(--ink-500);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.m-pick__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 主操作 CTA ---------- */
+
+.m-cta {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 0 12px;
+}
+
+.m-cta :deep(.el-button) {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  margin-left: 0;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.m-cta :deep(.m-cta__primary.el-button) {
+  color: #fffaf0;
+  background: var(--thread-600);
+  border-color: var(--thread-700);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.2) inset,
+    0 3px 0 rgba(107, 37, 27, 0.22);
+  font-size: 14.5px;
+  font-weight: 800;
+}
+
+.m-cta :deep(.m-cta__primary.el-button:hover:not(.is-disabled)) {
+  background: var(--thread-700);
+}
+
+.m-cta :deep(.m-cta__primary .el-icon) {
+  color: #ffe5a5;
+  font-size: 16px;
+}
+
+.m-cta :deep(.m-cta__ghost.el-button) {
+  --el-button-bg-color: rgba(252, 248, 238, 0.9);
+  --el-button-border-color: rgba(35, 28, 22, 0.28);
+  --el-button-text-color: var(--ink-900);
+  --el-button-hover-bg-color: #fffdf7;
+  --el-button-hover-border-color: rgba(35, 28, 22, 0.5);
+  --el-button-hover-text-color: var(--ink-900);
+}
+
+/* ---------- 分段页签（吸顶在标题栏下方） ---------- */
+
+.m-tabs {
+  position: sticky;
+  top: calc(var(--topbar-h) + var(--m-topbar-h));
+  z-index: 25;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 6px 12px;
+  background: linear-gradient(180deg, #f6eedd, #fbf4e7);
+  border-top: 1px solid rgba(35, 28, 22, 0.12);
+  border-bottom: 1px solid rgba(35, 28, 22, 0.2);
+  box-shadow: 0 8px 14px -14px rgba(48, 29, 12, 0.7);
+}
+
+.m-tab {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 4px;
+  color: var(--ink-500);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.m-tab--active {
+  color: var(--ink-900);
+  background: var(--paper-50);
+  border-color: rgba(35, 28, 22, 0.16);
+  box-shadow: inset 0 -2px 0 var(--thread-600);
+  font-weight: 700;
+}
+
+.m-tab__dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  background: var(--thread-600);
+  border-radius: 50%;
+}
+
+/* ---------- 面板容器 ---------- */
+
+.m-panels {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding: 0 12px;
+}
+
+.m-panel {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.m-card {
+  min-width: 0;
+  padding: 14px 13px;
+  color: var(--ink-900);
+  background:
+    radial-gradient(95% 80% at 100% 0%, rgba(255, 255, 255, 0.72), transparent 50%),
+    linear-gradient(180deg, #fffaf0, #f8f0e2);
+  border: 1px solid rgba(49, 35, 22, 0.22);
+  border-radius: 6px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.8) inset,
+    0 3px 6px rgba(35, 28, 22, 0.07);
+}
+
+.m-card__head {
+  display: grid;
+  gap: 3px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px dashed rgba(35, 28, 22, 0.18);
+}
+
+.m-card__head h2 {
+  color: var(--ink-900);
+  font-family: var(--font-display);
+  font-size: 19px;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.m-card__sub {
+  color: var(--ink-500);
+  font-size: 11.5px;
+}
+
+/* ---------- 概览：两列 key-value 卡片 ---------- */
+
+.m-kv {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin: 0;
+}
+
+.m-kv__cell {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 9px 10px;
+  background: rgba(234, 220, 195, 0.32);
+  border: 1px solid rgba(35, 28, 22, 0.1);
+  border-radius: 5px;
+}
+
+.m-kv__cell--wide {
+  grid-column: 1 / -1;
+}
+
+.m-kv__cell dt {
+  color: var(--ink-500);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  line-height: 1.4;
+}
+
+.m-kv__cell dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-900);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.m-kv__cell dd.id-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.m-kv__cell dd.id-cell code {
+  min-width: 0;
+  color: var(--ink-700);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.m-kv__cell .copy-id {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: 5px;
+}
+
+/* ---------- 概览：可折叠剪辑流程 ---------- */
+
+.m-flow {
+  padding: 0;
+  overflow: hidden;
+}
+
+.m-flow__toggle {
+  display: flex;
+  width: 100%;
+  min-height: 58px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.m-flow__copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.m-flow__copy strong {
+  color: var(--ink-900);
+  font-family: var(--font-display);
+  font-size: 17px;
+  line-height: 1.25;
+}
+
+.m-flow__copy span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-500);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-flow__meta {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-500);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.m-flow__caret {
+  font-size: 13px;
+  transition: transform var(--dur-fast) var(--ease-paper);
+}
+
+.m-flow__caret--open {
+  transform: rotate(180deg);
+}
+
+.m-flow__body {
+  padding: 12px 13px 14px;
+  border-top: 1px dashed rgba(35, 28, 22, 0.16);
+}
+
+.detail-mobile .step-title h3 {
+  font-size: 14px;
+}
+
+.detail-mobile .step-copy p {
+  font-size: 11.5px;
+}
+
+.detail-mobile .step-copy {
+  padding-bottom: 14px;
+}
+
+.detail-mobile .step-dot {
+  width: 24px;
+  height: 24px;
+  font-size: 9.5px;
+}
+
+.detail-mobile .step-tag {
+  font-size: 9.5px;
+}
+
+/* ---------- 概览：素材列表 ---------- */
+
+.detail-mobile .media-head {
+  margin-bottom: 8px;
+  color: var(--ink-700);
+  font-family: var(--font-body);
+  font-size: 12px;
+}
+
+.detail-mobile .media-head strong {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.detail-mobile .media-item {
+  min-height: 50px;
+  padding: 7px 8px;
+  gap: 8px;
+}
+
+.detail-mobile .media-copy strong {
+  font-size: 13px;
+}
+
+.detail-mobile .media-copy > span {
+  font-size: 11px;
+}
+
+.detail-mobile .media-delete {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  height: auto;
+  border-radius: 5px;
+}
+
+.m-media__upload {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 10px;
+  border-radius: 5px;
+}
+
+.m-foot-note {
+  margin: 0;
+  padding: 0 2px;
+  color: var(--ink-500);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* ---------- 分析 tab ---------- */
+
+.m-analysis {
+  min-width: 0;
+  padding: 14px 13px;
+  color: var(--ink-900);
+  background:
+    radial-gradient(95% 80% at 100% 0%, rgba(255, 255, 255, 0.72), transparent 50%),
+    linear-gradient(180deg, #fffaf0, #f7eedf);
+  border: 1px solid rgba(49, 35, 22, 0.22);
+  border-radius: 6px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.8) inset,
+    0 3px 6px rgba(35, 28, 22, 0.07);
+}
+
+.detail-mobile .m-analysis .panel-head {
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 11px;
+  border-bottom: 1px dashed rgba(35, 28, 22, 0.18);
+}
+
+.detail-mobile .m-analysis .panel-head h2 {
+  font-size: 19px;
+}
+
+.detail-mobile .m-analysis .panel-sub {
+  font-size: 11px;
+}
+
+.detail-mobile .m-analysis .panel-state {
+  min-height: 26px;
+  flex: 0 0 auto;
+  padding: 2px 9px;
+  font-size: 9.5px;
+}
+
+.detail-mobile .m-analyze-all.el-button {
+  width: 100%;
+  min-height: 46px;
+  margin-bottom: 11px;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.detail-mobile .analysis-body {
+  display: grid;
+  gap: 12px;
+  padding-right: 0;
+  overflow: visible;
+}
+
+.detail-mobile .analysis-videos {
+  display: grid;
+  gap: 7px;
+}
+
+/* 素材行改成竖向卡片，按钮 44px 触控（背景/描边沿用现有规则） */
+.detail-mobile .analysis-video-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px;
+}
+
+.detail-mobile .analysis-video-main {
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+}
+
+.detail-mobile .analysis-video-main .media-copy strong {
+  font-size: 13px;
+}
+
+.detail-mobile .analysis-video-side {
+  width: 100%;
+  margin-left: 0;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.detail-mobile .analysis-video-side :deep(.el-button) {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 5px;
+  font-size: 12.5px;
+}
+
+.detail-mobile .analysis-video-row .media-badge {
+  min-width: 42px;
+  height: 30px;
+  font-size: 9.5px;
+}
+
+.detail-mobile .analysis-detail {
+  display: grid;
+  gap: 10px;
+}
+
+/* 竖屏：详情直接折进当前素材行，不用滚过整列素材才看见 */
+.detail-mobile .analysis-detail--inline {
+  grid-column: 1 / -1;
+  margin-top: 2px;
+  padding-top: 11px;
+  border-top: 1px dashed rgba(35, 28, 22, 0.2);
+}
+
+.detail-mobile .analysis-alert {
+  padding: 11px 12px;
+  border-radius: 5px;
+}
+
+.detail-mobile .analysis-alert :deep(.el-button) {
+  min-height: 44px;
+  border-radius: 5px;
+}
+
+.detail-mobile .analysis-tools {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.detail-mobile .analysis-tools :deep(.el-button) {
+  min-height: 44px;
+  border-radius: 5px;
+  font-size: 12.5px;
+}
+
+.detail-mobile .overall-card {
+  padding: 14px 13px;
+  border-radius: 6px;
+}
+
+.detail-mobile .overall-card h3 {
+  font-size: 19px;
+}
+
+.detail-mobile .overall-one-line {
+  font-size: 12.5px;
+}
+
+.detail-mobile .overall-summary {
+  font-size: 12px;
+}
+
+/* 场景行竖向排布，可点区域 44px+ */
+.detail-mobile .scene-item {
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "idx time seek"
+    "copy copy copy";
+  gap: 6px 8px;
+  padding: 11px;
+  border-radius: 6px;
+}
+
+.detail-mobile .scene-index {
+  grid-area: idx;
+}
+
+.detail-mobile .scene-time {
+  grid-area: time;
+}
+
+.detail-mobile .scene-seek {
+  grid-area: seek;
+}
+
+.detail-mobile .scene-copy {
+  grid-area: copy;
+}
+
+.detail-mobile .scene-item:active {
+  box-shadow: none;
+  transform: none;
+}
+
+.detail-mobile .scene-copy strong {
+  font-size: 13px;
+}
+
+/* 触屏没有真正的 hover，避免点完后残留位移/阴影 */
+@media (hover: none) {
+  .detail-mobile .scene-item:hover:not(:focus-visible),
+  .detail-mobile .media-item:hover {
+    border-color: rgba(35, 28, 22, 0.14);
+    box-shadow: none;
+    transform: none;
+  }
+}
+
+.m-scene-toggle {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 8px;
+  color: var(--ink-900);
+  background: rgba(252, 248, 238, 0.75);
+  border: 1px dashed rgba(35, 28, 22, 0.28);
+  border-radius: 5px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.m-scene-toggle:active {
+  background: var(--paper-50);
+}
+
+.detail-mobile .analysis-placeholder {
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.detail-mobile .analysis-foot .el-button {
+  min-height: 44px;
+  margin-left: auto;
+}
+
+.detail-mobile .analysis-empty {
+  align-items: flex-start;
+  padding: 14px 12px;
+}
+
+.detail-mobile .batch-result {
+  border-radius: 5px;
+}
+
+.detail-mobile .text-dismiss {
+  min-height: 32px;
+  padding: 0 8px;
+}
+
+/* ---------- 搜索 / 素材卡：复用现有面板，只收敛外层边框 ---------- */
+
+.detail-mobile .m-panel--tool :deep(.search-panel),
+.detail-mobile .m-panel--tool :deep(.asset-panel) {
+  width: 100%;
+  padding: 14px 13px 16px;
+  border: 1px solid rgba(49, 35, 22, 0.22);
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.detail-mobile .m-panel--tool :deep(.search-panel::before) {
+  display: none;
+}
+
+.detail-mobile .m-panel--tool :deep(.panel-head) {
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+}
+
+.detail-mobile .m-panel--tool :deep(.panel-head h2) {
+  font-size: 19px;
+}
+
+.detail-mobile .m-panel--tool :deep(.el-button) {
+  min-height: 44px;
+  border-radius: 5px;
+}
+
+.detail-mobile .m-panel--tool :deep(.el-input__wrapper),
+.detail-mobile .m-panel--tool :deep(.el-select__wrapper) {
+  min-height: 44px;
+}
+
+</style>
+

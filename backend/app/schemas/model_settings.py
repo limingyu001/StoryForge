@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -87,6 +87,7 @@ class PurposeModelSettingsRead(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     capability_overrides: dict[str, Any] | None = None
     updated_at: str | None = None
+    source: Literal["none", "env_migration", "settings"] = "none"
 
 
 class ModelSettingsRead(BaseModel):

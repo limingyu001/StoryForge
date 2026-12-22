@@ -1,5 +1,9 @@
 <script setup lang="ts">
+import { usePortrait } from '@/composables/usePortrait'
+
 const visible = defineModel<boolean>({ default: false })
+// 竖屏整屏显示，桌面仍是 600px 窄弹窗。
+const { isPortrait } = usePortrait()
 
 interface ShortcutItem {
   keys: string[]
@@ -30,6 +34,17 @@ const groups: ShortcutGroup[] = [
       { keys: ['L'], description: '解除主选中视频与音频的联动' },
       { keys: ['M'], description: '在播放头位置添加标记' },
       { keys: ['Ctrl', 'Z'], description: '撤销上一步操作（批量操作也只撤一次）' },
+    ],
+  },
+  {
+    title: '画面直接操控',
+    items: [
+      { keys: ['单击元素'], description: '在预览画面选中文字、贴纸或视频，显示选框与手柄' },
+      { keys: ['拖动手柄'], description: '拖动选框移动；拖四角等比缩放；拖顶部圆柄旋转（Shift 吸附 15°）' },
+      { keys: ['Alt', '点击'], description: '在重叠元素之间循环切换选中' },
+      { keys: ['方向键'], description: '微调选中元素 1 像素；Shift + 方向键每次 10 像素' },
+      { keys: ['Ctrl'], description: '拖动时按住可临时关闭吸附；Shift 拖动锁定水平或垂直方向' },
+      { keys: ['Esc'], description: '拖拽中取消并恢复原位置' },
     ],
   },
   {
@@ -69,9 +84,11 @@ const groups: ShortcutGroup[] = [
   <el-dialog
     v-model="visible"
     title="快捷键与操作说明"
-    width="600px"
+    :width="isPortrait ? '100%' : '600px'"
+    :fullscreen="isPortrait"
     append-to-body
     class="shortcuts-dialog"
+    :class="{ 'shortcuts-dialog--portrait': isPortrait }"
   >
     <div class="shortcut-groups">
       <section v-for="group in groups" :key="group.title" class="shortcut-group">
@@ -236,4 +253,15 @@ kbd {
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.06em;
-}</style>
+}
+/* ---------- 竖屏：整屏快捷键说明（append-to-body，用 :global 才能命中 teleport 出去的节点） ---------- */
+:global(.shortcuts-dialog--portrait .el-dialog__body) {
+  padding: 0 12px 12px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+:global(.shortcuts-dialog--portrait .shortcut-groups) {
+  grid-template-columns: 1fr;
+}
+</style>

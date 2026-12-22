@@ -259,6 +259,13 @@ def build_legacy_settings(
             "updated_at": updated,
         },
     }
+    for entry in payload["purposes"].values():
+        if isinstance(entry, dict):
+            configured = any(
+                str(entry.get(key) or "").strip()
+                for key in ("api_key", "model", "base_url")
+            )
+            entry["source"] = "env_migration" if configured else "none"
     return payload
 
 

@@ -27,6 +27,7 @@ from app.api.routes import (
     health,
     model_settings,
     projects,
+    settings_asset_library,
 )
 from app.agent.errors import AgentError
 from app.asset_library.routes import router as asset_library_router
@@ -68,6 +69,18 @@ async def lifespan(app: FastAPI):
     from app.core.model_gateway_runtime import ensure_model_gateway
 
     ensure_model_gateway(settings)
+    # The asset library base URL / Agent Key also live in model_settings.json.
+    # On the first start (valid JSON, no migration marker) the legacy .env
+    # values are copied once; afterwards the JSON is the only source. A corrupt
+    # file or a failed migration never blocks startup and never falls back to
+    # .env at runtime.
+    try:
+        from app.asset_library.settings import migrate_legacy_asset_library
+        from model_gateway import get_store
+
+        migrate_legacy_asset_library(get_store(), settings)
+    except Exception:  # noqa: BLE001 - never block startup on migration
+        logger.exception("Legacy asset library settings migration failed")
     # A reload/restart kills in-process agent threads and loses drafts. Close
     # any turn left in running/queued so the workbench does not poll forever.
     try:
@@ -255,6 +268,7 @@ app.include_router(editing_workspace.router, prefix=settings.api_prefix)
 app.include_router(agent.router, prefix=settings.api_prefix)
 app.include_router(analysis.router, prefix=settings.api_prefix)
 app.include_router(model_settings.router, prefix=settings.api_prefix)
+app.include_router(settings_asset_library.router, prefix=settings.api_prefix)
 
 
 @app.get("/", include_in_schema=False)

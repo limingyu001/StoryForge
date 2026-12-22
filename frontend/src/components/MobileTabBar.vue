@@ -1,0 +1,103 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
+import { House, FolderOpened } from '@element-plus/icons-vue'
+import SettingsGearIcon from '@/components/icons/SettingsGearIcon.vue'
+
+/**
+ * 竖屏底部导航栏：首页 / 我的项目 / 设置。
+ * 横屏仍使用左侧 AppSidebar 与左下角设置齿轮。
+ */
+interface TabEntry {
+  key: 'home' | 'projects' | 'settings'
+  label: string
+  to: string
+  icon: typeof House | typeof SettingsGearIcon
+  /** 手绘齿轮图标自带 viewBox，按自定义 SVG 渲染。 */
+  custom?: boolean
+}
+
+const tabs: TabEntry[] = [
+  { key: 'home', label: '首页', to: '/', icon: House },
+  { key: 'projects', label: '我的项目', to: '/projects', icon: FolderOpened },
+  { key: 'settings', label: '设置', to: '/settings', icon: SettingsGearIcon, custom: true },
+]
+
+const route = useRoute()
+const activeKey = computed(() => {
+  if (route.name === 'projects' || route.name === 'project-detail') return 'projects'
+  if (route.name === 'settings') return 'settings'
+  return 'home'
+})
+</script>
+
+<template>
+  <nav class="mobile-tabbar" aria-label="底部导航">
+    <RouterLink
+      v-for="tab in tabs"
+      :key="tab.key"
+      :to="tab.to"
+      class="mobile-tabbar__item"
+      :class="{ 'is-active': activeKey === tab.key }"
+      :aria-current="activeKey === tab.key ? 'page' : undefined"
+    >
+      <SettingsGearIcon v-if="tab.custom" class="mobile-tabbar__icon" />
+      <el-icon v-else class="mobile-tabbar__icon"><component :is="tab.icon" /></el-icon>
+      <span class="mobile-tabbar__label">{{ tab.label }}</span>
+    </RouterLink>
+  </nav>
+</template>
+
+<style scoped>
+.mobile-tabbar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 60;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background-clip: padding-box;
+  background: var(--paper-50);
+  border-top: 1px solid rgba(35, 28, 22, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    0 -10px 22px -18px rgba(35, 28, 22, 0.7);
+}
+
+.mobile-tabbar__item {
+  display: flex;
+  min-height: 56px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--ink-500);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  transition: color var(--dur-fast) var(--ease-paper);
+}
+
+.mobile-tabbar__icon {
+  font-size: 20px;
+}
+
+.mobile-tabbar__item.is-active {
+  color: var(--ink-900);
+}
+
+.mobile-tabbar__item.is-active .mobile-tabbar__icon {
+  color: var(--thread-600);
+}
+
+.mobile-tabbar__item.is-active::after {
+  width: 18px;
+  height: 2px;
+  margin-top: 1px;
+  background: var(--thread-600);
+  border-radius: 2px;
+  content: "";
+}
+</style>

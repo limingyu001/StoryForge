@@ -187,6 +187,7 @@ def describe_purpose(purpose: str, store: ModelSettingsStore) -> dict[str, Any]:
         "warnings": _warnings(name, entry, capability),
         "capability_overrides": entry.get("capability_overrides"),
         "updated_at": entry.get("updated_at"),
+        "source": _purpose_source(entry),
     }
 
 
@@ -203,6 +204,17 @@ def _mask(key: str) -> str | None:
     from model_gateway.types import mask_key
 
     return mask_key(key)
+
+
+def _purpose_source(entry: dict[str, Any]) -> str:
+    value = str(entry.get("source") or "").strip()
+    if value in {"none", "env_migration", "settings"}:
+        return value
+    configured = any(
+        str(entry.get(key) or "").strip()
+        for key in ("api_key", "model", "base_url")
+    )
+    return "settings" if configured else "none"
 
 
 def validate_entry(purpose: str, entry: dict[str, Any]) -> list[str]:

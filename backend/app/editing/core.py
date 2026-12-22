@@ -907,18 +907,26 @@ class EditingCore:
         start_ms: int,
         duration_ms: int,
     ) -> EditingTrack:
-        type_label = {
+        type_labels = {
             "video": "视频",
             "overlay": "叠加",
             "audio": "音频",
             "subtitle": "字幕",
-        }.get(track_type, track_type)
+        }
+        type_label = type_labels.get(track_type, track_type)
         if track_id is not None:
             track = cls._find_track(sequence, track_id)
             if track.type != track_type:
+                actual_label = type_labels.get(track.type, track.type)
                 raise EditingValidationError(
-                    [f"只允许在{type_label}轨添加该类片段"],
-                    message=f"目标轨道不支持添加{type_label}片段",
+                    [
+                        f"只允许在{type_label}轨添加该类片段"
+                        f"（目标轨 {track.id} 是{actual_label}轨）"
+                    ],
+                    message=(
+                        f"目标轨道不支持添加{type_label}片段"
+                        f"（目标轨 {track.id} 是{actual_label}轨）"
+                    ),
                 )
             cls._ensure_track_unlocked(track)
             return track

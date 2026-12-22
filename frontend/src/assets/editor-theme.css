@@ -254,9 +254,23 @@
   background: var(--thread-600) !important;
 }
 
-.editor-view .timeline-shell .playhead-grip {
+/* 播放头顶部手柄（朱砂五边形标签）：覆盖 TimelineCanvas 的 acid 皮肤层 */
+.editor-view .timeline-shell .playhead-handle {
+  z-index: 9 !important;
+}
+
+.editor-view .timeline-shell .playhead-handle__tag {
   background: var(--thread-600) !important;
-  border-color: var(--paper-50) !important;
+  border: 0 !important;
+  box-shadow: 0 1px 3px rgba(35, 28, 22, 0.32) !important;
+}
+
+.editor-view .timeline-shell .playhead-handle__tag::after {
+  border-top-color: var(--thread-600) !important;
+}
+
+.editor-view .timeline-shell .playhead-handle__stem {
+  background: var(--thread-600) !important;
 }
 
 .editor-view .timeline-shell .marker-dot {

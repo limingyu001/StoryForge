@@ -20,6 +20,13 @@ const props = defineProps<{
 }>()
 
 const store = useEditingStore()
+const locked = computed(
+  () =>
+    props.disabled ||
+    store.saving ||
+    store.readOnly ||
+    Boolean(store.selectedTrack?.state.locked),
+)
 
 const localMs = computed(() =>
   Math.max(0, store.playheadMs - props.item.timeline_start_ms),
@@ -103,7 +110,7 @@ async function resetTransform(): Promise<void> {
         <h3>基础属性</h3>
         <p>位置、缩放、旋转与透明度；菱形可记录关键帧。</p>
       </div>
-      <el-button size="small" text :disabled="disabled" @click="resetTransform">
+      <el-button size="small" text :disabled="locked" @click="resetTransform">
         <el-icon><Refresh /></el-icon>
         重置
       </el-button>
@@ -119,7 +126,7 @@ async function resetTransform(): Promise<void> {
           :max="limit(property)[1]"
           :step="step(property)"
           :controls="false"
-          :disabled="disabled || (hasKeyframes(property) && !inside)"
+          :disabled="locked || (hasKeyframes(property) && !inside)"
           @change="commit(property, Number($event))"
         />
         <button
@@ -129,7 +136,7 @@ async function resetTransform(): Promise<void> {
             'keyframe-toggle--track': hasKeyframes(property),
             'keyframe-toggle--here': hasKeyframeHere(property),
           }"
-          :disabled="disabled || !inside"
+          :disabled="locked || !inside"
           :title="
             hasKeyframeHere(property)
               ? '删除当前时刻关键帧'

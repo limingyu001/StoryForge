@@ -153,7 +153,10 @@ STAGE_SPECS: dict[str, StageSpec] = {
             "删停顿优先 delete_item 且 mode=ripple，让后续片段前移，"
             "避免留下空洞。",
             "加转场前先用 read_capabilities(stage=...) 看可用类型和时长范围；"
-            "转场两端必须同轨、首尾相接。",
+            "转场两端必须同轨、首尾相接。"
+            "BGM/SFX 属于 audio 阶段：本阶段不要往音频轨加片段（add_item 的 clip "
+            "按素材类型入轨，视频素材不能放音频轨）；本轮后续有 audio 阶段时把 "
+            "BGM 留给它处理。",
             "validate_timeline 报转场素材余量不足时，可用 update_item 把两端片段的 "
             "source_in_ms 前移 / source_out_ms 后移留出余量（保持片段时长不变，或用 "
             "ripple=true）；素材不够或需要缩短片段时改用 update_transition 调 alignment"
@@ -247,7 +250,10 @@ STAGE_SPECS: dict[str, StageSpec] = {
         ),
         rules=(
             "BGM/SFX 只能放在音频轨；现有工程没有合适素材时，"
-            "先 search_library(type=\"bgm\" 或 \"sfx\") 再 import_asset。",
+            "先 search_library(type=\"bgm\" 或 \"sfx\") 再 import_asset。"
+            "search_library 返回 0 条且工程里也没有音频素材时，不要用视频素材充当 "
+            "BGM 加到音频轨（add_item 按素材类型入轨，视频素材只能进视频轨）；"
+            "跳过该项，把“缺少可用音频素材”写进 report_stage 的 issues/warnings。",
             "A1 通常是原声/对白轨；BGM/SFX 放独立音频轨。"
             "add_item 不传 track_id 时会自动找空轨或建新轨，"
             "不要直接把 BGM 叠到已满的 A1 上。",

@@ -9,6 +9,10 @@ import type {
   ModelSettingsResponse,
   PurposeModelSettings,
 } from '@/types/modelSettings'
+import type {
+  AssetLibrarySettings,
+  AssetLibraryTestResponse,
+} from '@/types/assetLibrarySettings'
 
 const RAW_SECRET = 'sk-live-RAW-SECRET-abcdef123456'
 
@@ -27,6 +31,7 @@ vi.mock('@/api/modelSettings', () => ({
 
 // 组件在 onMounted 里拉数据；SSR 不跑 onMounted，这里直接往 store 里灌数据。
 import { useModelSettingsStore } from '@/stores/modelSettings'
+import { useAssetLibrarySettingsStore } from '@/stores/assetLibrarySettings'
 import SettingsView from '@/views/SettingsView.vue'
 
 function makePurpose(overrides: Partial<PurposeModelSettings> = {}): PurposeModelSettings {
@@ -163,7 +168,33 @@ const CATALOG: ModelCatalogResponse = {
   embedding_dim_locked: 1024,
 }
 
-async function renderSettings(): Promise<string> {
+function makeAssetSettings(
+  overrides: Partial<AssetLibrarySettings> = {},
+): AssetLibrarySettings {
+  return {
+    base_url: {
+      configured: true,
+      value: 'https://host/storyforge/api/v1',
+      source: 'settings',
+    },
+    agent_key: { configured: true, masked: 'sf...9f3c', source: 'settings' },
+    legacy_migrated_at: null,
+    updated_at: '2026-01-01T00:00:00+08:00',
+    apply_mode: 'hot',
+    restart_required: false,
+    ...overrides,
+  }
+}
+
+interface RenderSettingsOptions {
+  purposes?: PurposeModelSettings[]
+  assetSettings?: AssetLibrarySettings | null
+  assetTestResult?: AssetLibraryTestResponse | null
+  assetTestError?: string
+  assetLoadError?: string
+}
+
+async function renderSettings(options: RenderSettingsOptions = {}): Promise<string> {
   const app = createSSRApp(
     defineComponent({
       setup: () => () => h(SettingsView),
@@ -177,8 +208,14 @@ async function renderSettings(): Promise<string> {
   setActivePinia(pinia)
 
   const store = useModelSettingsStore()
-  store.purposes = PURPOSES
+  store.purposes = options.purposes ?? PURPOSES
   store.catalog = CATALOG
+
+  const assetStore = useAssetLibrarySettingsStore()
+  if (options.assetSettings !== undefined) assetStore.settings = options.assetSettings
+  if (options.assetTestResult !== undefined) assetStore.testResult = options.assetTestResult
+  if (options.assetTestError !== undefined) assetStore.testError = options.assetTestError
+  if (options.assetLoadError !== undefined) assetStore.loadError = options.assetLoadError
 
   return renderToString(app)
 }
@@ -249,20 +286,192 @@ describe('SettingsView (SSR)', () => {
   })
 
   it('renders an empty state before the settings arrive', async () => {
-    const app = createSSRApp(
-      defineComponent({
-        setup: () => () => h(SettingsView),
-      }),
-    )
-    const pinia = createPinia()
-    app.use(pinia)
-    app.use(ElementPlus)
-    app.provide(ID_INJECTION_KEY, { prefix: 1, current: 0 })
-    app.provide(ZINDEX_INJECTION_KEY, { current: 0 })
-    setActivePinia(pinia)
-
-    const html = await renderToString(app)
+    const html = await renderSettings({ purposes: [], assetSettings: null })
     expect(html).toContain('还没有可配置的模型用途')
     expect(html).not.toContain('settings-purpose--director')
+  })
+
+  it('renders local tabs as tablist/tab/tabpanel and defaults to 模型设置', async () => {
+    const html = await renderSettings()
+    expect(html).toContain('role="tablist"')
+    expect(html.match(/role="tab"/g)?.length).toBe(2)
+    expect(html).toContain('id="settings-tab-models"')
+    expect(html).toContain('id="settings-tab-asset-library"')
+    expect(html).toContain('>模型设置<')
+    expect(html).toContain('>在线素材库<')
+    expect(html.match(/role="tabpanel"/g)?.length).toBe(2)
+    expect(html).toContain('id="settings-panel-models"')
+    expect(html).toContain('id="settings-panel-asset-library"')
+    expect(html).toMatch(/id="settings-tab-models"[^>]*aria-selected="true"/)
+    expect(html).toMatch(/id="settings-tab-asset-library"[^>]*aria-selected="false"/)
+    // 当前页签是模型设置，素材库面板用 v-show 隐藏但仍保留在 DOM 里。
+    expect(html).toMatch(/id="settings-panel-models"[^>]*style=""/)
+    expect(html).toMatch(/id="settings-panel-asset-library"[^>]*style="display:none;?"/)
+  })
+
+  it('shows model setting source labels and falls back when source is missing', async () => {
+    const html = await renderSettings({
+      purposes: [
+        makePurpose({
+          purpose: 'director',
+          label: '导演',
+          source: 'settings',
+          api_key_set: true,
+          api_key_masked: 'sk-...1111',
+        }),
+        makePurpose({ purpose: 'editor', label: '剪辑', source: 'env_migration' }),
+        makePurpose({ purpose: 'vision', label: '视觉', source: 'none' }),
+        makePurpose({ purpose: 'tts', label: 'TTS' }),
+      ],
+    })
+    expect(html).toContain('来源：设置页保存')
+    expect(html).toContain('来源：首次迁移')
+    expect(html).toContain('来源：未配置')
+    expect(html).toContain('来源：未标注')
+    expect(html).toContain('data-source="settings"')
+    expect(html).toContain('sk-...1111')
+    expect(html).toContain('保存后下次模型调用生效，无需重启后端')
+  })
+
+  it('renders asset library overall status, sources, masked key and hot-apply notices', async () => {
+    const html = await renderSettings({
+      purposes: [],
+      assetSettings: makeAssetSettings({
+        base_url: {
+          configured: true,
+          value: 'https://saved-host.example/storyforge/api/v1',
+          source: 'settings',
+        },
+        agent_key: { configured: true, masked: 'sf...9f3c', source: 'settings' },
+      }),
+    })
+    expect(html).toContain('在线素材库')
+    expect(html).toContain('已配置')
+    expect(html).toContain('来源：设置页保存')
+    expect(html).toContain('保存后即时生效，无需重启后端')
+    expect(html).toContain('TLS 校验、超时与 Host 覆盖')
+    expect(html).toContain('部署级 .env 配置，修改需重启后端，本页不编辑')
+    expect(html).toContain('素材库地址')
+    expect(html).toContain('上游 API 根地址，例如')
+    expect(html).toContain('https://host/storyforge/api/v1')
+    expect(html).toContain('AI Agent Key')
+    expect(html).toContain('仅用于搜索、浏览和下载素材，供素材面板与导演/剪辑 Agent 使用')
+    expect(html).toContain('当前已保存')
+    expect(html).toContain('sf...9f3c')
+    expect(html).toContain('留空不修改')
+    expect(html).toContain('清除已保存的 Key')
+    expect(html).not.toContain('管理员 Key')
+    expect(html).not.toContain('素材库后台管理')
+    expect(html).not.toContain('value="sf...9f3c"')
+    expect(html).not.toContain(RAW_SECRET)
+  })
+
+  it('renders 未完整配置 and mixed source summary for partially configured asset library', async () => {
+    const html = await renderSettings({
+      purposes: [],
+      assetSettings: makeAssetSettings({
+        base_url: {
+          configured: true,
+          value: 'https://legacy-host.example/api/v1',
+          source: 'env_migration',
+        },
+        agent_key: { configured: false, masked: null, source: 'none' },
+      }),
+    })
+    expect(html).toContain('未完整配置')
+    expect(html).toContain('来源：地址 .env 迁移 · Key 未配置')
+    expect(html).toContain('来源：.env 迁移')
+    expect(html).toContain('当前未保存 AI Agent Key')
+    expect(html).not.toContain('清除已保存的 Key')
+  })
+
+  it('renders 未配置 when neither asset library field is configured', async () => {
+    const html = await renderSettings({
+      purposes: [],
+      assetSettings: makeAssetSettings({
+        base_url: { configured: false, value: '', source: 'none' },
+        agent_key: { configured: false, masked: null, source: 'none' },
+      }),
+    })
+    expect(html).toContain('未配置')
+    expect(html).toContain('来源：未配置')
+    expect(html).toContain('当前未保存 AI Agent Key')
+  })
+
+  it('renders asset test success with elapsed time and AI Agent Key 可用', async () => {
+    const html = await renderSettings({
+      purposes: [],
+      assetSettings: makeAssetSettings(),
+      assetTestResult: {
+        ok: true,
+        code: null,
+        message: 'AI Agent Key 可用',
+        elapsed_ms: 85,
+      },
+    })
+    expect(html).toContain('连接成功')
+    expect(html).toContain('AI Agent Key 可用')
+    expect(html).toContain('耗时 85 ms')
+  })
+
+  it('renders asset test failures as AI Agent Key problems with message and code', async () => {
+    const base = { purposes: [], assetSettings: makeAssetSettings() }
+
+    const keyMissing = await renderSettings({
+      ...base,
+      assetTestResult: {
+        ok: false,
+        code: 'ASSET_LIBRARY_AGENT_KEY_NOT_CONFIGURED',
+        message: 'AI Agent Key 未配置，请先保存',
+        elapsed_ms: 4,
+      },
+    })
+    expect(keyMissing).toContain('连接失败')
+    expect(keyMissing).toContain('AI Agent Key 未配置')
+    expect(keyMissing).toContain('AI Agent Key 未配置，请先保存')
+    expect(keyMissing).toContain('错误码：ASSET_LIBRARY_AGENT_KEY_NOT_CONFIGURED')
+
+    const urlMissing = await renderSettings({
+      ...base,
+      assetTestResult: {
+        ok: false,
+        code: 'ASSET_LIBRARY_BASE_URL_NOT_CONFIGURED',
+        message: '素材库地址未配置',
+        elapsed_ms: 2,
+      },
+    })
+    expect(urlMissing).toContain('素材库地址未配置，无法验证 AI Agent Key')
+    expect(urlMissing).toContain('素材库地址未配置')
+    expect(urlMissing).toContain('错误码：ASSET_LIBRARY_BASE_URL_NOT_CONFIGURED')
+
+    const generic = await renderSettings({
+      ...base,
+      assetTestResult: {
+        ok: false,
+        code: 'UPSTREAM_401',
+        message: '上游素材库返回 401：AI Agent Key 无效',
+        elapsed_ms: 31,
+      },
+    })
+    expect(generic).toContain('AI Agent Key 不可用')
+    expect(generic).toContain('上游素材库返回 401：AI Agent Key 无效')
+  })
+
+  it('renders asset test request errors and load errors with retry', async () => {
+    const html = await renderSettings({
+      purposes: [],
+      assetSettings: makeAssetSettings(),
+      assetTestError: '请求超时，请稍后重试',
+    })
+    expect(html).toContain('测试请求失败：请求超时，请稍后重试')
+
+    const loadError = await renderSettings({
+      purposes: [],
+      assetSettings: null,
+      assetLoadError: '无法连接后端服务，请确认 FastAPI 已启动',
+    })
+    expect(loadError).toContain('在线素材库设置没有加载出来')
+    expect(loadError).toContain('无法连接后端服务，请确认 FastAPI 已启动')
+    expect(loadError).toContain('重试')
   })
 })

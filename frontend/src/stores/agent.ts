@@ -23,6 +23,11 @@ import type {
   AgentTurn,
 } from '@/types/agent'
 import type { EditingProject } from '@/types/editing'
+import {
+  buildAgentSteps,
+  currentAgentStep,
+  type AgentStep,
+} from '@/utils/agentSteps'
 
 export interface AgentChatMessage {
   id: string
@@ -76,6 +81,12 @@ export const useAgentStore = defineStore('agent', () => {
       ? (value as Record<string, unknown>)
       : null
   })
+  /** 由事件流归约出的步骤树（阶段节点 + 阶段内动作）。 */
+  const steps = computed<AgentStep[]>(() => buildAgentSteps(events.value))
+  /** 当前正在执行的最深步骤，供面板顶部实时显示。 */
+  const currentStep = computed<AgentStep | null>(() =>
+    currentAgentStep(steps.value),
+  )
 
   function reset(): void {
     stopPolling()
@@ -220,7 +231,7 @@ export const useAgentStore = defineStore('agent', () => {
     pollTimer = window.setTimeout(() => {
       pollTimer = null
       void pollTurn(id, turnId)
-    }, 700)
+    }, 500)
   }
 
   async function pollTurn(id: string, turnId: string): Promise<void> {
@@ -435,6 +446,8 @@ export const useAgentStore = defineStore('agent', () => {
     running,
     draftId,
     pendingQuestion,
+    steps,
+    currentStep,
     reset,
     restore,
     stopPolling,

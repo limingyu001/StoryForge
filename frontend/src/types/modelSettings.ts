@@ -7,6 +7,9 @@ export type ModelPurpose = 'director' | 'editor' | 'vision' | 'embedding' | 'asr
 
 export type ModelProtocol = 'dashscope_native' | 'openai'
 
+/** 模型配置来源；旧版后端可能不返回，前端按缺失回退显示。 */
+export type ModelSettingSource = 'none' | 'env_migration' | 'settings'
+
 export interface PurposeModelParams {
   temperature?: number
   max_output_tokens?: number
@@ -55,6 +58,7 @@ export interface PurposeModelSettings {
   warnings: string[]
   capability_overrides: Record<string, unknown> | null
   updated_at: string | null
+  source?: ModelSettingSource
 }
 
 export interface ModelSettingsResponse {

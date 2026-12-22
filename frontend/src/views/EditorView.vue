@@ -7,18 +7,25 @@ import { extractErrorMessage } from '@/api/client'
 import { getSpeechIntervals, validateSequence } from '@/api/editing'
 import { deleteMedia, uploadVideo } from '@/api/projects'
 import type { EditingAsset, EditingSequence, SpeechInterval } from '@/types/editing'
+import { Close, CopyDocument, Delete, Scissor, Setting } from '@element-plus/icons-vue'
+
+import BackButton from '@/components/BackButton.vue'
 import AgentPanel from '@/components/editor/AgentPanel.vue'
 import InspectorHost, { type InspectorTab } from '@/components/editor/InspectorHost.vue'
-import LeftPanelHost, { type LeftPanelTab } from '@/components/editor/LeftPanelHost.vue'
+import LeftPanelHost from '@/components/editor/LeftPanelHost.vue'
 import RenderDialog from '@/components/editor/RenderDialog.vue'
 import ShortcutsDialog from '@/components/editor/ShortcutsDialog.vue'
 import CenterStage from '@/components/editor/shell/CenterStage.vue'
 import EditorStatusBanners from '@/components/editor/shell/EditorStatusBanners.vue'
 import EditorTopBar from '@/components/editor/shell/EditorTopBar.vue'
 import LeftDock from '@/components/editor/shell/LeftDock.vue'
+import MobileEditorTabs from '@/components/editor/shell/MobileEditorTabs.vue'
+import MobileSheet from '@/components/editor/shell/MobileSheet.vue'
 import RightDock from '@/components/editor/shell/RightDock.vue'
+import SubtitleCategoryPanel from '@/components/editor/shell/SubtitleCategoryPanel.vue'
 import TimelinePanel from '@/components/editor/shell/TimelinePanel.vue'
-import VersionPanel from '@/components/editor/VersionPanel.vue'
+import TransitionCategoryPanel from '@/components/editor/shell/TransitionCategoryPanel.vue'
+import { usePortrait } from '@/composables/usePortrait'
 import { useRecordingSession } from '@/composables/useRecordingSession'
 import { useAgentStore } from '@/stores/agent'
 import { useEditingStore } from '@/stores/editing'
@@ -39,7 +46,8 @@ import { validateVideoFile } from '@/utils/upload'
 
 type LeftTab = AssetSubTab
 type RightTab = InspectorTab
-type MobileTab = 'assets' | 'library' | 'storyboard' | 'inspector' | 'versions' | 'ai'
+/** 竖屏底部抽屉：素材（含素材池/素材库/分镜）、字幕、转场、编辑（8 个检查器子页）、AI。 */
+type MobileSheetTab = 'assets' | 'subtitle' | 'transition' | 'edit' | 'ai'
 
 const route = useRoute()
 const router = useRouter()
@@ -124,29 +132,141 @@ const leftTab = ref<LeftTab>('assets')
 const rightTab = ref<RightTab>('clip')
 const shortcutsVisible = ref(false)
 const renderVisible = ref(false)
-const mobileTab = ref<MobileTab>('assets')
 // 左栏一级分类：素材（内含 素材池/素材库/分镜 子项） / 字幕 / 转场。
 const leftCategory = ref<LeftCategory>('assets')
-const mobileTabs: Array<{ key: MobileTab; label: string }> = [
-  { key: 'assets', label: '素材' },
-  { key: 'library', label: '素材库' },
-  { key: 'storyboard', label: '分镜' },
-  { key: 'inspector', label: '检查' },
-  { key: 'versions', label: '版本' },
-  { key: 'ai', label: 'AI' },
-]
-const mobileLeftTab = computed<LeftPanelTab>(() =>
-  mobileTab.value === 'assets' ||
-  mobileTab.value === 'library' ||
-  mobileTab.value === 'storyboard'
-    ? mobileTab.value
-    : 'assets',
-)
-const isPhone = ref(false)
-let phoneQuery: MediaQueryList | null = null
 
-function syncPhoneMode(): void {
-  isPhone.value = Boolean(phoneQuery?.matches)
+/* ---------- 竖屏剪辑工作台：底部抽屉 tab / 高度档位 / 时间线高度档位 ---------- */
+const { isPortrait } = usePortrait()
+const mobileSheetTab = ref<MobileSheetTab | null>(null)
+const mobileSheetHeight = ref<'half' | 'full'>('half')
+const mobileSheetOpen = computed(() => mobileSheetTab.value !== null)
+const mobileTimelineTall = ref(false)
+
+const MOBILE_SHEET_TITLES: Record<MobileSheetTab, string> = {
+  assets: '素材',
+  subtitle: '字幕',
+  transition: '转场',
+  edit: '编辑',
+  ai: 'AI 导演',
+}
+const mobileSheetTitle = computed(() =>
+  mobileSheetTab.value ? MOBILE_SHEET_TITLES[mobileSheetTab.value] : '',
+)
+
+function openMobileSheet(tab: MobileSheetTab, height: 'half' | 'full' = 'half'): void {
+  mobileSheetTab.value = tab
+  mobileSheetHeight.value = height
+}
+
+function closeMobileSheet(): void {
+  mobileSheetTab.value = null
+  mobileSheetHeight.value = 'half'
+}
+
+/** 点底部主 tab：同一个 tab 再点一次就是收起。 */
+function toggleMobileSheetTab(tab: MobileSheetTab): void {
+  if (mobileSheetTab.value === tab) closeMobileSheet()
+  else openMobileSheet(tab)
+}
+
+function toggleMobileTimelineHeight(): void {
+  mobileTimelineTall.value = !mobileTimelineTall.value
+}
+
+const mobileSelectionLabel = computed(() => {
+  if (selectedCount.value > 1) return `已选 ${selectedCount.value} 项`
+  if (store.selectedTransitionId) return '转场'
+  return selectedItem.value ? selectedItemLabel.value : ''
+})
+
+const hasMobileSelection = computed(
+  () => store.selectedItemIds.length > 0 || Boolean(store.selectedTransitionId),
+)
+
+function clearMobileSelection(): void {
+  store.selectItem(null)
+  store.selectTransition(null)
+}
+
+/** 打开「编辑」抽屉（InspectorHost 自带 片段/滤镜/效果/文字/叠加/转场/轨道/版本 8 个子页）。 */
+function openInspectorSheet(): void {
+  openMobileSheet('edit')
+}
+
+/**
+ * 竖屏：拖动播放头 / 预览进度条时 store 会把播放头下方的片段设为选中，
+ * 这会触发「选中即开编辑抽屉」。这类"顺带选中"不该弹抽屉，所以先打个短时抑制窗口。
+ */
+let sheetAutoOpenMutedUntil = 0
+
+function handlePortraitSeek(ms: number): void {
+  sheetAutoOpenMutedUntil = Date.now() + 400
+  store.setPlayhead(ms)
+}
+
+function handlePortraitPlayhead(ms: number): void {
+  sheetAutoOpenMutedUntil = Date.now() + 400
+  store.setPlayheadQuiet(ms)
+}
+
+/**
+ * 竖屏：点时间线上的片段会触发选中，此时自动升起「编辑」抽屉。但拖拽、框选也会选中，
+ * 所以指针还按在时间线上时先挂起，等抬手那一刻再决定（拖动超过 12px 视为拖拽，不弹抽屉）。
+ */
+const timelinePointerDown = ref(false)
+let pointerOrigin = { x: 0, y: 0 }
+let pendingSheetOpen = false
+
+function detachTimelinePointer(): void {
+  window.removeEventListener('pointerup', endTimelinePointer)
+  window.removeEventListener('pointercancel', cancelTimelinePointer)
+}
+
+function beginTimelinePointer(event: PointerEvent): void {
+  detachTimelinePointer()
+  timelinePointerDown.value = true
+  pointerOrigin = { x: event.clientX, y: event.clientY }
+  // 抬手可能落在时间线外面，所以挂在 window 上收尾。
+  window.addEventListener('pointerup', endTimelinePointer)
+  window.addEventListener('pointercancel', cancelTimelinePointer)
+}
+
+function endTimelinePointer(event: PointerEvent): void {
+  detachTimelinePointer()
+  if (!timelinePointerDown.value) return
+  timelinePointerDown.value = false
+  const moved =
+    Math.hypot(event.clientX - pointerOrigin.x, event.clientY - pointerOrigin.y) > 12
+  const pending = pendingSheetOpen
+  pendingSheetOpen = false
+  if (moved || !pending) return
+  if (isPortrait.value && mobileSheetTab.value === null) openMobileSheet('edit')
+}
+
+function cancelTimelinePointer(): void {
+  detachTimelinePointer()
+  timelinePointerDown.value = false
+  pendingSheetOpen = false
+}
+
+function requestSheetForSelection(): void {
+  if (!isPortrait.value) return
+  if (Date.now() < sheetAutoOpenMutedUntil) return
+  if (mobileSheetTab.value !== null) return
+  if (timelinePointerDown.value) {
+    pendingSheetOpen = true
+    return
+  }
+  openMobileSheet('edit')
+}
+
+function handleMobileDelete(): void {
+  const transitionId = store.selectedTransitionId
+  if (transitionId) {
+    void handleDeleteTransition(transitionId)
+    return
+  }
+  void handleDelete()
 }
 
 /* ---------- 分栏拖拽：左栏宽度 / 右栏宽度（预览区宽）/ 时间线高度 ---------- */
@@ -178,7 +298,7 @@ const panelSizesCustomized = computed(
 )
 
 const layoutStyle = computed(() => {
-  if (isPhone.value) return {}
+  if (isPortrait.value) return {}
   return editorLayoutStyle(panelSizes, layoutViewport.width, layoutViewport.height)
 })
 
@@ -268,7 +388,7 @@ function stopLayoutResize(): void {
 }
 
 function startLayoutResize(target: LayoutResizeTarget, event: PointerEvent): void {
-  if (event.button !== 0 || isPhone.value) return
+  if (event.button !== 0 || isPortrait.value) return
   event.preventDefault()
   // preventDefault 会挡住默认聚焦，手动聚焦后方向键才能接着微调。
   ;(event.currentTarget as HTMLElement | null)?.focus?.()
@@ -298,7 +418,7 @@ function startLayoutResize(target: LayoutResizeTarget, event: PointerEvent): voi
 }
 
 function nudgeLayoutPanel(target: LayoutResizeTarget, delta: number): void {
-  if (isPhone.value) return
+  if (isPortrait.value) return
   if (!panelSizesCustomized.value && !capturePanelSizes()) return
   applyClampedSizes()
   if (!(layoutViewport.width > 0) || !(layoutViewport.height > 0)) return
@@ -329,13 +449,17 @@ watch(layoutRef, (element) => {
 })
 
 function openAgent(): void {
-  // AI 导演面板常驻右栏上块；手机端仍走底部面板切换。
-  if (isPhone.value) mobileTab.value = 'ai'
+  // 桌面：AI 导演常驻右栏上块；竖屏：底部「AI」抽屉。
+  if (isPortrait.value) openMobileSheet('ai')
 }
 
 function openVersions(): void {
-  if (isPhone.value) mobileTab.value = 'versions'
-  else rightTab.value = 'versions'
+  if (isPortrait.value) {
+    rightTab.value = 'versions'
+    openMobileSheet('edit')
+    return
+  }
+  rightTab.value = 'versions'
 }
 
 const projectCheck = ref<{ valid: boolean; issues: string[]; warnings: string[] } | null>(null)
@@ -466,12 +590,31 @@ watch(
   },
 )
 
+// 竖屏：在时间线上选中片段/文字/叠加后，自动升起「编辑」抽屉；抽屉已开着就不抢用户当前的面板。
+watch(
+  () => selectedItem.value?.id,
+  (id) => {
+    if (!id) return
+    requestSheetForSelection()
+  },
+)
+
+watch(
+  () => store.selectedTransitionId,
+  (id) => {
+    if (!id) return
+    requestSheetForSelection()
+  },
+)
+
+// 竖屏切回桌面（转屏）时收起底部抽屉，避免它悬在桌面三栏之上。
+watch(isPortrait, (portrait) => {
+  if (!portrait) closeMobileSheet()
+})
+
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('pagehide', flushWorkspace)
-  phoneQuery = window.matchMedia('(max-width: 1023px)')
-  syncPhoneMode()
-  phoneQuery.addEventListener('change', syncPhoneMode)
   if (projectId.value && agent.projectId !== projectId.value) {
     void agent.restore(projectId.value)
   }
@@ -480,7 +623,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('pagehide', flushWorkspace)
-  phoneQuery?.removeEventListener('change', syncPhoneMode)
+  detachTimelinePointer()
   stopLayoutResize()
   layoutObserver?.disconnect()
   layoutObserver = null
@@ -793,6 +936,7 @@ async function handleAddMarkerAt(ms: number): Promise<void> {
 
 async function handleUndo(): Promise<void> {
   if (!sequence.value || store.saving) return
+  previewRef.value?.cancelKeyboardNudge?.()
   const outcome = await store.undo()
   if (outcome === 'empty') ElMessage.info('没有可撤销的操作')
   else if (outcome === 'error') notifyFailure()
@@ -1032,7 +1176,18 @@ function zoomOut(): void {
   store.setZoom(store.pxPerSecond / 1.25)
 }
 
+/**
+ * 桌面：画面宽 = 视口宽 - 左右栏 - 留白（历史估算）；竖屏：时间线通栏，
+ * 取时间线容器真实宽度（扣掉轨道头 76px）。store.fitToSequence 自己再扣 24px 留白。
+ */
 function fitTimeline(): void {
+  if (isPortrait.value) {
+    const width =
+      timelineDockRef.value?.clientWidth ||
+      window.innerWidth - (window.innerWidth <= 1023 ? 76 : 0)
+    store.fitToSequence(Math.max(width - 76, 240))
+    return
+  }
   store.fitToSequence(Math.max(window.innerWidth - 900, 420))
 }
 
@@ -1061,6 +1216,21 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 
   const plain = !event.ctrlKey && !event.metaKey && !event.altKey
+
+  const arrowDelta: Record<string, [number, number]> = {
+    ArrowLeft: [-1, 0],
+    ArrowRight: [1, 0],
+    ArrowUp: [0, -1],
+    ArrowDown: [0, 1],
+  }
+  const arrow = arrowDelta[event.key]
+  if (arrow && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const step = event.shiftKey ? 10 : 1
+    const handled =
+      previewRef.value?.nudgeSelected(arrow[0] * step, arrow[1] * step) ?? false
+    if (handled) event.preventDefault()
+    return
+  }
 
   if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
     event.preventDefault()
@@ -1094,6 +1264,11 @@ function handleKeydown(event: KeyboardEvent): void {
       shortcutsVisible.value = false
       return
     }
+    // 竖屏：Esc 先把底部抽屉收起来，再按一次才取消选中。
+    if (mobileSheetOpen.value) {
+      closeMobileSheet()
+      return
+    }
     store.selectItem(null)
     store.selectTransition(null)
   } else if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -1119,7 +1294,7 @@ function handleKeydown(event: KeyboardEvent): void {
 <template>
   <div
     class="editor-view"
-    :class="{ 'editor-view--phone': isPhone }"
+    :class="{ 'editor-view--portrait': isPortrait }"
     @contextmenu="handleRootContextMenu"
   >
     <div v-if="store.loading" class="editor-loading" aria-label="正在加载剪辑工作台">
@@ -1137,7 +1312,7 @@ function handleKeydown(event: KeyboardEvent): void {
       <p>{{ store.error || '没有找到这个项目，或者服务暂时没有回应。' }}</p>
       <div class="error-actions">
         <el-button type="primary" @click="handleRefresh">再试一次</el-button>
-        <el-button @click="goBack">返回项目</el-button>
+        <BackButton label="返回项目" @back="goBack" />
       </div>
     </section>
 
@@ -1150,7 +1325,8 @@ function handleKeydown(event: KeyboardEvent): void {
         :saving="store.saving"
         :uploading="uploading"
         :can-export="!disabled && Boolean(sequence?.duration_ms)"
-        :is-phone="isPhone"
+        :is-phone="isPortrait"
+        :portrait="isPortrait"
         @back="goBack"
         @undo="handleUndo"
         @export="renderVisible = true"
@@ -1169,13 +1345,264 @@ function handleKeydown(event: KeyboardEvent): void {
         @close-check="projectCheckOpen = false"
       />
 
+      <!-- ---------- 竖屏剪辑工作台：预览 / 选中操作条 / 时间线 / 底部抽屉 + 主 tab ---------- -->
       <div
+        v-if="isPortrait"
+        class="editor-mobile"
+        :class="{
+          'editor-mobile--sheet': mobileSheetOpen,
+          'editor-mobile--sheet-full': mobileSheetOpen && mobileSheetHeight === 'full',
+        }"
+      >
+        <main class="editor-mobile__preview">
+          <CenterStage
+            ref="previewRef"
+            :project-id="projectId"
+            :sequence="displaySequence"
+            :assets-by-id="displayAssetsById"
+            :fonts="displayProject?.fonts ?? []"
+            :text-styles="displayProject?.text_styles ?? []"
+            :default-style-id="displayProject?.settings.default_text_style_id ?? null"
+            :playhead-ms="store.playheadMs"
+            :fps="fps"
+            :sequence-format-label="sequenceFormatLabel"
+            :draft-mode="draftMode"
+            :draft-revision="agent.draftRevision ?? 0"
+            :conflict="store.saveState === 'conflict'"
+            :recording-locked="store.recordingLocked"
+            portrait
+            @update-playhead="handlePortraitPlayhead"
+            @seek-playhead="handlePortraitSeek"
+            @show-shortcuts="shortcutsVisible = true"
+          />
+        </main>
+
+        <div
+          v-if="hasMobileSelection && !mobileSheetOpen"
+          class="mobile-actions"
+          role="toolbar"
+          aria-label="选中对象快捷操作"
+        >
+          <span class="mobile-actions__label" :title="mobileSelectionLabel">
+            {{ mobileSelectionLabel }}
+          </span>
+          <div class="mobile-actions__buttons">
+            <button
+              type="button"
+              class="mobile-action"
+              :disabled="!canSplit"
+              aria-label="分割"
+              title="在播放头分割"
+              @click="handleSplit"
+            >
+              <el-icon :size="16"><Scissor /></el-icon>
+              <span>分割</span>
+            </button>
+            <button
+              type="button"
+              class="mobile-action"
+              :disabled="disabled || !selectedCount"
+              aria-label="复制"
+              title="复制选中片段"
+              @click="handleCopy"
+            >
+              <el-icon :size="16"><CopyDocument /></el-icon>
+              <span>复制</span>
+            </button>
+            <button
+              type="button"
+              class="mobile-action mobile-action--danger"
+              :disabled="disabled || selectionLocked"
+              aria-label="删除"
+              title="删除选中片段"
+              @click="handleMobileDelete"
+            >
+              <el-icon :size="16"><Delete /></el-icon>
+              <span>删除</span>
+            </button>
+            <button
+              type="button"
+              class="mobile-action"
+              aria-label="片段设置"
+              title="打开编辑面板"
+              @click="openInspectorSheet"
+            >
+              <el-icon :size="16"><Setting /></el-icon>
+              <span>片段设置</span>
+            </button>
+            <button
+              type="button"
+              class="mobile-action"
+              aria-label="取消选中"
+              title="取消选中"
+              @click="clearMobileSelection"
+            >
+              <el-icon :size="16"><Close /></el-icon>
+              <span>取消选中</span>
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-show="!mobileSheetOpen"
+          ref="timelineDockRef"
+          class="mobile-timeline"
+          :class="{ 'mobile-timeline--tall': mobileTimelineTall }"
+          @pointerdown="beginTimelinePointer"
+        >
+          <button
+            type="button"
+            class="mobile-timeline__grip"
+            :title="mobileTimelineTall ? '收起时间线' : '展开时间线'"
+            :aria-label="mobileTimelineTall ? '收起时间线' : '展开时间线'"
+            :aria-expanded="mobileTimelineTall"
+            @click="toggleMobileTimelineHeight"
+          >
+            <span aria-hidden="true"></span>
+          </button>
+          <TimelinePanel
+            :project-id="projectId"
+            :sequence="displaySequence"
+            :assets-by-id="displayAssetsById"
+            :transition-catalog="store.transitionCatalog"
+            :playhead-ms="store.playheadMs"
+            :px-per-second="store.pxPerSecond"
+            :scroll-ms="store.scrollMs"
+            :selected-item-id="store.selectedItemId"
+            :selected-item-ids="store.selectedItemIds"
+            :selected-transition-id="store.selectedTransitionId"
+            :disabled="disabled"
+            :readonly="draftMode"
+            :warnings="displayWarnings"
+            :speech-intervals="speechIntervals"
+            :has-clipboard="store.clipboard.length > 0"
+            :ripple-mode="store.rippleMode"
+            :ripple-scope="store.rippleScope"
+            :can-split="canSplit"
+            :can-delete="selectedCount > 0 && !disabled && !selectionLocked"
+            :has-group="Boolean(store.selectedGroup)"
+            :zoom-disabled="disabled && !draftMode"
+            :checking="checkingProject"
+            :fps="fps"
+            :recording-bar="recordingBarProps"
+            :recording-locked="store.recordingLocked"
+            @select-item="store.selectItem"
+            @select-item-only="store.selectItemOnly"
+            @toggle-select="store.toggleItemSelection"
+            @select-items="handleSelectItems"
+            @select-transition="store.selectTransition"
+            @set-playhead="handlePortraitSeek"
+            @scroll="store.setScrollMs"
+            @add-asset="handleDropAdd"
+            @move-items="handleMoveItems"
+            @trim-item="trimItem"
+            @update-track="handleUpdateTrack"
+            @delete-item="handleDeleteItemById"
+            @split-item-at="handleSplitItemAt"
+            @unlink-item="handleUnlinkItem"
+            @delete-marker="handleDeleteMarker"
+            @delete-transition="handleDeleteTransition"
+            @add-marker-at="handleAddMarkerAt"
+            @fit-timeline="fitTimeline"
+            @show-shortcuts="shortcutsVisible = true"
+            @undo="handleUndo"
+            @copy-selection="handleCopy"
+            @paste-at-playhead="handlePaste"
+            @duplicate-selection="handleDuplicate"
+            @zoom-at="handleZoomAt"
+            @playhead-drag-start="handlePlayheadDragStart"
+            @add-track="handleAddTrack"
+            @delete-track="handleDeleteTrack"
+            @move-item-to-track="handleMoveItemToTrack"
+            @update:ripple-mode="store.rippleMode = $event"
+            @update:ripple-scope="store.rippleScope = $event"
+            @split="handleSplit"
+            @delete="handleDelete"
+            @unlink="handleUnlink"
+            @create-text="handleCreateText"
+            @add-marker="handleAddMarker"
+            @record="startRecording"
+            @check="handleCheckProject"
+            @zoom-in="zoomIn"
+            @zoom-out="zoomOut"
+          />
+        </div>
+
+        <div v-if="mobileSheetOpen" class="mobile-sheet-host">
+          <MobileSheet
+            :open="mobileSheetOpen"
+            :title="mobileSheetTitle"
+            :height="mobileSheetHeight"
+            @update:height="mobileSheetHeight = $event"
+            @close="closeMobileSheet"
+          >
+            <LeftPanelHost
+              v-if="mobileSheetTab === 'assets'"
+              mode="subtabs"
+              :tab="leftTab"
+              :project="project"
+              :busy="disabled"
+              :uploading="uploading"
+              :upload-progress="uploadProgress"
+              :selected-asset-id="store.selectedAssetId"
+              :link-audio="store.linkAudio"
+              @update:tab="leftTab = $event"
+              @add="addAsset"
+              @select="store.selectAsset"
+              @update:link-audio="store.linkAudio = $event"
+              @upload="handleUploadFile"
+              @refresh="handleRefresh"
+              @delete="handleDeleteAsset"
+              @replace="handleReplaceAsset"
+              @update-library="handleUpdateLibraryAsset"
+            />
+            <SubtitleCategoryPanel
+              v-else-if="mobileSheetTab === 'subtitle'"
+              :disabled="disabled"
+            />
+            <TransitionCategoryPanel
+              v-else-if="mobileSheetTab === 'transition'"
+              :disabled="disabled"
+            />
+            <InspectorHost
+              v-else-if="mobileSheetTab === 'edit'"
+              v-model:tab="rightTab"
+              :item="selectedItem"
+              :asset="selectedAsset"
+              :fps="fps"
+              :playhead-ms="store.playheadMs"
+              :disabled="disabled || selectedTrackLocked"
+              :track-type="store.selectedTrack?.type ?? null"
+              :linked="Boolean(store.selectedGroup)"
+              @split="handleSplit"
+              @delete="handleDelete"
+              @unlink="handleUnlink"
+            />
+            <AgentPanel
+              v-else-if="mobileSheetTab === 'ai' && projectId"
+              :project-id="projectId"
+              :assets-by-id="store.assetsById"
+              :selected-item-ids="store.selectedItemIds"
+              :playhead-ms="store.playheadMs"
+              :selected-item-label="selectedItem ? selectedItemLabel : ''"
+              :draft-mode="draftMode"
+              @completed="handleAgentCompleted"
+              @toggle-draft="draftHidden = !draftHidden"
+            />
+          </MobileSheet>
+        </div>
+
+        <MobileEditorTabs :active="mobileSheetTab" @toggle="toggleMobileSheetTab" />
+      </div>
+
+      <div
+        v-else
         ref="layoutRef"
         class="editor-layout"
         :data-resizing="resizingPanel ?? undefined"
         :style="layoutStyle"
       >
-        <aside v-if="!isPhone" ref="leftColRef" class="left-column">
+        <aside ref="leftColRef" class="left-column">
           <LeftDock
             v-model:category="leftCategory"
             v-model:tab="leftTab"
@@ -1219,7 +1646,7 @@ function handleKeydown(event: KeyboardEvent): void {
           />
         </main>
 
-        <aside v-if="!isPhone" ref="rightColRef" class="right-column">
+        <aside ref="rightColRef" class="right-column">
           <RightDock
             v-model:tab="rightTab"
             :project-id="projectId"
@@ -1311,112 +1738,45 @@ function handleKeydown(event: KeyboardEvent): void {
         />
         </div>
 
-        <template v-if="!isPhone">
-          <div
-            class="layout-splitter layout-splitter--left"
-            :class="{ 'layout-splitter--active': resizingPanel === 'left' }"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="拖动调整左侧面板宽度，双击恢复默认"
-            title="拖动调整左侧面板宽度，双击恢复默认"
-            tabindex="0"
-            @pointerdown.stop="startLayoutResize('left', $event)"
-            @keydown.left.prevent="nudgeLayoutPanel('left', -LAYOUT_RESIZE_STEP)"
-            @keydown.right.prevent="nudgeLayoutPanel('left', LAYOUT_RESIZE_STEP)"
-            @dblclick="resetPanelSizes"
-          ><span class="layout-splitter__grip" aria-hidden="true"></span></div>
-          <div
-            class="layout-splitter layout-splitter--right"
-            :class="{ 'layout-splitter--active': resizingPanel === 'right' }"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="拖动调整预览区和右侧面板的宽度，双击恢复默认"
-            title="拖动调整预览区和右侧面板的宽度，双击恢复默认"
-            tabindex="0"
-            @pointerdown.stop="startLayoutResize('right', $event)"
-            @keydown.left.prevent="nudgeLayoutPanel('right', LAYOUT_RESIZE_STEP)"
-            @keydown.right.prevent="nudgeLayoutPanel('right', -LAYOUT_RESIZE_STEP)"
-            @dblclick="resetPanelSizes"
-          ><span class="layout-splitter__grip" aria-hidden="true"></span></div>
-          <div
-            class="layout-splitter layout-splitter--timeline"
-            :class="{ 'layout-splitter--active': resizingPanel === 'timeline' }"
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label="拖动调整时间线高度，双击恢复默认"
-            title="拖动调整时间线高度，双击恢复默认"
-            tabindex="0"
-            @pointerdown.stop="startLayoutResize('timeline', $event)"
-            @keydown.up.prevent="nudgeLayoutPanel('timeline', LAYOUT_RESIZE_STEP)"
-            @keydown.down.prevent="nudgeLayoutPanel('timeline', -LAYOUT_RESIZE_STEP)"
-            @dblclick="resetPanelSizes"
-          ><span class="layout-splitter__grip" aria-hidden="true"></span></div>
-        </template>
-
-        <section v-if="isPhone" class="mobile-panel" aria-live="polite">
-          <LeftPanelHost
-            v-if="
-              mobileTab === 'assets' ||
-              mobileTab === 'library' ||
-              mobileTab === 'storyboard'
-            "
-            :tab="mobileLeftTab"
-            :project="project"
-            :busy="disabled"
-            :uploading="uploading"
-            :upload-progress="uploadProgress"
-            :selected-asset-id="store.selectedAssetId"
-            :link-audio="store.linkAudio"
-            @update:tab="mobileTab = $event"
-            @add="addAsset"
-            @select="store.selectAsset"
-            @update:link-audio="store.linkAudio = $event"
-            @upload="handleUploadFile"
-            @refresh="handleRefresh"
-            @delete="handleDeleteAsset"
-            @replace="handleReplaceAsset"
-            @update-library="handleUpdateLibraryAsset"
-          />
-          <InspectorHost
-            v-else-if="mobileTab === 'inspector'"
-            v-model:tab="rightTab"
-            :item="selectedItem"
-            :asset="selectedAsset"
-            :fps="fps"
-            :playhead-ms="store.playheadMs"
-            :disabled="disabled || selectedTrackLocked"
-            :track-type="store.selectedTrack?.type ?? null"
-            :linked="Boolean(store.selectedGroup)"
-            @split="handleSplit"
-            @delete="handleDelete"
-            @unlink="handleUnlink"
-          />
-          <div v-else-if="mobileTab === 'versions'" class="mobile-panel__scroll">
-            <VersionPanel />
-          </div>
-          <AgentPanel
-            v-else-if="mobileTab === 'ai' && projectId"
-            :project-id="projectId"
-            :assets-by-id="store.assetsById"
-            :selected-item-ids="store.selectedItemIds"
-            :playhead-ms="store.playheadMs"
-            :draft-mode="draftMode"
-            @toggle-draft="draftHidden = !draftHidden"
-          />
-        </section>
-
-        <nav v-if="isPhone" class="mobile-tabs" aria-label="编辑面板">
-          <button
-            v-for="entry in mobileTabs"
-            :key="entry.key"
-            type="button"
-            :class="{ active: mobileTab === entry.key }"
-            :aria-current="mobileTab === entry.key ? 'page' : undefined"
-            @click="mobileTab = entry.key"
-          >
-            {{ entry.label }}
-          </button>
-        </nav>
+        <div
+          class="layout-splitter layout-splitter--left"
+          :class="{ 'layout-splitter--active': resizingPanel === 'left' }"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整左侧面板宽度，双击恢复默认"
+          title="拖动调整左侧面板宽度，双击恢复默认"
+          tabindex="0"
+          @pointerdown.stop="startLayoutResize('left', $event)"
+          @keydown.left.prevent="nudgeLayoutPanel('left', -LAYOUT_RESIZE_STEP)"
+          @keydown.right.prevent="nudgeLayoutPanel('left', LAYOUT_RESIZE_STEP)"
+          @dblclick="resetPanelSizes"
+        ><span class="layout-splitter__grip" aria-hidden="true"></span></div>
+        <div
+          class="layout-splitter layout-splitter--right"
+          :class="{ 'layout-splitter--active': resizingPanel === 'right' }"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整预览区和右侧面板的宽度，双击恢复默认"
+          title="拖动调整预览区和右侧面板的宽度，双击恢复默认"
+          tabindex="0"
+          @pointerdown.stop="startLayoutResize('right', $event)"
+          @keydown.left.prevent="nudgeLayoutPanel('right', -LAYOUT_RESIZE_STEP)"
+          @keydown.right.prevent="nudgeLayoutPanel('right', LAYOUT_RESIZE_STEP)"
+          @dblclick="resetPanelSizes"
+        ><span class="layout-splitter__grip" aria-hidden="true"></span></div>
+        <div
+          class="layout-splitter layout-splitter--timeline"
+          :class="{ 'layout-splitter--active': resizingPanel === 'timeline' }"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="拖动调整时间线高度，双击恢复默认"
+          title="拖动调整时间线高度，双击恢复默认"
+          tabindex="0"
+          @pointerdown.stop="startLayoutResize('timeline', $event)"
+          @keydown.up.prevent="nudgeLayoutPanel('timeline', LAYOUT_RESIZE_STEP)"
+          @keydown.down.prevent="nudgeLayoutPanel('timeline', -LAYOUT_RESIZE_STEP)"
+          @dblclick="resetPanelSizes"
+        ><span class="layout-splitter__grip" aria-hidden="true"></span></div>
       </div>
     </template>
 
@@ -1452,6 +1812,11 @@ function handleKeydown(event: KeyboardEvent): void {
     radial-gradient(circle at 20% 0%, rgba(255, 246, 228, 0.5), transparent 46%),
     var(--ed-bg);
   font-family: var(--font-body);
+}
+
+/* 竖屏根容器：禁止横向溢出，顶栏自己处理 safe-area-inset-top。 */
+.editor-view--portrait {
+  overflow-x: hidden;
 }
 
 /* ---------- 工作台网格 ----------
@@ -1600,60 +1965,224 @@ function handleKeydown(event: KeyboardEvent): void {
   user-select: none;
 }
 
-/* ---------- 手机竖屏 ---------- */
-.mobile-panel {
+/* ---------- 竖屏剪辑工作台 ----------
+   自下而上：底部主 tab（56px）→ 时间线（26dvh，可两档展开）→ 选中快捷操作条
+   → 预览（占满剩余高度）。底部抽屉打开时替换时间线（半屏 46dvh / 全屏 82dvh），
+   预览始终在上方不被遮挡；全屏档会收起预览与操作条。 */
+.editor-mobile {
+  position: relative;
   display: flex;
+  min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
   flex-direction: column;
   overflow: hidden;
-  background: var(--ed-surface);
+  background: var(--ed-bg);
 }
 
-.mobile-panel > :deep(*) {
+.editor-mobile__preview {
+  display: flex;
+  min-width: 0;
+  min-height: 200px;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.editor-mobile__preview > :deep(*) {
+  min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
 }
 
-.mobile-panel__scroll {
-  overflow-y: auto;
+/* 竖屏预览要占满剩余高度：压掉 CenterStage 在 ≤1023 媒体查询里写的 23dvh 固定高度。 */
+.editor-mobile :deep(.center-stage) {
+  min-height: 0;
+  flex: 1 1 auto;
+  border: 0;
+  border-bottom: 1px solid var(--ed-line-strong);
+  border-radius: 0;
+  box-shadow: none;
 }
 
-.mobile-tabs {
+.editor-mobile :deep(.preview-dock) {
+  height: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.editor-mobile :deep(.stage-head) {
+  min-height: 30px;
+  padding: 0 10px;
+}
+
+.editor-mobile :deep(.stage-bar) {
+  min-height: 46px;
+  gap: 8px;
+  padding: 0 10px;
+}
+
+.editor-mobile :deep(.stage-play) {
+  width: 38px;
+  height: 38px;
+}
+
+.editor-mobile :deep(.stage-time strong) {
+  font-size: 12px;
+}
+
+.editor-mobile :deep(.stage-scrub) {
+  height: 8px;
+}
+
+/* 选中上下文操作条：只在选中片段/文字/叠加或转场时出现 */
+.mobile-actions {
   display: flex;
   flex: 0 0 auto;
-  gap: 2px;
-  padding: 5px 6px calc(5px + env(safe-area-inset-bottom));
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
   overflow-x: auto;
   background: var(--paper-100);
-  border-top: 1px solid var(--ink-900);
+  border-top: 1px solid var(--ed-line-strong);
   scrollbar-width: none;
 }
 
-.mobile-tabs::-webkit-scrollbar {
+.mobile-actions::-webkit-scrollbar {
   display: none;
 }
 
-.mobile-tabs button {
-  min-width: 50px;
-  min-height: 42px;
-  flex: 1 0 50px;
-  padding: 4px 6px;
+.mobile-actions__label {
+  min-width: 0;
+  max-width: 26vw;
+  flex: 0 0 auto;
+  overflow: hidden;
   color: var(--ink-500);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 3px;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.mobile-tabs button.active {
-  color: var(--paper-50);
-  background: var(--ink-900);
-  border-color: var(--ink-900);
-  font-weight: 700;
+.mobile-actions__buttons {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
 }
 
+.mobile-action {
+  display: inline-flex;
+  min-width: 44px;
+  min-height: 44px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 12px;
+  color: var(--ink-900);
+  background: var(--paper-50);
+  border: 1px solid var(--ink-900);
+  border-radius: 4px;
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mobile-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.mobile-action--danger {
+  color: var(--thread-700);
+}
+
+/* 时间线常驻在底部 tab 之上；两档高度（默认 / 展开），顶部把手可点可拖 */
+.mobile-timeline {
+  display: flex;
+  height: 26dvh;
+  min-height: 170px;
+  max-height: 34dvh;
+  flex: 0 0 auto;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--ed-surface);
+  border-top: 1px solid var(--ed-line-strong);
+  transition: height 0.2s ease;
+}
+
+.mobile-timeline--tall {
+  height: 42dvh;
+  max-height: 48dvh;
+}
+
+.mobile-timeline__grip {
+  display: flex;
+  min-height: 22px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: var(--paper-100);
+  border: 0;
+  border-bottom: 1px solid var(--ed-line);
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.mobile-timeline__grip > span {
+  width: 40px;
+  height: 4px;
+  background: var(--ink-300);
+  border-radius: 999px;
+}
+
+.mobile-timeline__grip:active > span {
+  background: var(--thread-600);
+}
+
+.mobile-timeline > :deep(*) {
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+/* 底部抽屉：占住时间线的位置并向上长（半屏 46dvh / 全屏 82dvh），预览不被遮住。
+   全屏档会先把预览收起来，把整块空间让给抽屉。 */
+.mobile-sheet-host {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 0 0 auto;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mobile-sheet-host > :deep(*) {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+/* 抽屉打开时把预览压到最小，保证抽屉 + 底栏都能放下（不出现横向/纵向溢出） */
+.editor-mobile--sheet .editor-mobile__preview {
+  min-height: 96px;
+}
+
+.editor-mobile--sheet-full .editor-mobile__preview {
+  display: none;
+}
+
+.editor-mobile--sheet-full .mobile-sheet-host {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.editor-mobile--sheet-full .mobile-sheet-host > :deep(.mobile-sheet) {
+  flex: 1 1 auto;
+  height: auto;
+  max-height: 100%;
+}
 
 /* ---------- 加载 / 错误 ---------- */
 .editor-loading {
@@ -1754,45 +2283,14 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
-@media (max-width: 1023px) {
-  .editor-layout,
-  .skeleton-grid {
-    display: flex;
-    min-height: 0;
-    flex-direction: column;
-    gap: 0;
-    padding: 0;
-  }
-
-  .left-column,
-  .right-column {
-    display: none;
-  }
-
-  .editor-center {
-    height: auto;
-    min-height: 0;
-    flex: 0 0 auto;
-  }
-
-  .timeline-dock {
-    width: auto;
-    height: 25dvh;
-    min-height: 152px;
-    flex: 0 0 auto;
-    border: 0;
-    border-top: 1px solid var(--ed-line-strong);
-    border-radius: 0;
-    box-shadow: none;
-  }
-
-  .mobile-panel {
-    border-bottom: 0;
-  }
-
-  .mobile-tabs {
-    position: relative;
-    z-index: 5;
+/* 竖屏走 .editor-mobile 独立结构，这里的窄屏规则只服务窄横屏（仍走桌面三栏）：
+   把三栏和右栏都压窄一点，保证预览区与时间线都还看得见。 */
+@media (max-width: 1023px) and (orientation: landscape) {
+  .editor-layout {
+    grid-template-columns: minmax(200px, 26vw) minmax(0, 1fr) minmax(216px, 28vw);
+    grid-template-rows: minmax(0, 1fr) minmax(168px, 30vh);
+    gap: 6px;
+    padding: 6px 8px 8px;
   }
 }
 </style>

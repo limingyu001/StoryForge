@@ -1452,7 +1452,8 @@ function handleCreated(project: Project) {
 
 @media (max-width: 767px) {
   .page-shell {
-    padding: 19px 13px 44px;
+    /* 竖屏设置入口已并入底部导航栏，这里只留常规底部呼吸空间。 */
+    padding: 19px 13px 28px;
   }
 
   .page-head {

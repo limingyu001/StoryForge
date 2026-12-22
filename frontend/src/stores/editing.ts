@@ -955,6 +955,20 @@ export const useEditingStore = defineStore('editing', () => {
     })
   }
 
+  /**
+   * Commit one preview direct-manipulation gesture. The full transform
+   * (including any keyframe edits) is sent once; linked A/V twins are not
+   * touched because position changes are visual-only.
+   */
+  function commitPreviewTransform(
+    itemId: string,
+    transform: ItemTransform,
+  ): Promise<boolean> {
+    const item = allItems.value.find((entry) => entry.id === itemId)
+    if (!item) return Promise.resolve(false)
+    return updateClip(itemId, { transform, linked: false })
+  }
+
   function addTransformKeyframe(
     itemId: string,
     property: TransformProperty,
@@ -1898,6 +1912,7 @@ export const useEditingStore = defineStore('editing', () => {
     createText,
     updateClip,
     updateTransform,
+    commitPreviewTransform,
     addTransformKeyframe,
     removeTransformKeyframe,
     splitSelected,

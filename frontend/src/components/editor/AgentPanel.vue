@@ -1,10 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Promotion, VideoPause } from '@element-plus/icons-vue'
 
 import DraftTimelinePreview from '@/components/editor/DraftTimelinePreview.vue'
 import { useAgentStore } from '@/stores/agent'
-import type { AgentEvent } from '@/types/agent'
+import {
+  agentStageLabel,
+  countAgentSteps,
+  flattenAgentSteps,
+  formatStepDuration,
+  type AgentStep,
+  type AgentStepStatus,
+} from '@/utils/agentSteps'
 
 const props = defineProps<{
   projectId: string
@@ -24,8 +31,10 @@ const emit = defineEmits<{
 const store = useAgentStore()
 const input = ref('')
 const logRef = ref<HTMLElement | null>(null)
-const showEvents = ref(false)
+const stepsRef = ref<HTMLElement | null>(null)
 const artifactOpen = ref(false)
+/** 步骤历史默认收起；运行中保持用户上一次的选择。 */
+const showSteps = ref(false)
 let notifiedTurn: string | null = null
 
 const statusLabel = computed(() => {
@@ -50,15 +59,8 @@ const statusLabel = computed(() => {
   }
 })
 
-const visibleEvents = computed(() => store.events.slice(-40).reverse())
-
 // 草稿预览开关原先挂在顶部横幅上；横幅去掉后收到 AI 对话区里。
 const draftAvailable = computed(() => Boolean(store.draftProject))
-
-const workingHint = computed(() => {
-  const latest = store.events[store.events.length - 1]
-  return latest ? eventText(latest) : '正在准备这一轮剪辑…'
-})
 
 const canDiscard = computed(
   () => Boolean(store.draftId) && !store.running,
@@ -80,125 +82,122 @@ const scopeLabel = computed(() => {
   return '未选中对象 · 在时间线选中后 AI 只改它'
 })
 
-function toggleEvents(): void {
-  showEvents.value = !showEvents.value
+// --- 步骤历史 ----------------------------------------------------------------
+
+const stepRows = computed(() => flattenAgentSteps(store.steps))
+const stepCount = computed(() => countAgentSteps(store.steps))
+const executedStepCount = computed(
+  () => stepRows.value.filter((row) => row.step.status !== 'running').length,
+)
+const failedStepCount = computed(
+  () => stepRows.value.filter((row) => row.step.status === 'failed').length,
+)
+const currentStep = computed<AgentStep | null>(() => store.currentStep)
+
+function isCurrentStep(step: AgentStep): boolean {
+  const active = currentStep.value
+  return Boolean(active) && active!.id === step.id
 }
 
-const STAGE_CODES: Record<string, string> = {
-  first_cut: 'S1',
-  fine_cut: 'S2',
-  visual: 'S3',
-  audio: 'S4',
-  subtitles: 'S5',
-}
-
-const STAGE_LABELS: Record<string, string> = {
-  first_cut: '粗剪',
-  fine_cut: '精剪',
-  visual: '视觉',
-  audio: '音频',
-  subtitles: '字幕',
-}
-
-function stageText(payload: AgentEvent['payload']): string {
-  const stage = String(payload.stage ?? '')
-  const label = String(payload.label ?? STAGE_LABELS[stage] ?? stage)
-  const code = STAGE_CODES[stage]
-  return code ? `${code} ${label}` : label
-}
-
-function eventText(event: AgentEvent): string {
-  const payload = event.payload
-  const number = (key: string): string =>
-    typeof payload[key] === 'number' ? String(payload[key]) : '?'
-  switch (event.event) {
-    case 'turn.started':
-      return '开始处理本轮请求'
-    case 'director.tool':
-      return `导演读取 ${String(payload.tool ?? '')}`
-    case 'director.artifact':
-      return String(payload.summary ?? '导演产出方案')
-    case 'editor.stage.plan':
-      return Array.isArray(payload.post_stages) && payload.post_stages.length
-        ? `后期阶段：${payload.post_stages
-            .map((stage) => STAGE_CODES[String(stage)] ?? String(stage))
-            .join(' → ')}`
-        : '只做粗剪，不跑后期阶段'
-    case 'editor.stage.started':
-      return `开始 ${stageText(payload)}`
-    case 'editor.stage.report':
-      return `${stageText(payload)}阶段报告：${String(payload.summary ?? '完成')}`
-    case 'editor.feedback': {
-      const issues = Array.isArray(payload.issues)
-        ? payload.issues.slice(0, 2).join('；')
-        : ''
-      return `剪辑没有达成导演目标，回到导演修订${
-        issues ? `：${issues}` : ''
-      }`
-    }
-    case 'director.feedback.revised':
-      return `导演已修订方案（第 ${String(payload.round ?? '?')} 轮）`
-    case 'agent.tool.started':
-      return `正在执行 ${String(payload.tool ?? '工具')}…`
-    case 'editor.tool': {
-      const tool = String(payload.tool ?? '')
-      if (payload.ok === false) {
-        const summary =
-          typeof payload.summary === 'string' ? payload.summary : '执行失败'
-        return `剪辑调用 ${tool} 失败：${summary}`
-      }
-      return `剪辑调用 ${tool}`
-    }
-    case 'agent.loop_guard':
-      return `检测到重复读取 ${
-        payload.tool ? String(payload.tool) : ''
-      }，已提醒剪辑停止空转`
-    case 'agent.final_report':
-      return `模型输出异常，已强制生成${stageText(payload)}收尾报告`
-    case 'agent.protocol_error':
-      return `模型输出格式错误，正在要求重试：${String(
-        payload.error ?? '',
-      )}`
-    case 'agent.llm.started':
-      return `等待模型返回（第 ${String(payload.step ?? '?')} 步）…`
-    case 'agent.llm.completed':
-      return `模型已返回（第 ${String(payload.step ?? '?')} 步，输出 ${String(
-        payload.tokens_out ?? '?',
-      )} tokens）`
-    case 'agent.llm.failed':
-      return `模型调用失败：${String(payload.error ?? '')}`
-    case 'draft.updated':
-      return `草稿 r${number('draft_revision')} · 新增 ${
-        Array.isArray(payload.created_item_ids)
-          ? payload.created_item_ids.length
-          : 0
-      } 个片段`
-    case 'checkpoint.started':
-      return `正在提交 ${stageText(payload)}…`
-    case 'checkpoint.committed':
-      return `已提交 ${stageText(payload)} · 版本 ${number('revision')}`
-    case 'checkpoint.skipped':
-      return `${stageText(payload)}没有文档变更，跳过提交`
-    case 'checkpoint.failed':
-      return `提交失败：${String(payload.error ?? '')}`
-    case 'turn.completed':
-      return String(payload.summary ?? '任务完成')
-    case 'turn.failed':
-      return `任务失败：${String(payload.error ?? '')}`
-    case 'turn.blocked':
-      return `${
-        payload.stage ? stageText(payload) : '阶段'
-      }校验未通过，草稿未提交`
-    case 'turn.cancelled':
-      return String(payload.human_summary ?? '已停止')
-    case 'turn.interrupted':
-      return String(payload.human_summary ?? '服务重启，任务已中断')
-    case 'user.question':
-      return `需要你确认：${String(payload.text ?? '')}`
+function statusGlyph(status: AgentStepStatus): string {
+  switch (status) {
+    case 'done':
+      return '✓'
+    case 'failed':
+      return '×'
+    case 'skipped':
+      return '–'
     default:
-      return event.event
+      return '●'
   }
 }
+
+const runOutcomeLabel = computed(() => {
+  switch (store.status) {
+    case 'completed':
+      return '已完成'
+    case 'partial':
+      return '部分完成'
+    case 'cancelled':
+      return '已停止'
+    case 'failed':
+      return '失败'
+    case 'blocked':
+      return '需要处理'
+    case 'awaiting_user':
+      return '等你回答'
+    default:
+      return '本轮'
+  }
+})
+
+const stepToggleLabel = computed(() => {
+  const verb = showSteps.value ? '收起' : '查看'
+  if (store.running) {
+    return `${verb}步骤历史 · 已执行 ${executedStepCount.value} 步`
+  }
+  return `${runOutcomeLabel.value} · 共 ${stepCount.value} 步 · ${verb}步骤历史`
+})
+
+function toggleSteps(): void {
+  showSteps.value = !showSteps.value
+}
+
+// --- 当前步骤卡 --------------------------------------------------------------
+
+const currentStageLabel = computed(() => {
+  const step = currentStep.value
+  if (!step?.phase) return ''
+  return agentStageLabel(step.phase)
+})
+
+const currentActionText = computed(() => {
+  const step = currentStep.value
+  if (!step) return '正在准备这一轮剪辑…'
+  if (step.kind === 'stage') return '阶段进行中'
+  return step.title || '正在处理…'
+})
+
+const currentDetail = computed(() => currentStep.value?.detail ?? '')
+
+const nowMs = ref(Date.now())
+let clockTimer: number | null = null
+
+function startClock(): void {
+  if (clockTimer !== null) return
+  if (typeof window === 'undefined') return
+  clockTimer = window.setInterval(() => {
+    nowMs.value = Date.now()
+  }, 250)
+}
+
+function stopClock(): void {
+  if (clockTimer === null) return
+  window.clearInterval(clockTimer)
+  clockTimer = null
+}
+
+const currentElapsedLabel = computed(() => {
+  const step = currentStep.value
+  // SSR / 未计时时不显示，避免和页面时间产生错位。
+  if (!step?.startedAt || clockTimer === null) return ''
+  const started = Date.parse(step.startedAt)
+  if (!Number.isFinite(started)) return ''
+  const elapsed = Math.max(0, nowMs.value - started)
+  if (elapsed > 6 * 60 * 60 * 1000) return ''
+  return formatStepDuration(elapsed)
+})
+
+watch(
+  () => store.running,
+  (running) => {
+    if (running) startClock()
+    else stopClock()
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(stopClock)
 
 async function scrollToBottom(): Promise<void> {
   await nextTick()
@@ -206,17 +205,41 @@ async function scrollToBottom(): Promise<void> {
   if (element) element.scrollTop = element.scrollHeight
 }
 
+async function scrollStepsToCurrent(): Promise<void> {
+  await nextTick()
+  const container = stepsRef.value
+  if (!container) return
+  const active = container.querySelector<HTMLElement>('[data-current="1"]')
+  if (active) {
+    const top = active.offsetTop
+    const bottom = top + active.offsetHeight
+    if (top < container.scrollTop) {
+      container.scrollTop = Math.max(0, top - 6)
+    } else if (bottom > container.scrollTop + container.clientHeight) {
+      container.scrollTop = bottom - container.clientHeight + 6
+    }
+    return
+  }
+  container.scrollTop = container.scrollHeight
+}
+
 watch(
   () => props.projectId,
   () => {
     store.reset()
     notifiedTurn = null
+    showSteps.value = false
   },
 )
 
 watch(
-  () => [store.chat.length, store.events.length],
+  () => [store.chat.length, store.events.length, showSteps.value],
   () => void scrollToBottom(),
+)
+
+watch(
+  () => [stepCount.value, store.status, showSteps.value],
+  () => void scrollStepsToCurrent(),
 )
 
 watch(
@@ -298,33 +321,19 @@ const artifactJson = computed(() => {
 })
 </script>
 
-const canSubmit = computed(
-  () => Boolean(input.value.trim()) && !store.running && !store.starting && !store.busy,
-)
-
-const turnSummary = computed(() => {
-  const result = store.turn?.result ?? {}
-  const value = result.human_summary
-  return typeof value === 'string' ? value : ''
-})
-
-const scopeLabel = computed(() => {
-  const ids = props.selectedItemIds
-  if (ids.length === 1 && props.selectedItemLabel) return `已选中 ${props.selectedItemLabel}`
-  if (ids.length > 1) return `已选中 ${ids.length} 个对象`
-  return '未选中对象 · 在时间线选中后 AI 会改它'
-})
-
-function toggleEvents(): void {
-  showEvents.value = !showEvents.value
-}
-
 <template>
   <section class="ai-panel" :class="{ 'ai-panel--busy': store.running }">
-    <div v-if="store.running" class="ai-working" role="status" aria-live="polite">
-      <span class="ai-working__dot" aria-hidden="true"></span>
-      <strong>AI 正在工作</strong>
-      <small>{{ workingHint }}</small>
+    <div v-if="store.running" class="ai-working ai-stepcard" role="status" aria-live="polite">
+      <span class="ai-stepcard__spin" aria-hidden="true"></span>
+      <div class="ai-stepcard__body">
+        <div class="ai-stepcard__head">
+          <strong>AI 正在工作</strong>
+          <span v-if="currentStageLabel" class="ai-stepcard__stage">{{ currentStageLabel }}</span>
+          <span v-if="currentElapsedLabel" class="ai-stepcard__clock">{{ currentElapsedLabel }}</span>
+        </div>
+        <p class="ai-stepcard__action">{{ currentActionText }}</p>
+        <small v-if="currentDetail" class="ai-stepcard__detail">{{ currentDetail }}</small>
+      </div>
     </div>
     <div v-if="draftAvailable" class="ai-draft">
       <span class="ai-draft__label">
@@ -417,15 +426,38 @@ function toggleEvents(): void {
           :assets-by-id="props.assetsById"
         />
 
-        <div class="ai-events">
-          <button type="button" class="ai-events__toggle" @click="toggleEvents">
-            {{ showEvents ? '收起进度' : '查看进度' }}
-            <span>{{ store.events.length }}</span>
+        <div v-if="stepCount" class="ai-steps" :class="{ 'ai-steps--failed': failedStepCount > 0 }">
+          <button
+            type="button"
+            class="ai-steps__toggle"
+            :aria-expanded="showSteps"
+            @click="toggleSteps"
+          >
+            <span class="ai-steps__caret" aria-hidden="true">{{ showSteps ? '▾' : '▸' }}</span>
+            <span class="ai-steps__label">{{ stepToggleLabel }}</span>
+            <span v-if="failedStepCount" class="ai-steps__flag">失败 {{ failedStepCount }}</span>
           </button>
-          <ol v-if="showEvents">
-            <li v-for="event in visibleEvents" :key="event.seq">
-              <span class="ai-events__seq">{{ event.seq }}</span>
-              <span>{{ eventText(event) }}</span>
+          <ol v-if="showSteps" ref="stepsRef" class="ai-steps__list">
+            <li
+              v-for="row in stepRows"
+              :key="row.key"
+              class="ai-step"
+              :class="[
+                `ai-step--${row.step.status}`,
+                `ai-step--${row.step.kind}`,
+                {
+                  'ai-step--child': row.depth > 0,
+                  'ai-step--current': isCurrentStep(row.step),
+                },
+              ]"
+              :data-current="isCurrentStep(row.step) ? '1' : null"
+            >
+              <span class="ai-step__dot" aria-hidden="true">{{ statusGlyph(row.step.status) }}</span>
+              <div class="ai-step__body">
+                <span class="ai-step__title">{{ row.step.title }}</span>
+                <p v-if="row.step.detail" class="ai-step__detail">{{ row.step.detail }}</p>
+              </div>
+              <span class="ai-step__time">{{ formatStepDuration(row.step.durationMs) }}</span>
             </li>
           </ol>
         </div>
@@ -498,9 +530,9 @@ function toggleEvents(): void {
 .ai-working {
   display: flex;
   flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 5px 9px;
   color: var(--ink-900);
   background: var(--paper-50);
   border: 1px solid var(--ed-line);
@@ -510,40 +542,85 @@ function toggleEvents(): void {
   line-height: 1.4;
 }
 
-.ai-working__dot {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 6px;
-  background: var(--thread-600);
+.ai-stepcard__spin {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 10px;
+  margin-top: 2px;
+  border: 2px solid var(--thread-100);
+  border-top-color: var(--thread-600);
   border-radius: 50%;
-  animation: ai-working-pulse 1.1s ease-in-out infinite;
+  animation: ai-step-spin 0.85s linear infinite;
 }
 
-.ai-working strong {
+@keyframes ai-step-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ai-stepcard__body {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ai-stepcard__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ai-stepcard__head strong {
   flex: 0 0 auto;
   font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
 }
 
-.ai-working small {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ink-500);
-  font-size: 10px;
-  text-overflow: ellipsis;
+.ai-stepcard__stage {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  color: var(--thread-700);
+  background: var(--thread-100);
+  border: 1px solid rgba(182, 58, 46, 0.28);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1.5;
   white-space: nowrap;
 }
 
-@keyframes ai-working-pulse {
-  0%,
-  100% {
-    opacity: 0.22;
-  }
+.ai-stepcard__clock {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--ink-300);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
-  50% {
-    opacity: 1;
-  }
+.ai-stepcard__action {
+  margin: 0;
+  color: var(--ink-900);
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ai-stepcard__detail {
+  display: block;
+  overflow: hidden;
+  color: var(--ink-500);
+  font-size: 10px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-draft {
@@ -847,9 +924,23 @@ function toggleEvents(): void {
   font-size: 10px;
 }
 
-.ai-events__toggle {
+/* ---------- 步骤历史 ---------- */
+
+.ai-steps {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding-top: 4px;
+  border-top: 1px dashed var(--ed-line-strong);
+}
+
+.ai-steps__toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   width: 100%;
-  padding: 2px 0;
+  min-width: 0;
+  padding: 3px 2px;
   color: var(--ink-500);
   background: transparent;
   border: 0;
@@ -858,38 +949,168 @@ function toggleEvents(): void {
   cursor: pointer;
 }
 
-.ai-events__toggle span {
-  margin-left: 6px;
-  padding: 0 6px;
-  background: var(--ed-surface-2);
+.ai-steps__toggle:hover {
+  color: var(--thread-700);
+}
+
+.ai-steps--failed .ai-steps__toggle:hover {
+  color: var(--danger);
+}
+
+.ai-steps__caret {
+  flex: 0 0 auto;
+  color: var(--ink-300);
+  font-size: 9px;
+}
+
+.ai-steps__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-steps__flag {
+  margin-left: auto;
+  flex: 0 0 auto;
+  padding: 0 5px;
+  color: var(--danger);
+  background: var(--thread-100);
   border-radius: 999px;
   font-family: var(--font-mono);
   font-size: 9px;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
-.ai-events ol {
+.ai-steps__list {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  margin: 6px 0 0;
-  padding: 0;
-  color: var(--ink-500);
-  font-size: 10.5px;
+  gap: 4px;
+  max-height: 220px;
+  margin: 5px 0 2px;
+  padding: 2px 2px 2px 0;
+  overflow-y: auto;
   list-style: none;
+  scrollbar-width: thin;
 }
 
-.ai-events li {
+.ai-step {
   display: flex;
+  min-width: 0;
+  align-items: flex-start;
   gap: 6px;
+  padding: 2px 0;
 }
 
-.ai-events__seq {
-  flex: 0 0 22px;
+.ai-step--child {
+  padding-left: 15px;
+}
+
+.ai-step__dot {
+  display: grid;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  margin-top: 1px;
+  place-items: center;
+  color: var(--ink-300);
+  background: var(--paper-50);
+  border: 1px solid var(--ed-line);
+  border-radius: 50%;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  line-height: 1;
+}
+
+.ai-step--done > .ai-step__dot {
+  color: var(--success);
+  border-color: rgba(62, 106, 78, 0.45);
+}
+
+.ai-step--failed > .ai-step__dot {
+  color: var(--paper-50);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+.ai-step--skipped > .ai-step__dot {
+  color: var(--ink-300);
+  border-style: dashed;
+}
+
+.ai-step--running > .ai-step__dot {
+  color: var(--thread-600);
+  border-color: var(--thread-600);
+  animation: ai-step-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes ai-step-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+.ai-step__body {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ai-step__title {
+  color: var(--ink-500);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ai-step--stage > .ai-step__body > .ai-step__title,
+.ai-step--turn > .ai-step__body > .ai-step__title {
+  color: var(--ink-900);
+  font-weight: 700;
+}
+
+.ai-step--running > .ai-step__body > .ai-step__title {
+  color: var(--ink-900);
+}
+
+.ai-step--failed > .ai-step__body > .ai-step__title {
+  color: var(--danger);
+}
+
+.ai-step__detail {
+  margin: 0;
+  color: var(--ink-500);
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ai-step--failed > .ai-step__body > .ai-step__detail {
+  color: var(--danger);
+}
+
+.ai-step__time {
+  flex: 0 0 auto;
+  padding-top: 2px;
   color: var(--ink-300);
   font-family: var(--font-mono);
   font-size: 9px;
-  text-align: right;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ai-step--current {
+  background: rgba(182, 58, 46, 0.06);
+  box-shadow: inset 2px 0 0 var(--thread-600);
 }
 
 .ai-panel__error {
@@ -992,6 +1213,10 @@ function toggleEvents(): void {
 @media (max-width: 1023px) {
   .ai-panel {
     padding: 8px 10px;
+  }
+
+  .ai-step--child {
+    padding-left: 10px;
   }
 }
 </style>

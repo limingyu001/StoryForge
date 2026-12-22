@@ -24,6 +24,8 @@ const props = defineProps<{
   draftRevision: number
   conflict: boolean
   recordingLocked?: boolean
+  /** 竖屏剪辑工作台：预览区占满剩余高度（不加这块 ≤1023 的 23dvh 固定高度）。 */
+  portrait?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -47,7 +49,7 @@ const hint = computed(() =>
     ? 'AI 草稿预览'
     : props.conflict
       ? '冲突只读，刷新后继续'
-      : '空格播放 · S 分割 · M 标记',
+      : '点选画面元素直接拖动 · 空格播放',
 )
 
 function togglePlayback(): void {
@@ -70,6 +72,14 @@ function setMonitorMuted(muted: boolean): void {
   previewRef.value?.setMonitorMuted(muted)
 }
 
+function nudgeSelected(deltaX: number, deltaY: number): boolean {
+  return previewRef.value?.nudgeSelected(deltaX, deltaY) ?? false
+}
+
+function cancelKeyboardNudge(): void {
+  previewRef.value?.cancelKeyboardNudge?.()
+}
+
 function handlePlayingChange(value: boolean): void {
   playing.value = value
   emit('update:playing', value)
@@ -85,11 +95,13 @@ defineExpose({
   pausePlayback,
   getPositionMs,
   setMonitorMuted,
+  nudgeSelected,
+  cancelKeyboardNudge,
 })
 </script>
 
 <template>
-  <div class="center-stage">
+  <div class="center-stage" :class="{ 'center-stage--portrait': portrait }">
     <header class="stage-head">
       <div class="stage-head__title">
         <span class="stage-kicker">SEQUENCE</span>
@@ -117,6 +129,9 @@ defineExpose({
         :fonts="fonts"
         :text-styles="textStyles"
         :default-style-id="defaultStyleId"
+        :draft-mode="draftMode"
+        :conflict="conflict"
+        :recording-locked="Boolean(recordingLocked)"
         @update-playhead="emit('update-playhead', $event)"
         @seek-playhead="emit('seek-playhead', $event)"
         @show-shortcuts="emit('show-shortcuts')"
@@ -227,7 +242,7 @@ defineExpose({
   min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
-  overflow: hidden;
+  overflow: visible;
   background: var(--ed-stage);
 }
 
@@ -256,7 +271,7 @@ defineExpose({
   flex: 1 1 auto;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
+  overflow: visible;
   padding: 8px;
   background:
     radial-gradient(circle at 50% 44%, #2b241e 0%, var(--ed-stage) 68%) !important;
@@ -290,6 +305,13 @@ defineExpose({
     height: 23dvh;
     min-height: 126px;
     flex: 0 0 auto;
+  }
+
+  /* 竖屏工作台自己控制预览高度：这里必须让出 flex: 1。 */
+  .center-stage--portrait .preview-dock {
+    height: auto;
+    min-height: 0;
+    flex: 1 1 auto;
   }
 
   .stage-head {

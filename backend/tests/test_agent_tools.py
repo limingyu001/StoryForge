@@ -2076,3 +2076,74 @@ def test_source_range_error_reports_asset_duration(
         assert "asset_duration_ms" in result["error"]["hint"]
     finally:
         ctx.db.close()
+
+
+def test_add_item_video_asset_to_audio_track_explains_asset_type(
+    sqlite_factory,
+    storage,
+    editing_config,
+    project_media,
+    analysis_run,
+) -> None:
+    ctx, _, _, _, draft = _context(
+        sqlite_factory, storage, editing_config, project_media, analysis_run
+    )
+    try:
+        asset = draft.document.assets.items[0]
+        assert asset.type != "audio"
+        box = build_editor_toolbox("fine_cut")
+        added_track = box.call(
+            "add_track", {"type": "audio", "name": "BGM"}, ctx
+        )
+        assert added_track["ok"] is True, added_track
+        audio_track = next(
+            track
+            for track in ctx.current_sequence().tracks
+            if track.type == "audio"
+        )
+        result = box.call(
+            "execute_operations",
+            {
+                "operations": [
+                    {
+                        "op": "add_item",
+                        "payload": {
+                            "kind": "clip",
+                            "asset_id": asset.id,
+                            "track_id": audio_track.id,
+                            "source_in_ms": 0,
+                            "source_out_ms": 2000,
+                            "timeline_start_ms": 0,
+                            "link_audio": False,
+                        },
+                    }
+                ]
+            },
+            ctx,
+        )
+        assert result["ok"] is False
+        issues = result["error"]["issues"]
+        assert any(
+            "只允许在视频轨添加该类片段" in issue and "音频轨" in issue
+            for issue in issues
+        ), issues
+        hint = result["error"]["hint"]
+        assert "音频素材" in hint
+        assert "report_stage" in hint
+    finally:
+        ctx.db.close()
+
+
+def test_search_library_empty_audio_hint_skips_bgm() -> None:
+    class EmptyCatalog:
+        def search(self, **kwargs):
+            return SimpleNamespace(items=[], total=0, stale=False)
+
+    box = build_editor_toolbox("audio")
+    ctx = SimpleNamespace(
+        asset_importer=SimpleNamespace(catalog=EmptyCatalog())
+    )
+    result = box.call("search_library", {"type": "bgm", "query": "婚礼"}, ctx)
+    assert result["ok"] is True, result
+    assert "不要用视频素材" in result["next_hint"]
+    assert "report_stage" in result["next_hint"]
