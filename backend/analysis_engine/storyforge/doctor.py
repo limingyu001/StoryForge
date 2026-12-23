@@ -57,7 +57,11 @@ def check_environment(config: Config, model_settings_path: Path | None = None) -
         print(f"[{'OK' if ok else 'FAIL'}] {name}: {detail}")
 
     report(sys.version_info >= (3, 10), "Python", f"{sys.version.split()[0]} ({sys.executable})")
-    report(sys.prefix != sys.base_prefix, "virtual environment", sys.prefix)
+    # A venv is no longer required: the packaged app runs on an embeddable
+    # unified runtime (sys.prefix == sys.base_prefix). Dependencies below are
+    # checked through importlib.metadata, which works in both layouts.
+    runtime_kind = "venv" if sys.prefix != sys.base_prefix else "unified/embeddable"
+    report(True, "Python runtime", f"{runtime_kind}: {sys.prefix}")
     for package, module in (
         ("numpy", "numpy"),
         ("opencv-python", "cv2"),
@@ -68,8 +72,6 @@ def check_environment(config: Config, model_settings_path: Path | None = None) -
         try:
             imported = importlib.import_module(module)
             version = importlib.metadata.version(package)
-            if module == "numpy" and int(version.split(".")[0]) >= 2:
-                raise RuntimeError("requires NumPy < 2; install requirements.txt")
             if module == "cv2":
                 import numpy as np
 

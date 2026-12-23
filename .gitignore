@@ -1,3 +1,6 @@
+# --- Build / local artifacts ---
+build/
+
 # --- Python ---
 __pycache__/
 *.py[cod]

@@ -1,9 +1,4 @@
-# Direct dependencies. Use Python 3.12 on Windows for the verified baseline.
-# Install together so OpenCV does not upgrade NumPy to 2.x.
-# Model calls go through ../model_gateway (a pure standard-library package);
-# the dashscope SDK is no longer a dependency.
-numpy==1.26.4
-opencv-python==4.11.0.86
-scenedetect==0.7.3
-onnxruntime==1.31.0
-requests==2.34.2
+# The analysis engine now shares the unified runtime dependency set with the
+# backend (single Python 3.12 environment / single site-packages).
+# Source of truth: backend/requirements.txt (lock: backend/requirements-lock.txt).
+-r ../requirements.txt

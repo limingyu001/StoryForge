@@ -1,3 +1,9 @@
+# Unified runtime dependencies for the FastAPI backend and the analysis engine.
+# One Python 3.12 environment / one site-packages serves both sides.
+# Exact transitive versions: backend/requirements-lock.txt
+# Test-only tools: backend/requirements-dev.txt
+
+# --- Backend (FastAPI) ---
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
 SQLAlchemy==2.0.36
@@ -11,4 +17,13 @@ Pillow==11.3.0
 fonttools==4.69.1
 brotli==1.2.1
 httpx==0.28.1
-pytest==8.3.4
+certifi==2026.11.20  # imported directly by app/core/model_gateway_runtime.py
+
+# --- Analysis engine ---
+# opencv-python is kept: scenedetect 0.7.3 hard-imports cv2 at package import and
+# its AdaptiveDetector/SceneManager rely on cv2.resize/cvtColor; replacing it
+# would change deterministic scene boundaries/frame stats (see stage-1 audit).
+opencv-python==4.11.0.86
+scenedetect==0.7.3
+onnxruntime==1.31.0
+requests==2.34.2

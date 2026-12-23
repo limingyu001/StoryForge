@@ -27,20 +27,21 @@ search_index.json      ≤8KB 检索索引：整体摘要、场景摘要/标签�
 
 ### 1. 环境
 
-要求 Windows + Python 3.12，`ffmpeg`/`ffprobe` 在 PATH 中。项目 `.venv` 是标准 venv，**不能直接移动目录**；换机器/换路径后重建：
+要求 Windows + Python 3.12，`ffmpeg`/`ffprobe` 在 PATH 中。分析引擎与后端共用一套 Python 运行时和同一份 site-packages（统一依赖见 `backend/requirements.txt`、精确版本见 `backend/requirements-lock.txt`；`numpy` 已统一为 2.x，`opencv-python` 经审计保留），不再单独维护两套 venv。开发环境重建：
 
 ```powershell
+cd backend
 python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
+.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt -i https://mirrors.aliyun.com/pypi/simple/
 ```
 
-`dashscope` 在当前环境只从阿里云镜像可安装，所以安装命令显式带 `-i`。`numpy` 固定 `<2`，`onnxruntime` 用于 Silero VAD，不安装 torch。
+`onnxruntime` 用于 Silero VAD，不安装 torch。`opencv-python` 保留原因：`scenedetect 0.7.3` 在包入口强制 import cv2，且当前场景检测依赖 `cv2.resize`/`cv2.cvtColor`，移除会改变确定性场景边界与帧统计。
 
 依赖文件说明：
 
-- `requirements.txt`：直接依赖清单，重建 `.venv` 时使用。
-- `requirements-lock.txt`：完整 pip freeze 快照（含传递依赖），需要精确复现版本时使用。
-- 两者都不是运行时读取；`.venv` 已就绪时不需要重新安装。
+- 本目录 `requirements.txt`：通过 `-r ../requirements.txt` 引用统一运行依赖。
+- 本目录 `requirements-lock.txt`：已并入 `backend/requirements-lock.txt`，仅保留指向说明。
+- `doctor.py` 不再要求 venv（兼容可移植的统一嵌入式运行时），依赖通过 `importlib.metadata` 检查。
 
 ### 2. API Key
 

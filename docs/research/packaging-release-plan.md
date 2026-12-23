@@ -208,6 +208,22 @@ Electron 单实例检查 → 读取 `%APPDATA%\StoryForge\app-config.json` 中�
 
 （若保留便携 PostgreSQL 会再增加约 250–350 MB；迁 SQLite 后不需要。）
 
+**阶段一实测（2026-12-23，Windows x64，Python 3.12.4 embeddable + 单一 site-packages，详见 `docs/research/phase1-runtime-report.md`）**
+
+| 组成 | 实测（1 MiB = 1,048,576 B） |
+| --- | --- |
+| embeddable Python 3.12.4 + 启动器 | 21.3 MiB |
+| site-packages（含 OpenCV，numpy 2.5.5 + opencv-python 4.11.0.86） | 290.5 MiB |
+| **统一运行时合计（含 OpenCV，原始 / 清理 `__pycache__` 后）** | **311.8 MiB / 270.7 MiB** |
+| 其中 OpenCV 净贡献（cv2 目录 + dist-info） | 108.3 MiB |
+| 统一运行时合计（不含 OpenCV，原始 / 清理后） | 203.5 MiB / 162.5 MiB |
+| embeddable zip 下载包 | 10.6 MiB |
+| CED 目录（完整内嵌，不量化） | 165.6 MiB |
+| Silero VAD / resvg / frontend dist / 内置资产 | 2.1 / 3.8 / 8.9 / 0.2 MiB |
+| 当前本机 FFmpeg full（ffmpeg + ffprobe，仅参考，阶段四换精简构建） | 434.4 MiB |
+
+OpenCV 审计结论：`scenedetect 0.7.3` 包入口强制 `import cv2`，`SceneManager/AdaptiveDetector` 依赖 `cv2.resize/cvtColor`，移除必须替换场景检测实现且不能保证确定性产物不变，故**保留 OpenCV**（体积计入上表）；若后续仍要移除需另行批准并重新校准。
+
 ### 2.6 数据目录、备份迁移、日志、端口
 
 - **首次数据目录选择**：首次启动显示目录选择（默认 `%LOCALAPPDATA%\StoryForge`，允许选其他盘）；选择结果写入 `%APPDATA%\StoryForge\app-config.json` 并记住；修改数据目录仅保存设置，提示重启生效，不做运行中迁移；程序目录保持只读，数据目录可写，互不混放。
