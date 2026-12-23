@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  fitWallScale,
   getNoteMediaLayout,
   getWallLayout,
   getWallOverflowCount,
@@ -362,5 +363,33 @@ describe('story wall layouts', () => {
     expect(pickWallPlan(8, 182, 658).shape).toBe('tall')
     // 还没量到尺寸时按宽版处理
     expect(pickWallPlan(7, 0, 0).shape).toBe('wide')
+  })
+
+  it('keeps the tall composition in portrait walls so cards fill the width and the wall scrolls', () => {
+    // 手机竖屏（高 ≥ 宽）一律用竖版构图，不再为了塞进一屏去挑宽版。
+    for (const count of [4, 5, 6, 7, 8, 10]) {
+      expect(pickWallPlan(count, 402, 640).shape, `${count} projects`).toBe('tall')
+    }
+    // 竖屏下按墙宽铺满：10 个项目的 600 宽画布在 402 宽的墙上应缩到 402/600 ≈ 0.67，
+    // 而不是被高度压到 (640-52-56)/2512 ≈ 0.21 那种看不清的尺寸。
+    const tall = pickWallPlan(10, 402, 640)
+    const scale = fitWallScale(tall.layout, 402, 640, tall.shape)
+    expect(scale).toBeCloseTo(402 / tall.layout.width, 5)
+    // 画布按宽度缩放后比墙面高 → 交给墙面纵向滚动，而不是继续缩小。
+    expect(tall.layout.height * scale).toBeGreaterThan(640)
+    // 横屏仍然按整块画布装下的比例缩放，不产生额外滚动。
+    const wide = pickWallPlan(10, 1160, 560)
+    const wideScale = fitWallScale(wide.layout, 1160, 560, wide.shape)
+    expect(wideScale).toBeCloseTo(Math.min(1160 / wide.layout.width, 560 / wide.layout.height), 5)
+    expect(wide.layout.height * wideScale).toBeLessThanOrEqual(560 + 0.01)
+    // 横屏时哪怕选了竖版构图，也仍按整块装下的比例（避免莫名出现纵向滚动），并受 minScale 兜底。
+    const landscapeTall = fitWallScale(tall.layout, 748, 510, 'tall')
+    expect(landscapeTall).toBeCloseTo(
+      Math.max(
+        tall.layout.minScale,
+        Math.min(748 / tall.layout.width, 510 / tall.layout.height),
+      ),
+      5,
+    )
   })
 })

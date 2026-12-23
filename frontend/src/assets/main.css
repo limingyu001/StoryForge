@@ -188,8 +188,32 @@ body,
   min-height: 100%;
 }
 
+/* 根滚动条隐藏：它占的 10px 槽位会露出滚动条底色（右侧那条竖条），
+   还会把 fixed 的底部 tabbar 截掉一截。文档照常滚动（滚轮 / 触控 / 键盘），
+   只是不再画滚动条；内部滚动容器（侧栏、抽屉、时间线等）仍保留自己的滚动条。 */
 html {
-  background: var(--cork-700);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  background: var(--cork-500);
+}
+
+html::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+html:has(.settings-page),
+html:has(.projects-page) {
+  background: #d2a878;
+}
+
+html:has(.detail-view) {
+  background: #eadbc2;
+}
+
+html:has(.editor-view) {
+  background: var(--ed-bg);
 }
 
 body {

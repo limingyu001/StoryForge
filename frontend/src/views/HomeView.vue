@@ -88,7 +88,11 @@ const plan = computed(() =>
   pickWallPlan(wallDebug.count.value, stageWidth.value, stageHeight.value),
 )
 const layout = computed(() => plan.value.layout)
-const scale = computed(() => fitWallScale(layout.value, stageWidth.value, stageHeight.value))
+const scale = computed(() =>
+  fitWallScale(layout.value, stageWidth.value, stageHeight.value, plan.value.shape),
+)
+/** 竖版构图的画布通常比一屏高：按墙宽铺满后靠墙面向下滚动浏览。 */
+const wallScrolls = computed(() => scale.value * layout.value.height > stageHeight.value + 1)
 /** 超出版式表上限的真实项目不截断数据，只在桌面留一张小票根提示。 */
 const hiddenProjectCount = computed(() => getWallOverflowCount(wallDebug.count.value))
 
@@ -121,22 +125,22 @@ function handleCreated(project: Project): void {
 <template>
   <div class="story-wall">
     <div
-      ref="stageEl"
       class="wall-stage"
       :style="{ backgroundImage: `url('${CORK_TEXTURE_URL}')` }"
     >
-      <p v-if="firstLoading" class="wall-loading" role="status">正在把故事钉上墙…</p>
+      <div ref="stageEl" class="wall-scroll" :class="{ 'wall-scroll--scroll': wallScrolls }">
+        <p v-if="firstLoading" class="wall-loading" role="status">正在把故事钉上墙…</p>
 
-      <section v-else-if="store.listError && isEmpty" class="wall-fault" role="alert">
-        <span class="wall-fault__mark" aria-hidden="true">!</span>
-        <div class="wall-fault__copy">
-          <strong>故事墙没加载出来</strong>
-          <p>{{ store.listError }}</p>
-        </div>
-        <button type="button" class="wall-fault__retry" @click="store.loadProjects()">重试</button>
-      </section>
+        <section v-else-if="store.listError && isEmpty" class="wall-fault" role="alert">
+          <span class="wall-fault__mark" aria-hidden="true">!</span>
+          <div class="wall-fault__copy">
+            <strong>故事墙没加载出来</strong>
+            <p>{{ store.listError }}</p>
+          </div>
+          <button type="button" class="wall-fault__retry" @click="store.loadProjects()">重试</button>
+        </section>
 
-      <div v-else class="wall-frame" :style="frameStyle">
+        <div v-else class="wall-frame" :style="frameStyle">
         <StoryWallCanvas :layout="layout" :scale="scale" :captions="resolvedCaptions">
           <template #default="{ boxStyle }">
             <header
@@ -185,6 +189,7 @@ function handleCreated(project: Project): void {
 
           </template>
         </StoryWallCanvas>
+        </div>
       </div>
     </div>
 
@@ -226,8 +231,25 @@ function handleCreated(project: Project): void {
 
 /* ---------- 软木板 ---------- */
 
+/* 墙面本体：只负责软木板纹理与光照/暗角。它不滚动，所以暗角不会跟着内容跑。
+   真正的滚动发生在外层 .wall-scroll 上。 */
 .wall-stage {
   position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow: hidden;
+  background-color: var(--cork-500);
+  background-repeat: repeat;
+  background-position: center;
+  background-size: 640px 640px;
+}
+
+/* 滚动容器：竖屏长画布在这里上下滚动；横屏内容一屏装得下，不滚动。 */
+.wall-scroll {
+  position: relative;
+  z-index: 1;
   display: flex;
   min-height: 0;
   flex: 1 1 auto;
@@ -236,10 +258,22 @@ function handleCreated(project: Project): void {
   /* 留一圈余量：便签旋转后探出画布的角不会顶到裁切边 */
   padding: 26px 30px;
   overflow: auto;
-  background-color: var(--cork-500);
-  background-repeat: repeat;
-  background-position: center;
-  background-size: 640px 640px;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.wall-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 竖屏长画布：从顶部开始、上下滚动浏览。
+   flex 的 align-items:center 在内容溢出时会顶掉顶部（滚不到最上面），这里改成顶对齐。 */
+.wall-scroll--scroll {
+  align-items: flex-start;
+  justify-content: center;
 }
 
 /* 墙面的受光与暗角：盖在纹理之上，不拦截点击。
@@ -509,7 +543,7 @@ function handleCreated(project: Project): void {
     --desk-h: 92px;
   }
 
-  .wall-stage {
+  .wall-scroll {
     padding: 16px 14px;
   }
 

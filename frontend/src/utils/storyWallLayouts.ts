@@ -2090,25 +2090,41 @@ export function getWallOverflowCount(count: number): number {
 /**
  * 按项目数量 + 当前可用区域，挑出能放得最大的那张版式。
  *
- * wide / tall 都取一次真实的版式（某种形状缺版式时 getWallLayout 会自动回退），
- * 各自算一下在这块区域里能缩放到多大，谁大用谁；一样大时优先 wide。
- * 不再按固定的画布比例去估：竖版画布为了排下 3 张便签改了高度，也能选对。
+ * - 竖屏墙面（可用区域高 ≥ 宽）：直接用竖版构图。竖版画布本身比屏幕高，
+ *   按墙宽铺满后靠墙面内部纵向滚动，不再为了塞进一屏把便签压得特别小。
+ * - 横屏墙面：比较两种构图按整块画布缩放后谁放得更大，一样大时优先 wide。
+ *   比较时用还没夹 minScale / maxScale 的原始比例：手机那种很窄的墙面，
+ *   宽版会被 minScale 托到比墙还宽（要横向滚动），不能拿夹完的数来比大小。
  */
 export function pickWallPlan(count: number, width: number, height: number): WallPlan {
   if (width <= 0 || height <= 0) return getWallLayout(count, 'wide')
   const wide = getWallLayout(count, 'wide')
   const tall = getWallLayout(count, 'tall')
   if (wide.layout === tall.layout) return wide
-  // 用还没夹 minScale / maxScale 的原始适配比例比：手机那种很窄的墙面，
-  // 宽版会被 minScale 托到比墙还宽（要横向滚动），不能拿夹完的数来比大小。
+  if (height >= width && tall.shape === 'tall') return tall
   const fit = (layout: WallLayout): number =>
     Math.min(width / layout.width, height / layout.height)
   return fit(tall.layout) > fit(wide.layout) ? tall : wide
 }
 
-/** 整块画布的缩放：宽高都装得下，取两者里小的那个，并夹在版式允许的范围内。 */
-export function fitWallScale(layout: WallLayout, width: number, height: number): number {
+/**
+ * 整块画布的缩放。
+ *
+ * - 横屏墙面：宽高都要装得下，取两者里小的那个，整面墙一屏看完。
+ * - 竖屏墙面 + 竖版构图：只按墙面宽度铺满——卡片尽量占满宽度，剩下的高度交给墙面纵向滚动。
+ *   （横屏时即便用了竖版构图，也仍然按整块装下的比例来，避免莫名多出纵向滚动。）
+ * 都夹在版式允许的 [minScale, maxScale] 范围内。
+ */
+export function fitWallScale(
+  layout: WallLayout,
+  width: number,
+  height: number,
+  shape: WallShape = 'wide',
+): number {
   if (width <= 0 || height <= 0) return layout.minScale
-  const raw = Math.min(width / layout.width, height / layout.height)
+  const fillWidth = shape === 'tall' && height >= width
+  const raw = fillWidth
+    ? width / layout.width
+    : Math.min(width / layout.width, height / layout.height)
   return Math.min(layout.maxScale, Math.max(layout.minScale, raw))
 }
