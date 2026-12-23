@@ -25,6 +25,9 @@ os.environ.setdefault("AUTO_CREATE_TABLES", "false")
 # Model settings are the single source of truth; tests must never touch the
 # developer's real storage/model_settings.json.
 os.environ.setdefault("MODEL_SETTINGS_FILE", str(TMP_DIR / "model_settings.json"))
+# Isolate the new data-directory contract from the developer's real folders.
+os.environ.setdefault("STORYFORGE_DATA_DIR", str(TMP_DIR / "data"))
+os.environ.setdefault("STORYFORGE_APP_CONFIG", str(TMP_DIR / "app-config.json"))
 
 import pytest  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402

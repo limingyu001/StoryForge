@@ -21,6 +21,7 @@ from app.core.exceptions import (
     EditingProjectBusyError,
 )
 from app.editing.ids import new_id
+from app.editing.paths import normalize_document_paths
 from app.editing.schema import EditingDocument, LastWrite
 from app.editing.time import utc_now_iso
 from app.editing.undo_history import UndoHistory
@@ -141,7 +142,7 @@ class EditingStore:
                 return None
             text = path.read_text(encoding="utf-8-sig")
             payload = json.loads(text)
-            document = EditingDocument.model_validate(payload)
+            document = normalize_document_paths(EditingDocument.model_validate(payload))
             if document.project_id != project_id:
                 logger.warning(
                     "Editing document project_id %s does not match directory %s",
@@ -171,6 +172,7 @@ class EditingStore:
         Returns the serialized payload so callers that also need a diff/changelog
         do not have to ``model_dump`` the document a second time.
         """
+        document = normalize_document_paths(document)
         payload = document.model_dump(mode="json")
         if _contains_nonfinite(payload):
             # pydantic would serialize NaN/Infinity as null, which cannot be

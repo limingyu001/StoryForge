@@ -23,6 +23,7 @@ from model_gateway.purposes import PURPOSE_ORDER
 from model_gateway.settings_store import (
     SCHEMA_VERSION,
     ModelSettingsStore,
+    empty_asset_library,
     empty_settings,
     normalize_base_url,
 )
@@ -269,6 +270,25 @@ def build_legacy_settings(
     return payload
 
 
+def build_default_settings() -> dict[str, Any]:
+    """Default schema-v2 settings for a fresh data directory.
+
+    Presets the DashScope/MiMo default base URLs and models for all six
+    purposes with empty API keys. It never reads .env, api_keys.json or
+    analysis_engine/config.json, so developer credentials are never copied.
+    """
+    payload = build_legacy_settings()
+    payload["schema_version"] = SCHEMA_VERSION
+    payload["legacy_migrated_at"] = None
+    payload["legacy_sources"] = []
+    for entry in payload["purposes"].values():
+        if isinstance(entry, dict):
+            entry["api_key"] = ""
+            entry["source"] = "settings"
+    payload["asset_library"] = empty_asset_library()
+    return payload
+
+
 def migrate_legacy_model_settings(
     store: ModelSettingsStore,
     *,
@@ -302,6 +322,7 @@ def migrate_legacy_model_settings(
 
 
 __all__ = [
+    "build_default_settings",
     "build_legacy_settings",
     "migrate_legacy_model_settings",
 ]

@@ -65,7 +65,13 @@ def run_legacy_migration(settings: Settings, store: ModelSettingsStore) -> bool:
 
 
 def ensure_model_gateway(settings: Settings | None = None) -> Gateway:
-    """Configure the store + gateway once and make sure migration ran."""
+    """Configure the store + gateway once; never copy developer keys.
+
+    A missing model_settings.json in a fresh data directory is initialised with
+    the default schema-v2 template (preset base URLs/models, empty API keys).
+    The legacy .env / api_keys.json migration is only run explicitly by the
+    legacy-data import flow, never automatically on startup.
+    """
 
     global _SETUP_DONE
     settings = settings or get_settings()
@@ -73,15 +79,22 @@ def ensure_model_gateway(settings: Settings | None = None) -> Gateway:
         if _SETUP_DONE:
             return get_gateway()
         store = configure_store(settings.model_settings_file)
-        try:
-            migrated = run_legacy_migration(settings, store)
-        except Exception:  # noqa: BLE001 - never block startup on migration
-            logger.exception("Legacy model settings migration failed")
-            migrated = False
+        created = False
+        if not store.exists():
+            try:
+                from model_gateway.legacy_migrate import build_default_settings
+
+                store.write_atomic(build_default_settings())
+                created = True
+            except Exception:  # noqa: BLE001 - never block startup on defaults
+                logger.exception("Could not create default model settings")
         configure_gateway(Gateway(store=store, transport=HttpxTransport(shared_httpx_client())))
         _SETUP_DONE = True
-        if migrated:
-            logger.info("Model settings initialised from legacy configuration")
+        if created:
+            logger.info(
+                "Default model settings created at %s (no API keys configured)",
+                store.path,
+            )
         elif not store.exists():
             logger.warning(
                 "Model settings file %s does not exist; model calls will report "

@@ -21,7 +21,11 @@ from model_gateway.errors import (
 )
 from model_gateway.gateway import Gateway, configure_gateway, get_gateway, reset_gateway
 from model_gateway.imaging import build_content, build_image_part
-from model_gateway.legacy_migrate import build_legacy_settings, migrate_legacy_model_settings
+from model_gateway.legacy_migrate import (
+    build_default_settings,
+    build_legacy_settings,
+    migrate_legacy_model_settings,
+)
 from model_gateway.purposes import (
     PURPOSE_DESCRIPTIONS,
     PURPOSE_LABELS,
@@ -104,6 +108,7 @@ __all__ = [
     "bootstrap_store",
     "build_content",
     "build_image_part",
+    "build_default_settings",
     "build_legacy_settings",
     "catalog_payload",
     "configure_gateway",

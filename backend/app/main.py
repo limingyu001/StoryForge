@@ -1,9 +1,11 @@
 import logging
+import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.api.deps import (
     get_analysis_service,
@@ -28,10 +30,12 @@ from app.api.routes import (
     model_settings,
     projects,
     settings_asset_library,
+    system,
 )
 from app.agent.errors import AgentError
 from app.asset_library.routes import router as asset_library_router
 from app.core.config import get_settings
+from app.core.data_layout import ensure_data_layout
 from app.core.exceptions import (
     AnalysisConflictError,
     AnalysisNotFoundError,
@@ -45,6 +49,7 @@ from app.core.exceptions import (
 )
 from app.db.init_db import init_db
 from app.services.analysis_engine import AnalysisEngineError
+from app.core.startup_check import run_startup_self_check
 from app.services.embedding_service import EmbeddingError
 from model_gateway.errors import ModelGatewayError
 
@@ -59,8 +64,8 @@ logging.basicConfig(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Fail fast at startup if the storage root or database is unusable.
-    settings.storage_root.mkdir(parents=True, exist_ok=True)
+    # Fail fast at startup if the data directory or database is unusable.
+    ensure_data_layout(settings)
     if settings.auto_create_tables:
         init_db()
     # Model settings live in storage/model_settings.json. On the very first
@@ -95,6 +100,8 @@ async def lifespan(app: FastAPI):
         logger.exception("Could not recover interrupted agent turns")
     # Mark interrupted runs failed and re-enqueue queued ones.
     get_analysis_service().recover_on_startup()
+    run_startup_self_check(settings)
+    logger.info("Data dir: %s", settings.data_dir)
     logger.info("Storage root: %s", settings.storage_root)
     yield
     # A closed ThreadPoolExecutor cannot be reused. Clearing the dependency
@@ -269,12 +276,77 @@ app.include_router(agent.router, prefix=settings.api_prefix)
 app.include_router(analysis.router, prefix=settings.api_prefix)
 app.include_router(model_settings.router, prefix=settings.api_prefix)
 app.include_router(settings_asset_library.router, prefix=settings.api_prefix)
+app.include_router(system.router, prefix=settings.api_prefix)
 
 
-@app.get("/", include_in_schema=False)
-def root() -> dict[str, str]:
-    return {
-        "name": settings.app_name,
-        "version": settings.app_version,
-        "docs": "/docs",
-    }
+INDEX_CACHE_CONTROL = "no-cache, no-store, must-revalidate"
+IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
+_API_RESERVED_SEGMENTS = {"api", "docs", "redoc", "openapi.json"}
+_HASHED_ASSET_NAME = re.compile(r"-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$")
+
+
+def _static_cache_control(relative: Path) -> str:
+    if "assets" in relative.parts or _HASHED_ASSET_NAME.search(relative.name):
+        return IMMUTABLE_CACHE_CONTROL
+    return "no-cache"
+
+
+def _is_reserved_path(path: str) -> bool:
+    current = get_settings()
+    api_prefix = current.api_prefix.rstrip("/") or "/api"
+    if path == api_prefix or path.startswith(api_prefix + "/"):
+        return True
+    first = path.strip("/").split("/", 1)[0] if path.strip("/") else ""
+    return first in _API_RESERVED_SEGMENTS
+
+
+@app.middleware("http")
+async def spa_fallback(request: Request, call_next):
+    """Serve frontend/dist (with SPA fallback) for non-API GET/HEAD requests.
+
+    A middleware (instead of a catch-all route) keeps FastAPI's normal routing
+    semantics for unknown /api paths (404) and wrong methods (405).
+    """
+    path = request.url.path
+    if request.method not in ("GET", "HEAD") or _is_reserved_path(path):
+        return await call_next(request)
+
+    current = get_settings()
+    dist = Path(current.frontend_dist_dir).resolve()
+    relative_path = path.lstrip("/")
+    segments = [segment for segment in relative_path.split("/") if segment]
+    if not dist.is_dir():
+        if not segments:
+            return JSONResponse(
+                {
+                    "name": current.app_name,
+                    "version": current.app_version,
+                    "docs": "/docs",
+                }
+            )
+        return await call_next(request)
+
+    if segments:
+        candidate = (dist / relative_path).resolve()
+        try:
+            relative = candidate.relative_to(dist)
+        except ValueError:
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        if candidate.is_file():
+            return FileResponse(
+                candidate,
+                headers={"Cache-Control": _static_cache_control(relative)},
+            )
+
+    index = dist / "index.html"
+    if index.is_file():
+        return FileResponse(
+            index,
+            media_type="text/html; charset=utf-8",
+            headers={
+                "Cache-Control": INDEX_CACHE_CONTROL,
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
+    return await call_next(request)

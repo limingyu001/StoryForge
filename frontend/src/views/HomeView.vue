@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import CreateProjectDialog from '@/components/CreateProjectDialog.vue'
+import ModelKeyNotice from '@/components/settings/ModelKeyNotice.vue'
 import NewStoryNote from '@/components/story/NewStoryNote.vue'
 import StoryDesk from '@/components/story/StoryDesk.vue'
 import StoryNote from '@/components/story/StoryNote.vue'
@@ -124,6 +125,7 @@ function handleCreated(project: Project): void {
 
 <template>
   <div class="story-wall">
+    <ModelKeyNotice />
     <div
       class="wall-stage"
       :style="{ backgroundImage: `url('${CORK_TEXTURE_URL}')` }"

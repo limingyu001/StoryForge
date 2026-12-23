@@ -1,9 +1,12 @@
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core import paths
 
 # backend/app/core/config.py -> backend/
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -11,11 +14,14 @@ PROJECT_ROOT = BACKEND_DIR.parent
 
 
 class Settings(BaseSettings):
-    """Runtime configuration, loaded from environment variables and backend/.env."""
+    """Runtime configuration from environment variables and defaults.
+
+    ``backend/.env`` is no longer read: desktop runs inject STORYFORGE_DATA_DIR
+    (and other paths) as environment variables, and a fresh data directory
+    never inherits developer credentials.
+    """
 
     model_config = SettingsConfigDict(
-        env_file=BACKEND_DIR / ".env",
-        env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
     )
@@ -25,7 +31,17 @@ class Settings(BaseSettings):
     debug: bool = False
     api_prefix: str = "/api"
 
-    # SQLite database is the default runtime store; pgvector is no longer used.
+    # Read-only program resources (contains frontend/dist, seed templates).
+    app_home: Path = PROJECT_ROOT
+    # Writable user data directory; resolved from STORYFORGE_DATA_DIR >
+    # app-config.json data_dir > %LOCALAPPDATA%/StoryForge when not set.
+    data_dir: Path = PROJECT_ROOT / "storage"
+    log_dir: Path | None = None
+    crash_dir: Path | None = None
+    backups_dir: Path | None = None
+    frontend_dist_dir: Path | None = None
+
+    # SQLite database derived from data_dir unless DATABASE_URL is explicit.
     database_url: str = (
         f"sqlite+pysqlite:///{(PROJECT_ROOT / 'storage' / 'storyforge.db').as_posix()}"
     )
@@ -269,6 +285,61 @@ class Settings(BaseSettings):
         if not value.is_absolute():
             return (BACKEND_DIR / value).resolve()
         return value.resolve()
+
+    @model_validator(mode="after")
+    def apply_data_layout(self) -> "Settings":
+        """Derive every writable path from data_dir unless explicitly overridden."""
+        explicit_fields = set(self.model_fields_set)
+        env_keys = {key.upper() for key in os.environ}
+
+        def explicit(name: str) -> bool:
+            return name in explicit_fields or name.upper() in env_keys
+
+        app_home = self.app_home.expanduser()
+        if not app_home.is_absolute():
+            app_home = PROJECT_ROOT / app_home
+        self.app_home = app_home.resolve()
+
+        if "data_dir" in explicit_fields:
+            data_dir = self.data_dir.expanduser()
+            if not data_dir.is_absolute():
+                raise ValueError("data_dir 必须是绝对路径")
+            self.data_dir = data_dir.resolve()
+        else:
+            self.data_dir = paths.resolve_data_dir()
+
+        if not explicit("storage_root"):
+            self.storage_root = self.data_dir / "projects"
+        if not explicit("asset_library_dir"):
+            self.asset_library_dir = self.data_dir / "asset_library"
+        if not explicit("asset_library_cache_dir"):
+            self.asset_library_cache_dir = self.data_dir / "asset_library_cache"
+        if not explicit("model_settings_file"):
+            self.model_settings_file = self.data_dir / "model_settings.json"
+        if not explicit("database_url"):
+            self.database_url = (
+                f"sqlite+pysqlite:///{(self.data_dir / 'storyforge.db').as_posix()}"
+            )
+
+        def resolve_under_data(value: Path | None, name: str) -> Path:
+            if value is None:
+                return self.data_dir / name
+            candidate = Path(value).expanduser()
+            if not candidate.is_absolute():
+                candidate = self.data_dir / candidate
+            return candidate.resolve()
+
+        self.log_dir = resolve_under_data(self.log_dir, "logs")
+        self.crash_dir = resolve_under_data(self.crash_dir, "crash")
+        self.backups_dir = resolve_under_data(self.backups_dir, "backups")
+        if self.frontend_dist_dir is None:
+            self.frontend_dist_dir = (self.app_home / "frontend" / "dist").resolve()
+        else:
+            candidate = Path(self.frontend_dist_dir).expanduser()
+            if not candidate.is_absolute():
+                candidate = self.app_home / candidate
+            self.frontend_dist_dir = candidate.resolve()
+        return self
 
     def _analysis_api_keys(self) -> dict:
         """LEGACY: read analysis_engine/api_keys.json for the one-time migration.

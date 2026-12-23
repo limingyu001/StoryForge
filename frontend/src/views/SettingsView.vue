@@ -3,6 +3,8 @@ import { ref } from 'vue'
 
 import BackButton from '@/components/BackButton.vue'
 import AssetLibrarySettingsSection from '@/components/settings/AssetLibrarySettingsSection.vue'
+import DataDirectorySection from '@/components/settings/DataDirectorySection.vue'
+import ModelKeyNotice from '@/components/settings/ModelKeyNotice.vue'
 import ModelSettingsSection from '@/components/settings/ModelSettingsSection.vue'
 import { SETTINGS_TABS, resolveSettingsTabKey } from '@/utils/settingsTabs'
 import type { SettingsTabId } from '@/utils/settingsTabs'
@@ -40,6 +42,8 @@ function onTabKeydown(event: KeyboardEvent): void {
         </p>
       </header>
 
+      <ModelKeyNotice />
+
       <div class="settings-tabs" role="tablist" aria-label="设置分区">
         <button
           v-for="tab in tabs"
@@ -67,6 +71,9 @@ function onTabKeydown(event: KeyboardEvent): void {
           role="tabpanel"
           aria-labelledby="settings-tab-models"
         >
+          <p class="settings-capability-guide">
+            AI 能力与用途：导演 / 剪辑 Agent → 导演、剪辑；视频与图片分析 → 视觉（有音轨还需 ASR）；语义检索 → 向量；配音 → TTS。未填写 Key 不影响本地剪辑与导出。
+          </p>
           <ModelSettingsSection />
         </section>
 
@@ -80,6 +87,8 @@ function onTabKeydown(event: KeyboardEvent): void {
           <AssetLibrarySettingsSection />
         </section>
       </div>
+
+      <DataDirectorySection />
     </main>
   </div>
 </template>
@@ -102,6 +111,15 @@ function onTabKeydown(event: KeyboardEvent): void {
   width: min(1180px, 100%);
   margin: 0 auto;
   padding: 34px 26px 56px;
+}
+
+.settings-capability-guide {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  background: rgba(255, 255, 255, 0.55);
+  border-left: 3px solid var(--thread-600, #9a6720);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .settings-head {
