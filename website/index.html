@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="no-js">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StoryForge · 把一堆素材，钉成一个故事 | AI 智能自动剪辑软件</title>
+  <meta name="description" content="StoryForge 是一款 Windows 本地运行的 AI 智能自动剪辑软件：导演与剪辑双 Agent、素材理解与语义检索、多轨时间线工作台、逐帧渲染导出 MP4。安装包约 434 MB，网盘下载。">
+  <meta name="theme-color" content="#b98653">
+  <link rel="icon" type="image/png" href="assets/img/icon.png">
+  <link rel="stylesheet" href="assets/css/styles.css">
+  <script>document.documentElement.className = 'js';</script>
+  <script src="assets/js/main.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+
+  <header class="site-header" id="top">
+    <div class="wrap site-header__inner">
+      <a class="brand" href="#top" aria-label="StoryForge 返回顶部">
+        <img class="brand__icon" src="assets/img/icon.png" width="36" height="36" alt="">
+        <span class="brand__text">
+          <span class="brand__name">StoryForge</span>
+          <span class="brand__tag">AI 剪辑台</span>
+        </span>
+      </a>
+
+      <nav class="site-nav" aria-label="页面导航">
+        <a href="#features">能力</a>
+        <a href="#workflow">工作流</a>
+        <a href="#screenshots">界面</a>
+        <a href="#requirements">系统要求</a>
+        <a href="#install">安装配置</a>
+      </nav>
+
+      <a class="btn btn--download btn--small" href="https://cloud.189.cn/web/share?code=iiAreuuaMRBv" target="_blank" rel="noopener noreferrer">
+        <svg class="btn__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5v9.2m0 0 3.4-3.4M10 11.7 6.6 8.3M3.5 13.6v2.1c0 .8.6 1.4 1.4 1.4h10.2c.8 0 1.4-.6 1.4-1.4v-2.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        网盘下载 · 约 434 MB
+      </a>
+    </div>
+
+    <nav class="mobile-nav" aria-label="移动端导航">
+      <a href="#features">能力</a>
+      <a href="#workflow">工作流</a>
+      <a href="#screenshots">界面</a>
+      <a href="#requirements">系统要求</a>
+      <a href="#install">安装配置</a>
+      <a href="#download">下载</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- ================= HERO ================= -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero__inner">
+        <div class="hero__copy">
+          <p class="hero__kicker">
+            <span class="badge-ink">STORYFORGE 0.1.0</span>
+            <span class="kicker-line" aria-hidden="true"></span>
+            分镜墙上的 AI 剪辑台
+          </p>
+          <h1 id="hero-title">
+            把一堆素材，<br>
+            钉成一个<span class="hl">故事<svg class="hl__underline" viewBox="0 0 220 16" preserveAspectRatio="none" aria-hidden="true"><path d="M4 9.5C42 4.5 88 12 132 7.5s58-2.5 84 1.5M22 13c48-4 94 1 140-2.5" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/></svg></span>。
+          </h1>
+          <p class="hero__lede">
+            StoryForge 是一款本地运行的 AI 智能自动剪辑软件：导演 Agent 定故事，剪辑 Agent 落时间线，你在多轨工作台上精修，最后一键导出 MP4。
+          </p>
+
+          <div class="hero__actions">
+            <a class="btn btn--download btn--big" href="https://cloud.189.cn/web/share?code=iiAreuuaMRBv" target="_blank" rel="noopener noreferrer">
+              <svg class="btn__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5v9.2m0 0 3.4-3.4M10 11.7 6.6 8.3M3.5 13.6v2.1c0 .8.6 1.4 1.4 1.4h10.2c.8 0 1.4-.6 1.4-1.4v-2.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              网盘下载 · 约 434 MB
+            </a>
+            <a class="link-hand" href="#workflow">
+              看看它怎么剪
+              <svg viewBox="0 0 34 14" aria-hidden="true"><path d="M2 7h27m0 0-6-5m6 5-6 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+          </div>
+
+          <ul class="hero__tags" aria-label="产品特点">
+            <li>导演 + 剪辑双 Agent</li>
+            <li>本地多轨工作台</li>
+            <li>内置 Python / FFmpeg</li>
+          </ul>
+
+          <p class="hero__platform">Windows 10 / 11 x64 · 安装包约 434 MB · 天翼云盘下载</p>
+        </div>
+
+        <div class="hero__collage" aria-label="StoryForge 故事墙首页截图与便签">
+          <img class="hero__film" src="assets/img/decor/film-strip.png" width="619" height="244" alt="" aria-hidden="true">
+
+          <figure class="polaroid">
+            <span class="pin pin--polaroid" aria-hidden="true"><img src="assets/img/decor/red-pin.png" width="54" height="54" alt=""></span>
+            <button class="polaroid__img" type="button" data-lightbox="assets/img/screenshots/home-story-wall.png" data-caption="故事墙首页 · 真实界面截图">
+              <img src="assets/img/screenshots/home-story-wall.png" width="1424" height="835" alt="StoryForge 故事墙首页真实界面截图：软木板中央钉着“开始新故事”便签，顶部提示未配置模型 API Key">
+              <span class="polaroid__zoom">点击看大图</span>
+            </button>
+            <figcaption><span>FIG. 01</span> 故事墙首页 · 真实截图</figcaption>
+          </figure>
+
+          <div class="hero__notes">
+            <div class="mini-note mini-note--yellow">
+              <span class="mini-note__tape" aria-hidden="true"></span>
+              <span class="mini-note__role">导演 Agent</span>
+              <p>先想清楚怎么讲：段落、时长、倾向素材。</p>
+            </div>
+            <div class="mini-note mini-note--pink">
+              <span class="mini-note__role">剪辑 Agent</span>
+              <p>只改草稿，按阶段把镜头落进时间线。</p>
+            </div>
+          </div>
+
+          <p class="hand-note">
+            <img src="assets/img/decor/doodle-08.png" width="78" height="46" alt="" aria-hidden="true">
+            <span>AI 只改草稿，校验通过才上正式时间线。</span>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= FILM MARQUEE ================= -->
+    <div class="film-band" aria-hidden="true">
+      <div class="film-band__track">
+        <span>素材上传</span><i></i>
+        <span>视频理解</span><i></i>
+        <span>语义检索</span><i></i>
+        <span>导演规划</span><i></i>
+        <span>剪辑执行</span><i></i>
+        <span>人工精修</span><i></i>
+        <span>成片导出</span><i></i>
+        <span>素材上传</span><i></i>
+        <span>视频理解</span><i></i>
+        <span>语义检索</span><i></i>
+        <span>导演规划</span><i></i>
+        <span>剪辑执行</span><i></i>
+        <span>人工精修</span><i></i>
+        <span>成片导出</span><i></i>
+      </div>
+    </div>
+
+    <!-- ================= FEATURES ================= -->
+    <section class="section features" id="features">
+      <div class="wrap">
+        <header class="sec-head">
+          <div class="sec-head__main">
+            <p class="kicker">01 / 能力清单</p>
+            <h2>不是一键生成的黑盒，<br>是一间你能接手的剪辑室。</h2>
+          </div>
+          <p class="sec-lede">从素材理解到成片导出都在本地完成；AI 负责规划和执行，你随时可以接管多轨时间线。</p>
+        </header>
+
+        <div class="feature-grid">
+          <!-- 双 Agent -->
+          <article class="paper-card agents-card reveal">
+            <span class="tape tape--top" aria-hidden="true"><img src="assets/img/decor/tape-04.png" width="150" height="38" alt=""></span>
+            <header class="card-head">
+              <span class="card-no">A / 01 · 双 Agent</span>
+              <h3>导演定结构，剪辑落时间线</h3>
+            </header>
+            <p class="card-text">
+              导演 Agent 读懂需求和素材，产出段落级故事板、精确镜头表或一条局部指令；剪辑 Agent 只在服务端草稿上动手，按需执行 S1–S5，阶段结束由系统校验后提交 checkpoint。
+            </p>
+
+            <div class="role-flow" aria-hidden="true">
+              <div class="role-chip role-chip--director"><b>导演</b><small>怎么讲</small></div>
+              <div class="role-link"><i></i><em>导演产物</em><i></i></div>
+              <div class="role-chip role-chip--editor"><b>剪辑</b><small>怎么落</small></div>
+            </div>
+
+            <div class="mode-tabs" role="tablist" aria-label="导演 Agent 的三种产物">
+              <button class="mode-tab is-active" type="button" role="tab" id="tab-storyboard" aria-selected="true" aria-controls="mode-storyboard" data-mode-tab="storyboard">Storyboard</button>
+              <button class="mode-tab" type="button" role="tab" id="tab-shotslist" aria-selected="false" aria-controls="mode-shotslist" tabindex="-1" data-mode-tab="shotslist">ShotsList</button>
+              <button class="mode-tab" type="button" role="tab" id="tab-instruction" aria-selected="false" aria-controls="mode-instruction" tabindex="-1" data-mode-tab="instruction">Instruction</button>
+            </div>
+            <div class="mode-panels">
+              <div class="mode-panel is-active" id="mode-storyboard" role="tabpanel" aria-labelledby="tab-storyboard" tabindex="0">
+                <p><b>段落级故事板。</b>导演只写段落目的、时长范围、倾向或锁定的素材，以及 must include / avoid；具体选哪个镜头、出入点怎么定，交给剪辑自由发挥。</p>
+              </div>
+              <div class="mode-panel" id="mode-shotslist" role="tabpanel" aria-labelledby="tab-shotslist" tabindex="0" hidden>
+                <p><b>精确镜头表。</b>导演逐段指定素材和精确出入点，剪辑严格照单落地。适合已有脚本、想按镜头复刻成片的项目。</p>
+              </div>
+              <div class="mode-panel" id="mode-instruction" role="tabpanel" aria-labelledby="tab-instruction" tabindex="0" hidden>
+                <p><b>局部操作单。</b>“把这段调亮”“删掉这个片段”“加一句字幕”——导演只写一条 instruction，剪辑局部执行并读回验证，不重排整个故事。</p>
+              </div>
+            </div>
+
+            <ul class="stage-chips" aria-label="剪辑 Agent 的五个阶段">
+              <li><b>S1</b>粗剪</li>
+              <li><b>S2</b>精剪</li>
+              <li><b>S3</b>视觉</li>
+              <li><b>S4</b>音频</li>
+              <li><b>S5</b>字幕</li>
+            </ul>
+            <p class="card-foot">S2–S5 只在需求或故事板约束触发时才运行；每次提交留下一个撤销点，草稿基线冲突时拒绝覆盖、不自动合并。</p>
+          </article>
+
+          <!-- 素材理解与检索 -->
+          <article class="note-card note-card--yellow search-card reveal">
+            <span class="pin pin--tr" aria-hidden="true"><img src="assets/img/decor/red-pin-2.png" width="46" height="46" alt=""></span>
+            <header class="card-head">
+              <span class="card-no">A / 02 · 素材理解</span>
+              <h3>让画面、台词和声音<br>都变成能搜的素材</h3>
+            </header>
+            <p class="card-text">
+              一键分析视频、音频和图片：分析引擎结合本地 VAD / CED 与可配置的视觉、ASR 模型，拆出画面、台词、声音事件和关键瞬间，写成分析 JSON 与检索索引。
+            </p>
+
+            <div class="search-demo" aria-hidden="true">
+              <div class="search-demo__bar">
+                <span class="search-demo__icon"></span>
+                <span>找一段傍晚街头的空镜</span>
+                <kbd>↵</kbd>
+              </div>
+              <div class="search-demo__results">
+                <span>画面 · 00:12–00:18</span>
+                <span>台词 · “天快黑了”</span>
+                <span>声音 · 车流</span>
+              </div>
+            </div>
+
+            <ul class="ticks">
+              <li>七类语义块 + Embedding 向量，项目内语义检索</li>
+              <li>画面、台词、声音事件、关键瞬间都能用自然语言找</li>
+              <li>同一素材跨项目复用分析结果</li>
+            </ul>
+            <p class="scribble">把“翻素材”变成“问素材” <span aria-hidden="true">→</span></p>
+          </article>
+
+          <!-- 工作台 -->
+          <article class="paper-card workbench-card reveal">
+            <span class="tape tape--corner" aria-hidden="true"><img src="assets/img/decor/tape-01.png" width="132" height="34" alt=""></span>
+            <header class="card-head">
+              <span class="card-no">A / 03 · 工作台</span>
+              <h3>多轨时间线，细活也能接得住</h3>
+            </header>
+            <p class="card-text">
+              视频、音频、字幕、叠加四类轨道；预览、检查器、故事板、字幕、版本和导出都在同一张工作台里。
+            </p>
+
+            <div class="wb-grid">
+              <div class="wb-col">
+                <h4>剪辑</h4>
+                <ul>
+                  <li>裁剪、分割、复制粘贴、批量编辑</li>
+                  <li>0.25–4.0 倍变速与曲线变速</li>
+                  <li>联动组、标记、转场</li>
+                </ul>
+              </div>
+              <div class="wb-col">
+                <h4>画面</h4>
+                <ul>
+                  <li>变换、关键帧、混合模式</li>
+                  <li>滤镜、LUT、叠加与艺术字</li>
+                  <li>文字样式与入场动画</li>
+                </ul>
+              </div>
+              <div class="wb-col">
+                <h4>声音</h4>
+                <ul>
+                  <li>淡入淡出、音量包络与增益</li>
+                  <li>按人声区间闪避 BGM</li>
+                  <li>波形显示、TTS 配音</li>
+                </ul>
+              </div>
+              <div class="wb-col">
+                <h4>文字与安全网</h4>
+                <ul>
+                  <li>转录、句段校对、字幕生成与 SRT</li>
+                  <li>撤销、命名版本与检查点</li>
+                  <li>revision 冲突检测与变更流</li>
+                </ul>
+              </div>
+            </div>
+
+            <p class="card-foot">时间线以项目目录里的 <code>editing/project.json</code> 为唯一可编辑真源，写入走原子替换并保留备份。</p>
+          </article>
+
+          <!-- 渲染导出 -->
+          <article class="note-card note-card--sage render-card reveal">
+            <span class="pin pin--tl pin--brass" aria-hidden="true"><img src="assets/img/decor/brass-pin.png" width="44" height="44" alt=""></span>
+            <header class="card-head">
+              <span class="card-no">A / 04 · 成片导出</span>
+              <h3>逐帧渲染，<br>导出真正能用的 MP4</h3>
+            </header>
+            <p class="card-text">
+              后端逐帧合成多轨画面、文字、变换、滤镜和转场，再由 FFmpeg 编码 MP4。分辨率、帧率、码率、封面和导出区间都能选。
+            </p>
+
+            <div class="export-ticket" aria-hidden="true">
+              <div><small>OUTPUT</small><b>MP4</b></div>
+              <div><small>VIDEO</small><b>H.264</b></div>
+              <div><small>MODE</small><b>后台渲染</b></div>
+              <span class="export-ticket__stamp">READY</span>
+            </div>
+
+            <p class="card-foot">安装包内置 FFmpeg（LGPL 构建）；桌面版默认使用 Media Foundation 编码器 <code>h264_mf</code>。</p>
+          </article>
+        </div>
+
+        <div class="extra-strip reveal">
+          <div class="extra-item">
+            <span class="extra-no">B / 01</span>
+            <h3>版本与历史</h3>
+            <p>revision 乐观并发、事务与幂等账本、变更流、撤销、命名版本与检查点。</p>
+          </div>
+          <div class="extra-item">
+            <span class="extra-no">B / 02</span>
+            <h3>在线素材库（可选）</h3>
+            <p>只读目录代理，按需导入 BGM、SFX、字体、滤镜、转场、叠加与艺术字。</p>
+          </div>
+          <div class="extra-item">
+            <span class="extra-no">B / 03</span>
+            <h3>本地数据</h3>
+            <p>项目、素材、工程文件、SQLite 数据库与模型设置，都留在本机数据目录。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= WORKFLOW ================= -->
+    <section class="section workflow" id="workflow">
+      <div class="wrap">
+        <header class="sec-head sec-head--dark">
+          <div class="sec-head__main">
+            <p class="kicker">02 / 工作流</p>
+            <h2>从素材到成片，<br>七个镜头一条线。</h2>
+          </div>
+          <p class="sec-lede">整条流程在同一个项目里完成。每一步都能回头，AI 的修改落在可撤销的正式时间线上。</p>
+        </header>
+
+        <ol class="filmstrip">
+          <li class="film-frame reveal">
+            <span class="film-frame__no">01 <em>TAKE</em></span>
+            <h3>建项目 · 上传</h3>
+            <p>选横屏 16:9、竖屏 9:16 或方形 1:1，上传视频、音频、图片。</p>
+            <span class="film-frame__mark" aria-hidden="true"></span>
+          </li>
+          <li class="film-frame reveal">
+            <span class="film-frame__no">02 <em>ANALYZE</em></span>
+            <h3>一键分析</h3>
+            <p>分析引擎拆解素材，生成分析结果与检索索引。</p>
+            <span class="film-frame__mark" aria-hidden="true"></span>
+          </li>
+          <li class="film-frame reveal">
+            <span class="film-frame__no">03 <em>SEARCH</em></span>
+            <h3>问素材</h3>
+            <p>用自然语言找画面、台词、声音事件与关键瞬间。</p>
+            <span class="film-frame__mark" aria-hidden="true"></span>
+          </li>
+          <li class="film-frame reveal">
+            <span class="film-frame__no">04 <em>DIRECT</em></span>
+            <h3>导演规划</h3>
+            <p>产出 storyboard、shotsList 或针对单点的 instruction。</p>
+            <span class="film-frame__mark" aria-hidden="true"></span>
+          </li>
+          <li class="film-frame reveal">
+            <span class="film-frame__no">05 <em>CUT</em></span>
+            <h3>剪辑执行</h3>
+            <p>S1 粗剪 → S2 精剪 → S3 视觉 → S4 音频 → S5 字幕，按需启动。</p>
+            <span class="film-frame__mark" aria-hidden="true"></span>
+          </li>
+          <li class="film-frame reveal">
+            <span class="film-frame__no">06 <em>POLISH</em></span>
+            <h3>人工精修</h3>
+            <p>在多轨工作台里调整、看版本、撤销，AI 也能接着改。</p>
+            <span class="film-frame__mark" aria-hidden="true"></span>
+          </li>
+          <li class="film-frame reveal">
+            <span class="film-frame__no">07 <em>RENDER</em></span>
+            <h3>导出成片</h3>
+            <p>选分辨率、帧率、码率和封面，后台渲染 MP4。</p>
+            <span class="film-frame__mark" aria-hidden="true"></span>
+          </li>
+        </ol>
+
+        <div class="workflow-bottom">
+          <div class="safety-note reveal">
+            <p class="safety-note__label">WHY IT'S SAFE TO HAND OVER</p>
+            <h3>AI 动的是草稿，不是你的正式工程。</h3>
+            <p>
+              每个 turn 先创建内存草稿，剪辑工具只改草稿；阶段结束先校验整份候选文档，确认基线没有冲突，才原子写盘并记一个撤销点。冲突时直接拒绝，不自动合并。
+            </p>
+          </div>
+
+          <div class="say-notes reveal" aria-label="可以直接对 AI 说的话">
+            <p class="say-notes__label">可以直接说人话 <span aria-hidden="true">↓</span></p>
+            <div class="say-note say-note--one"><q>把这段调亮一点。</q><span>→ 局部 instruction</span></div>
+            <div class="say-note say-note--two"><q>给这段配个轻快的 BGM。</q><span>→ S4 音频阶段</span></div>
+            <div class="say-note say-note--three"><q>只粗剪，别动别的。</q><span>→ 只跑 S1</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= SCREENSHOTS ================= -->
+    <section class="section shots" id="screenshots">
+      <div class="wrap">
+        <header class="sec-head sec-head--on-cork">
+          <div class="sec-head__main">
+            <p class="kicker">03 / 界面</p>
+            <h2>先看看它长什么样。</h2>
+          </div>
+          <p class="sec-lede">首页故事墙是项目里现成的真实截图；其余界面位置先放占位块，并明确标注「待替换」。</p>
+        </header>
+
+        <div class="shots-wall">
+          <!-- Real screenshot -->
+          <figure class="shot-card shot-card--real reveal">
+            <span class="pin pin--shot" aria-hidden="true"><img src="assets/img/decor/red-pin.png" width="48" height="48" alt=""></span>
+            <button class="shot-open" type="button" data-lightbox="assets/img/screenshots/home-story-wall.png" data-caption="故事墙首页 · 项目内现成真实截图">
+              <img src="assets/img/screenshots/home-story-wall.png" width="1424" height="835" loading="lazy" alt="StoryForge 故事墙首页：软木板上的开始新故事便签、左侧导航和顶部无 Key 提示条">
+              <span class="shot-open__hint">点击看大图</span>
+            </button>
+            <figcaption class="shot-cap">
+              <span class="shot-tag shot-tag--real"><i aria-hidden="true"></i>真实截图</span>
+              <div>
+                <strong>故事墙首页</strong>
+                <p>项目被钉在软木板上；未配置 Key 时顶部提示「本地剪辑与导出可正常使用」。</p>
+              </div>
+            </figcaption>
+          </figure>
+
+          <!-- Placeholder: editor -->
+          <figure class="shot-card shot-card--pending reveal">
+            <div class="shot-ph" role="img" aria-label="占位块：剪辑工作台界面截图，待替换">
+              <div class="shot-ph__chrome"><i></i><i></i><i></i><span>EDITOR / TIMELINE</span></div>
+              <div class="shot-ph__wire shot-ph__wire--editor">
+                <div class="wf-editor__side"><i></i><i></i><i></i><i></i></div>
+                <div class="wf-editor__main">
+                  <div class="wf-editor__preview"><span></span></div>
+                  <div class="wf-editor__tracks">
+                    <div class="wf-track wf-track--video"><span></span><span></span></div>
+                    <div class="wf-track wf-track--audio"><span></span></div>
+                    <div class="wf-track wf-track--text"><span></span></div>
+                  </div>
+                </div>
+              </div>
+              <span class="shot-ph__stamp">待替换</span>
+            </div>
+            <figcaption class="shot-cap">
+              <span class="shot-tag shot-tag--pending">占位 · 待替换</span>
+              <div>
+                <strong>剪辑工作台</strong>
+                <p>多轨时间线、预览窗口、检查器与 AI 面板。</p>
+                <code>assets/img/screenshots/editor-workbench.png</code>
+              </div>
+            </figcaption>
+          </figure>
+
+          <!-- Placeholder: agent -->
+          <figure class="shot-card shot-card--pending shot-card--small reveal">
+            <div class="shot-ph" role="img" aria-label="占位块：导演与剪辑 Agent 面板截图，待替换">
+              <div class="shot-ph__chrome"><i></i><i></i><i></i><span>AGENT / DRAFT</span></div>
+              <div class="shot-ph__wire shot-ph__wire--agent">
+                <div class="wf-agent__chat">
+                  <span class="wf-bubble wf-bubble--me"></span>
+                  <span class="wf-bubble wf-bubble--ai"></span>
+                  <span class="wf-bubble wf-bubble--ai wf-bubble--short"></span>
+                </div>
+                <div class="wf-agent__draft">
+                  <span class="wf-agent__label">草稿</span>
+                  <i></i><i></i><i></i>
+                  <em>checkpoint</em>
+                </div>
+              </div>
+              <span class="shot-ph__stamp">待替换</span>
+            </div>
+            <figcaption class="shot-cap">
+              <span class="shot-tag shot-tag--pending">占位 · 待替换</span>
+              <div>
+                <strong>导演 / 剪辑 Agent 面板</strong>
+                <p>对话需求、草稿变化与阶段 checkpoint。</p>
+                <code>assets/img/screenshots/agent-panel.png</code>
+              </div>
+            </figcaption>
+          </figure>
+
+          <!-- Placeholder: analysis -->
+          <figure class="shot-card shot-card--pending shot-card--small reveal">
+            <div class="shot-ph" role="img" aria-label="占位块：素材分析与语义检索界面截图，待替换">
+              <div class="shot-ph__chrome"><i></i><i></i><i></i><span>ANALYSIS / SEARCH</span></div>
+              <div class="shot-ph__wire shot-ph__wire--analysis">
+                <div class="wf-analysis__bar"><i></i><span></span></div>
+                <div class="wf-analysis__grid">
+                  <span></span><span></span><span></span>
+                  <span></span><span></span><span></span>
+                </div>
+                <div class="wf-analysis__chips"><i></i><i></i><i></i></div>
+              </div>
+              <span class="shot-ph__stamp">待替换</span>
+            </div>
+            <figcaption class="shot-cap">
+              <span class="shot-tag shot-tag--pending">占位 · 待替换</span>
+              <div>
+                <strong>素材分析与语义检索</strong>
+                <p>分析进度、素材卡片与检索结果。</p>
+                <code>assets/img/screenshots/analysis-search.png</code>
+              </div>
+            </figcaption>
+          </figure>
+
+          <!-- Placeholder: render -->
+          <figure class="shot-card shot-card--pending shot-card--small reveal">
+            <div class="shot-ph" role="img" aria-label="占位块：导出成片界面截图，待替换">
+              <div class="shot-ph__chrome"><i></i><i></i><i></i><span>RENDER / EXPORT</span></div>
+              <div class="shot-ph__wire shot-ph__wire--render">
+                <div class="wf-render__dialog">
+                  <b>导出成片</b>
+                  <div><span></span><i></i></div>
+                  <div><span></span><i></i></div>
+                  <div><span></span><i></i></div>
+                  <em>MP4</em>
+                </div>
+                <div class="wf-render__progress"><span></span></div>
+              </div>
+              <span class="shot-ph__stamp">待替换</span>
+            </div>
+            <figcaption class="shot-cap">
+              <span class="shot-tag shot-tag--pending">占位 · 待替换</span>
+              <div>
+                <strong>导出成片</strong>
+                <p>分辨率、帧率、码率、封面与后台渲染进度。</p>
+                <code>assets/img/screenshots/render-export.png</code>
+              </div>
+            </figcaption>
+          </figure>
+        </div>
+
+        <p class="shots-foot">
+          占位块说明：当前仓库内只有首页故事墙的真实界面截图，其余四张为待替换占位。替换文件名与操作见 <code>assets/img/screenshots/README.md</code>。
+        </p>
+      </div>
+    </section>
+
+    <!-- ================= SPECS ================= -->
+    <section class="section specs" id="requirements">
+      <div class="wrap">
+        <header class="sec-head">
+          <div class="sec-head__main">
+            <p class="kicker">04 / 制作规格</p>
+            <h2>装在哪、占多大，<br><span class="nowrap">要不要先配一套环境？</span></h2>
+          </div>
+          <p class="sec-lede">当前提供 Windows 64 位桌面安装包。运行时、FFmpeg 和数据库都已打包进去，不用自己搭开发环境。</p>
+        </header>
+
+        <div class="spec-layout">
+          <div class="spec-sheet reveal">
+            <div class="spec-sheet__head">
+              <div>
+                <span>STORYFORGE</span>
+                <strong>制作规格单</strong>
+              </div>
+              <em>VER 0.1.0</em>
+            </div>
+            <dl class="spec-list">
+              <div><dt>支持系统</dt><dd>Windows 10 / 11（64 位）</dd></div>
+              <div><dt>安装包</dt><dd>StoryForge-Setup-0.1.0.exe · 约 434 MB</dd></div>
+              <div><dt>安装后占用</dt><dd>约 1.1 GB（不含项目素材与导出成片）</dd></div>
+              <div><dt>内置运行时</dt><dd>Python 3.12 · FFmpeg / FFprobe · resvg · Noto Sans CJK SC 字体</dd></div>
+              <div><dt>数据库</dt><dd>SQLite（storyforge.db，随数据目录保存）</dd></div>
+              <div><dt>默认数据目录</dt><dd><code>%LOCALAPPDATA%\StoryForge</code>，可在设置中修改</dd></div>
+              <div><dt>默认安装位置</dt><dd><code>%LOCALAPPDATA%\Programs\StoryForge</code>（按当前用户安装）</dd></div>
+              <div><dt>网络与模型</dt><dd>本地剪辑、导出离线可用；AI 能力需联网并配置模型 API</dd></div>
+              <div><dt>签名状态</dt><dd>0.1.0 安装包未做代码签名</dd></div>
+            </dl>
+            <p class="spec-sheet__foot">
+              支持格式：视频 mp4 / mov / avi / mkv / webm / m4v；音频 mp3 / wav / m4a / aac / flac / ogg；图片 png / jpg / jpeg / webp / gif / svg。单文件上传上限默认 2 GB（2048 MB）。
+            </p>
+          </div>
+
+          <aside class="spec-notes" aria-label="系统要求补充说明">
+            <div class="sticky-note sticky-note--yellow reveal">
+              <span class="sticky-note__tape" aria-hidden="true"></span>
+              <h3>不用先装环境</h3>
+              <p>Python 3.12、FFmpeg / FFprobe、resvg 和 Noto Sans CJK SC 字体都已随安装包附带，数据库也换成了内置 SQLite。</p>
+            </div>
+            <div class="sticky-note sticky-note--pink reveal">
+              <span class="sticky-note__tape" aria-hidden="true"></span>
+              <h3>关于“未知发布者”</h3>
+              <p>当前 0.1.0 安装包未签名，Windows SmartScreen 可能提示“未知发布者”。确认文件来源后，再选择“更多信息 → 仍要运行”。</p>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= INSTALL ================= -->
+    <section class="section install" id="install">
+      <div class="wrap">
+        <header class="sec-head">
+          <div class="sec-head__main">
+            <p class="kicker">05 / 安装与首次配置</p>
+            <h2>四步开剪。<br>没有 Key，也能先剪起来。</h2>
+          </div>
+          <p class="sec-lede">安装包已经带好运行时；首次启动只需选一个数据目录。模型按用途单独配置，不填 Key 不影响本地剪辑与导出。</p>
+        </header>
+
+        <div class="install-layout">
+          <ol class="steps">
+            <li class="step reveal">
+              <span class="step__no" aria-hidden="true">01</span>
+              <div class="step__body">
+                <h3>下载并安装</h3>
+                <p>
+                  从网盘下载 <code>StoryForge-Setup-0.1.0.exe</code>（约 434 MB），双击安装，可自选安装目录。安装包未签名，如遇 SmartScreen 提示，确认来源后点「更多信息 → 仍要运行」。装完启动 StoryForge。
+                </p>
+                <a class="btn btn--download btn--small step__btn" href="https://cloud.189.cn/web/share?code=iiAreuuaMRBv" target="_blank" rel="noopener noreferrer">
+                  <svg class="btn__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5v9.2m0 0 3.4-3.4M10 11.7 6.6 8.3M3.5 13.6v2.1c0 .8.6 1.4 1.4 1.4h10.2c.8 0 1.4-.6 1.4-1.4v-2.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  网盘下载 · 约 434 MB
+                </a>
+                <p class="step__hint">下载跳转天翼云盘分享页。</p>
+              </div>
+            </li>
+
+            <li class="step reveal">
+              <span class="step__no" aria-hidden="true">02</span>
+              <div class="step__body">
+                <h3>首次启动，选数据目录</h3>
+                <p>
+                  首次启动会弹出「StoryForge 首次启动」对话框：可选「使用默认目录」或「选择其他目录…」。项目、素材、素材库、模型设置和数据库都会保存在这里。
+                </p>
+                <p class="step__hint">默认目录 <code>%LOCALAPPDATA%\StoryForge</code>；之后可在「设置 → 数据目录」修改，重启生效。</p>
+              </div>
+            </li>
+
+            <li class="step reveal">
+              <span class="step__no" aria-hidden="true">03</span>
+              <div class="step__body">
+                <h3>按用途填 base_url 与 API Key（可选）</h3>
+                <p>
+                  打开左下角齿轮进入「设置 → 模型设置」。导演、剪辑、视觉、向量、ASR、TTS 六个用途各有一张卡片：可以选择厂商预设，也可以手动填写 <code>base_url</code>、模型名和 API Key；点「测试连接」通过后点「保存」。
+                </p>
+                <p class="step__hint">保存后下次模型调用生效，无需重启。Key 只保存在本机后端，页面只显示脱敏值。</p>
+              </div>
+            </li>
+
+            <li class="step reveal">
+              <span class="step__no" aria-hidden="true">04</span>
+              <div class="step__body">
+                <h3>不填 Key，也能本地剪辑导出</h3>
+                <p>
+                  没有配置任何 Key 时，首页会出现一条提示：「尚未配置模型 API Key，AI 功能不可用；本地剪辑与导出可正常使用。」新建项目、上传素材、手动多轨剪辑、撤销与版本、导出 MP4 都不依赖 Key。
+                </p>
+                <p class="step__hint">AI 分析、双 Agent、语义检索、ASR 字幕识别和 TTS 配音需要配置对应的 Key；在线素材库在「设置 → 在线素材库」单独配置，也可不填。</p>
+              </div>
+            </li>
+          </ol>
+
+          <aside class="config-wrap">
+            <div class="config-card reveal" aria-label="模型设置配置示意">
+              <div class="config-card__bar">
+                <span class="config-card__dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="config-card__title">StoryForge · 设置 / 模型设置</span>
+                <span class="config-card__chip">配置示意</span>
+              </div>
+              <div class="config-card__body">
+                <div class="config-purposes" aria-hidden="true">
+                  <span class="is-on">导演</span><span>剪辑</span><span>视觉</span><span>向量</span><span>ASR</span><span>TTS</span>
+                </div>
+                <div class="field">
+                  <label>厂商预设</label>
+                  <div class="field__control field__control--select"><span>阿里云 DashScope（通义千问）</span><i aria-hidden="true">▾</i></div>
+                </div>
+                <div class="field">
+                  <label>base_url</label>
+                  <div class="field__control field__control--mono">https://dashscope.aliyuncs.com/compatible-mode/v1</div>
+                </div>
+                <div class="field">
+                  <label>模型</label>
+                  <div class="field__control">qwen3.8-flash</div>
+                </div>
+                <div class="field">
+                  <label>API Key</label>
+                  <div class="field__control field__control--key"><span>••••••••••••••••</span><small>已保存 · 仅后端持有</small></div>
+                </div>
+                <div class="config-actions" aria-hidden="true">
+                  <span class="btn-ghost">测试连接</span>
+                  <span class="btn-solid">保存</span>
+                </div>
+                <p class="config-hint">示意截图式排版，实际以界面为准。每个用途各配一套模型，可按需填写；<code>base_url</code> 与可用模型随厂商预设而变。</p>
+              </div>
+            </div>
+
+            <div class="no-key-note reveal">
+              <span class="no-key-note__label">NO KEY? STILL WORKS</span>
+              <h3>没有 Key 时，边界很清楚</h3>
+              <blockquote>“尚未配置模型 API Key，AI 功能不可用；本地剪辑与导出可正常使用。”</blockquote>
+              <ul class="ticks ticks--compact">
+                <li><b>照常可用：</b>项目与素材、多轨手动剪辑、撤销与版本、MP4 导出</li>
+                <li><b>需要 Key：</b>AI 分析、导演 / 剪辑 Agent、语义检索、ASR、TTS</li>
+              </ul>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= FINAL CTA ================= -->
+    <section class="final-cta" id="download" aria-labelledby="cta-title">
+      <img class="final-cta__clapper" src="assets/img/decor/clapperboard.png" width="250" height="250" alt="" aria-hidden="true">
+      <img class="final-cta__pen" src="assets/img/decor/pen.png" width="250" height="120" alt="" aria-hidden="true">
+
+      <div class="wrap final-cta__inner">
+        <div class="final-note reveal">
+          <span class="tape tape--final" aria-hidden="true"><img src="assets/img/decor/tape-04.png" width="150" height="38" alt=""></span>
+          <p class="kicker kicker--center">ROLL 06 / 杀青</p>
+          <h2 id="cta-title">下一个故事，<br>钉上墙。</h2>
+          <p class="final-note__lede">Windows 10 / 11 x64 · 安装包约 434 MB · <span class="nowrap">天翼云盘下载</span></p>
+          <a class="btn btn--download btn--big" href="https://cloud.189.cn/web/share?code=iiAreuuaMRBv" target="_blank" rel="noopener noreferrer">
+            <svg class="btn__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5v9.2m0 0 3.4-3.4M10 11.7 6.6 8.3M3.5 13.6v2.1c0 .8.6 1.4 1.4 1.4h10.2c.8 0 1.4-.6 1.4-1.4v-2.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            网盘下载 · 约 434 MB
+          </a>
+          <small class="final-note__fine">点击将打开天翼云盘分享页（cloud.189.cn）</small>
+          <div class="final-note__meta">
+            <span>StoryForge 0.1.0</span><i></i><span>本地运行</span><i></i><span>无需登录</span>
+          </div>
+        </div>
+      </div>
+
+      <footer class="site-footer">
+        <div class="wrap site-footer__inner">
+          <div class="site-footer__brand">
+            <img src="assets/img/icon.png" width="28" height="28" alt="">
+            <span>StoryForge</span>
+          </div>
+          <p>本地运行的 AI 智能自动剪辑台 · 静态介绍页，不收集任何数据</p>
+          <a class="site-footer__top" href="#top">回到顶部 ↑</a>
+        </div>
+      </footer>
+    </section>
+  </main>
+
+  <dialog class="lightbox" id="lightbox" aria-label="查看截图大图">
+    <button class="lightbox__close" type="button" aria-label="关闭大图">×</button>
+    <figure>
+      <img class="lightbox__img" alt="">
+      <figcaption class="lightbox__cap"></figcaption>
+    </figure>
+  </dialog>
+</body>
+</html>
