@@ -1,6 +1,7 @@
 # 阶段二报告：SQLite 迁移 + 向量矩阵缓存
 
 > 日期：2026-12-23 · 对应方案：`docs/research/packaging-release-plan.md` 阶段二 · 本报告不含任何真实凭据。
+> 后续状态注记（文档审查更新）：本报告 SQLite/向量缓存实现仍与当前代码一致。① 第 9 节的 `.env`/默认库路径遗留已由阶段三完成：`Settings` 不再读取 `backend/.env`，`database_url` 默认由 `data_dir` 推导为 `sqlite+pysqlite:///<data_dir>/storyforge.db`；② 文中“608 passed”为阶段二时点数据，未在本轮复跑；文中代码行号为当时位置。
 
 ## 1. 结论摘要
 
@@ -132,6 +133,6 @@
 
 ## 9. 遗留与下一阶段接口
 
-- `backend/.env` 仍保留旧 PostgreSQL `DATABASE_URL`；阶段二验收/本地运行需用环境变量 `DATABASE_URL=sqlite+pysqlite:///...` 覆盖，或等阶段三移除对 `.env` 的依赖（配置解耦 + 数据目录）。`database_url` 默认值当前指向 `backend/storage/storyforge.db`，阶段三改由数据目录推导。
+- ~~`backend/.env` 仍保留旧 PostgreSQL `DATABASE_URL`……~~ **已由阶段三解决**：`Settings` 不再读取 `backend/.env`；`database_url` 默认由数据目录推导为 `sqlite+pysqlite:///<data_dir>/storyforge.db`（Windows 默认 `%LOCALAPPDATA%\\StoryForge\\storyforge.db`）。
 - `psycopg2-binary` 仅 dev/迁移使用；若不再需要旧 PG 数据，可从 `requirements-dev.txt` 删除。
 - 旧 PG 开发库未被修改（只读事务）；是否用迁移后的 SQLite 替换开发数据由阶段三数据导入流程处理。

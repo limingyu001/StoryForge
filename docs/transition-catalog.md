@@ -1,5 +1,7 @@
 # StoryForge 标准转场参数清单（v1.1）
 
+> 文档审查注记：转场出口已改为单一 FFmpeg 引擎（`rendering/engine.py` + `rendering/ffmpeg_filters.py` + `rendering/audio_mix.py`），旧 `compositor.py` 已删除；本清单的转场类型/参数/渲染约束与内置 manifest 及接口 payload 一致。
+
 本清单是工作台预览与后端导出的唯一转场契约。机器可读版本见
 [`transition-catalog.json`](./transition-catalog.json)，接口为
 `GET /api/projects/{project_id}/editing/transitions/catalog`。
@@ -14,7 +16,7 @@
 1. **只组合已有渲染原语**：新增一个 manifest 即可，不需要改代码；`renderer.kind`
    只能取 `dissolve` / `slide` / `wipe` / `zoom_dissolve` / `audio_crossfade`。
 2. **增加新的视觉效果算法**：需要同时更新前端 `transitionPreview.ts`、后端
-   `compositor.py`，并把新 kind 加入 manifest schema 的白名单。
+   `rendering/ffmpeg_filters.py` 与 `rendering/engine.py`，并把新 kind 加入 manifest schema 的白名单。
 
 `docs/transition-catalog.json` 应与当前接口 payload 一致；添加/删除内置转场后需要重新生成。
 未在清单中声明的参数、越界值、非法枚举值一律拒绝（HTTP 422）。
@@ -110,5 +112,5 @@ warnings 中提示“素材余量不足，预览/导出将冻结画面”。
 - 转场两端必须同一轨道、首尾相接；同一对切点只能有一个转场。
 - 字幕轨不支持转场；提交前会校验转场类型与轨道类型。
 - `duration_ms` 不能超过任一端片段的时长。
-- 预览（`transitionPreview.ts`）与导出（`compositor.py`）必须使用同一
+- 预览（`transitionPreview.ts`）与导出（`rendering/engine.py` + `rendering/audio_mix.py`）必须使用同一
   `renderer.kind`、同一参数语义和同一对齐窗口。

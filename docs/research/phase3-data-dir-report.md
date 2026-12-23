@@ -1,6 +1,7 @@
 # 阶段三报告：数据目录解耦 + 前端静态托管 + 首次启动流程
 
 > 日期：2026-12-23 · 对应方案：`docs/research/packaging-release-plan.md` 阶段三 · 本报告不含任何真实密钥。
+> 后续状态注记（文档审查更新）：① 第 9 节“本阶段未加鉴权/打包布局待阶段四接入”已由阶段四完成：`api_token_guard` 在设置 `STORYFORGE_API_TOKEN` 时保护 `/api/*`，Electron 壳注入 `STORYFORGE_DATA_DIR`、`ANALYSIS_PYTHON`、`FFMPEG_BIN` 等路径；② 备份/恢复 UI 目前仍未实现（`data_dir/backups` 仅创建目录）；③ 文中测试通过数（618 / 346）与实机结果均为阶段三时点数据，未在本轮复跑。
 
 ## 1. 结论摘要
 
@@ -82,6 +83,6 @@
 ## 9. 遗留与阶段四接口
 
 - Electron 首次启动的原生目录选择页、`%APPDATA%\\StoryForge\\app-config.json` 由 Electron 主进程在启动后端前读写（与后端同一字段 `data_dir`）并将选定目录注入 `STORYFORGE_DATA_DIR`；阶段三后端已支持读取该文件与设置接口写入。
-- 阶段四 token 中间件统一覆盖 `/api/*`（含 `/api/system/data-dir`），本阶段未加鉴权。
-- 打包布局（`resources/app`、`resources/assets`、`resources/bin`）将在阶段四通过 `STORYFORGE_APP_HOME` 与相应路径环境变量接入；当前 `app_home` 默认仓库根目录，种子目录兼容 `assets/asset_library` 与 `storage/asset_library`。
+- ~~阶段四 token 中间件统一覆盖 `/api/*`……本阶段未加鉴权。~~ **阶段四已完成**：设置 `STORYFORGE_API_TOKEN` 时 `api_token_guard` 保护 `/api/*`（`X-StoryForge-Token` 头或 `storyforge_token` HttpOnly Cookie）。
+- ~~打包布局将在阶段四接入。~~ **阶段四已完成**：打包后 `resources/app` 为程序目录（含 `backend`、`model_gateway`、`analysis_engine`、`frontend/dist`、`assets`），`resources/runtime` 为 Python 运行时，`resources/bin` 为外部二进制；Electron 注入 `STORYFORGE_APP_HOME` 等环境变量。
 - 备份/恢复 UI 未在本阶段实现（按计划可本阶段或阶段四完成，目前 `data_dir/backups` 仅创建目录）。

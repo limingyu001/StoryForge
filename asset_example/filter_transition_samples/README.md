@@ -114,7 +114,7 @@ manifest 中固定写的是：
 | 内容 / bundle | `bundles/.../<id>.zip` |
 | 单文件 manifest | `filters/<id>.json` 或 `transitions/<type>.json` |
 
-`asset.type` 如果不是精确的 `filters` / `transitions`，StoryForge 会把素材当成普通文件并提示“该类型的导入将在后续阶段开放”。
+StoryForge 导入器只对受支持的类型集合（音频、字体、art_text、overlays、motion_graphics、filters、transitions）执行对应导入；`asset.type` 不在支持集合时抛出 `AssetLibraryUnsupportedError`（例如提示“该类型的导入将在后续阶段开放”），不会当成普通文件导入。`motion_graphics` 的结构化规格当前未支持。
 
 ---
 
@@ -157,14 +157,16 @@ manifest 中固定写的是：
 
 ## 7. 本地校验（可选）
 
-把 `filters/` 和 `transitions/` 复制到本地素材库目录，并保持 `luts/` 的相对位置：
+把 `filters/` 和 `transitions/` 复制到**当前数据目录**下的 `asset_library/`，并保持 `luts/` 的相对位置：
 
 ```text
-storage/asset_library/
+<data_dir>/asset_library/
 ├── filters/*.json
 ├── luts/golden_hour.cube
 └── transitions/*.json
 ```
+
+`<data_dir>` 默认 `%LOCALAPPDATA%\\StoryForge`（开发时可用 `STORYFORGE_DATA_DIR` 指向包含 `asset_library/` 的目录）。仓库内的 `storage/asset_library/` 现在只是首启种子模板来源：数据目录已初始化后，再往仓库该目录复制不会被运行时读取。
 
 然后刷新编辑器里的素材库，或调用：
 

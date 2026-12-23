@@ -43,37 +43,29 @@ python -m venv .venv
 - 本目录 `requirements-lock.txt`：已并入 `backend/requirements-lock.txt`，仅保留指向说明。
 - `doctor.py` 不再要求 venv（兼容可移植的统一嵌入式运行时），依赖通过 `importlib.metadata` 检查。
 
-### 2. API Key
+### 2. 模型配置（不再使用 api_keys.json）
 
-不要使用环境变量。复制模板并填写：
+分析引擎运行时不再读取 `api_keys.json`，也不读取 `.env`；模型 Key / base_url / 模型名统一来自 `model_settings.json`（schema v2，六类用途），由后端与引擎共用：
 
-```powershell
-copy api_keys.example.json api_keys.json
-```
-
-```json
-{
-  "dashscope": { "api_key": "sk-..." },
-  "mimo": {
-    "api_key": "sk-...",
-    "base_url": "https://api.xiaomimimo.com/v1"
-  }
-}
-```
-
-`api_keys.json` 已在 `.gitignore` 中，`doctor` 会检查它确实被 Git 忽略。不要把 key 贴进聊天或提交到仓库。
+- 默认路径：`<data_dir>/model_settings.json`（开发时 `data_dir` 默认 `%LOCALAPPDATA%\\StoryForge`，可用 `STORYFORGE_DATA_DIR` 覆盖）；后端调用引擎时会显式传入 `--model-settings <该文件>` 与 `--gateway-root <backend>`。
+- 手动运行引擎时可传 `--model-settings <路径>`；未配置对应用途的 Key 时，涉及模型的步骤会报 `MODEL_NOT_CONFIGURED` / 模型配置错误。
+- 推荐在 Web 界面「设置 → 模型服务」配置导演 / 剪辑 / 视觉 / 向量 / ASR / TTS 六类用途（接口 `/api/settings/models`）。
+- `--demo`、`--frames-only`、`--check-env` 不调用付费 API。`api_keys.json` / `api_keys.example.json` 仅作历史兼容，不再被运行时读取，也不参与启动时自动迁移。不要把任何真实 Key 提交到仓库。
 
 ### 3. 运行
 
+以下命令在 `backend/analysis_engine` 目录执行，使用统一环境 `..\.venv\Scripts\python.exe`（也可从 `backend` 目录运行 `.venv\Scripts\python.exe analysis_engine\main.py ...`）：
+
 ```powershell
-.venv\Scripts\python.exe main.py --check-env
-.venv\Scripts\python.exe main.py --video "vedio\重邮自由搏击.mp4"
-.venv\Scripts\python.exe main.py --video "vedio\体育考试.mp4" --output outputs\sport
-.venv\Scripts\python.exe main.py --frames-only "vedio\体育考试.mp4"
-.venv\Scripts\python.exe main.py --demo --output outputs\demo
+..\.venv\Scripts\python.exe main.py --check-env
+..\.venv\Scripts\python.exe main.py --video "vedio\重邮自由搏击.mp4"
+..\.venv\Scripts\python.exe main.py --video "vedio\体育考试.mp4" --output outputs\sport
+..\.venv\Scripts\python.exe main.py --image "vedio\示例.jpg"
+..\.venv\Scripts\python.exe main.py --frames-only "vedio\体育考试.mp4"
+..\.venv\Scripts\python.exe main.py --demo --output outputs\demo
 ```
 
-默认输出到 `outputs/<视频文件名>/`。成功时打印两份产品 JSON 的绝对路径；`debug/` 中是日志、运行指标和审计文件。
+可用模式：`--video`、`--image`、`--timeline-audio`、`--frames-only`、`--demo`、`--check-env`；另有 `--cut-points`、`--progress-jsonl`、`--model-settings`、`--gateway-root`、`--config`（`main.py`）。默认输出到 `outputs/<视频文件名>/`。成功时打印两份产品 JSON 的绝对路径；`debug/` 中是日志、运行指标和审计文件。
 
 `--frames-only` 是独立抽帧模式：只做画面分段、变化检测和抽帧，不抽音频、不调用任何模型，输出 `outputs/<视频名>_frames/frames/` + `frames_manifest.json`。
 
@@ -93,11 +85,12 @@ copy api_keys.example.json api_keys.json
 
 ### 5. 可视化配置面板
 
-直接用 Chrome/Edge 打开项目根目录的 `config_panel.html`：
+直接用 Chrome/Edge 打开 `backend/analysis_engine/config_panel.html`：
 
-- 点“打开 config.json”选择项目里的 `config.json`，面板按 media/visual/audio/vad/speech/aggregation/output 分组展示所有配置项，并标注关键项的作用与影响。
+- 点“打开 config.json”选择 `backend/analysis_engine/config.json`，面板按 media/visual/audio/vad/speech/aggregation/output 分组展示配置项，并标注关键项的作用与影响。
 - “保存 config.json”会写回原文件；浏览器不支持 File System Access API 时降级为下载 `config.json`，需要你手动覆盖。
-- `api_keys.json` 是独立文件，用“打开 api_keys.json”单独打开/保存；key 字段是密码框，不会写进 config.json，也不会发起网络请求。
+- 面板中的模型字段（`visual.dashscope_model`、`speech.model`、`aggregation.model` 等）已标记为 deprecated：运行时模型配置由模型网关的 `<data_dir>/model_settings.json` 决定，请在 Web「设置 → 模型服务」修改。
+- 面板仍保留旧 `api_keys.json` 的打开/保存 UI，但该文件运行时不再生效，仅作历史兼容。
 - 保存前会校验类型/范围/JSON 字段；非法值会阻止保存并标红。
 - 面板会保留未知 key 和原有 key 顺序，使用 2 空格缩进。
 
@@ -163,12 +156,12 @@ main.py
 
 ## 跨模态汇总
 
-- 模型：DashScope `qwen3.8-flash`。该模型通过 `MultiModalConversation` 同时支持图片和 text-only 消息；`Generation` 文本接口不接受它，代码统一走 `MultiModalConversation`。
+- 模型调用统一经 `model_gateway` 的 `vision` 用途（OpenAI 兼容 `/chat/completions`，默认预设 DashScope `qwen3.8-flash`；视觉描述与跨模态汇总共用该用途）。`storyforge/llm.py` 是网关门面，不再直接使用 DashScope SDK 或 `MultiModalConversation`。
 - 短输入（≤180s 且 ≤12000 字符）单次调用；长输入按时间/字符切块，局部并发汇总，再全局合并。
 - 输出 `overall`（标题、一句话摘要、跨模态 summary、类型/情绪/关键词/人物/地点/叙事结构/证据/剪辑建议）、`scenes`、`key_moments`、`facets`。
 - 校验所有引用 ID/时间；未知 ID 丢弃；`cross_modal` 只有在场景存在声音/语音证据时才保留；关键瞬间 span 由引用证据规范化。
 - 模型非法 JSON 会先做一次修复请求；仍失败则确定性降级，`overall.source="fallback"`，两份 JSON 仍然输出。
-- 首次真实运行前先验证 `qwen3.8-flash` 文本 JSON 能力；如果账号不可用，在 `config.json` 的 `visual.dashscope_model` / `aggregation.model` 改用可用模型。
+- 首次真实运行前先 `--check-env` 并在 Web「设置 → 模型服务」确认视觉/ASR 用途配置；如需更换模型或端点，在设置页（或 `model_settings.json`）修改，不再改 `config.json`。`config.json` 中的 `visual.dashscope_model`、`speech.model`、`aggregation.model/temperature/max_tokens` 已标记 deprecated。
 
 ---
 
@@ -219,26 +212,26 @@ outputs/<视频名>_frames/        # --frames-only
 
 ## 配置
 
-`config.json` 的关键项：
+`config.json` 只保留引擎非模型配置；模型 Key/模型名/端点/生成参数由 `<data_dir>/model_settings.json` 经模型网关提供（在 Web 设置页维护）。`config.json` 的关键项：
 
 | 段 | 关键项 |
 | --- | --- |
-| `api_keys_file` | 指向 `api_keys.json` |
-| `visual` | `dashscope_model`、`frame_interval_ms`、`max_frames_per_segment`、`max_change_signals_per_segment`、`max_change_frames_per_segment`、`change_min_span_ms`、`change_peak_min_gap_ms`、`scene_cut_guard_ms`、`change_relocate_search_ms`、`frame_fallback_tolerance_ms`、`describe_batch_size`、`describe_layout`、`enable_near_duplicate_filter`、`near_duplicate_max_diff`、`enable_model_frame_compression`、`model_frame_max_width`、`model_frame_jpeg_quality` |
+| `visual` | `frame_interval_ms`、`max_frames_per_segment`、`max_change_signals_per_segment`、`max_change_frames_per_segment`、`change_min_span_ms`、`change_peak_min_gap_ms`、`scene_cut_guard_ms`、`change_relocate_search_ms`、`frame_fallback_tolerance_ms`、`describe_batch_size`、`describe_layout`、`enable_near_duplicate_filter`、`near_duplicate_max_diff`、`enable_model_frame_compression`、`model_frame_max_width`、`model_frame_jpeg_quality`；`dashscope_model` 已 deprecated |
 | `audio` | CED 路径、SED 窗口、`primary_label_groups`、边界精修、`sed_failure_policy` |
 | `vad` | `model_path`、`threshold`、`neg_threshold`、`min_speech_ms`、`min_silence_ms`、`speech_pad_ms`、`threads` |
-| `speech` | `endpoint`、`model`、`language`、`merge_gap_ms`、`max_utterance_ms`、`padding_ms`、`concurrency`、`max_requests`、`payload_style`、`timeout_s` |
-| `aggregation` | `model`、`temperature`、`max_tokens`、`single_max_ms/chars`、`chunk_max_ms/chars`、`concurrency`、`repair_attempts` |
+| `speech` | `language`、`merge_gap_ms`、`max_utterance_ms`、`padding_ms`、`concurrency`、`max_requests`、`payload_style`、`timeout_s`；`endpoint` 字段已移除，`model` 等模型字段 deprecated |
+| `aggregation` | `single_max_ms/chars`、`chunk_max_ms/chars`、`concurrency`、`repair_attempts`；`model/temperature/max_tokens` 已 deprecated（模型与生成参数由模型网关视觉用途决定） |
 | `output` | `search_index_max_bytes`、`index_max_scenes`、`index_max_utterances` 等 |
 
-`config.local.json` 已清理；如需本地覆盖可自行创建（`.gitignore` 已忽略）。VS Code 默认使用 `config.json`。
+`config.local.json` 已清理；如需本地覆盖可自行创建（`.gitignore` 已忽略）。VS Code 默认使用 `config.json`。不要再向 `config.json` 的 `speech` 段写 `endpoint`（`SpeechConfig` 已无该字段，会导致配置构造失败）。
 
 ---
 
 ## 测试
 
 ```powershell
-.venv\Scripts\python.exe -m unittest discover -s tests -v
+# 在 backend 目录执行，或使用 analysis_engine 下的相对路径
+..\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 - 离线和模拟 API 测试默认运行；真实 ffmpeg/VAD 测试需要 ffmpeg 和 `models/silero_vad.onnx`。
@@ -252,13 +245,13 @@ outputs/<视频名>_frames/        # --frames-only
 - ASR 时间戳只到 VAD 句段，不是词级；ASR 不做说话人分离。
 - SED 仍是 10 秒窗口 + 边界精修，声音类别定位精度受 CED 限制。
 - 索引 ≤8KB 是硬预算；长视频会裁剪场景/转写/分面，完整内容看详细 JSON。
-- 画面理解/汇总依赖 DashScope，ASR 依赖 MiMo，均会产生费用；首次运行前先 `--check-env` 和最小请求验证。
+- 画面理解/汇总（视觉用途）与 ASR（ASR 用途）依赖模型网关配置，云模型调用会产生费用；首次运行前先 `--check-env`，并在 Web「设置 → 模型服务」确认对应用途。
 - 画面与音频并行会竞争 CPU；如果机器核数少，可降低 `describe_concurrency`、`segment_concurrency`、`speech.concurrency`、`ced_threads`。
 - 960px/q4 模型副本会损失小文字/人脸细节；如果发现描述变差，调大 `model_frame_max_width` 或调低 `model_frame_jpeg_quality`（两者都在面板可改）。
 - 批量帧描述默认 4 张一组；批次越大请求越少，但模型漏项/描述质量风险越高。缺项会自动逐帧回退。
 - `grid` 模式每格只有 960×540，拼图还会再压缩一次 JPEG；小文字、远处物体和人脸细节会下降。实测 4 帧拼图约 15–30 秒，通常不比 4 张独立图并发更快，主要用于减少请求数/上传量；默认仍建议 `separate`。
 - 近重复阈值过高会把轻微运动帧误判为重复；描述质量异常时先调低 `near_duplicate_max_diff` 或关闭 `enable_near_duplicate_filter`。
-- 配置面板的“直接保存”依赖 Chrome/Edge 的 File System Access API；不支持时降级为下载 `config.json`/`api_keys.json`，需手动覆盖。
+- 配置面板的“直接保存”依赖 Chrome/Edge 的 File System Access API；不支持时降级为下载 `config.json`，需手动覆盖。面板中的 `api_keys.json` UI 为历史遗留，运行时不再读取。
 - `frames_model/` 是模型输入缓存，可随时删除；下次运行会按需重建。
 - 标准 venv 不能直接搬目录；换路径后重建。
 
@@ -266,4 +259,4 @@ outputs/<视频名>_frames/        # --frames-only
 
 ## 历史文档
 
-旧 schema 阶段文档（`STAGE1_ENVIRONMENT.md` … `STAGE6_CHANGE_AUDIO.md`）和旧 schema 输出已从工作区清理；需要追溯时仍可在 Git 历史中查看。当前实现以本 README、`HANDOFF.md` 和代码为准。
+旧 schema 阶段文档（`STAGE1_ENVIRONMENT.md` … `STAGE6_CHANGE_AUDIO.md`）已从跟踪文件清理；未被 Git 跟踪的 `outputs/` 目录可能仍保留旧 schema 产物，不作为当前契约。当前实现以本 README、`HANDOFF.md` 和代码为准。

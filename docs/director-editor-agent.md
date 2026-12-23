@@ -42,7 +42,7 @@ sequenceDiagram
     participant D as 导演循环
     participant DR as DraftSession
     participant E as 剪辑循环
-    participant DB as PostgreSQL
+    participant DB as SQLite
     participant DOC as project.json
 
     U->>API: POST /agent/sessions/{sid}/messages
@@ -286,7 +286,7 @@ POST /drafts/{draft_id}/discard
 | `director_events` | `seq` + `event` + `payload_json`，用于轮询/SSE 重放 |
 | `director_jobs` | 一次 turn：状态、stage、draft、token、cost、model、error、cancel |
 
-模型：`backend/app/agent/models.py:23-215`。启动时 `init_db` 补列并清理旧索引；`AgentStore.recover_interrupted` 收尾遗留 running/queued turn（`backend/app/db/init_db.py:175`、`backend/app/main.py:62`）。
+模型：`backend/app/agent/models.py`。启动时 `init_db` 创建 SQLite 表并补列/建索引（`PRAGMA user_version = 1`）；`AgentStore.recover_interrupted` 收尾遗留 running/queued turn（`backend/app/db/init_db.py`、`backend/app/main.py`）。
 
 故事板提交后进入 `project.json.storyboards[]`；shotsList/instruction 只在 artifact 表中保留交付快照，应用结果进入时间线。
 
@@ -295,11 +295,6 @@ POST /drafts/{draft_id}/discard
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `AGENT_ENABLED` | `true` | 启用 Agent |
-| `AGENT_BASE_URL` | DashScope 兼容模式 | chat-completions 根地址 |
-| `AGENT_API_KEY` | 空 | 为空时复用 `analysis_engine/api_keys.json -> dashscope.api_key` |
-| `AGENT_DIRECTOR_MODEL` / `AGENT_EDITOR_MODEL` | `qwen3.8-flash` | 模型 |
-| `AGENT_DIRECTOR_TEMPERATURE` / `AGENT_EDITOR_TEMPERATURE` | `0.7` / `0.2` | 温度 |
-| `AGENT_MAX_OUTPUT_TOKENS` | `4096` | 单次输出上限 |
 | `AGENT_DIRECTOR_STORYBOARD_STEPS` | `12` | storyboard 导演步数 |
 | `AGENT_DIRECTOR_SHOTS_STEPS` | `1000` | shotsList 导演步数 |
 | `AGENT_DIRECTOR_INSTRUCTION_STEPS` | `1000` | instruction 导演步数 |
@@ -307,11 +302,13 @@ POST /drafts/{draft_id}/discard
 | `AGENT_EDITOR_REPAIR_ROUNDS` | `2` | 阶段校验失败重跑轮数 |
 | `AGENT_TURN_PLANNER_ENABLED` | `true` | 启用 LLM 路由 |
 | `AGENT_HISTORY_MESSAGES` | `32` | 消息窗口 |
-| `AGENT_MAX_INPUT_CHARS` | `160000` | 单次模型调用输入字符预算 |
+| `AGENT_MAX_INPUT_CHARS` | `160000` | 单次模型调用输入字符预算（有效预算取模型上下文预算与该值的较小者） |
 | `AGENT_RUN_INLINE` | `false` | 测试用；生产后台线程执行 |
 | `AGENT_EVENT_POLL_SECONDS` | `0.4` | SSE 轮询间隔 |
 
-完整定义见 `backend/app/core/config.py:90-150`。
+模型配置（`base_url`、API Key、director/editor 模型名、温度、单次输出上限等）已迁移到 `<data_dir>/model_settings.json` 的 `director` / `editor` 用途，在「设置 → 模型服务」维护（接口 `/api/settings/models`）。运行时不再读取 `AGENT_BASE_URL`、`AGENT_API_KEY`、`AGENT_DIRECTOR_MODEL`、`AGENT_EDITOR_MODEL`、`AGENT_*_TEMPERATURE`、`AGENT_MAX_OUTPUT_TOKENS` 等旧环境变量；缺失 Key 时经 `model_gateway` 映射为 `AgentConfigError`（503）。
+
+上表为进程环境变量（运行时不读取 `.env` 文件），完整定义见 `backend/app/core/config.py`。
 
 ## 13. 与归档设计稿的差异
 
@@ -326,7 +323,7 @@ POST /drafts/{draft_id}/discard
 
 ## 14. 来源
 
-- 编排：`backend/app/agent/orchestrator.py:66`、`:311`、`:903`、`:1134`、`:1333`、`:2622`
+- 编排：`backend/app/agent/orchestrator.py`（`TurnOrchestrator`、`start_turn` 等）
 - 循环：`backend/app/agent/loops.py:72`、`:738`
 - 协议：`backend/app/agent/protocol.py:16`、`:126`
 - 路由：`backend/app/agent/turn_planner.py:20`、`:99`

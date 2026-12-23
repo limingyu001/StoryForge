@@ -2,6 +2,7 @@
 
 > 日期：2026-12-23 · 版本：0.1.0 · 状态：本机实现与测试完成；**干净 VM 与 Defender/SmartScreen 实测待用户执行**（清单见 `docs/release/vm-acceptance-checklist.md`）。
 > 本报告不包含任何真实密钥明文。
+> 后续状态注记（文档审查更新）：本报告的产物路径、大小、SHA256、扫描项与脚本/Electron 实现核对一致；文中测试通过数（621 / 346）与性能数据为报告时点记录，本轮未复跑；**干净 VM 与 Defender/SmartScreen 实测仍未执行（未验证）**，`docs/release/vm-acceptance-checklist.md` 仍为空白。
 
 ## 1. 交付产物
 

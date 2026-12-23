@@ -1,3 +1,7 @@
+> **归档状态：已失效（归档日期 2026-12-23）**
+> 失效原因：StoryForge 数据库已从 PostgreSQL + pgvector 迁移为 SQLite（WAL）+ 应用层 NumPy 余弦检索；`backend/app/db/session.py` 只接受 SQLite URL，向量以 1024×float32 BLOB 存储，`init_db.py` 不再创建扩展或 HNSW 索引。本文的 PostgreSQL 安装、pgvector 扩展、角色/库创建与 DDL 均不再适用，仅作历史部署记录保留。
+> 当前文档：`docs/表说明.md`、`docs/architecture.md`；旧数据迁移脚本：`backend/scripts/migrate_pg_to_sqlite.py`、`backend/scripts/import_legacy_data.py`。
+
 # PostgreSQL 初始化
 
 StoryForge 第一版使用 PostgreSQL 和 SQLAlchemy。`backend/app/db/init_db.py` 会在启动时执行 `Base.metadata.create_all()`，因此通常只需要准备好数据库和账号。

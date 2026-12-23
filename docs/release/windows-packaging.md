@@ -2,6 +2,7 @@
 
 > 适用版本：0.1.0 · 最后更新：2026-12-23
 > 打包入口：仓库根目录的 `npm run package`（等价于 `node scripts/package-windows.mjs`）。
+> 验证状态：打包脚本、扫描项与 0.1.0 安装包产物/报告已有记录（见 `docs/research/phase4-release-report.md`）；**干净虚拟机安装/首启/导出、Defender 与 SmartScreen 尚未实测验证**，见 `docs/release/vm-acceptance-checklist.md`。
 
 ## 1. 一条命令做什么
 
@@ -13,12 +14,12 @@ npm run package
 
 脚本按固定顺序完成：
 
-1. **Electron 依赖缓存检查**：比较 `electron/package.json` + `electron/package-lock.json` 的 SHA256（marker：`electron/.install-hash`），未变化直接复用 `electron/node_modules`。
+1. **Electron 依赖缓存检查**：比较 `electron/package.json` + `electron/package-lock.json` 的 SHA256（marker：`electron/.install-hash`），未变化直接复用 `electron/node_modules`。随后校验根 `VERSION` 与 `electron/package.json` 的 `version` 一致，不一致直接报错退出。
 2. **前端构建**：在 `frontend/` 执行 `npm run build`（`vue-tsc --noEmit && vite build`），产物进入 `frontend/dist`。
 3. **统一 Python 运行时缓存检查**：比较 `backend/requirements-lock.txt` 的 SHA256 与 Python embeddable zip 的 SHA256（marker：`build/phase4/stage/runtime/.package-cache.json`），未变化直接复用。
 4. **资源组装（stage）**：重建 `build/phase4/stage/app` 与 `stage/bin`，按白名单复制后端、模型网关、分析引擎入口/源码/模型/CED、前端 `dist`、素材库种子、字体、FFmpeg/ffprobe/resvg 与第三方声明 `THIRD_PARTY_NOTICES.txt`；同时清理 `site-packages/bin` 与 `__pycache__`，并抹除 `ced-cli.exe` 内编译期断言路径（只改 stage 副本，不动仓库源文件）。
 5. **产物扫描**：执行 `scripts/verify_package.py`，输出 `build/phase4/scan-report.json`；任一检查失败会中止，不会继续生成安装包。
-6. **NSIS 安装包**：在 `electron/` 执行 `electron-builder --win nsis --x64`，输出目录 `build/phase4/electron-dist/`。
+6. **NSIS 安装包**：在 `electron/` 执行 `npx --no-install electron-builder --win nsis --x64 --config electron-builder.yml`（设置 `CSC_IDENTITY_AUTO_DISCOVERY=false` 跳过签名自动发现），输出目录 `build/phase4/electron-dist/`。
 7. **发布归档与报告**：复制安装包到 `build/phase4/release/`，写入 `build/phase4/package-report.json`（版本、安装包 SHA256/字节数、stage 统计、缓存命中、各阶段耗时）。
 
 产物位置：

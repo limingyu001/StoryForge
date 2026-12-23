@@ -1,3 +1,7 @@
+> **归档状态：历史审计（归档日期 2026-12-23）**
+> 失效原因：本报告基线为 `a4a93c2`（2026-12-21）；其中“图片分析未实施”、`retrieval_service` 依赖 PostgreSQL、帧缓存/压缩/近重复等“现状/缺陷”已被后续实现取代（图片分析已实现并默认开启，检索改为 SQLite BLOB + NumPy + 矩阵缓存，HTTP Session 复用与帧缓存修复已落地）。旧行号与待办清单不能直接作为当前代码依据，仅作历史审计记录保留。
+> 当前文档：`docs/architecture.md`、`docs/表说明.md`、`backend/analysis_engine/README.md`、`docs/research/phase1-4` 报告。
+
 # StoryForge 素材分析引擎只读审计报告
 
 > 审计日期：2026-12-21  

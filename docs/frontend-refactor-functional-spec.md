@@ -30,13 +30,13 @@
 
 ### 1.1 系统角色与前后端边界
 
-StoryForge 是单机部署的 Web 应用，当前没有登录、权限、多租户和多用户协作。
+StoryForge 是单机运行的桌面/本地 Web 应用，没有登录、权限、多租户和多用户协作。开发态后端不启用鉴权；打包后的 Electron 桌面端由壳注入 `STORYFORGE_API_TOKEN`，后端中间件保护所有 `/api/*`（请求头 `X-StoryForge-Token`，或页面首载 `/?token=` 换取的 `storyforge_token` HttpOnly 同站 Cookie）。
 
 | 层 | 负责 |
 | --- | --- |
 | 浏览器前端 | 页面路由、项目与素材管理界面、剪辑工作台、时间线编辑、预览播放、检查器、AI 面板、导出对话框、轮询/SSE、本地视图状态、错误与冲突提示 |
 | FastAPI 后端 `/api` | 项目/素材持久化、视频分析与检索、剪辑文档读写与校验、revision 乐观并发、事务/撤销/快照、故事板/字幕/版本、Agent 编排、渲染任务、在线素材库代理与导入 |
-| 本地文件与 PostgreSQL | 后端私有，前端不可直接访问；前端只使用后端返回的 ID、DTO 和资源 URL |
+| 本地文件与 SQLite | 后端私有，前端不可直接访问；前端只使用后端返回的 ID、DTO 和资源 URL。SQLite 文件为 `<data_dir>/storyforge.db` |
 
 前端必须遵守：
 
@@ -49,9 +49,12 @@ StoryForge 是单机部署的 Web 应用，当前没有登录、权限、多租�
 
 | 项 | 默认值 | 说明 |
 | --- | --- | --- |
-| 后端 HTTP 端口 | `127.0.0.1:8000` | `uvicorn app.main:app --host 127.0.0.1 --port 8000` |
+| 后端 HTTP 端口（开发） | `127.0.0.1:8000` | `uvicorn app.main:app --host 127.0.0.1 --port 8000` |
+| 桌面后端端口 | 优先 `17860`，被占用时选临时空闲端口 | Electron 壳启动内置运行时，固定绑定 `127.0.0.1`、单 worker（`desktop_entry.py`） |
+| 数据目录 | `%LOCALAPPDATA%\\StoryForge` | 解析优先级：`STORYFORGE_DATA_DIR` > `%APPDATA%\\StoryForge\\app-config.json` 的 `data_dir` > 平台默认 |
+| API 保护 | 开发态无鉴权 | 打包态注入 `STORYFORGE_API_TOKEN` 时保护所有 `/api/*`（Header 或 HttpOnly 同站 Cookie） |
 | API 前缀 | `/api` | 所有业务接口均挂在 `/api` 下 |
-| 健康检查 | `GET /api/health` | 返回 API、数据库、存储状态 |
+| 健康检查 | `GET /api/health` | 返回 `status/service/version/database/storage/image_analysis_enabled` |
 | OpenAPI 文档 | `http://127.0.0.1:8000/docs` | 以 FastAPI 实际生成结果为准 |
 | 前端开发端口 | `5173` | Vite 默认端口；开发环境将 `/api` 代理到 `http://127.0.0.1:8000` |
 | 前端 API 基址 | `/api` | 可用 `VITE_API_BASE_URL` 覆盖（前后端分域部署时使用） |
@@ -149,13 +152,13 @@ SSE 协议（`GET /projects/{id}/agent/turns/{turn_id}/events/stream?since_seq=`
 | `EDITING_TRANSITION_INVALID_CUT` | 422 | 转场两端必须同轨且首尾相接（素材余量不足通常以 warning 提示冻结画面） |
 | `EDITING_TIMELINE_NOT_EMPTY` | 409 | 覆盖式首次粗剪会覆盖已有剪辑，带 `state/item_count/user_item_count` |
 | `EDITING_DRAFT_CONFLICT` / `EDITING_DRAFT_BUSY` / `EDITING_DRAFT_NOT_FOUND` | 409/409/404 | 草稿冲突/已有草稿/草稿过期；展示冲突、停止或丢弃 |
-| `EDITING_TRANSCRIPT_EXISTS` | 409 | 素材已有转录，需 `force=true` 才能覆盖 |
+| `EDITING_TRANSCRIPT_EXISTS` | 409 | 已移除的转录导入接口遗留错误类；当前无路由抛出 |
 | `EDITING_ANALYSIS_NOT_READY` | 409 | 素材还没有可用的分析结果 |
 | `EDITING_UNDO_UNAVAILABLE` | 409 | 没有可撤销操作 |
 | `EDITING_EFFECT_UNSUPPORTED` / `EDITING_KEYFRAMES_NOT_SUPPORTED` | 422 | 效果类型不支持或参数关键帧暂不支持 |
 | `EDITING_DOC_UNRECOVERABLE` / `EDITING_SCHEMA_MIGRATION_FAILED` | 500 | 工程文件不可恢复或迁移失败；显示明确错误页 |
 | `EDITING_CHANGE_FEED_GAP` | 409 | 变更流断档，重新加载工程 |
-| `ASSET_LIBRARY_NOT_CONFIGURED` | 503 | 在线素材库未配置；前端禁用/提示 |
+| `ASSET_LIBRARY_BASE_URL_NOT_CONFIGURED` / `ASSET_LIBRARY_AGENT_KEY_NOT_CONFIGURED` | 503 | 在线素材库地址或 Agent Key 未配置；前端禁用/提示（更细的替代码） |
 | `ASSET_LIBRARY_AUTH_FAILED` / `ASSET_LIBRARY_UNAVAILABLE` / `ASSET_LIBRARY_TIMEOUT` | 502 | 在线素材库鉴权/不可用/导入超时 |
 | `ASSET_LIBRARY_ASSET_NOT_FOUND` / `ASSET_LIBRARY_UNSUPPORTED` / `ASSET_LIBRARY_INVALID_CONTENT` / `ASSET_LIBRARY_TOO_LARGE` | 404/422/415/413 | 在线素材不存在/类型不支持/内容非法/过大 |
 | `AGENT_NOT_CONFIGURED` | 503 | Agent 服务未配置模型密钥 |
@@ -177,7 +180,7 @@ SSE 协议（`GET /projects/{id}/agent/turns/{turn_id}/events/stream?since_seq=`
 
 新前端设计和拆分功能时需要知道的限制：
 
-- 单机、单用户、无登录鉴权；
+- 单机、单用户；开发态无登录鉴权，打包态由 `STORYFORGE_API_TOKEN` 保护 `/api/*`；
 - 单 uvicorn worker，工程文件锁、草稿、渲染后台线程都在进程内；不要假设可多标签同时写入同一工程而不冲突；
 - 工程当前只有一条主序列（`sequences[]` 有数组结构，但现有前端取 `sequences[0]`，多序列前端未实现）；
 - 不支持效果参数关键帧（`EffectParam.mode=keyframes` 会被拒绝）、轨道级效果、文字效果、序列级效果；
@@ -199,7 +202,7 @@ SSE 协议（`GET /projects/{id}/agent/turns/{turn_id}/events/stream?since_seq=`
 | 全局壳层 | App Shell | 品牌与主导航、项目入口、服务健康状态、全局通知/确认框、主题等本地偏好（若有） |
 | `/` | 项目工作台（首页） | 项目列表、搜索/筛选、统计概览、创建项目、删除项目、进入详情/编辑器 |
 | `/projects/:projectId` | 项目详情 | 项目信息、素材上传与列表、素材预览、分析任务控制与进度、分析结果（overall/scenes）、语义检索入口、跳转工作台 |
-| `/projects/:projectId/editor` | 剪辑工作台 | 工程加载与保存状态、素材池/在线素材库、故事板、转录、预览播放器、多轨时间线、检查器、版本/历史、AI 导演与剪辑面板、导出 |
+| `/projects/:projectId/editor` | 剪辑工作台 | 工程加载与保存状态、素材池/在线素材库、故事板、字幕、预览播放器、多轨时间线、检查器、版本/历史、AI 导演与剪辑面板、导出 |
 | 404 | 未找到 | 无效路由回首页或展示错误 |
 | 全局弹窗 | 创建项目、确认删除、快捷键说明、导出成片、AI 面板抽屉 | 跨页面复用 |
 
@@ -211,7 +214,7 @@ SSE 协议（`GET /projects/{id}/agent/turns/{turn_id}/events/stream?since_seq=`
        └─ 剪辑工作台
             ├─ 工程投影（assets / sequences / storyboards / transcripts / text_styles / fonts / settings）
             ├─ 素材池 + 在线素材库 + 字体 + 艺术字
-            ├─ 故事板 / 转录 / 字幕
+            ├─ 故事板 / 字幕
             ├─ 预览播放器 + 时间线编辑 + 各类检查器
             ├─ 版本 / 撤销 / 变更流 / 工作区视图
             ├─ AI 导演 / 剪辑（草稿、事件、提问）
@@ -332,13 +335,13 @@ SSE 协议（`GET /projects/{id}/agent/turns/{turn_id}/events/stream?since_seq=`
 | POST | `/projects/{project_id}/editing/sequences/{sequence_id}/storyboard` | JSON `{storyboard_id, storyboard_revision?, expected_revision(序列revision), idempotency_key?}` | `EditingMutationRead` | 将已批准故事板绑定到序列（设置 `sequence.storyboard_ref`）；`expected_revision` 为序列 revision |
 | GET | `/projects/{project_id}/editing/sequences/{sequence_id}/storyboard-reconcile` | 无 | `{storyboard_id, storyboard_revision, sequence_id, mode, shots[{shot_id,order,status(landed\|missing\|deviation),item_ids[],actual_duration_ms,target_duration_ms,deviation_ms,missing}], beats[{beat_id,order,status,item_ids[],actual_duration_ms,target_duration_ms,range_ms[],deviation_ms,missing}], orphan_item_ids[]}` | 对账：故事板 beat/shot 在时间线的落地情况；用于面板显示“已落地/缺失/偏差” |
 
-### 3.7 转录、字幕、文本样式与 TTS
+### 3.7 字幕、文本样式与 TTS
+
+> 文档审查注记：旧转录导入（`POST .../assets/{asset_id}/transcript/import`）与转录句段修改（`PATCH .../transcripts/{id}/segments/{id}`）接口已从当前路由移除（`transcripts` 数据模型仍保留，但不再有对应公开接口与独立转录面板）。字幕改为基于时间线原声自动转录并生成。
 
 | 方法 | 路径 | 请求要点 | 响应要点 | 适配说明 |
 | --- | --- | --- | --- | --- |
-| POST | `/projects/{project_id}/editing/assets/{asset_id}/transcript/import` | JSON `{force=false, expected_revision(文档revision)?, idempotency_key?}` | 201 `TranscriptMutationRead{revision, transcript, warnings[], idempotent_replay}` | 从素材的分析结果导入转录；已存在且 `force=false` 返回 409 `EDITING_TRANSCRIPT_EXISTS`；无分析结果 409 `EDITING_ANALYSIS_NOT_READY`；覆盖已有转录可能产生软引用警告 |
-| PATCH | `/projects/{project_id}/editing/transcripts/{transcript_id}/segments/{segment_id}` | JSON `{text?, start_ms?, end_ms?, speaker?, expected_revision(转录revision), idempotency_key?}` | `TranscriptMutationRead` | 修改转录句段文本/时间/说话人；时间必须 `end_ms > start_ms` |
-| POST | `/projects/{project_id}/editing/sequences/{sequence_id}/subtitles/generate` | JSON `{transcript_id, track_id?, max_chars=18, max_cps=9.0, min_duration_ms=800, max_duration_ms=6000, gap_ms=80, replace=false, expected_revision(序列revision), idempotency_key?}` | `SubtitleGenerateRead{revision, created_items[], updated_items[], deleted_item_ids[], warnings[], idempotent_replay}` | 按转录生成字幕片段到字幕轨；`replace=true` 替换已有字幕；`max_duration_ms >= min_duration_ms`；返回创建/更新/删除的 item |
+| POST | `/projects/{project_id}/editing/sequences/{sequence_id}/subtitles/generate` | JSON `{expected_revision(序列revision), idempotency_key?}` | `SubtitleGenerateRead{revision, created_items[], updated_items[], deleted_item_ids[], warnings[], idempotent_replay}` | 使用实际时间线原声重新切分、转录并生成字幕片段到字幕轨；识别失败的句段写入 warnings；返回创建/更新/删除的 item |
 | GET | `/projects/{project_id}/editing/sequences/{sequence_id}/subtitles/export` | Query：`format=srt`, `track_id?` | `text/plain; charset=utf-8`，`Content-Disposition` 带文件名，必要时 `X-StoryForge-Warnings` | 前端以文本/Blob 下载 `.srt`；可附加 warnings 提示 |
 | PATCH | `/projects/{project_id}/editing/text-styles/{style_id}` | JSON `UpdateTextStyleRequest`（`name?`, `font?`, `fill?`, `stroke?`, `shadow?`, `background?`, `position?`, `alignment?`, `line_height?`, `max_chars_per_line?`, `safe_area?`, `animation?`, `expected_revision(文档revision)?`, `idempotency_key?`） | `TextStyleMutationRead{revision, text_style, warnings[], idempotent_replay}` | 修改共享文本样式；会同时影响所有引用该样式且没有独立 `text_style` 的文字片段；`animation: null` 可清除动画 |
 | POST | `/projects/{project_id}/editing/tts` | JSON `{text(1–5000), voice?, style?}` | 201 `{media_id, file_name, duration_ms, size_bytes, voice, model}` | 云端 TTS 合成音频并登记为项目媒体；未配置/失败返回 503/其他错误；合成后需重新 `GET /editing` 同步素材池拿到对应 `EditingAsset`，再用于音轨或试听 |
@@ -365,12 +368,12 @@ SSE 协议（`GET /projects/{id}/agent/turns/{turn_id}/events/stream?since_seq=`
 | PUT | `/projects/{project_id}/assets/{asset_id}/content` | `multipart/form-data` `file`；Query：`clamp=false`, `expected_revision?`（文档revision） | `AssetReplaceRead{asset, affected_item_ids[], warnings[], clamped}` | 替换/重连素材内容，保留 `asset_id` 与时间线引用；新素材时长变短时默认 422 并列出受影响片段，`clamp=true` 自动夹取并写 warning；失败不破坏旧素材；替换成功后刷新工程与预览 |
 | POST | `/projects/{project_id}/art-text/render` | JSON `{template_asset_id(1–40), slots: {slot_id: text}, width(320–3840,默认1920)}` | `image/png` 二进制，`Cache-Control: private, max-age=60` | 用艺术字模板与槽位实时渲染 PNG 预览/叠加缩略图；模板必须是 `type=art_text` 素材；失败返回 404/422/500 |
 | GET | `/projects/{project_id}/fonts/{font_id}/content` | 无 | 字体文件流（ttf/otf/woff/woff2），长缓存 | `EditingFont.content_url` 已给出该地址；前端用 `@font-face` 加载项目字体；离线/不可用时回退系统字体并提示 |
-| GET | `/asset-library/types` | Query：`refresh=false` | `LibraryTypesResult{items[{type,display_name,supported_kinds[],allowed_formats[],preview_type,manifest_kind,manifest_schema_id,asset_count}], cached_at, stale}` | 在线素材库分类列表；未配置返回 503 `ASSET_LIBRARY_NOT_CONFIGURED` |
+| GET | `/asset-library/types` | Query：`refresh=false` | `LibraryTypesResult{items[{type,display_name,supported_kinds[],allowed_formats[],preview_type,manifest_kind,manifest_schema_id,asset_count}], cached_at, stale}` | 在线素材库分类列表；未配置返回 503 `ASSET_LIBRARY_BASE_URL_NOT_CONFIGURED` / `ASSET_LIBRARY_AGENT_KEY_NOT_CONFIGURED` |
 | GET | `/asset-library/assets` | Query：`type?`, `kind?`, `q?`, `tag?`, `format?`, `category?`, `page=1`, `page_size=20(1–100)`, `refresh=false` | `LibrarySearchResult{items: LibraryAssetCard[], total, page, page_size, cached_at, stale}`；卡片含 `id,type,kind,name,description,tags,format,mime_type,size,duration_ms,family,manifest_id,license,attribution,preview_url,content_url` | 在线素材库搜索/分页/筛选；`stale` 可提示刷新 |
 | GET | `/asset-library/assets/{asset_id}` | 无 | `LibraryAssetCard` | 单个在线素材详情 |
 | GET | `/asset-library/assets/{asset_id}/content` | 支持 `Range` 请求头 | 代理上游内容流（状态码/头/流） | 仅用于预览，不落盘；上游 Key 只在后端，前端不接触 |
 | POST | `/asset-library/refresh` | 无 | `{asset_count, cached_at, stale}` | 强制刷新素材库索引缓存 |
-| GET | `/asset-library/installs` | 无 | `InstallRegistry.summary()`（已安装效果/滤镜/转场的摘要） | 用于面板显示“已安装”状态；当前前端 API 封装存在但未接入 |
+| GET | `/asset-library/installs` | 无 | `InstallRegistry.summary()`（已安装效果/滤镜/转场的摘要） | 用于面板显示滤镜/转场“已安装”状态；已接入 `AssetLibraryPanel.vue` |
 
 ### 3.9 版本、检查点、变更流、工作区
 
@@ -485,6 +488,25 @@ Agent 状态机与事件：
 
 ---
 
+### 3.14 设置、系统与录音接口（文档审查补充）
+
+| 方法 | 路径 | 请求要点 | 响应要点 | 适配说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/settings/models` | 无 | 六类用途当前配置（Key 脱敏）、`legacy_migrated_at`、`updated_at` 等 | 「设置 → 模型服务」加载；模型配置存 `<data_dir>/model_settings.json`（schema v2） |
+| GET | `/settings/models/catalog` | 无 | 厂商预设与已知模型目录、能力/默认参数 | 设置页选择厂商/模型与提示限制 |
+| PUT | `/settings/models` | 六类用途 `provider/base_url/api_key/model/params` 等 | 保存后的脱敏配置 | 保存后热生效；不返回明文 Key；请求失败展示字段错误 |
+| POST | `/settings/models/test` | 指定用途/候选配置 | 连接测试结果 | 测试连接不落盘；缺 Key/网络错误返回可读信息 |
+| GET | `/settings/asset-library` | 无 | `base_url{configured,value,source}`、`agent_key{configured,masked,source}`、`legacy_migrated_at`、`updated_at`、`apply_mode="hot"`、`restart_required=false` | 在线素材库设置加载；不含明文 Key |
+| PUT | `/settings/asset-library` | `base_url?` / `agent_key?` / `clear_agent_key?` | 更新后的脱敏配置 | 保存后清除 client/catalog/importer 缓存并立即生效 |
+| POST | `/settings/asset-library/test` | 候选配置（可省略已保存值） | 测试结果 | 设置页“测试连接” |
+| GET | `/system/data-dir` | 无 | 当前数据目录、记住的选择、重启生效提示等 | 「设置 → 数据目录」展示 |
+| PUT | `/system/data-dir` | `{data_dir}` | 校验后的状态；非法路径 422 | 校验绝对路径、可写、不得为程序目录或位于其中；写入 `%APPDATA%\\StoryForge\\app-config.json`，重启生效 |
+| POST | `/system/shutdown` | 无 | 接受优雅退出 | 仅桌面入口注册回调；Electron 退出时先调用，超时再结束进程树 |
+| POST | `/projects/{project_id}/editing/recordings` | `multipart/form-data`：`file`（48 kHz 16-bit PCM WAV）、`name?`、`duration_ms?` | `RecordingRead{media_id, file_name, name, duration_ms, size_bytes, sample_rate, channels}` | 浏览器录音保存为项目音频素材；上限默认 600s / 100 MB；保存后重新同步工程素材池 |
+| PATCH | `/projects/{project_id}/editing/assets/{asset_id}` | `{name, expected_revision(文档revision)}` | 重命名后的 `EditingAsset` + `revision` | 素材改名（录音等）；携带文档 revision 做乐观并发 |
+
+---
+
 ## 4. 前端自身功能要求
 
 以下按功能域列出新前端需要实现的能力、状态与交互。视觉样式可以重做，但这些功能点不能缺失；可以在此基础上增强。
@@ -596,7 +618,7 @@ Agent 状态机与事件：
    - 预览使用 `GET /asset-library/assets/{id}/content`（不落盘）；导入调用 `POST /projects/{id}/asset-library/import`；
    - 导入中显示 loading 与结果：`kind=asset` 刷新素材池，`kind=font` 刷新字体列表，`kind=effect` 刷新效果/转场目录并更新已安装列表；
    - `replace=true` 场景：对已导入素材提供“更新到最新版本”，成功后保留 asset ID/时间线引用并刷新工程；
-   - 已导入/已安装状态：可从已有 `assets[].library.asset_id` 与 `GET /asset-library/installs` 计算；当前前端未接入 installs 接口，新前端应补齐或至少按导入结果更新本地状态；
+   - 已导入/已安装状态：由 `AssetLibraryPanel.vue` 接入 `GET /asset-library/installs`，导入/刷新后更新本地已安装状态；
    - 未配置/鉴权失败/超时/类型不支持的错误提示要区分，不要显示为纯文本“请求失败”。
 3. **素材替换/断链重连**：
    - 允许替换视频/音频/图片素材内容；提示“时间线引用会保留，裁剪范围可能失效”；
@@ -761,25 +783,24 @@ Agent 状态机与事件：
 1. **展示模式**：故事板有 `mode=beats`（段落/节拍）与 `mode=shots`（精确镜头）两种：
    - `beats`：展示每个 beat 的序号、purpose、narrative_role、时长目标/范围、倾向素材/锁定素材、must_include/must_avoid、notes；可在故事板面板/左侧面板展示；支持整表编辑 beats（`PATCH /storyboards/{id}` 提交 `beats[]`，保留已有 beat ID，新增由服务端生成 `bt_` ID）；
    - `shots`：展示镜头序号、intent、时长目标/范围、status（draft/approved/rejected）、candidate_refs（素材+源区间+score/reason）、must_include/must_avoid、notes；支持新增/编辑/删除镜头、改状态；可把候选区间“放置到时间线”生成片段（调用 `add_item`）；
-   - 当前前端仅对 shots 有完整 CRUD UI，新前端应同时支持 beats 展示/编辑（AI 导演默认可能产出 beats 故事板）。
+   - 当前 `StoryboardPanel.vue` 已支持 beats 的展示与整表保存（`saveBeats()`，提交 `PATCH /storyboards/{id}` 的 `beats[]`），也支持 shots 编辑；新前端应保持两者。
 2. **创建/修改**：创建故事板时选择模式；给出名称（默认“主故事板”）、brief，shots 模式可加镜头，beats 模式需至少一个 beat；字段校验遵循服务端（beat 时长范围正数且 low≤high、总和范围与故事板范围相交等）。
 3. **校验**：调用 `POST /storyboards/{id}/validate`，显示 `valid/issues/warnings`。
 4. **批准与绑定**：未批准时显示“批准”按钮；批准后显示“绑定到时间线”（调用 `bind_storyboard`，`expected_revision=sequence.revision`）；已批准且已绑定时显示绑定信息；若故事板 revision 晚于 `sequence.storyboard_ref.revision`，展示“故事板已更新，时间线仍绑定旧版本”（stale）提醒。
 5. **对账**：调用 `GET /sequences/{id}/storyboard-reconcile`，展示每个 shot/beat 的状态（landed/missing/deviation）、实际/目标时长、偏差、关联 item ID、缺失提示，并提供点击定位到相关片段/时间线；展示 orphan_item_ids（不在故事板绑定中的片段）；支持手动刷新。
 6. **与 AI 协作**：AI 导演生成的故事板以 artifact 展示（`AgentArtifactRead.payload` / 事件中的 `director.artifact`），并在对话面板中展示 beats 摘要；Agent checkpoint 提交后正式 `storyboards[]` 更新，故事板面板刷新。
 
-### 4.10 转录与字幕工作流
+### 4.10 字幕工作流
 
-1. **转录面板**：
-   - 选择/展示当前素材对应的转录（`transcripts[]`，按 `asset_id` 匹配），显示语言、来源（analysis/asr）、revision、句段数；
-   - 无转录时提供“从分析导入”按钮：调用 `import_transcript`（`force=false`）；已有转录时可选择覆盖（`force=true`，提示会覆盖并可能影响引用该转录的字幕）；无分析结果时提示原因；
-   - 句段列表：时间范围、文本、说话人（如有）、置信度（如有）；支持编辑文本/开始/结束/说话人（`PATCH segments`，`expected_revision=transcript.revision`）；保存后更新本地转录对象；
-   - 点击句段/时间线定位播放头；保存失败回滚并提示；
-   - 支持导出 SRT（若已有字幕轨或通过后端导出当前序列字幕）。
-2. **字幕生成**：
-   - 在转录面板或字幕相关入口打开“生成字幕”设置：转录选择、可选字幕轨、`max_chars`、`max_cps`、`min_duration_ms`、`max_duration_ms`、`gap_ms`、`replace`；
-   - 提交 `POST /sequences/{sequence_id}/subtitles/generate`（`expected_revision=sequence.revision`）；成功后用返回的 item 更新/刷新时间线与序列；展示 warnings（如无可生成句段）；
-   - 已有字幕时 `replace=false` 追加/协商、`replace=true` 替换，需在 UI 明确说明。
+> 文档审查注记：独立转录面板与转录导入/句段编辑接口已移除；以下为当前字幕工作流（数据模型中的 `transcripts` 仍保留，但无公开编辑接口）。
+
+1. **字幕生成**：
+   - 在字幕相关入口提供“生成字幕”操作（可选字幕轨）；提交 `POST /sequences/{sequence_id}/subtitles/generate`（请求体 `{expected_revision(序列revision), idempotency_key?}`）；
+   - 后端使用实际时间线原声重新切分、转录并生成字幕片段；成功后用返回的 `created_items` / `updated_items` / `deleted_item_ids` 更新/刷新时间线与序列，并展示 `warnings`（识别失败的句段需用户校对）；
+   - 生成过程中前端展示进度/忙碌状态并阻止重复提交。
+2. **字幕编辑与定位**：
+   - 选中字幕片段后在检查器修改文本/时间/样式（通过事务/片段编辑接口，携带序列或对象 revision）；
+   - 点击字幕或时间线定位播放头；保存失败回滚并提示。
 3. **字幕/文字样式编辑**：
    - 选中字幕/文字后通过 TextInspector 修改内容/独立样式/共享样式；共享样式修改调用 `PATCH /text-styles/{style_id}` 并更新所有引用片段预览；
    - 提供任务级便捷操作：设置默认字幕样式（`settings.default_text_style_id` 当前无独立写接口，可通过文本样式与文字独立样式处理，或按后端能力扩展）、修改样式预设（字体/描边/阴影/背景/安全区/动画）。
@@ -1007,8 +1028,8 @@ progress = min(t_in, t_out)
 | 序列校验 | `GET /sequences/{sequence_id}/validate` | 仅 API 封装 | 编辑器提供“检查工程”与问题列表 |
 | 时间线分页 | `GET /sequences/{sequence_id}/timeline` | 未使用（使用完整工程投影） | 大工程按需分页/压缩加载 |
 | Agent 操作目录 | `GET /agent/operations`、`/operations/{name}` | 未调用 | 调试/能力展示（可选） |
-| 在线素材库安装记录 | `GET /asset-library/installs` | 仅 API 封装 | 面板显示滤镜/转场“已安装”状态 |
-| 故事板 beats 模式编辑 | 故事板接口 + `beats[]` | AI 面板只读展示 beats，StoryboardPanel 聚焦 shots | 支持 beats 列表的展示与整表编辑 |
+| 在线素材库安装记录 | `GET /asset-library/installs` | 已接入（`AssetLibraryPanel.vue`） | 面板显示滤镜/转场“已安装”状态 |
+| 故事板 beats 模式编辑 | 故事板接口 + `beats[]` | 已支持（`StoryboardPanel.vue` `saveBeats()`）；AI 面板可展示 beats 摘要 | 保持 beats 列表的展示与整表编辑 |
 | 导演绑定直写 | `PUT /editing/director-binding` | 未调用（Agent 内部写） | 通常只需展示 `director_binding`，无需人工写 |
 | 视频/音频替换与重连 | `PUT /assets/{asset_id}/content` | 已接入（素材池菜单） | 保留，并处理 `clamp` 确认与 `affected_item_ids` |
 | 艺术字渲染预览 | `POST /art-text/render` | 已接入（OverlayInspector 槽位/预览相关） | 保留并处理缓存/尺寸变化 |
@@ -1045,8 +1066,8 @@ progress = min(t_in, t_out)
 ### B. 高级与 AI（必须）
 
 - [ ] 故事板面板支持 shots 模式的创建/编辑/删除/校验/批准/绑定/对账/候选放置；
-- [ ] 故事板面板支持 beats 模式的展示与整表编辑（至少能展示 AI 生成的 beats 并在故事板面板中对账）；
-- [ ] 转录面板支持从分析导入、句段编辑、定位播放、生成字幕（含参数与替换选项）、导出 SRT；
+- [x] 故事板面板支持 beats 模式的展示与整表编辑（`StoryboardPanel.vue` 的 `saveBeats()`；并支持对账展示）；
+- [x] 字幕工作流：已移除独立转录面板与转录导入接口；当前支持基于时间线原声生成字幕、字幕片段编辑与定位播放、导出 SRT；
 - [ ] 文本样式修改能同步影响所有引用该共享样式的文字，独立样式正确覆盖；
 - [ ] 音频片段检查器支持淡入淡出、音量包络点增删改/清除、按对白闪避；
 - [ ] 版本面板支持命名版本/检查点列表、创建、恢复、删除，支持变更流查看与断档处理；
@@ -1091,19 +1112,18 @@ progress = min(t_in, t_out)
 
 ## 9. 后端接口覆盖索引（查漏用）
 
-| 模块 | 接口数量 | 对应章节 |
-| --- | --- | --- |
-| 系统健康 | 1 | 3.1 |
-| 项目与媒体 | 8 | 3.2 |
-| 分析与检索 | 10 | 3.3 |
-| 剪辑工程与时间线 | 21 | 3.4 |
-| 效果/转场/标记 | 12 | 3.5 |
-| 故事板 | 9 | 3.6 |
-| 转录/字幕/文本样式/TTS | 6 | 3.7 |
-| 素材替换/在线素材库/字体/艺术字 | 10（项目内 4 + 全局 6） | 3.8 |
-| 版本/检查点/变更流/工作区 | 11 | 3.9 |
-| 渲染与封面 | 8 | 3.10 |
-| Agent | 16 | 3.11 |
-| 合计 | 112 | — |
+| 模块 | 对应章节 |
+| --- | --- |
+| 系统健康 / 设置 / 系统数据目录 | 3.1、3.14 |
+| 项目与媒体 | 3.2 |
+| 分析与检索 | 3.3 |
+| 剪辑工程与时间线（含录音、素材改名） | 3.4、3.14 |
+| 效果/转场/标记 | 3.5 |
+| 故事板 | 3.6 |
+| 字幕/文本样式/TTS | 3.7 |
+| 素材替换/在线素材库/字体/艺术字 | 3.8 |
+| 版本/检查点/变更流/工作区 | 3.9 |
+| 渲染与封面 | 3.10 |
+| Agent | 3.11 |
 
-> 注：接口总数按当前路由装饰器统计；后续后端新增接口时应同步更新本文第 3 节与第 6 节。
+> 注：旧版按 2026-12-17 时点统计为 112 个接口；此后新增 `/api/settings/models`（4）、`/api/settings/asset-library`（3）、`/api/system/data-dir`（2）、`/api/system/shutdown`（1）、`/editing/recordings`（1）与 `PATCH /editing/assets/{asset_id}`（1），并移除了转录导入/句段修改（2）。当前准确数量以 FastAPI `/docs` 或 `backend/app/api/routes/*.py` 为准，不再硬编码总数。

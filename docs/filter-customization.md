@@ -72,7 +72,7 @@
 | `color_correct` | 曝光/对比/饱和度/色温 | 生效（滤镜） | 生效（滤镜） |
 | `warm_film` / `mono` / `cool_tone` / `vivid` | 强度 | 生效 | 生效 |
 | `soft_blur` / `sharpen` | 半径 / 强度 | 生效 | 生效 |
-| `warm_lut` / 素材库 LUT | 强度 | 生效（WebGL） | 生效（NumPy） |
+| `warm_lut` / 素材库 LUT | 强度 | 生效（WebGL） | 生效（FFmpeg `lut3d`） |
 | 其他素材库滤镜 | manifest 定义 | 生效 | 生效 |
 
 文字上的 `opacity` 效果目录允许添加，但预览/导出都没有读取文字效果；文字透明度请用 `transform.opacity`。
@@ -94,23 +94,23 @@
 ### 2.5 导出链路
 
 ```text
-ffmpeg 解码素材
-  → ClipFrameDecoder 输出 RGBA
-  → 颜色阶段（NumPy matrix / 256 LUT / 3D LUT）
-  → 空间阶段（Pillow 高斯模糊 / 3×3 锐化）
+ffmpeg 解码素材（单一 FFmpeg 导出引擎，backend/app/rendering/engine.py）
+  → 颜色阶段编译为 FFmpeg 滤镜（矩阵/曲线表达式、3D LUT 用 lut3d）
+  → 空间阶段编译为 FFmpeg 滤镜（gblur / convolve）
   → 元素变换 / 透明度
   → 转场
   → 轨道混合
-  → 文字
+  → 文字/叠加
   → H.264/AAC 编码
 ```
 
 对应代码：
 
-- `backend/app/rendering/filters.py`
-- `backend/app/rendering/compositor.py`
+- `backend/app/rendering/filters.py`（manifest 滤镜表达式/滤镜链编译）
+- `backend/app/rendering/ffmpeg_filters.py`（将滤镜、变换、转场等编译为 FFmpeg 滤镜图）
+- `backend/app/rendering/engine.py`（单一 FFmpeg 导出引擎）
 
-滤镜在元素变换之前应用，因此缩放、旋转、混合模式不会改变滤镜的取色方式。封面截帧使用同一套 `compose_frame`，会自动带滤镜。
+滤镜参数按片段滤镜链顺序编译进 FFmpeg 滤镜图，缩放、旋转、混合模式不会改变滤镜的取色方式。封面（frame 模式）通过同一 FFmpeg 导出路径生成（`backend/app/rendering/service.py`），会自动带滤镜。
 
 ### 2.6 表达式能力
 
@@ -166,7 +166,7 @@ manifest 中可以使用表达式：
 - 表达式不能访问相邻像素、坐标、时间或随机数；
 - 滤镜参数目前只支持数字；
 - 编辑器不提供表达式代码编辑器，公式写在 manifest 中；
-- 预览模糊使用 SVG、导出使用 Pillow，视觉接近但不保证逐像素一致；
+- 预览模糊使用 SVG 高斯模糊、导出使用 FFmpeg `gblur`（锐化用 FFmpeg 卷积），视觉接近但不保证逐像素一致；
 - `audio_gain` 的正增益会被夹到 1.0（0 dB），负增益正常生效。
 
 ---
@@ -187,7 +187,7 @@ manifest 中可以使用表达式：
 
 **Q：预览和导出会不一致吗？**
 
-颜色阶段使用同一套矩阵/曲线/LUT：无 LUT 时预览通过 SVG，有 LUT 时预览通过 WebGL2，导出通过 NumPy。模糊是 SVG GaussianBlur 对 Pillow GaussianBlur，锐化使用相同的 3×3 核，视觉接近但不保证逐像素一致。
+颜色阶段使用同一套矩阵/曲线/LUT：无 LUT 时预览通过 SVG，有 LUT 时预览通过 WebGL2；导出由单一 FFmpeg 引擎把滤镜编译为 FFmpeg 滤镜（3D LUT 用 `lut3d`，模糊用 `gblur`，锐化用卷积）。视觉接近但不保证逐像素一致。
 
 **Q：我能做模糊/锐化/3D LUT 吗？**
 
@@ -207,7 +207,10 @@ manifest 中可以使用表达式：
 | `backend/app/effect_library/registry.py` | 内置 + 用户素材库加载 |
 | `backend/app/effect_library/schemas.py` | manifest Pydantic 校验 |
 | `backend/app/effect_library/expressions.py` | Python 安全表达式求值 |
-| `backend/app/rendering/filters.py` | 导出滤镜应用 |
+| `backend/app/rendering/filters.py` | 滤镜 manifest 表达式/滤镜链编译 |
+| `backend/app/rendering/ffmpeg_filters.py` | 滤镜/LUT/空间效果到 FFmpeg 滤镜图的编译 |
+| `backend/app/rendering/engine.py` | 单一 FFmpeg 导出引擎（含滤镜图组装） |
+| `backend/app/rendering/audio_mix.py` | 音频解码/混音采样 |
 | `backend/app/effect_library/lut.py` | `.cube` 解析、二进制纹理与三线性插值 |
 | `frontend/src/utils/filterExpression.ts` | 预览表达式求值与矩阵/曲线/LUT 参数 |
 | `frontend/src/utils/filterPipeline.ts` | 片段滤镜链编译、SVG/WebGL 分工 |

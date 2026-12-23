@@ -183,7 +183,7 @@ def audio_gain_factor(item: ClipItem, local_ms: float) -> float:
   - 两点之间按 easing 插值（dB），再转线性。
 - `audio_gain_factor` 只返回包络/淡入淡出的乘积；`audio_gain` 效果仍由现有逻辑处理。
 
-修改 `TimelineRenderer.render_audio()`（`backend/app/rendering/compositor.py`）：
+修改音频混音实现（`backend/app/rendering/audio_mix.py` 的 `render_audio_mix` / 增益计算；由 `backend/app/rendering/engine.py` 组装进 FFmpeg 导出图；旧 `compositor.py`/`TimelineRenderer` 已删除）：
 
 - 现有：
   - 基础增益 `audio_gain`；
@@ -769,7 +769,7 @@ POST /api/projects/{project_id}/asset-library/import
 
 - `OverlayItem.effects` 允许非空；
 - 校验目标为 `video`；
-- 在 `TimelineRenderer._overlay_image()` 中：
+- 在叠加层构建与滤镜应用路径中（`backend/app/rendering/engine.py` 组装图层，`rendering/filters.py` 编译滤镜链，`rendering/ffmpeg_filters.py` 生成 FFmpeg 滤镜图）：
   1. 加载/光栅化出 RGBA overlay image；
   2. 应用 `compile_filter_chain(item, cache)` + `apply_filter_chain()`；
   3. 再走 transform/blend。

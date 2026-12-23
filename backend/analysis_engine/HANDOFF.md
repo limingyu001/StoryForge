@@ -1,5 +1,7 @@
 # StoryForge 交接说明（当前版本）
 
+> 文档审查注记：模型配置已统一迁到 `<data_dir>/model_settings.json`（经 `model_gateway` 读取，在 Web「设置 → 模型服务」维护），`api_keys.json` 与 `.env` 运行时不再读取；`config_panel.html` 位于 `backend/analysis_engine/`；`storyforge/llm.py` 已是网关门面，不再直接使用 DashScope SDK / `MultiModalConversation`。下文已按当前实现修正相关条目。
+
 > 本版本已用 `analysis_detail.json` + `search_index.json` 取代旧的 `visual.json` / `audio.json` / `combined.json`（schema 3/4/5）。
 > 旧阶段文档与旧 schema 产物已从工作区清理（Git 历史仍可追溯）；当前实现以本文件、`README.md` 和代码为准。
 
@@ -14,18 +16,18 @@
 - Silero VAD ONNX：`models/silero_vad.onnx`，无 torch；滞回、静音起点、合并、留边。
 - MiMo-V2.5-ASR：按 VAD 句段裁剪 + 200ms 留边，Base64 data URI，并发/重试/缓存/成本上限/软失败。
 - 并行管线：画面、SED、VAD 同时启动；ASR 在 VAD 完成后立即启动；汇总等待全部完成。
-- DashScope 跨模态汇总：`qwen3.8-flash` 通过 `MultiModalConversation` 同时支持图片和 text-only；短输入单次、长输入局部+全局；严格 JSON/ID 校验和确定性 fallback。
-- 两份 JSON + `lookup` CLI + `scripts/validate_outputs.py`；`--frames-only` 独立抽帧模式 + `frames_manifest.json`。
-- `config_panel.html` 可视化配置面板：File System Access + 下载回退，config.json/api_keys.json 双文件，key 密码框，类型/范围/JSON 校验。
-- API key 独立文件 `api_keys.json`，运行时不读环境变量。
-- 测试：`python -m unittest discover -s tests`，本机 155 项（14 项本地能量测试按环境跳过）。
+- 跨模态汇总与视觉描述经 `model_gateway` 的 `vision` 用途（OpenAI 兼容 `/chat/completions`，默认预设 `qwen3.8-flash`）；短输入单次、长输入局部+全局；严格 JSON/ID 校验和确定性 fallback。
+- 两份 JSON + `lookup` CLI + `scripts/validate_outputs.py`；`--frames-only` 独立抽帧模式 + `frames_manifest.json`；`--image` 单图片视觉分析；`--timeline-audio` 剪后原声字幕模式。
+- `backend/analysis_engine/config_panel.html` 可视化配置面板：File System Access + 下载回退，config.json 为主；面板中 `api_keys.json` UI 与模型字段为历史遗留（模型配置请在 Web 设置页维护）。
+- 模型配置统一在 `<data_dir>/model_settings.json`（schema v2，六类用途），后端与分析引擎共用，经 `model_gateway` 解析；`api_keys.json`、`.env`、`config.json` 模型字段运行时不读取，首启也不自动迁移旧 Key。
+- 测试：`python -m unittest discover -s tests`（数量以实际运行为准；14 项本地能量测试按环境跳过）。
 
 ## 2. 代码地图
 
 | 文件 | 职责 |
 | --- | --- |
-| `main.py` | CLI：`--demo` / `--video` / `--check-env` / `--frames-only` |
-| `config_panel.html` | 单文件配置面板：config.json + api_keys.json、校验、保存/下载回退 |
+| `main.py` | CLI：`--demo` / `--video` / `--image` / `--timeline-audio` / `--check-env` / `--frames-only`；参数 `--output` / `--config` / `--model-settings` / `--gateway-root` / `--cut-points` / `--progress-jsonl` |
+| `config_panel.html` | 单文件配置面板：config.json、校验、保存/下载回退（`api_keys.json` UI 为历史遗留） |
 | `storyforge/pipeline.py` | 媒体分离后并行跑 visual/audio，再汇总；`extract_frames_only` 提供纯抽帧模式 |
 | `storyforge/media.py` | FFprobe/FFmpeg；`split_tracks` 并行抽取视频/音频，`include_audio=False` 时只抽视频 |
 | `storyforge/visual.py` | 分段、帧差扫描、ChangeSignal、分层抽帧；`prepare_visual` 纯本地准备；`frames_model` 压缩副本 + 近重复过滤 + 批量/2×2 拼图帧描述；DashScope 帧描述/镜头摘要、变化审计 |
@@ -35,16 +37,19 @@
 | `storyforge/vad.py` | Silero VAD ONNX 最小封装 + 概率状态机 |
 | `storyforge/asr.py` | VAD 句段构建/切分/留边、MiMo 请求、缓存、软失败 |
 | `storyforge/aggregation.py` | 跨模态分层汇总、校验、修复、fallback |
-| `storyforge/llm.py` | `DashScopeClient`（MultiModalConversation 文本/视觉）、JSON 解析、重试 |
+| `storyforge/llm.py` | 模型网关门面（兼容保留 `DashScopeClient` 名称）：经 `model_gateway` 的 `vision` 用途做文本/视觉调用、JSON 解析、重试 |
 | `storyforge/cache.py` | JSON 缓存/原子写入/指纹 |
 | `storyforge/indexing.py` | 场景 bundles、详细 JSON、≤8KB 索引、裁剪 |
+| `storyforge/image_analysis.py` | `--image` 单图片视觉分析 |
+| `storyforge/timeline_subtitles.py` | `--timeline-audio` 剪后原声字幕（VAD 区间 + ASR） |
+| `storyforge/telemetry.py` | 运行会话/阶段遥测、进度 JSONL 与 debug 产物 |
 | `storyforge/output.py` | 原子写两份产品 JSON |
 | `storyforge/lookup.py` | JSON Pointer/ID 检索、`--verify` |
-| `storyforge/keys.py` | `ApiKeys` + `api_keys.json` 加载；无环境变量 |
+| `storyforge/keys.py` | 已弃用的 `api_keys.json` 凭证加载器（仅历史兼容，运行时不读取） |
 | `storyforge/config.py` | 配置 dataclass 与校验；路径解析 |
 | `storyforge/contracts.py` | 全部数据契约 |
 | `storyforge/demo.py` | 离线示例（新 schema） |
-| `storyforge/doctor.py` | `--check-env`：依赖、ffmpeg、CED、Silero、keys、git ignore |
+| `storyforge/doctor.py` | `--check-env`：依赖（importlib.metadata）、ffmpeg、CED、Silero、`model_settings.json` 及 `vision`/`asr` 用途配置（不再检查 api_keys.json 或 git ignore） |
 | `scripts/validate_outputs.py` | 两份 JSON/引用/媒体/索引预算校验 |
 | `models/silero_vad.onnx` | Silero VAD 权重（MIT；见 `models/README.md`） |
 
@@ -105,15 +110,16 @@ probe_media → split_tracks（视频/音频并行）
 ## 5. 运行与验证
 
 ```powershell
-.venv\Scripts\python.exe main.py --check-env
-.venv\Scripts\python.exe main.py --video "vedio\重邮自由搏击.mp4"
-.venv\Scripts\python.exe main.py --frames-only "vedio\重邮自由搏击.mp4"
-.venv\Scripts\python.exe scripts\validate_outputs.py outputs\重邮自由搏击
-.venv\Scripts\python.exe -m storyforge.lookup --index outputs\重邮自由搏击\search_index.json --verify
-.venv\Scripts\python.exe -m unittest discover -s tests -v
+# 以下命令在 backend/analysis_engine 目录执行（统一环境在 backend/.venv）
+..\.venv\Scripts\python.exe main.py --check-env
+..\.venv\Scripts\python.exe main.py --video "vedio\重邮自由搏击.mp4"
+..\.venv\Scripts\python.exe main.py --frames-only "vedio\重邮自由搏击.mp4"
+..\.venv\Scripts\python.exe scripts\validate_outputs.py outputs\重邮自由搏击
+..\.venv\Scripts\python.exe -m storyforge.lookup --index outputs\重邮自由搏击\search_index.json --verify
+..\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-配置面板：用 Chrome/Edge 打开根目录 `config_panel.html`；分别打开 `config.json` 和 `api_keys.json`，保存时直接写回或降级下载。
+模型配置：在 Web「设置 → 模型服务」维护 `<data_dir>/model_settings.json`；手动运行引擎时可用 `--model-settings <路径>` 指向该文件。配置面板：用 Chrome/Edge 打开 `backend/analysis_engine/config_panel.html` 编辑 `config.json`（其中 `api_keys.json` UI 与模型字段为历史遗留）。
 
 > 下面的真实耗时是引入 16/8/8 帧预算、批处理、960/q4 压缩和帧上限之前的历史测量，仅用于说明瓶颈位置；新配置需要重新测量。
 
@@ -141,7 +147,7 @@ probe_media → split_tracks（视频/音频并行）
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `dashscope_model` | `qwen3.8-flash` | 画面理解模型；也用于汇总（text-only MultiModalConversation） |
+| ~~`dashscope_model`~~ | deprecated | 画面理解与汇总模型改由模型网关 `vision` 用途决定（默认预设 `qwen3.8-flash`），在 Web 设置页配置 |
 | `frame_interval_ms` | 2000 | 锚点/采样粒度 |
 | `max_frames_per_segment` | 16 | 单段总帧预算 |
 | `max_change_signals_per_segment` | 8 | 单段最多保留的变化信号数 |
@@ -175,8 +181,8 @@ probe_media → split_tracks（视频/音频并行）
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `endpoint` | `https://api.xiaomimimo.com/v1/chat/completions` | MiMo |
-| `model` | `mimo-v2.5-asr` | ASR 模型 |
+| ~~`endpoint`~~ | 已移除 | ASR 端点与 Key 由模型网关 `asr` 用途的 `base_url` / `api_key` 决定 |
+| ~~`model`~~ | deprecated | ASR 模型由模型网关 `asr` 用途决定（默认预设 `mimo-v2.5-asr`） |
 | `language` | `auto` | auto/zh/en |
 | `merge_gap_ms` / `max_utterance_ms` | 500 / 30000 | VAD 句段合并/上限 |
 | `padding_ms` | 200 | 上传前每侧扩大 |
@@ -188,8 +194,8 @@ probe_media → split_tracks（视频/音频并行）
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `aggregation.model` | `qwen3.8-flash` | 跨模态汇总 |
-| `aggregation.max_tokens` | 8192 | 太小会截断 JSON |
+| ~~`aggregation.model`~~ | deprecated | 跨模态汇总模型由模型网关 `vision` 用途决定 |
+| ~~`aggregation.max_tokens`~~ | deprecated | 生成参数由模型网关视觉用途配置决定 |
 | `single_max_ms` / `single_max_chars` | 180000 / 12000 | 单次汇总阈值 |
 | `chunk_max_ms` / `chunk_max_chars` | 180000 / 8000 | 长视频分块 |
 | `concurrency` / `max_retries` / `repair_attempts` | 2 / 2 / 1 | 局部并发/重试/JSON 修复 |
@@ -198,24 +204,24 @@ probe_media → split_tracks（视频/音频并行）
 
 ## 7. 已知坑与注意事项
 
-1. **`qwen3.8-flash` 只走 `MultiModalConversation`**：`Generation` 文本接口返回 `url error`；`llm.py` 统一用 `MultiModalConversation`，text-only 也能工作。
+1. **模型调用统一走 `model_gateway`**：`storyforge/llm.py` 是网关门面，视觉与跨模态汇总经 `vision` 用途的 OpenAI 兼容 `/chat/completions`（默认 DashScope `qwen3.8-flash` + base64 data URI）；不再有 DashScope SDK / `MultiModalConversation` 路径。换模型请在「设置 → 模型服务」修改。
 2. **汇总输出长度**：`max_tokens=4096` 会把长 JSON 截断成非法 JSON；当前 8192 + “紧凑 JSON/数组上限”提示。若换更长视频仍失败，继续提高或缩小输入。
 3. **MiMo 无时间戳**：只能按 VAD 句段定位；不要把 `utterance.span` 当词级字幕时间。
 4. **ASR 成本**：`max_requests=200` 是默认上限；长口播视频可能触顶，超出句段 `status=skipped`。
 5. **CED 路径**：`config.py` 故意不对 `ced_cli`/`ced_model` 调用 `resolve()`，避免中文路径破坏 ANSI 参数；改这里要谨慎。
-6. **API key**：只从 `api_keys.json` 读取；`doctor` 用 `git check-ignore` 检查；不要提交 `api_keys.json`。
-7. **venv 不可搬**：标准 venv 的 `pyvenv.cfg` 指向基础 Python 绝对路径；换路径重建。
+6. **API key**：运行时只从 `<data_dir>/model_settings.json` 读取（经 `model_gateway`）；`doctor` 检查该文件与 `vision`/`asr` 用途配置；`api_keys.json` 已弃用，不要提交任何真实 Key。
+7. **运行时**：后端与分析引擎共用一套 Python 3.12 环境与依赖（开发用 `backend/.venv`，打包用可移植的 embeddable 运行时）；开发环境的 venv 路径写死，换路径需重建。
 8. **并发竞争**：画面 4×3 并发 + CED 4 线程 + ONNX + ASR；核数少时降低并发。
-9. **旧 `outputs/`**：旧 schema 产物已从工作区清理；新代码只写 `analysis_detail.json`/`search_index.json`（或 `--frames-only` 的 `frames_manifest.json`）。
+9. **旧 `outputs/`**：旧 schema 阶段文档已清理；未被 Git 跟踪的 `outputs/` 目录可能仍留有旧产物，不作为当前契约。新代码只写 `analysis_detail.json`/`search_index.json`（或 `--frames-only` 的 `frames_manifest.json`）。
 10. **索引裁剪**：长视频会裁剪场景/转写/分面；`truncated` 标记和 `warnings` 会说明；完整内容用 `lookup` 查详细 JSON。
 11. **测试跳过**：`test_audio_boundaries.EnergyBoundaryTests` 需要 `STORYFORGE_TEST_CONFIG`；它不是 API key，只是本地测试开关。
-12. **DashScope 可用性**：账号/区域不同可能不支持 `qwen3.8-flash` 文本；若不可用，改 `aggregation.model` 为可用模型（如 `qwen-plus`/`qwen-max`）并保持 `llm.py` 的 MultiModal/Generation 适配。
+12. **模型可用性**：账号/区域不同可能不支持默认模型；若不可用，在 Web「设置 → 模型服务」为视觉 / ASR 等用途选择可用模型或自定义端点（不需要改 `config.json` 或 `llm.py`）。
 13. **帧预算**：`max_frames_per_segment=16`、`max_change_signals_per_segment=8`、`max_change_frames_per_segment=8`；这是速度/细节的硬取舍，低于 8 的 change 上限会明显减少模型调用。
 14. **模型帧副本**：`frames/` 是原图，`frames_model/` 是 960px/q4 副本；删 `frames_model/` 后会按需重建。改变宽度/质量会使帧描述缓存失效一次。
 15. **批量描述**：`describe_batch_size=4` 是段内批处理；某批非法/缺项只回退缺失帧，不会重跑整段。
 16. **grid 模式**：`describe_layout="grid"` 固定 2×2、总图 1920×1080；每格 960×540，会损失细节并再压缩一次 JPEG。实测 4 帧拼图约 15–30 秒，通常不比独立图片并发快；仅在需要减少请求/上传量时启用。grid 生成物在 `frames_grid/`。
 17. **近重复过滤**：在 `_describe_frames` 中按 pending 帧顺序做贪心比较，重复帧复用最早代表帧的描述；阈值过高可能误合并轻微运动帧。
-18. **配置面板**：File System Access 只在 Chrome/Edge + 允许的上下文可用；不可用时保存会下载文件。面板不联网；`api_keys.json` 与 `config.json` 分开保存。
+18. **配置面板**：File System Access 只在 Chrome/Edge + 允许的上下文可用；不可用时保存会下载文件。面板不联网；`api_keys.json` 界面仅为历史遗留，模型配置以 Web 设置页为准。
 
 ## 8. 后续可做
 

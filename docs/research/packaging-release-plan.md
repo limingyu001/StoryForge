@@ -6,6 +6,28 @@
 > 修订记录 2（2026-12-23）：① 黄金样本回归改判据——确定性部分（抽帧、场景切分、VAD、帧差）严格对比，视觉/ASR 等模型调用用录制响应回放或只比结构完整性，不把模型语义差异当回归失败；② 重算体积估算并给出安装包 ≤300 MB 目标上限、CED/FFmpeg 瘦身方案，阶段一结束实报统一运行时组装体积；③ 阻塞清单瘦身——日志/崩溃包、备份恢复、检查更新入口降为 P1 不阻塞发布，许可证问题先记录决策不卡实施。
 > 修订记录 3（2026-12-23）：**CED 直接内嵌安装包，不量化、不按需下载**；包体大一些可接受，300 MB 仅作参考目标、不作为硬指标或阻塞项；阶段一结束实报统一运行时与已知组件体积。
 > 证据：仓库代码、`docs/`、本机当前环境（Windows 11、Python 3.12.4、Node 24、FFmpeg 9.0.2 full、Java 21、无 Rust/Android SDK）与公开资料。
+>
+> **实施状态（后续更新）：已按阶段 1–4 实施完成。** 本报告保留为方案与决策依据；文中"现状/差距/估算/待决"章节是方案编写时的代码盘点与计划口径，**不再代表当前实现**。当前事实以代码、`docs/release/windows-packaging.md` 与 `docs/research/phase1-runtime-report.md` ~ `phase4-release-report.md` 为准。
+
+## 实施结果对照（当前事实）
+
+| 主题 | 方案时点 / 计划 | 当前实现 |
+| --- | --- | --- |
+| Python 运行时 | 两套 venv、numpy 版本冲突 | 已统一：单一 Python 3.12 环境 + `backend/requirements.txt`（`analysis_engine/requirements.txt` 转发 `-r ../requirements.txt`）；`requirements-lock.txt` 39 行；运行时依赖已移除 `psycopg2-binary`/`pgvector` |
+| 数据库与检索 | 计划迁 SQLite + NumPy 检索 + 向量矩阵缓存 | 已实现：SQLite（WAL，`<data_dir>/storyforge.db`）+ `EmbeddingBlob`（1024×float32 BLOB）+ NumPy 余弦 + 按项目归一化矩阵 LRU（默认 1 项目、阈值 30000、批 5000）；`session.py` 拒绝非 SQLite URL |
+| 数据目录与配置 | 计划 app_home/data_dir 分离、首启选目录 | 已实现：`STORYFORGE_DATA_DIR` > `%APPDATA%\\StoryForge\\app-config.json` 的 `data_dir` > `%LOCALAPPDATA%\\StoryForge`；`Settings` 不再读取 `backend/.env`；首启建目录/复制素材库种子/初始化 SQLite |
+| 模型配置 | 计划保留 `storage/model_settings.json` 并迁移旧配置 | 已实现 schema v2、六用途、FastAPI 独占写入；**首启只写空 Key 默认模板，不自动迁移旧 Key**；旧数据仅通过 `backend/scripts/import_legacy_data.py` 显式导入 |
+| 静态托管与本地 API | 计划同源托管 + 单实例 + token | 已实现：SPA 静态托管/缓存头、`STORYFORGE_API_TOKEN` 保护 `/api/*`（Cookie 或 `X-StoryForge-Token`）、`desktop_entry.py` 单 worker 127.0.0.1 + 轮转日志/崩溃文件 |
+| Electron 壳与安装包 | 计划 Electron + NSIS、未签名 | 已实现：Electron 45 + NSIS x64，固定组件（Python 3.12.4 embeddable、BtbN LGPL 9.1 FFmpeg/FFprobe、Noto 字体、resvg、CED、Silero），`verify_package.py` 32 项扫描；产物 `build/phase4/release/StoryForge-Setup-0.1.0.exe`（434.1 MiB，SHA256 `3f230150…130a7`） |
+| 编码与许可 | 讨论 libx264 GPL / 自编精简 FFmpeg | 已落定：随包 BtbN **LGPL** FFmpeg 9.1（扫描拒绝 GPL/nonfree 标志），打包版默认编码器 `h264_mf`；第三方声明 `THIRD_PARTY_NOTICES.txt` 随包 |
+| 首启无 Key | 计划应用可打开、AI 功能引导 | 已实现：应用正常启动、本地剪辑/导出可用；模型调用未配置返回 `MODEL_NOT_CONFIGURED`（503）；设置页 `/settings` 配置六用途并支持测试连接 |
+| 日志 / 崩溃 | P1：日志轮转与 crash 目录 | 已实现（阶段三/四）：`<data_dir>/logs/backend.log`（10MB×5）、`launcher.log`、`<data_dir>/crash/` |
+| 备份/恢复 | P1（不阻塞） | **未实现**：`<data_dir>/backups/` 仅创建目录，前端/后端无备份恢复接口或界面 |
+| 检查更新入口 | P1（不阻塞） | **未实现**：Electron 无更新检查菜单/逻辑，仅暴露受限的 `openExternal` IPC |
+| 版本号统一 | 计划根 `VERSION` 注入一处生效 | 部分实现：根 `VERSION` 存在，打包脚本校验 `VERSION` 与 `electron/package.json` version 一致；未注入 `VITE_APP_VERSION`，`/api/health` 返回 `settings.app_version`（默认 `0.1.0`） |
+| Key 持久化安全 | P2：后续 DPAPI 加密 | **未实现**：Key 仍明文存于 `<data_dir>/model_settings.json`，依赖用户目录 ACL；API 读取脱敏 |
+| 干净 VM 验收 | 阶段四必须在干净 VM 测试 Defender/SmartScreen | **未验证**：`vm-acceptance-checklist.md` 全部空白，尚未执行；本机 smoke 报告仅覆盖自动化部分 |
+| 安卓分支 | 本次不做 | 未开始，仍为后续分支范围 |
 
 ---
 
@@ -29,6 +51,8 @@
 ---
 
 ## 1. 运行时依赖盘点
+
+> 以下 1.1–1.8 为**方案编写时**的代码/环境盘点，不代表当前现状；已实施差异见文首「实施结果对照」。
 
 ### 1.1 总表（逐项处置）
 
@@ -83,7 +107,7 @@
 - FFmpeg 实际用途：探测/抽帧/拆轨（`storyforge/media.py`）、渲染解码与编码（`rendering/engine.py:327-352,2358-2377`，`libx264`/可配编码器 + `yuv420p` + AAC 192k + `+faststart`）、滤镜图（`ffmpeg_filters.py`）、音频解码、波形、字幕转 16k PCM、封面 mjpeg。**没有 drawtext/ass/frei0r**，文字由 Pillow 排版成 PNG 再 overlay，SVG 由 resvg 栅格化。
 - 缺失行为：后端启动不检测 FFmpeg/resvg；缺失时渲染任务失败并写 `status.json`，波形降级为空，ffprobe 缺失返回空 probe。安装版必须在启动自检中检查并给出可读诊断。
 - 已存在的随包资产：`backend/bin/resvg.exe`（4 MB）、内置 effect manifests（147 KB）、`storage/asset_library` 种子（143 KB）、Silero（2.2 MB）、CED（173.6 MB，需纳入构建）。
-- FFmpeg 9.0.2 full 单文件 217.3 MB（ffmpeg+ffprobe 约 434 MB，来源：本机 winget gyan full build 与导出审计 `docs/audits/video-export-audit-2026-12-21.md:97`）。应换精简构建（保留实际用到的滤镜与编码器），预计 ffmpeg+ffprobe 合计 80–150 MB（估算，需实测）。
+- FFmpeg 9.0.2 full 单文件 217.3 MB（ffmpeg+ffprobe 约 434 MB，来源：本机 winget gyan full build 与导出审计 `docs/归档/[audit]video-export-audit-2026-12-21.md`）。应换精简构建（保留实际用到的滤镜与编码器），预计 ffmpeg+ffprobe 合计 80–150 MB（估算，需实测）。
 
 ### 1.6 数据库
 
@@ -114,6 +138,8 @@
 ## 2. Windows 打包方案
 
 ### 2.1 现状差距（必须先改）
+
+> 本节所列差距已由阶段一至四解决（静态托管、数据目录解耦、SQLite、统一运行时、外部二进制注入、首启无 Key 引导、同源前端、固定端口优先/回退）。阶段三/四实现见对应报告；本机 smoke 已验证健康检查、无 token 401、带 token 200 与 Cookie 属性。
 
 1. **无前端托管**：`main.py` 未挂 `StaticFiles`，`/` 只返回 JSON（`main.py:274-280`）。必须把 `frontend/dist` 挂到静态路径并加 SPA fallback（非 `/api`、`/docs`、`/openapi.json` 的 GET 回退 `index.html`）。history 模式下只 `StaticFiles(html=True)` 不够。
 2. **路径与可写目录耦合**：`config.py:9-10` 用 `__file__` 推 `BACKEND_DIR/PROJECT_ROOT`；打包安装后运行数据会落到安装目录（程序目录只读、升级会被覆盖）。必须区分**只读程序目录**与**用户数据目录**，新增 `STORYFORGE_DATA_DIR`（Electron 注入绝对路径环境变量），所有可写路径（storage、asset_library、cache、model_settings、数据库、日志、崩溃、备份）走数据目录。
@@ -226,6 +252,8 @@ OpenCV 审计结论：`scenedetect 0.7.3` 包入口强制 `import cv2`，`SceneM
 
 ### 2.6 数据目录、备份迁移、日志、端口
 
+> 实施注记：数据目录选择/记住选择/日志轮转/crash 目录/端口回退与离线素材库默认关闭已实现；**备份/恢复 UI 与自动导入向导未实现**，旧数据仅通过 `backend/scripts/import_legacy_data.py` 显式导入。
+
 - **首次数据目录选择**：首次启动显示目录选择（默认 `%LOCALAPPDATA%\StoryForge`，允许选其他盘）；选择结果写入 `%APPDATA%\StoryForge\app-config.json` 并记住；修改数据目录仅保存设置，提示重启生效，不做运行中迁移；程序目录保持只读，数据目录可写，互不混放。
 - **数据迁移**：首次启动检测旧开发环境（`backend/.env`、`storage/projects`、`storage/asset_library`、`storage/model_settings.json`）时提供「导入现有数据」向导（复制文件 + 一次性 PG→SQLite 迁移脚本转换 11 张表并校验行数）。新用户直接初始化。
 - **备份/恢复**：设置页提供「备份到 ZIP」与「从 ZIP 恢复」：SQLite 用 `VACUUM INTO` 或 WAL checkpoint 后复制 `.db`，连同 `data/projects`（可排除可重建的 `renders/`、`frames/`、`clips/` 缓存以减小体积）。项目目录本身自包含（source/analysis/editing/assets），可单项目导出/迁移。
@@ -233,6 +261,8 @@ OpenCV 审计结论：`scenedetect 0.7.3` 包入口强制 `import cv2`，`SceneM
 - **端口冲突**：固定首选端口 + 回退空闲端口；单实例保证不会自己冲突；后端只绑 `127.0.0.1`；若端口被其他程序占用，自动换端口并等健康检查。
 
 ### 2.7 签名、更新、版本号（按本次定位调整）
+
+> 实施注记：不做代码签名与未签名分发已落实；**应用内「检查更新 → 打开下载页」入口未实现**；根 `VERSION` 已存在且打包时校验与 `electron/package.json` 一致，但未注入 `VITE_APP_VERSION`（`/api/health` 返回 `settings.app_version`）。Defender/SmartScreen 实测仍待执行（未验证）。
 
 - **不做代码签名（本次决策）**：发布定位为比赛演示 + 小范围分发，未签名安装包可接受；**发布前必须在 Windows Defender 与 SmartScreen 下实测**：下载后不被 Defender 直接隔离、可完成安装与启动；SmartScreen 出现「Windows 已保护你的电脑」时可通过「更多信息 → 仍要运行」继续，并在分发说明中写明该提示与操作方式。不采购 OV/EV 证书、不做时间戳签名；Tauri/正式公开分发时再考虑签名与信誉积累。
 - **杀毒误报**：不用 UPX、不用单文件自解压、不在用户目录释放随机 exe；Electron + 统一 embeddable Python 的目录结构保持稳定可执行文件名；先在本机 Defender 与干净虚拟机实测，必要时向 Microsoft Defender 提交误报。
@@ -380,6 +410,8 @@ OpenCV 审计结论：`scenedetect 0.7.3` 包入口强制 `import cv2`，`SceneM
 
 ## 6. 发布前必须解决的问题清单
 
+> 实施注记：本清单为方案时点待办。P0 阻塞项（数据目录、SQLite、静态托管/端口/token、无 Key 引导、外部二进制与模型收编、运行时统一、扫描隔离密钥）均已实现；**第 8 项未签名包 Defender/SmartScreen 干净 VM 实测仍待执行（未验证）**；**第 10 项备份/恢复、第 11 项检查更新入口未实现**；第 17 项 Key 仍为明文文件（DPAPI 未实现）；其余项以当前代码与阶段报告为准。
+
 | # | 问题 | 平台 | 严重度 | 处理建议 |
 | --- | --- | --- | --- | --- |
 | 1 | **密钥与用户数据进包**：工作区存在 `backend/.env`、`storage/model_settings.json`、`analysis_engine/api_keys.json`、`storage/projects` 1.62 GB | Windows | P0 阻塞 | 干净构建 + 排除清单 + 构建后扫描产物（禁止出现 `api_key`/`sk-`/用户视频/仓库路径）；扫描确认包内只有模板；沿用 `.gitignore` 但构建脚本仍需独立排除。 |
@@ -484,13 +516,11 @@ OpenCV 审计结论：`scenedetect 0.7.3` 包入口强制 `import cv2`，`SceneM
 
 ## 9. 未验证事项与后续验证建议
 
-1. 本报告为只读代码研究：未实际执行打包、未在干净虚拟机安装验证、未做运行时统一后的黄金样本回归与 SQLite 迁移后的端到端回归（这些是阶段一至四的实施与验收内容）。
-2. 体积数字来自本机现有 venv/二进制实测 + 估算；统一运行时与 OpenCV 移除后的实际体积、精简 FFmpeg 的滤镜/编码器覆盖需实测。
-3. CED 的许可证与再分发条款未确认（仓库无许可文件）；FFmpeg 构建路线需负责人确认。
-4. 安卓端本次不做；Chaquopy/Media3 等评估仅作为后续分支参考，未做原型验证。
-5. 统一 Python 运行时（embeddable + 单 site-packages）需验证后端与引擎在同一环境下的版本兼容；OpenCV 审计结论需以实际调用点与黄金样本回归为准；回归中云端模型调用须用录制响应回放或仅结构完整性校验，避免把模型抖动误判为回归失败；体积以阶段一实测统一运行时与组件组装体积为准（CED 完整内嵌，300 MB 非硬指标）。
-6. Windows Defender/SmartScreen 对未签名 Electron + embeddable Python 安装包的提示与拦截情况需在阶段四干净虚拟机实测；SQLite 多线程写入、WAL 杀进程恢复需在阶段二压测覆盖。
-7. Electron 安全基线（nodeIntegration 关闭、contextIsolation 开启、sandbox、CSP、导航白名单）需在阶段四用代码检查与运行验证确认。
+1. **干净 VM 验收未执行**：安装包在干净 Windows VM 中的安装/首启/选择数据目录/导出/卸载，以及 Windows Defender 与 SmartScreen 的拦截与提示，均未实测验证（`docs/release/vm-acceptance-checklist.md` 仍为空白）。
+2. **未实现项（P1）**：数据目录备份/恢复 UI、应用内检查更新入口、`VITE_APP_VERSION` 注入、Key 的 DPAPI 加密；当前 Key 明文存于 `<data_dir>/model_settings.json`。
+3. **历史数据未重跑**：阶段一至四报告中的测试通过数（如后端 608/618/621、前端 346）、黄金样本浮点差异、性能/体积数据与安装包哈希均为各自时点记录，本次文档修订未重新执行测试或打包；安装包哈希已与 `build/phase4/release` 现有文件核对一致。
+4. **安卓分支未开始**：Chaquopy/Media3 等评估仅作后续参考，未做原型验证。
+5. **本机 smoke 范围有限**：`phase4` 的本机 smoke 只覆盖健康检查、token 401/200、Cookie 属性与自动退出；不代表干净机器上的完整人工验收。
 
 ---
 

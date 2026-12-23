@@ -1,7 +1,16 @@
 # 外部模型调用统一层 + 模型设置面板 · 设计方案（v2 · 已按拍板修订）
 
-> 状态：**待最终确认**（仍未改任何代码；本文件为唯一设计稿）
+> 状态：**设计已实现**（`backend/model_gateway/**`、`/api/settings/models` 与前端 `/settings` 已落地；本文件保留为设计与实施记录）。
 > v1 → v2 修订依据：用户 4 条修正 + 9 项确认。修订点集中在 **单一配置源 / 视觉一律 data URI 且去 SDK / ASR endpoint 退役 / 聚合失败显式标记**。
+>
+> **文档审查更新（当前实现要点；正文历史口径以此为准）**：
+> - **首启不自动迁移旧 Key**：数据目录缺少 `model_settings.json` 时，`ensure_model_gateway` 写入 `build_default_settings()` 默认模板（六用途预置默认 base_url/模型、API Key 为空、`legacy_migrated_at=None`）；`migrate_legacy_model_settings` 只供显式导入流程/测试调用（`backend/app/core/model_gateway_runtime.py`、`backend/model_gateway/legacy_migrate.py`）。
+> - **文件跟随数据目录**：`<data_dir>/model_settings.json`（`data_dir` 默认 `%LOCALAPPDATA%\\StoryForge`），不是固定 `PROJECT_ROOT/storage/model_settings.json`；文件名由 `Settings.model_settings_file` 派生。
+> - **schema_version = 2**，并新增 `asset_library` 段（`base_url` / `agent_key` / `sources` / 时间戳）；在线素材库配置由 `/api/settings/asset-library` 维护（`model_gateway/settings_store.py`）。
+> - **向量存储已变更**：`analysis_chunks.embedding` 与 `embedding_cache.embedding` 为 SQLite BLOB（`EmbeddingBlob`，1024×float32 = 4096 字节），不再是 `Vector(1024)`。
+> - **单一 Python 运行时**：后端与分析引擎共用一个 Python 3.12 环境与 `backend/requirements.txt`，不再有独立引擎 venv/依赖；`dashscope` 依赖已删除。
+> - **运行时读取范围**：`Settings` 不读取 `backend/.env`；模型用途只从 `model_settings.json` 解析。旧 `agent_*`/`tts_*`/`mimo_*`/`embedding_*` 字段仅作兼容声明，不参与运行时解析。
+> - 前端设置页路由为 `/settings`；接口为 `GET/PUT /api/settings/models`、`GET /api/settings/models/catalog`、`POST /api/settings/models/test`。
 
 ## 修订记录
 
@@ -24,6 +33,8 @@
 ---
 
 ## 1. 现状盘点结论（事实）
+
+> 以下为方案编写时的代码盘点（含当时的 `Vector(1024)`、两套 venv、`.env`/`api_keys.json` 读取等），不代表当前实现；当前实现要点见文首「文档审查更新」。
 
 | # | 用途 | 调用点 | 当前协议 |
 |---|---|---|---|
@@ -106,11 +117,11 @@ backend/model_gateway/
 
 ### 4.1 `storage/model_settings.json`（运行时唯一真值）
 
-路径：`Settings.model_settings_file`，默认 `PROJECT_ROOT/storage/model_settings.json`（新增字段，只决定文件位置，**不承载模型值**）。`.gitignore` 新增一行 `storage/model_settings.json`。
+路径：`Settings.model_settings_file`，当前实现为由 `data_dir` 派生的 `<data_dir>/model_settings.json`（`data_dir` 默认 `%LOCALAPPDATA%\\StoryForge`；显式设置 `MODEL_SETTINGS_FILE` 可覆盖）。文件只承载模型/素材库配置，不承载其他 Settings。
 
 ```jsonc
 {
-  "schema_version": 1,
+  "schema_version": 1, // 设计稿示例；当前实现为 2，并含 asset_library 段
   "legacy_migrated_at": "2026-12-21T10:00:00+08:00",
   "legacy_sources": ["backend/.env", "analysis_engine/api_keys.json", "analysis_engine/config.json"],
   "purposes": {
@@ -190,9 +201,9 @@ resolve(purpose):
 
 **运行期禁止**：读 `Settings.agent_api_key / agent_base_url / agent_*_model / tts_* / mimo_* / embedding_* / resolved_* / _analysis_api_keys`、读 `analysis_engine/api_keys.json`、读 `analysis_engine/config.json` 的模型字段。这些字段在 `config.py` 里**只允许迁移器在首次启动时读**（迁移完成后代码路径无引用；`config.py` 保留字段只为兼容 `.env` 不被 pydantic 拒绝，加 `# legacy: first-start migration only` 注释）。
 
-### 4.3 首次启动迁移（唯一一次）
+### 4.3 旧配置迁移（设计稿；当前实现不自动触发）
 
-触发：`main.py` lifespan 里，`if not model_settings_file.exists(): migrate_legacy(...)`；已存在则完全跳过（**幂等**，缺失用途也不再回头读旧源）。迁移器 `legacy_migrate.py` 读：
+**当前实现**：启动时不再调用迁移器；缺少 `model_settings.json` 时写入空 Key 默认模板。迁移器 `migrate_legacy_model_settings` 仅由显式导入流程/测试调用（例如 `backend/scripts/import_legacy_data.py`）。以下是原设计的迁移口径（历史）：原设计在 lifespan 中 `if not model_settings_file.exists(): migrate_legacy(...)`。迁移器 `legacy_migrate.py` 读：
 
 | 用途 | 旧来源 → 新字段（等价于现有默认值，行为不变） |
 |---|---|
@@ -589,8 +600,8 @@ probe = gw.test_connection(purpose=Purpose.VISION, draft={...})                 
 ### 15.3 遗留 / 后续可选
 
 1. 引擎 venv 里 dashscope 包仍装着（只删了 requirements 声明，未卸载）。
-2. `analysis_engine/config_panel.html` 仍保留 api_keys.json 读写逻辑（按拍板「保留并标注旧」）；`README.md` / `HANDOFF.md` 仍提 dashscope / speech.endpoint（文档文案，未改）。
+2. `analysis_engine/config_panel.html` 仍保留 api_keys.json 读写逻辑（按拍板「保留并标注旧」）；`README.md` / `HANDOFF.md` 已按当前实现更新为模型网关 / `model_settings.json` 口径（不再描述 dashscope SDK 或 `speech.endpoint`）。
 3. 阶段 2 取舍：`agent_max_input_chars` / `agent_turn_planner_max_tokens` 若 settings 有值则与模型预算取 min（要纯 gateway 值删掉两处 getattr/min）。
 4. 设置面板未暴露 capability_overrides 编辑（只原样回传）；probe 请求不带 custom_model（后端 schema extra="forbid"）。
-5. 首次启动迁移只在 storage/model_settings.json 不存在时执行；迁移后 api_keys.json 留在磁盘不删（可回滚）。
+5. **当前实现更新**：启动时不再自动迁移旧 Key——缺少 `model_settings.json` 时由 `ensure_model_gateway` 写入空 Key 默认模板（`build_default_settings()`）；`legacy_migrate.py` 的迁移函数只供显式导入流程/测试调用。
 

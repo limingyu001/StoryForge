@@ -21,10 +21,10 @@
 
 ### 2.1 素材库目录
 
-由 `ASSET_LIBRARY_DIR` 配置，默认：
+由 `ASSET_LIBRARY_DIR` 配置，默认 `<data_dir>/asset_library/`（`data_dir` 默认 `%LOCALAPPDATA%\\StoryForge`；首启从程序目录 `assets/asset_library` 或 `storage/asset_library` 种子复制）。目录结构：
 
 ```text
-storage/asset_library/
+<data_dir>/asset_library/
 ├── filters/
 │   ├── warm_film.json
 │   └── ...
@@ -259,10 +259,10 @@ mix(a, b, t)  step(edge, x)  smoothstep(edge0, edge1, x)
 
 ### 3.7 渲染路径
 
-- 导出：`ClipFrameDecoder` 解出 RGBA → 颜色阶段（NumPy 矩阵 / 256 曲线 LUT / 3D LUT）→ 空间阶段（Pillow 高斯模糊 / 3×3 锐化）→ 元素变换 → 透明度 → 转场 → 混合 → 文字 → 编码。
+- 导出：**单一 FFmpeg 导出引擎**（`backend/app/rendering/engine.py`）。颜色阶段（矩阵 / 曲线 / 3D LUT）与空间阶段（高斯模糊 / 3×3 锐化）编译为 FFmpeg 滤镜（`lut3d`、`gblur`、`convolve` 等，见 `backend/app/rendering/ffmpeg_filters.py`），与变换、透明度、转场、混合、文字/叠加一起进入一条 FFmpeg filter graph 完成解码与 H.264/AAC 编码。
 - 预览（无 LUT）：编译为 SVG `<feColorMatrix>` + `<feComponentTransfer>` + `<feGaussianBlur>` / `<feConvolveMatrix>`，通过 `filter: url(#sf-filter-<itemId>)` 应用到视频层。
 - 预览（含 LUT）：用 WebGL2 画布完成 matrix / curves / LUT 颜色阶段，再把 SVG 空间滤镜应用到画布；原有 transform / opacity / blend 继续作用在外层。
-- 封面截帧走与导出相同的 `compose_frame`，因此带滤镜。
+- 封面（frame 模式）通过同一 FFmpeg 导出路径生成（`backend/app/rendering/service.py`），因此带滤镜。
 
 ### 3.8 滤镜限制
 
@@ -271,7 +271,7 @@ mix(a, b, t)  step(edge, x)  smoothstep(edge0, edge1, x)
 - 表达式不能访问相邻像素、坐标或时间；
 - 参数只支持 `number`，不支持枚举/字符串/布尔；
 - LUT 只有 3D `.cube`，不支持 1D LUT；LUT 尺寸上限 129；
-- 预览的模糊使用 SVG 高斯模糊，导出使用 Pillow 高斯模糊，视觉接近但不保证逐像素一致；锐化同样是 3×3 卷积，前后端核一致。
+- 预览的模糊使用 SVG 高斯模糊，导出使用 FFmpeg `gblur` 滤镜（锐化为 FFmpeg 卷积），视觉接近但不保证逐像素一致。
 
 ---
 
@@ -335,9 +335,9 @@ mix(a, b, t)  step(edge, x)  smoothstep(edge0, edge1, x)
 | `renderer.kind` | 轨道 | 参数 | 预览/导出 |
 | --- | --- | --- | --- |
 | `dissolve` | video | `curve`（linear / ease_in_out） | CSS/FFmpeg 帧混合 |
-| `slide` | video | `direction`、`fade` | CSS 位移 / Pillow 平移 |
-| `wipe` | video | `direction`、`softness_px` | CSS mask / Pillow 蒙版 |
-| `zoom_dissolve` | video | `zoom_from`、`curve` | CSS scale / Pillow 缩放 |
+| `slide` | video | `direction`、`fade` | CSS 位移 / FFmpeg 滤镜图 |
+| `wipe` | video | `direction`、`softness_px` | CSS mask / FFmpeg 滤镜图 |
+| `zoom_dissolve` | video | `zoom_from`、`curve` | CSS scale / FFmpeg 滤镜图 |
 | `audio_crossfade` | audio | `curve`（linear / equal_power） | 音频增益包络 |
 
 manifest 只能选择这些原语并配置参数，**不能注入新的渲染代码**。如果在线素材库需要全新的视觉算法，必须先在前后端实现新的 `renderer.kind`，再把 kind 加入 `SUPPORTED_RENDERER_KINDS` 和前端 `transitionVisual`。
@@ -368,14 +368,13 @@ manifest 只能选择这些原语并配置参数，**不能注入新的渲染代
 
 ## 5. 在线素材库接入流程
 
-后续在线素材库不需要改动 StoryForge 的渲染代码，只要按下面流程同步 JSON：
+在线素材库效果已通过 `AssetImporter` 接入，不需要改动 StoryForge 的渲染代码，流程如下：
 
-1. 素材库服务按 `filter manifest` / `transition manifest` 校验并生成 JSON；
-2. StoryForge 的服务端同步进程（或未来的素材库下载器）把 JSON 下载/解压到服务端 `ASSET_LIBRARY_DIR/filters/` 或 `transitions/`；LUT 滤镜还要把 `.cube` 文件同步到 `ASSET_LIBRARY_DIR/luts/` 并保持 manifest 中的相对路径；
-3. StoryForge 下一次读取目录时自动加载；
-4. 编辑器顶部/面板的「刷新素材库」立即重新拉取；
-5. 添加效果/转场时，实例只保存 `type` 和参数，工程文档保持可移植；
-6. 导出使用工程模板与 manifest 快照，manifest 后续升级不会改变已经导出的成片。
+1. 素材库服务按 `filter manifest` / `transition manifest` 校验并生成 JSON（LUT 滤镜同时提供 `.cube` 并保持 manifest 中的相对路径）；
+2. 用户在素材库面板导入，或由剪辑 Agent 的 `import_asset` 工具导入：`AssetImporter.import_asset` 优先下载 `/assets/{id}/bundle`（404 时回退 `/manifest`），校验后把 manifest/LUT 落到 `<data_dir>/asset_library/{filters,transitions,luts}/`，并在 `.installs.json` 登记安装；`replace=true` 复用/清理旧记录与受影响引用；
+3. `EffectLibrary` 按下一次读取目录/文件 mtime 热加载；编辑器的「刷新素材库」会重新拉取上游目录；
+4. 添加效果/转场时，实例只保存 `type` 和参数，工程文档保持可移植；
+5. 导出使用工程模板与 manifest 快照，manifest 后续升级不会改变已经导出的成片。
 
 建议在线库额外提供：
 
@@ -393,7 +392,7 @@ manifest 只能选择这些原语并配置参数，**不能注入新的渲染代
 
 如果确实需要全新的视觉效果：
 
-1. 后端增加 `renderer.kind` 实现（滤镜在 `backend/app/rendering/filters.py`，转场在 `backend/app/rendering/compositor.py`）；
+1. 后端增加 `renderer.kind` 实现（滤镜链编译在 `backend/app/rendering/filters.py`，FFmpeg 滤镜图/转场在 `backend/app/rendering/ffmpeg_filters.py` 与 `backend/app/rendering/engine.py`）；
 2. 前端增加预览实现（滤镜 `frontend/src/utils/filterExpression.ts` / `filterPipeline.ts`，转场 `frontend/src/utils/transitionPreview.ts`）；
 3. 把 kind 加入 `backend/app/effect_library/schemas.py` 的 `SUPPORTED_RENDERER_KINDS`；
 4. 补 manifest、预览/导出 golden image 对比和 API 测试；

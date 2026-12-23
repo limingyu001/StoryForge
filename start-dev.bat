@@ -12,14 +12,6 @@ echo   StoryForge development environment
 echo ==========================================
 echo.
 
-if not exist "%BACKEND%\.env" (
-  echo [ERROR] backend\.env was not found.
-  echo         Copy backend\.env.example to backend\.env and set DATABASE_URL first.
-  echo.
-  pause
-  exit /b 1
-)
-
 if not exist "%PY%" (
   echo [ERROR] The backend virtual environment was not found: backend\.venv
   echo         Create the venv and install requirements.txt first.

@@ -1,5 +1,7 @@
 # Online Asset Library — 剪辑 Agent API 文档
 
+> 适用范围：本文档描述**外部在线素材库服务**的只读 Agent API（服务前缀 `/api/v1`），该服务不在本仓库实现。StoryForge 本仓库只作为客户端/代理：前端与 Agent 走本仓库 `/api/asset-library/*` 与项目导入接口，不直接调用上游 Agent API。上游服务端实现不在仓库内，文中接口与配置只能通过上游服务核验。
+>
 > 版本：v1（2026-12-05）
 > 适用范围：剪辑 Agent、自动选材服务、素材下载器
 > 权限：只读
@@ -7,7 +9,7 @@
 
 本文档定义素材库暴露给剪辑 Agent 的只读 HTTP 契约。剪辑 Agent 通过这组接口自行搜索素材、读取详情、下载原始内容、滤镜/转场 Manifest、Bundle 与 LUT 资源。
 
-本文档中的接口当前均已实现。
+本文档中的接口为上游服务契约；上游服务端不在本仓库，本仓库无法验证其实现状态（本仓库只实现代理与导入）。
 
 ---
 
@@ -22,7 +24,7 @@ Authorization: Bearer <AGENT_API_KEY>
 Accept: application/json
 ```
 
-- API Key 在服务端 `.env` 的 `AGENT_API_KEYS` 中配置，多个 Key 用逗号分隔。
+- API Key 由上游服务端配置（上游约定为 `.env` 的 `AGENT_API_KEYS`，多个 Key 用逗号分隔；本仓库无此实现）。StoryForge 侧使用单个 `agent_key`，保存在 `<data_dir>/model_settings.json` 的 `asset_library` 段并由设置页维护。
 - 缺失或无效 Key 返回 `401`。
 - API Key 不会通过任何接口返回，也不会写入响应或日志。
 

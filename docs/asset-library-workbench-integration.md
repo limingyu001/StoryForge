@@ -35,21 +35,21 @@ flowchart LR
 ## 2. 配置
 
 素材库地址与 AI Agent Key 属于运行时设置，和模型设置共用一个存储文件
-`storage/model_settings.json`（`ModelSettingsStore`，schema_version 2），
-由设置页读写；部署项（TLS/Host/超时/缓存）仍来自 `.env`。
+`<data_dir>/model_settings.json`（`ModelSettingsStore`，schema_version 2），
+由设置页读写；部署项（TLS/Host/超时/缓存）来自进程环境变量（后端不读取 `.env` 文件）。
 
 | 变量 / 设置 | 来源 | 说明 |
 | --- | --- | --- |
 | `base_url` | 设置页（`/api/settings/asset-library`） | 上游 API 根地址，如 `https://host/storyforge/api/v1`；仅允许 http/https，去掉末尾 `/`，不允许内嵌用户名密码、query、fragment |
 | `agent_key` | 设置页（`/api/settings/asset-library`） | 只读 Agent Key（Bearer）。不返回明文，仅返回脱敏值；不存在管理 Key |
-| `ASSET_LIBRARY_BASE_URL` | `.env`，**仅首次迁移读取一次** | 首启时写入 `model_settings.json` 并标记 `asset_library.migrated_at`；之后改 `.env` 无效 |
-| `ASSET_LIBRARY_AGENT_KEY` | `.env`，**仅首次迁移读取一次** | 同上；已有非空值不会被覆盖，迁移后运行时不再读取 |
-| `ASSET_LIBRARY_VERIFY_TLS` | `.env` | TLS 校验 |
-| `ASSET_LIBRARY_HOST_HEADER` | `.env` | 本地联调时的 Host 覆盖 |
-| `ASSET_LIBRARY_TIMEOUT_SECONDS` | `.env` | 单请求超时 |
-| `ASSET_LIBRARY_CACHE_TTL_SECONDS` | `.env` | 索引缓存 TTL |
-| `ASSET_LIBRARY_MAX_BYTES` | `.env` | 单素材下载上限 |
-| `ASSET_LIBRARY_CACHE_DIR` | `.env` | 索引/类型缓存目录；缓存 meta 校验 base_url，不同地址不会串用 |
+| `ASSET_LIBRARY_BASE_URL` | 进程环境变量，**仅迁移时读取一次** | 当 `model_settings.json` 为有效 JSON 且 `asset_library.migrated_at` 为空时，启动时写入一次并标记；之后改该环境变量无效 |
+| `ASSET_LIBRARY_AGENT_KEY` | 进程环境变量，**仅迁移时读取一次** | 同上；已有非空值不会被覆盖，迁移后运行时不再读取 |
+| `ASSET_LIBRARY_VERIFY_TLS` | 环境变量 | TLS 校验 |
+| `ASSET_LIBRARY_HOST_HEADER` | 环境变量 | 本地联调时的 Host 覆盖 |
+| `ASSET_LIBRARY_TIMEOUT_SECONDS` | 环境变量 | 单请求超时 |
+| `ASSET_LIBRARY_CACHE_TTL_SECONDS` | 环境变量 | 索引缓存 TTL |
+| `ASSET_LIBRARY_MAX_BYTES` | 环境变量 | 单素材下载上限 |
+| `ASSET_LIBRARY_CACHE_DIR` | 环境变量 | 索引/类型缓存目录（默认 `<data_dir>/asset_library_cache`）；缓存 meta 校验 base_url，不同地址不会串用 |
 
 未配置地址或 Agent Key 时在线素材库明确报未配置（`ASSET_LIBRARY_BASE_URL_NOT_CONFIGURED` /
 `ASSET_LIBRARY_AGENT_KEY_NOT_CONFIGURED`），项目本地素材不受影响，也不会回退读取 `.env`
@@ -70,8 +70,8 @@ flowchart LR
 | 模块 | 职责 | 位置 |
 | --- | --- | --- |
 | `AssetLibraryClient` | 固定路径的 Bearer 代理；只代理内容，不允许任意 URL；运行时读取设置存储 | `backend/app/asset_library/client.py` |
-| `AssetCatalog` | 拉取 `/index`、`/asset-types`，内存 + 磁盘缓存、搜索、卡片 | `backend/app/asset_library/catalog.py:45` |
-| `AssetImporter` | 按类型下载、校验、落盘、登记项目素材/字体/效果 | `backend/app/asset_library/importer.py:246` |
+| `AssetCatalog` | 拉取 `/index`、`/asset-types`，内存 + 磁盘缓存、搜索、卡片 | `backend/app/asset_library/catalog.py` |
+| `AssetImporter` | 按类型下载、校验、落盘、登记项目素材/字体/效果 | `backend/app/asset_library/importer.py` |
 | `InstallRegistry` | 记录哪些在线滤镜/转场已安装到本地库，文件 `.installs.json` | `backend/app/asset_library/installs.py:10` |
 | `AssetContentService` | 素材替换/重连、引用检查 | `backend/app/services/asset_content_service.py` |
 | 代理路由 | `/api/asset-library/*` | `backend/app/asset_library/routes.py:18` |
@@ -118,19 +118,19 @@ POST /api/projects/{project_id}/asset-library/import
 ## 5. 存储
 
 ```text
-storage/asset_library_cache/     # 上游索引/类型缓存
-storage/asset_library/
+<data_dir>/asset_library_cache/     # 上游索引/类型缓存
+<data_dir>/asset_library/
 ├── filters/                     # 已安装滤镜 manifest
 ├── transitions/                 # 已安装转场 manifest
 ├── luts/                        # .cube 资源
 └── .installs.json               # 安装记录
 
-storage/projects/<project_id>/assets/
+<data_dir>/projects/<project_id>/assets/
 ├── library/{bgm,sfx,image,video,art_text}/
 └── fonts/
 ```
 
-路径定义：`backend/app/storage/local.py:51-79`、`:403-441`；安装记录：`backend/app/asset_library/installs.py:10-25`。
+说明：`<data_dir>` 默认 `%LOCALAPPDATA%\\StoryForge`；仓库内 `storage/asset_library/` 现在是首启种子模板来源，运行时读写的是数据目录下的 `asset_library/`（可用 `STORYFORGE_DATA_DIR` 指向仓库 `storage` 覆盖）。路径定义：`backend/app/storage/local.py`（`project_dir` 等）与 `backend/app/core/config.py` / `data_layout.py`；安装记录：`backend/app/asset_library/installs.py`。
 
 ## 6. 前端
 
@@ -143,8 +143,8 @@ storage/projects/<project_id>/assets/
 
 ## 7. Agent 接入
 
-- 导演/剪辑共享 `search_library`：搜索在线素材库（`backend/app/agent/read_tools.py:1186`）。
-- 剪辑 S3/S4 可用 `import_asset`：按 `library_asset_id` 导入；带 `AGENT_ASSET_IMPORT_TIMEOUT_SECONDS` 总时限（`backend/app/agent/editor_tools.py:1726`）。
+- 导演/剪辑共享 `search_library`：搜索在线素材库（`backend/app/agent/read_tools.py`，`_search_library`）。
+- 剪辑 S3/S4 可用 `import_asset`：按 `library_asset_id` 导入；带 `AGENT_ASSET_IMPORT_TIMEOUT_SECONDS` 总时限（`backend/app/agent/editor_tools.py`，`_import_asset`）。
 - 艺术字流程：`search_library(type="art_text")` → `import_asset`（可连带导入字体）→ `add_item`/overlay 使用 `art_text={template_asset_id, slots}`。
 
 ## 8. 当前限制
@@ -158,11 +158,11 @@ storage/projects/<project_id>/assets/
 
 ## 9. 来源
 
-- `backend/app/asset_library/client.py:43`
-- `backend/app/asset_library/catalog.py:45`
-- `backend/app/asset_library/importer.py:246`
-- `backend/app/asset_library/installs.py:10`
-- `backend/app/asset_library/routes.py:18`
-- `backend/app/api/routes/editing_library.py:58`
+- `backend/app/asset_library/client.py`
+- `backend/app/asset_library/catalog.py`
+- `backend/app/asset_library/importer.py`
+- `backend/app/asset_library/installs.py`
+- `backend/app/asset_library/routes.py`
+- `backend/app/api/routes/editing_library.py`
 - `frontend/src/api/assetLibrary.ts`
 - `frontend/src/components/editor/AssetLibraryPanel.vue`

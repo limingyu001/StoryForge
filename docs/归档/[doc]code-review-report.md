@@ -1,3 +1,7 @@
+> **归档状态：历史审计（归档日期 2026-12-23）**
+> 失效原因：本报告基于 2026-12-13 的 HEAD `c8936f5`，其中行号、测试结果（419 passed）与文件结构均已过时；报告多处引用的 `backend/app/rendering/compositor.py`/`TimelineRenderer` 已删除（现为单一 FFmpeg 导出引擎），且其后完成了 SQLite 迁移、统一 Python 运行时、数据目录解耦、无 Key 首启与 Electron 打包。报告中的未修问题未在本轮逐项复核，仅作历史审计记录保留。
+> 当前文档：`docs/architecture.md` 与 `docs/research/phase1`–`phase4` 报告。
+
 # StoryForge 代码审查报告
 
 - 审查日期：2026-12-13

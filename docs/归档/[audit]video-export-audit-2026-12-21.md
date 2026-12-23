@@ -1,3 +1,7 @@
+> **归档状态：历史审计（归档日期 2026-12-23）**
+> 失效原因：正文基于已被替换的 `backend/app/rendering/compositor.py` 单线程 Python 逐帧合成架构（`compositor.py`、`ffmpeg_graph.py`、`blending.py` 均已删除）。当前导出为单一 FFmpeg 引擎（`backend/app/rendering/engine.py` + `ffmpeg_filters.py` + `audio_mix.py`），没有 Python 逐帧合成器与第二套引擎/回退分支；正文行号、性能数据与“双引擎”建议已失效。文末“实施记录：单引擎替换”与风险/回归清单仍可参考。
+> 当前文档：`docs/architecture.md`、`docs/filter-customization.md`、`docs/asset-library-manifests.md`。
+
 # StoryForge 视频导出只读审计报告
 
 > 审计日期：2026-12-21  

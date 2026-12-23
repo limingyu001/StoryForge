@@ -3,6 +3,13 @@
 > 范围：在现有 Vue 3 + Pinia 编辑器预览画面上，直接拖拽移动、拖角缩放、旋转元素。  
 > 方法：只读源码调研（未修改业务代码、未启动前后端、未做真机触摸测试），并行核实预览渲染与坐标、属性写入与撤销、交互基础与库选型。  
 > 日期：2026-12-22
+>
+> **实施状态（文档审查更新）**：本方案的 P0/P1 主要部分已落地：
+> - 旋转方向已统一：Pillow 旋转取负（`backend/app/rendering/layers.py`）、FFmpeg `angle` 取正（`backend/app/rendering/engine.py`），并有 `backend/tests/test_render_rotation_direction.py`；
+> - 预览直接操控已实现：`PreviewInteractionLayer.vue`（选框/4 角缩放手柄/旋转手柄）、`usePreviewTransformSession.ts`（会话式预演与提交）、`utils/previewInteractionGeometry.ts`；`PreviewStage.vue` 绑定 `data-item-id` 并提供命中入口；
+> - `useTimelinePlayer.ts` 已监听 `frameScale` 并在尺寸变化时重算视频槽变换。
+>
+> 正文中“现状/缺陷/未实施”的描述主要为 2026-12-22 方案编写时的盘点；**仍未验证**：浏览器实际点击与导出像素级对比、手机/平板真机触摸测试、P2/P3（吸附、关键帧拖拽语义完善、非等比缩放、多选、移动端放大编辑态）是否完成。
 
 ## 0. 结论摘要
 
@@ -12,7 +19,7 @@
 | --- | --- | --- |
 | 拖拽移动（文字、贴纸/叠加图片、艺术字、视频轨片段） | 高 | 现有 transform 足够，直接基于中心偏移写入 x/y |
 | 拖角等比缩放 | 高 | 现有 scale 是单一标量，只能等比；4 个角手柄即可，侧边非等比手柄需要改 schema/渲染 |
-| 旋转 | 中，有条件 | **当前导出旋转方向与预览相反**，必须先统一并补黄金帧测试，否则拖完导出会反着转 |
+| 旋转 | 中，有条件 | 方案时点导出旋转方向与预览相反；**已修复并补测试**（`rendering/layers.py` 取负、`rendering/engine.py` 取正、`test_render_rotation_direction.py`），真机/像素级对照仍未验证 |
 | 中心锚点文字 | 高 | 预览与导出均按中心对齐，是文字中最安全的情况 |
 | 左右锚点文字 | 受限 | left/right 锚点在缩放或旋转后与导出不一致；V1 应限制或先改为 center 锚点 |
 | 有关键帧的元素 | 中 | 可行但语义必须明确：是改当前关键帧还是整体平移；不能默默写静态基值导致“拖了不动” |
@@ -41,6 +48,8 @@
 
 ## 1. 现状：预览如何渲染，变换存在哪
 
+> 实施注记：以下 DOM/CSS 与数据模型分析仍适用于当前代码；但“没有元素可点/没有 data-item-id/无 frameScale watcher”等缺陷已在后续实现中修复（`PreviewInteractionLayer.vue`、`usePreviewTransformSession.ts`、`useTimelinePlayer.ts` 的 `frameScale` watcher）。
+
 ### 1.1 分层与 DOM/CSS
 
 预览集中在 `frontend/src/components/editor/PreviewStage.vue`，实际编辑器外壳 `frontend/src/components/editor/shell/CenterStage.vue` 负责摆放。它**不是 Canvas/SVG 场景图**，而是绝对定位的 DOM + CSS transform 叠层，外加一个 SVG filter definitions 节点。
@@ -58,7 +67,7 @@
 
 **overlay 视频当前不可操控，因为根本没渲染：** `PreviewStage.vue:420` 在 overlay 资源 `asset.type === 'video'` 时直接 `continue`。`OverlayInspector.vue:150` 虽写“图片/视频叠加”，但前端预览不走视频分支；V1 不应把它列入直接操控范围。
 
-**预览当前没有任何元素可点：** 所有内容层都是 `pointer-events:none`，点击只会冒泡到 `.preview-frame` 并在 `@click` 中切换播放/暂停（`PreviewStage.vue:586-589,677-678`）；元素没有 `data-item-id`，右键菜单也只有播放/回到开头/快捷键。也就是说，拖拽交互需要新增事件入口和命中元数据，而不是“打开已有开关”。
+**方案时点现状（已实现）**：当时所有内容层都是 `pointer-events:none`、元素没有 `data-item-id`，点击只会切换播放/暂停。当前已新增 `PreviewInteractionLayer.vue` 交互覆盖层（选框、4 角缩放手柄、旋转手柄）、`usePreviewTransformSession.ts` 预演/提交会话与 `previewInteractionGeometry.ts` 几何计算，`PreviewStage.vue` 为元素绑定 `data-item-id` 并接入命中入口；提交经 `updateClip(itemId, { transform, linked: false })` 等接口完成。
 
 ### 1.2 数据模型：位置、缩放、旋转怎么存
 
@@ -101,7 +110,7 @@ interface ItemTransform {
 - 编辑器中 `.preview-frame` 的边框被覆盖为 0；但基础样式有 2px 边框，组件复用时需要按内容盒计算。
 - 工程格式主要来自 `EditingSettings.default_resolution`（默认 1920×1080）与项目 orientation：横屏 1920×1080、竖屏 1080×1920、方形 1080×1080（`backend/app/editing/bootstrap.py:38-59`）。导出预设还有 1280×720、854×480、640×360 及竖屏/方形对应档位（`RenderDialog.vue:60-88`）。
 
-**已发现的预览自身缺陷（与拖拽直接相关）**：视频槽的 `transformStyle` 只在 `syncVideo` 时按当时的 `frameScale` 写入；`useTimelinePlayer` 只监听 `playheadMs/sequence/projectId`，没有监听 `frameScale`（`useTimelinePlayer.ts:663,1006-1040`）。暂停时拖分裂条、折叠面板或旋转设备改变预览尺寸，文字和 overlay 是 computed 会立即重算，但视频层可能沿用旧的 `sf`，直到播放头或 sequence 变化。直接拖拽前应补上 frameScale watcher，否则拖拽手柄和视频内容会错位。
+**方案时点发现的预览缺陷（已修复）**：当时视频槽的 `transformStyle` 只在 `syncVideo` 时按当时 `frameScale` 写入，`useTimelinePlayer` 未监听 `frameScale`，暂停时改变预览尺寸会导致手柄与视频内容错位。当前 `useTimelinePlayer.ts` 已增加 `frameScale` watcher（并在视频槽 transform 计算中使用），尺寸变化会触发重算。
 
 ---
 
@@ -520,12 +529,12 @@ interface PreviewTransformSession {
 | 手机触摸范围 | P3 先做单指移动 + 双指缩放/旋转 + 放大编辑态；不行则降级为手柄缩放/旋转，保留移动 |
 | 多选整体变换/非等比缩放/锚点手柄 | 不纳入 V1，分别对应事务、schema 扩展、后端语义扩展 |
 
-### 9.3 本次未验证事项
+### 9.3 未验证事项（文档审查更新）
 
-- 未运行前后端、未做浏览器实际点击/导出对比、未做 iPhone/Android 真机触摸测试；旋转方向结论来自源码符号与 Pillow/FFmpeg 原语约定核验，仍需 P0 的像素级黄金帧测试固化。
-- 库的 Vue 3.5 兼容性、Moveable 在当前 `overflow:hidden` 布局中的实际表现未安装实测。
-- 文字换行/字体度量差异的实际像素量级未在目标字体下测量，仅能依据预览与导出的不同实现及旧审计标注判断存在风险。
-- 播放中 sequence 整体替换是否造成肉眼可见闪帧未实测；若明显，需在 P1 增加“仅 transform 局部更新”优化。
+- 方案时点未运行前后端/未做真机测试；后续代码已实现直接操控与旋转方向修复（见文首实施状态），但**浏览器实际点击 → 导出像素级对比仍未验证**，旋转方向有 `test_render_rotation_direction.py` 单元测试但非端到端像素对照。
+- **iPhone/Android 真机触摸测试仍未验证**；手机预览区高度与放大编辑态未实测。
+- P2/P3 范围（吸附、关键帧拖拽语义完善、非等比缩放、多选整体变换、文字 left/right 锚点统一）未逐一确认完成，当前数据模型仍只有单一 `scale`，`anchor` 仍不参与渲染。
+- 播放中 sequence 整体替换是否造成肉眼可见闪帧未实测；库选型（未引入 Moveable/Fabric/Konva，自研 Pointer 方案）与 Vue 3.5 兼容性以现有组件测试为准，未做跨浏览器实测。
 
 ---
 

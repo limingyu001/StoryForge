@@ -1,13 +1,14 @@
 # 阶段一报告：运行时统一 + OpenCV 审计 + 黄金样本回归
 
 > 日期：2026-12-23 · 对应方案：`docs/research/packaging-release-plan.md` 阶段一 · 本报告不含任何真实密钥。
+> 后续状态注记（文档审查更新）：本报告是阶段一的**历史快照**。① `requirements-lock.txt` 已在阶段二重新生成为 39 行（sha256 `8da4e4ce6c881df436f66eb32005755f2dd48eddff3d3b9baa78eccd5a4e23c3`）；② `psycopg2-binary`、`pgvector` 已从 `backend/requirements.txt` 移除（`psycopg2-binary` 仅保留在 `requirements-dev.txt` 供迁移/测试）；③ 打包用 `python312._pth` 现写入 `site-packages`、`..\\app\\backend`、`..\\app\\analysis_engine`、`import site`（`scripts/package-windows.mjs`）；④ 文中测试通过数为阶段一时点数据，未在本轮复跑。
 
 ## 1. 结论摘要
 
 | 项目 | 结果 |
 | --- | --- |
 | 统一运行时 | 后端与分析引擎合并为一套 Python 3.12.4 依赖（numpy 统一为 2.5.5），单一 venv 与单一 embeddable `site-packages` 均验证可用 |
-| 依赖清单 | `backend/requirements.txt`（统一运行依赖，显式 `certifi`，移除 `pytest`）；`backend/requirements-dev.txt`（仅测试）；`backend/requirements-lock.txt`（41 行精确锁定，sha256 `42a608ab35e267962580f8e79611fd8a9cb23e208e1d37b330329e68452688fb`） |
+| 依赖清单 | `backend/requirements.txt`（统一运行依赖，显式 `certifi`，移除 `pytest`）；`backend/requirements-dev.txt`（仅测试）；`backend/requirements-lock.txt`（阶段一时点 41 行精确锁定，sha256 `42a608ab…`；阶段二已重新生成为 39 行，sha256 `8da4e4ce…`） |
 | OpenCV 审计 | **保留 `opencv-python==4.11.0.86`**：`scenedetect 0.7.3` 包入口强制 `import cv2`，`AdaptiveDetector`/`SceneManager` 依赖 `cv2.cvtColor/cv2.resize`；移除必须替换场景检测实现，无法保证确定性产物不变 |
 | 兼容性 | 旧环境、统一 venv 与 embeddable 运行时下引擎 191 项测试通过（14 跳过）；旧环境与统一 venv 后端 591 项通过（1 跳过）；`--check-env` 在 embeddable 运行时下全部 OK |
 | 黄金样本回归 | 3 个样本严格差异 0、结构差异 0；仅 12–19 处浮点噪声（最大绝对差 `2.27e-13`，numpy 2 归约顺序）；抽帧/场景边界/VAD/帧差/文件哈希全部一致 |
@@ -17,7 +18,7 @@
 
 - 新建干净环境（`build/phase1/unified-venv`、`build/phase1/runtime-venv`、`build/phase1/runtime/with-opencv`），**未复用**旧的 `backend/.venv` 与 `backend/analysis_engine/.venv`。
 - 统一运行依赖（`backend/requirements.txt`）：
-  - 后端：fastapi 0.115.6、uvicorn[standard] 0.34.0、SQLAlchemy 2.0.36、pydantic 2.10.4、pydantic-settings 2.7.1、python-multipart 0.0.20、Pillow 11.3.0、fonttools 4.69.1、brotli 1.2.1、httpx 0.28.1、numpy 2.5.5；显式声明 `certifi==2026.11.20`；`psycopg2-binary==2.9.10`、`pgvector==0.3.6` **按阶段计划暂留**，阶段二迁 SQLite 时删除。
+  - 后端：fastapi 0.115.6、uvicorn[standard] 0.34.0、SQLAlchemy 2.0.36、pydantic 2.10.4、pydantic-settings 2.7.1、python-multipart 0.0.20、Pillow 11.3.0、fonttools 4.69.1、brotli 1.2.1、httpx 0.28.1、numpy 2.5.5；显式声明 `certifi==2026.11.20`。（原文“`psycopg2-binary==2.9.10`、`pgvector==0.3.6` 按阶段计划暂留”已被阶段二覆盖：二者已从运行时依赖移除。）
   - 引擎：numpy 2.5.5（与后端统一）、opencv-python 4.11.0.86（审计后保留）、scenedetect 0.7.3、onnxruntime 1.31.0、requests 2.34.2。
   - `pytest==8.3.4` 移至 `backend/requirements-dev.txt`（`-r requirements.txt`），不再进入运行依赖。
 - `backend/analysis_engine/requirements.txt` 改为 `-r ../requirements.txt`；`backend/analysis_engine/requirements-lock.txt` 改为指向统一 lock 的说明，避免残留旧的 numpy 1.26 快照。
@@ -133,6 +134,6 @@
 
 ## 7. 遗留与下一阶段接口
 
-- `psycopg2-binary`、`pgvector` 仍在统一运行依赖中，阶段二迁 SQLite 时移除并重生成 lock。
-- embeddable `python312._pth` 目前只含 `site-packages`，阶段四按实际安装布局追加 `resources/app` 路径。
+- ~~`psycopg2-binary`、`pgvector` 仍在统一运行依赖中……~~ **阶段二已完成**：二者已从 `backend/requirements.txt` 移除（`psycopg2-binary` 仅保留在 `requirements-dev.txt`），lock 已重新生成 39 行。
+- ~~embeddable `python312._pth` 目前只含 `site-packages`……~~ **阶段四已完成**：`scripts/package-windows.mjs` 写入 `site-packages`、`..\\app\\backend`、`..\\app\\analysis_engine`、`import site`。
 - OpenCV 保留结论不支持“为瘦身移除”；若后续仍要移除，需要另行批准替换/分叉 `scenedetect` 场景检测并接受重新校准。
