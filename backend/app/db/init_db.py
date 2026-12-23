@@ -1,3 +1,7 @@
+"""SQLite schema bootstrap: create_all + additive columns + indexes + version."""
+
+from __future__ import annotations
+
 import logging
 
 from sqlalchemy import text
@@ -7,19 +11,93 @@ from app.db.session import Base, engine
 
 logger = logging.getLogger(__name__)
 
-
-def _ensure_pgvector() -> None:
-    with engine.begin() as connection:
-        try:
-            connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        except SQLAlchemyError as error:
-            raise RuntimeError(
-                "PostgreSQL 缺少 pgvector 扩展。请由 postgres 超级用户执行："
-                'CREATE EXTENSION vector; 然后重启后端。'
-            ) from error
+#: Bumped when init_db adds a non-additive schema change. Stored in PRAGMA user_version.
+SCHEMA_VERSION = 1
 
 
-def _create_vector_indexes() -> None:
+def _table_columns(connection, table: str) -> set[str]:
+    return {
+        row[1]
+        for row in connection.execute(text(f"PRAGMA table_info({table})")).fetchall()
+    }
+
+
+def _add_missing_columns(connection, table: str, additions: list[tuple[str, str]]) -> None:
+    existing = _table_columns(connection, table)
+    for name, definition in additions:
+        if name in existing:
+            continue
+        connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {definition}"))
+
+
+def _ensure_project_columns(db_engine) -> None:
+    """Add columns introduced after the initial create_all() rollout."""
+    with db_engine.begin() as connection:
+        _add_missing_columns(
+            connection,
+            "projects",
+            [
+                ("orientation", "VARCHAR(16) NOT NULL DEFAULT 'landscape'"),
+                ("agent_mode", "VARCHAR(16)"),
+            ],
+        )
+
+
+def _ensure_analysis_columns(db_engine) -> None:
+    """Add analysis-reuse columns introduced after the initial rollout."""
+    with db_engine.begin() as connection:
+        _add_missing_columns(
+            connection,
+            "media_files",
+            [("content_sha256", "CHAR(64)")],
+        )
+        _add_missing_columns(
+            connection,
+            "analysis_runs",
+            [
+                ("pipeline_signature", "VARCHAR(64)"),
+                ("reused_from_run_id", "VARCHAR(40)"),
+                ("reuse_allowed", "BOOLEAN NOT NULL DEFAULT 1"),
+            ],
+        )
+
+
+def _ensure_director_columns(db_engine) -> None:
+    """Add Phase 1 agent columns to the legacy ``director_*`` tables."""
+    additions: dict[str, list[tuple[str, str]]] = {
+        "director_sessions": [
+            ("active_draft_id", "VARCHAR(64)"),
+            ("current_turn_id", "VARCHAR(64)"),
+        ],
+        "director_artifacts": [
+            ("base_sequence_revision", "INTEGER"),
+        ],
+        "director_jobs": [
+            ("session_id", "VARCHAR(40)"),
+            ("stage", "VARCHAR(32)"),
+            ("draft_id", "VARCHAR(64)"),
+            ("result_json", "TEXT"),
+            ("cancel_requested", "BOOLEAN NOT NULL DEFAULT 0"),
+        ],
+    }
+    with db_engine.begin() as connection:
+        for table, columns in additions.items():
+            _add_missing_columns(connection, table, columns)
+        for statement in (
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_director_events_job_seq "
+            "ON director_events(job_id, seq)",
+            "CREATE INDEX IF NOT EXISTS ix_director_messages_client "
+            "ON director_messages(session_id, client_message_id)",
+        ):
+            try:
+                connection.execute(text(statement))
+            except SQLAlchemyError as error:
+                # Legacy rows may already violate the unique event index. Do
+                # not block startup: append_event still retries on conflict.
+                logger.warning("Director index skipped: %s", error)
+
+
+def _create_indexes(db_engine) -> None:
     statements = [
         (
             "uq_active_run_per_media",
@@ -37,12 +115,17 @@ def _create_vector_indexes() -> None:
             "ON analysis_chunks(media_id, kind)",
         ),
         (
-            "ix_chunks_embedding",
-            "CREATE INDEX IF NOT EXISTS ix_chunks_embedding ON analysis_chunks "
-            "USING hnsw (embedding vector_cosine_ops) WHERE is_active",
+            "ix_media_files_content_sha256",
+            "CREATE INDEX IF NOT EXISTS ix_media_files_content_sha256 "
+            "ON media_files(content_sha256)",
+        ),
+        (
+            "ix_analysis_runs_pipeline_signature",
+            "CREATE INDEX IF NOT EXISTS ix_analysis_runs_pipeline_signature "
+            "ON analysis_runs(pipeline_signature)",
         ),
     ]
-    with engine.begin() as connection:
+    with db_engine.begin() as connection:
         for name, statement in statements:
             try:
                 connection.execute(text(statement))
@@ -50,244 +133,31 @@ def _create_vector_indexes() -> None:
                 raise RuntimeError(f"创建索引 {name} 失败：{error}") from error
 
 
-def _ensure_project_columns() -> None:
-    """Add columns introduced after the initial create_all() rollout."""
-    with engine.begin() as connection:
-        if engine.dialect.name == "postgresql":
-            connection.execute(
-                text(
-                    "ALTER TABLE projects ADD COLUMN IF NOT EXISTS "
-                    "orientation VARCHAR(16) NOT NULL DEFAULT 'landscape'"
-                )
+def _set_schema_version(db_engine) -> None:
+    with db_engine.begin() as connection:
+        current = int(connection.execute(text("PRAGMA user_version")).scalar() or 0)
+        if current > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"数据库 schema 版本 {current} 高于当前程序支持的 {SCHEMA_VERSION}"
             )
-            connection.execute(
-                text(
-                    "ALTER TABLE projects ADD COLUMN IF NOT EXISTS "
-                    "agent_mode VARCHAR(16)"
-                )
-            )
-            return
-        if engine.dialect.name == "sqlite":
-            columns = {
-                row[1]
-                for row in connection.execute(
-                    text("PRAGMA table_info(projects)")
-                ).fetchall()
-            }
-            if "orientation" not in columns:
-                connection.execute(
-                    text(
-                        "ALTER TABLE projects ADD COLUMN orientation "
-                        "VARCHAR(16) NOT NULL DEFAULT 'landscape'"
-                    )
-                )
-            if "agent_mode" not in columns:
-                connection.execute(
-                    text(
-                        "ALTER TABLE projects ADD COLUMN agent_mode "
-                        "VARCHAR(16)"
-                    )
-                )
+        connection.execute(text(f"PRAGMA user_version = {int(SCHEMA_VERSION)}"))
 
 
-def _ensure_analysis_columns() -> None:
-    """Add analysis-reuse columns introduced after the initial rollout."""
-    with engine.begin() as connection:
-        if engine.dialect.name == "postgresql":
-            connection.execute(
-                text(
-                    "ALTER TABLE media_files ADD COLUMN IF NOT EXISTS "
-                    "content_sha256 CHAR(64)"
-                )
-            )
-            connection.execute(
-                text(
-                    "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS "
-                    "pipeline_signature VARCHAR(64)"
-                )
-            )
-            connection.execute(
-                text(
-                    "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS "
-                    "reused_from_run_id VARCHAR(40)"
-                )
-            )
-            connection.execute(
-                text(
-                    "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS "
-                    "reuse_allowed BOOLEAN NOT NULL DEFAULT true"
-                )
-            )
-            connection.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_media_files_content_sha256 "
-                    "ON media_files(content_sha256)"
-                )
-            )
-            connection.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_analysis_runs_pipeline_signature "
-                    "ON analysis_runs(pipeline_signature)"
-                )
-            )
-            return
-
-        if engine.dialect.name == "sqlite":
-            media_columns = {
-                row[1]
-                for row in connection.execute(
-                    text("PRAGMA table_info(media_files)")
-                ).fetchall()
-            }
-            if "content_sha256" not in media_columns:
-                connection.execute(
-                    text("ALTER TABLE media_files ADD COLUMN content_sha256 CHAR(64)")
-                )
-            run_columns = {
-                row[1]
-                for row in connection.execute(
-                    text("PRAGMA table_info(analysis_runs)")
-                ).fetchall()
-            }
-            if "pipeline_signature" not in run_columns:
-                connection.execute(
-                    text(
-                        "ALTER TABLE analysis_runs ADD COLUMN "
-                        "pipeline_signature VARCHAR(64)"
-                    )
-                )
-            if "reused_from_run_id" not in run_columns:
-                connection.execute(
-                    text(
-                        "ALTER TABLE analysis_runs ADD COLUMN "
-                        "reused_from_run_id VARCHAR(40)"
-                    )
-                )
-            if "reuse_allowed" not in run_columns:
-                connection.execute(
-                    text(
-                        "ALTER TABLE analysis_runs ADD COLUMN "
-                        "reuse_allowed BOOLEAN NOT NULL DEFAULT 1"
-                    )
-                )
-
-
-def _ensure_director_columns() -> None:
-    """Add Phase 1 agent columns to the legacy ``director_*`` tables."""
-    additions: dict[str, list[tuple[str, str]]] = {
-        "director_sessions": [
-            ("active_draft_id", "VARCHAR(64)"),
-            ("current_turn_id", "VARCHAR(64)"),
-        ],
-        "director_artifacts": [
-            ("base_sequence_revision", "INTEGER"),
-        ],
-        "director_jobs": [
-            ("session_id", "VARCHAR(40)"),
-            ("stage", "VARCHAR(32)"),
-            ("draft_id", "VARCHAR(64)"),
-            ("result_json", "TEXT"),
-            (
-                "cancel_requested",
-                "BOOLEAN NOT NULL DEFAULT false",
-            ),
-        ],
-    }
-    with engine.begin() as connection:
-        is_postgres = engine.dialect.name == "postgresql"
-        for table, columns in additions.items():
-            if is_postgres:
-                for name, definition in columns:
-                    connection.execute(
-                        text(
-                            f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS "
-                            f"{name} {definition}"
-                        )
-                    )
-                continue
-            existing = {
-                row[1]
-                for row in connection.execute(
-                    text(f"PRAGMA table_info({table})")
-                ).fetchall()
-            }
-            for name, definition in columns:
-                if name in existing:
-                    continue
-                sqlite_definition = definition.replace(
-                    "DEFAULT false", "DEFAULT 0"
-                )
-                connection.execute(
-                    text(
-                        f"ALTER TABLE {table} ADD COLUMN "
-                        f"{name} {sqlite_definition}"
-                    )
-                )
-
-        if is_postgres:
-            # A session can exist before its first turn, so it may not have a
-            # plan job yet. Older databases declared this NOT NULL and then
-            # failed the FK on the empty-string placeholder.
-            connection.execute(
-                text(
-                    "ALTER TABLE director_sessions "
-                    "ALTER COLUMN plan_job_id DROP NOT NULL"
-                )
-            )
-            # Legacy columns were too narrow for structured agent errors.
-            for statement in (
-                "ALTER TABLE director_jobs "
-                "ALTER COLUMN error_code TYPE VARCHAR(64)",
-                "ALTER TABLE director_jobs "
-                "ALTER COLUMN error_message TYPE TEXT",
-            ):
-                connection.execute(text(statement))
-            # The old one-shot director deduplicated completed jobs by
-            # ``input_hash``. The new agent creates a job per user turn and
-            # leaves input_hash empty, so this partial unique index allows only
-            # one completed turn ever. Agent idempotency is handled by
-            # client_message_id instead; drop the obsolete index.
-            try:
-                connection.execute(
-                    text("DROP INDEX IF EXISTS uq_director_completed_hash")
-                )
-            except SQLAlchemyError as error:
-                logger.warning(
-                    "Could not drop legacy completed-hash index: %s", error
-                )
-
-        for statement in (
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_director_events_job_seq "
-            "ON director_events(job_id, seq)",
-            "CREATE INDEX IF NOT EXISTS ix_director_messages_client "
-            "ON director_messages(session_id, client_message_id)",
-        ):
-            try:
-                connection.execute(text(statement))
-            except SQLAlchemyError as error:
-                # Legacy rows may already violate the unique event index. Do
-                # not block startup: append_event still retries on conflict.
-                logger.warning("Director index skipped: %s", error)
-
-
-def init_db() -> None:
-    """Create missing tables, pgvector extension and vector indexes.
-
-    This keeps the first version easy to run. Once schema changes become
-    routine, replace this with Alembic migrations.
-    """
-    if engine.dialect.name == "postgresql":
-        _ensure_pgvector()
+def init_db(target_engine=None) -> None:
+    """Create missing tables, indexes and record the schema version (SQLite)."""
+    db_engine = target_engine if target_engine is not None else engine
+    if db_engine.dialect.name != "sqlite":
+        raise RuntimeError(
+            "StoryForge 仅支持 SQLite 数据库；PostgreSQL/pgvector 支持已移除。"
+        )
 
     # Importing the models package registers every table on Base.metadata.
     import app.models  # noqa: F401
 
-    Base.metadata.create_all(bind=engine)
-    _ensure_project_columns()
-    _ensure_analysis_columns()
-    _ensure_director_columns()
-
-    if engine.dialect.name == "postgresql":
-        _create_vector_indexes()
-
-    logger.info("Database tables are ready")
+    Base.metadata.create_all(bind=db_engine)
+    _ensure_project_columns(db_engine)
+    _ensure_analysis_columns(db_engine)
+    _ensure_director_columns(db_engine)
+    _create_indexes(db_engine)
+    _set_schema_version(db_engine)
+    logger.info("Database tables are ready (SQLite, schema v%s)", SCHEMA_VERSION)

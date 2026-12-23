@@ -32,6 +32,7 @@ from app.editing.time import utc_now_iso
 from app.models.media_file import MediaFile
 from app.models.project import Project
 from app.storage.local import LocalStorageService
+from app.services.vector_cache import invalidate_project
 
 if TYPE_CHECKING:
     from fastapi import UploadFile
@@ -259,6 +260,7 @@ class RecordingService:
         try:
             db.add(media)
             db.commit()
+            invalidate_project(project.id)
             db.refresh(media)
         except Exception:
             db.rollback()

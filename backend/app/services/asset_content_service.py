@@ -27,6 +27,7 @@ from app.editing.schema import (
 from app.models.media_file import MediaFile
 from app.models.project import Project
 from app.storage.local import LocalStorageService
+from app.services.vector_cache import invalidate_project
 
 logger = logging.getLogger(__name__)
 
@@ -275,6 +276,7 @@ class AssetContentService:
                 .values(is_active=False)
             )
             db.commit()
+            invalidate_project(project_id)
         except Exception:
             db.rollback()
             logger.warning(

@@ -15,6 +15,7 @@ from app.models.analysis import (
 from app.models.media_file import MediaFile
 from app.models.project import Project, ProjectStatus
 from app.storage.local import LocalStorageService
+from app.services.vector_cache import invalidate_project
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ class MediaService:
             project.status = ProjectStatus.UPLOADED.value
             db.add(media)
             db.commit()
+            invalidate_project(project.id)
             db.refresh(media)
         except Exception:
             db.rollback()
@@ -110,6 +112,7 @@ class MediaService:
         if not remaining:
             project.status = ProjectStatus.CREATED.value
         db.commit()
+        invalidate_project(project.id)
 
         try:
             self.storage.remove_media_artifacts(

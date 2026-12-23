@@ -39,6 +39,7 @@ from app.services.analysis_engine import (
     AnalysisEngineTimeout,
 )
 from app.services.analysis_ingest import AnalysisIngestService, AnalysisValidationError
+from app.services.vector_cache import invalidate_project
 from app.storage.local import LocalStorageService
 
 logger = logging.getLogger(__name__)
@@ -646,6 +647,7 @@ class AnalysisService:
             if project is not None:
                 project.status = self._desired_project_status(db, run.project_id)
             db.commit()
+            invalidate_project(run.project_id)
         except Exception as error:
             logger.exception("failed to finalize analysis run %s", run_id)
             self._mark_index_failed(run_id, f"索引收尾失败：{error}")
@@ -770,6 +772,7 @@ class AnalysisService:
             if project is not None:
                 project.status = self._desired_project_status(db, run.project_id)
             db.commit()
+            invalidate_project(run.project_id)
         except Exception as error:
             logger.exception("failed to finalize reused analysis run %s", run.id)
             self._mark_index_failed(run.id, f"索引收尾失败：{error}")
@@ -922,6 +925,7 @@ class AnalysisService:
             if project is not None:
                 project.status = self._desired_project_status(db, run.project_id)
             db.commit()
+            invalidate_project(run.project_id)
         except Exception as error:
             logger.exception("failed to finalize reindex %s", run_id)
             self._mark_index_failed(run_id, f"索引收尾失败：{error}")

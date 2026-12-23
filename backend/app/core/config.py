@@ -25,8 +25,10 @@ class Settings(BaseSettings):
     debug: bool = False
     api_prefix: str = "/api"
 
-    # Required: database credentials must never be committed to the repository.
-    database_url: str
+    # SQLite database is the default runtime store; pgvector is no longer used.
+    database_url: str = (
+        f"sqlite+pysqlite:///{(PROJECT_ROOT / 'storage' / 'storyforge.db').as_posix()}"
+    )
     auto_create_tables: bool = True
 
     storage_root: Path = PROJECT_ROOT / "storage" / "projects"
@@ -193,8 +195,8 @@ class Settings(BaseSettings):
     # --- Embedding / vector storage -------------------------------------
     # LEGACY (first-start migration only): the embedding purpose is configured
     # in storage/model_settings.json. embedding_dim stays fixed at 1024 (the
-    # vector column is Vector(1024)); changing it needs a DB migration.
-    vector_backend: str = "pgvector"
+    # vector column stores 1024 float32 values as BLOB bytes).
+    vector_backend: str = "numpy"
     embedding_provider: str = "dashscope"
     embedding_model: str = "qwen3.7-text-embedding-flash"
     embedding_dim: int = Field(default=1024, ge=1)
@@ -204,6 +206,13 @@ class Settings(BaseSettings):
     embedding_api_key: str = ""
     embedding_instruct: str = ""
     embed_max_frame_chunks_per_run: int = Field(default=2000, ge=0)
+    # Per-project normalized float32 matrix cache for NumPy retrieval.
+    # LRU keeps only the current project by default; changes invalidate it.
+    vector_cache_max_projects: int = Field(default=1, ge=1, le=8)
+    # Above this many active embedded chunks the retrieval streams batches
+    # instead of building/residing a full matrix.
+    vector_cache_chunk_threshold: int = Field(default=30000, ge=1)
+    vector_cache_batch_size: int = Field(default=5000, ge=1, le=10000)
 
     @field_validator("api_prefix")
     @classmethod

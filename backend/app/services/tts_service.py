@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from app.models.media_file import MediaFile
 from app.models.project import Project
 from app.storage.local import LocalStorageService
+from app.services.vector_cache import invalidate_project
 from model_gateway import ModelGatewayError, ModelNotConfiguredError, Purpose
 
 logger = logging.getLogger(__name__)
@@ -207,6 +208,7 @@ class TTSService:
         try:
             db.add(media)
             db.commit()
+            invalidate_project(project.id)
             db.refresh(media)
         except Exception:
             db.rollback()

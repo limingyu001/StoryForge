@@ -22,6 +22,7 @@ from app.asset_library.catalog import AssetCatalog
 from app.asset_library.client import AssetLibraryClient
 from app.asset_library.installs import InstallRegistry
 from app.core.config import Settings
+from app.services.vector_cache import invalidate_project
 from app.core.exceptions import (
     AssetLibraryInvalidContentError,
     AssetLibraryNotFoundError,
@@ -414,6 +415,7 @@ class AssetImporter:
         try:
             db.add(media)
             db.commit()
+            invalidate_project(project.id)
             db.refresh(media)
         except Exception:
             db.rollback()
@@ -829,6 +831,7 @@ class AssetImporter:
         try:
             db.add(media)
             db.commit()
+            invalidate_project(project.id)
             db.refresh(media)
         except Exception:
             db.rollback()
@@ -1009,6 +1012,7 @@ class AssetImporter:
         try:
             db.add(media)
             db.commit()
+            invalidate_project(project.id)
             db.refresh(media)
         except Exception:
             db.rollback()

@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime
 from enum import Enum
 
+import numpy as np
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     SmallInteger,
     String,
     Text,
@@ -19,14 +21,72 @@ from sqlalchemy import (
     func,
     text as sa_text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from pgvector.sqlalchemy import Vector
+from sqlalchemy.types import TypeDecorator
 
 from app.db.session import Base
 
-JSONValue = JSON().with_variant(JSONB, "postgresql")
+JSONValue = JSON()
 BigIntPK = BigInteger().with_variant(Integer, "sqlite")
+
+#: Locked embedding dimension: every chunk/cache vector is 1024 x float32.
+EMBEDDING_DIM = 1024
+#: 1024 float32 values stored little-endian as raw bytes (4096 bytes).
+EMBEDDING_BYTES = EMBEDDING_DIM * np.dtype("<f4").itemsize
+
+
+def embedding_to_bytes(value) -> bytes:
+    """Validate and pack one embedding as little-endian float32 raw bytes."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        if len(raw) != EMBEDDING_BYTES:
+            raise ValueError(
+                f"Embedding 字节长度不符：期望 {EMBEDDING_BYTES}，实际 {len(raw)}"
+            )
+        array = np.frombuffer(raw, dtype="<f4")
+        if not np.all(np.isfinite(array)):
+            raise ValueError("Embedding 含非有限数值")
+        return raw
+    array = np.asarray(value, dtype=np.float32)
+    if array.ndim != 1 or array.size != EMBEDDING_DIM:
+        raise ValueError(
+            f"Embedding 维度不符：期望 {EMBEDDING_DIM}，实际 shape={array.shape}"
+        )
+    if not np.all(np.isfinite(array)):
+        raise ValueError("Embedding 含非有限数值")
+    return np.ascontiguousarray(array, dtype="<f4").tobytes()
+
+
+def embedding_from_bytes(blob: bytes | bytearray | memoryview | None) -> list[float] | None:
+    """Unpack stored bytes into the historical list[float] ORM value."""
+    if blob is None:
+        return None
+    raw = bytes(blob)
+    if len(raw) != EMBEDDING_BYTES:
+        raise ValueError(
+            f"Embedding 字节长度不符：期望 {EMBEDDING_BYTES}，实际 {len(raw)}"
+        )
+    return np.frombuffer(raw, dtype="<f4").astype(np.float32, copy=False).tolist()
+
+
+class EmbeddingBlob(TypeDecorator):
+    """Portable vector column: float32 little-endian bytes in a BLOB.
+
+    ORM reads return ``list[float]`` (the shape existing call sites and JSON
+    serialization expect); the retrieval cache reads raw bytes via SQL and
+    builds its NumPy matrix directly.
+    """
+
+    impl = LargeBinary
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        return embedding_to_bytes(value)
+
+    def process_result_value(self, value, dialect):
+        return embedding_from_bytes(value)
 
 
 class EngineStatus(str, Enum):
@@ -164,7 +224,7 @@ class AnalysisChunk(Base):
     chunk_metadata: Mapped[dict] = mapped_column(
         "metadata", JSONValue, nullable=False, default=dict, server_default=sa_text("'{}'")
     )
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(1024))
+    embedding: Mapped[list[float] | None] = mapped_column(EmbeddingBlob)
     embedding_model: Mapped[str | None] = mapped_column(String(80))
     embedding_dim: Mapped[int | None] = mapped_column(Integer)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -181,7 +241,7 @@ class EmbeddingCache(Base):
     text_sha256: Mapped[str] = mapped_column(CHAR(64), primary_key=True)
     model: Mapped[str] = mapped_column(String(80), primary_key=True)
     dim: Mapped[int] = mapped_column(Integer, primary_key=True)
-    embedding: Mapped[list[float]] = mapped_column(Vector(1024), nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(EmbeddingBlob, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

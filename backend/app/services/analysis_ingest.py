@@ -14,6 +14,7 @@ from app.models.analysis import AnalysisChunk, AnalysisDocument, AnalysisRun
 from app.models.media_file import MediaFile
 from app.services.chunk_builder import BuiltChunk, build_chunks, text_sha256
 from app.services.embedding_service import EmbeddingService
+from app.services.vector_cache import invalidate_project
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +205,7 @@ class AnalysisIngestService:
         except Exception:
             db.rollback()
             raise
+        invalidate_project(run.project_id)
 
         if progress:
             progress("ingest", 99, "索引写入完成")

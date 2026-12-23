@@ -7,11 +7,9 @@
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
 SQLAlchemy==2.0.36
-psycopg2-binary==2.9.10
 pydantic==2.10.4
 pydantic-settings==2.7.1
 python-multipart==0.0.20
-pgvector==0.3.6
 numpy==2.5.5
 Pillow==11.3.0
 fonttools==4.69.1

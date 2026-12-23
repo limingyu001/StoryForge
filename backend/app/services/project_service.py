@@ -9,6 +9,7 @@ from app.models.media_file import MediaFile
 from app.models.project import Project, ProjectStatus, generate_project_id
 from app.schemas.project import ProjectAnalysisBrief, ProjectCreate, ProjectRead
 from app.storage.local import LocalStorageService
+from app.services.vector_cache import invalidate_project
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +204,7 @@ class ProjectService:
         db.execute(delete(MediaFile).where(MediaFile.project_id == project_id))
         db.execute(delete(Project).where(Project.id == project.id))
         db.commit()
+        invalidate_project(project_id)
 
         try:
             self.storage.remove_project_directory(project_id)

@@ -384,3 +384,25 @@ def test_start_all_queues_every_video_once(
         finished = service.start_all_analysis(db, project=project)
     assert all(item["action"] == "skipped" for item in finished)
     assert all(item["message"] == "已经分析完成" for item in finished)
+
+
+def test_analysis_finalize_invalidates_vector_cache(
+    fixtures_dir, sqlite_factory, storage, project_media
+) -> None:
+    from app.services import vector_cache
+    from app.services.vector_cache import build_project_matrix
+
+    vector_cache.reset_default_vector_cache()
+    try:
+        project_id, _media_id = project_media
+        default_cache = vector_cache.get_vector_cache()
+        with sqlite_factory() as db:
+            default_cache.put(project_id, build_project_matrix(db, project_id))
+        assert default_cache.peek(project_id) is not None
+
+        service, executor, _runner = _build_service(fixtures_dir, sqlite_factory, storage)
+        _start(service, sqlite_factory, project_media)
+        executor.run_all()
+        assert default_cache.peek(project_id) is None
+    finally:
+        vector_cache.reset_default_vector_cache()
