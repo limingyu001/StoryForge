@@ -272,6 +272,8 @@ class Settings(BaseSettings):
     @classmethod
     def analysis_interpreter_path(cls, value: Path) -> Path:
         # Resolving the venv symlink would launch the base interpreter instead.
+        if value.is_absolute():
+            return value
         return BACKEND_DIR / value
 
     @field_validator(

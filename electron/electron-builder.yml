@@ -1,0 +1,35 @@
+appId: com.storyforge.desktop
+productName: StoryForge
+copyright: Copyright © 2026 StoryForge
+directories:
+  output: ../build/phase4/electron-dist
+  buildResources: assets
+files:
+  - main.js
+  - preload.js
+  - package.json
+  - assets/**
+extraResources:
+  - from: ../build/phase4/stage
+    to: .
+    filter:
+      - "**/*"
+asar: true
+compression: normal
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: assets/icon.ico
+  signExecutable: false
+  artifactName: StoryForge-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: StoryForge
+  uninstallDisplayName: StoryForge
+  deleteAppDataOnUninstall: false

@@ -96,7 +96,9 @@ def main() -> int:
     )
     import uvicorn
 
-    uvicorn.run(
+    from app.core.runtime_control import set_shutdown_callback
+
+    config = uvicorn.Config(
         "app.main:app",
         host="127.0.0.1",
         port=port,
@@ -105,7 +107,11 @@ def main() -> int:
         log_config=None,
         access_log=False,
     )
+    server = uvicorn.Server(config)
+    set_shutdown_callback(lambda: setattr(server, "should_exit", True))
+    server.run()
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

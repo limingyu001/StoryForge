@@ -9,6 +9,7 @@ used to pick the model at runtime; api_keys.json is not read at runtime either
 
 import json
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -291,15 +292,26 @@ def load_config(path: Path) -> Config:
     media_values = dict(values["media"])
     for name in ("ffmpeg", "ffprobe"):
         media_values[name] = _resolve_tool(media_values[name], base)
+    # Packaged desktop runs inject absolute bundled binaries via env.
+    for env_name, field_name in (("FFMPEG_BIN", "ffmpeg"), ("FFPROBE_BIN", "ffprobe")):
+        override = os.environ.get(env_name, "").strip()
+        if override:
+            media_values[field_name] = override
 
     audio_values = dict(values["audio"])
     # Do not resolve() ced-cli/ced-model: the executable only accepts ANSI
     # arguments, and resolving a junction can reintroduce a Chinese path.
-    for name in ("ced_cli", "ced_model"):
-        audio_values[name] = base / Path(audio_values[name]).expanduser()
+    for name, env_name in (
+        ("ced_cli", "STORYFORGE_CED_CLI"),
+        ("ced_model", "STORYFORGE_CED_MODEL"),
+    ):
+        raw = os.environ.get(env_name, "").strip() or audio_values[name]
+        candidate = Path(raw).expanduser()
+        audio_values[name] = candidate if candidate.is_absolute() else base / candidate
 
     vad_values = dict(values["vad"])
-    model_path = Path(vad_values["model_path"]).expanduser()
+    model_raw = os.environ.get("STORYFORGE_VAD_MODEL", "").strip() or vad_values["model_path"]
+    model_path = Path(model_raw).expanduser()
     vad_values["model_path"] = model_path if model_path.is_absolute() else base / model_path
 
     # Deprecated: keys moved to storage/model_settings.json (purpose api_key).

@@ -25,6 +25,10 @@ htmlcov/
 **/api_keys.json
 !**/api_keys.example.json
 
+# --- Electron / packaging ---
+electron/.install-hash
+electron/dist/
+
 # --- Frontend ---
 node_modules/
 frontend/dist/

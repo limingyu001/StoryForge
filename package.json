@@ -1,0 +1,7 @@
+{
+  "name": "storyforge-workspace",
+  "private": true,
+  "scripts": {
+    "package": "node scripts/package-windows.mjs"
+  }
+}

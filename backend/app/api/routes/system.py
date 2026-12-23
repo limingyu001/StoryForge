@@ -99,4 +99,16 @@ def update_data_dir(payload: DataDirUpdate) -> DataDirState:
     return _state("已保存数据目录，重启后生效；不会自动迁移现有数据")
 
 
+@router.post("/shutdown", summary="请求桌面后端优雅退出（仅桌面入口可用）")
+def shutdown_backend() -> dict[str, str]:
+    from app.core import runtime_control
+
+    if not runtime_control.request_shutdown():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="当前后端不是由桌面入口启动，无法优雅关闭",
+        )
+    return {"status": "shutting_down"}
+
+
 __all__ = ["router"]

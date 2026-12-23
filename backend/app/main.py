@@ -1,11 +1,13 @@
+import hmac
 import logging
+import os
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from app.api.deps import (
     get_analysis_service,
@@ -291,6 +293,74 @@ def _static_cache_control(relative: Path) -> str:
     return "no-cache"
 
 
+_TOKEN_COOKIE = "storyforge_token"
+
+
+def _configured_api_token() -> str:
+    return os.environ.get("STORYFORGE_API_TOKEN", "").strip()
+
+
+def _token_matches(candidate: str | None) -> bool:
+    configured = _configured_api_token()
+    if not configured or not candidate:
+        return False
+    return hmac.compare_digest(str(candidate), configured)
+
+
+def _token_bootstrap_response(request: Request):
+    if (
+        _configured_api_token()
+        and request.method == "GET"
+        and request.url.path == "/"
+        and "token" in request.query_params
+    ):
+        if not _token_matches(request.query_params.get("token")):
+            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+        response = RedirectResponse(url="/", status_code=302)
+        response.set_cookie(
+            _TOKEN_COOKIE,
+            _configured_api_token(),
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
+        return response
+    return None
+
+
+@app.middleware("http")
+async def api_token_guard(request: Request, call_next):
+    """When STORYFORGE_API_TOKEN is set (packaged Electron), protect /api/*.
+
+    The first page load exchanges ?token=<token> for an HttpOnly SameSite=Strict
+    cookie; API clients/Electron health checks may send X-StoryForge-Token.
+    """
+    token = _configured_api_token()
+    if not token:
+        return await call_next(request)
+    path = request.url.path
+    if request.method == "GET" and path == "/" and "token" in request.query_params:
+        if not _token_matches(request.query_params.get("token")):
+            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+        response = RedirectResponse(url="/", status_code=302)
+        response.set_cookie(
+            _TOKEN_COOKIE,
+            token,
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
+        return response
+    api_prefix = get_settings().api_prefix.rstrip("/") or "/api"
+    if path == api_prefix or path.startswith(api_prefix + "/"):
+        header_token = request.headers.get("x-storyforge-token")
+        cookie_token = request.cookies.get(_TOKEN_COOKIE)
+        if _token_matches(header_token) or _token_matches(cookie_token):
+            return await call_next(request)
+        return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+    return await call_next(request)
+
+
 def _is_reserved_path(path: str) -> bool:
     current = get_settings()
     api_prefix = current.api_prefix.rstrip("/") or "/api"
@@ -307,6 +377,9 @@ async def spa_fallback(request: Request, call_next):
     A middleware (instead of a catch-all route) keeps FastAPI's normal routing
     semantics for unknown /api paths (404) and wrong methods (405).
     """
+    bootstrap = _token_bootstrap_response(request)
+    if bootstrap is not None:
+        return bootstrap
     path = request.url.path
     if request.method not in ("GET", "HEAD") or _is_reserved_path(path):
         return await call_next(request)
