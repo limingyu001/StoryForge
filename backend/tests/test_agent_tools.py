@@ -2143,7 +2143,7 @@ def test_search_library_empty_audio_hint_skips_bgm() -> None:
     ctx = SimpleNamespace(
         asset_importer=SimpleNamespace(catalog=EmptyCatalog())
     )
-    result = box.call("search_library", {"type": "bgm", "query": "婚礼"}, ctx)
+    result = box.call("search_library", {"type": "bgm", "intent": "婚礼开场轻快背景音乐"}, ctx)
     assert result["ok"] is True, result
     assert "不要用视频素材" in result["next_hint"]
     assert "report_stage" in result["next_hint"]

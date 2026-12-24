@@ -23,6 +23,12 @@ const router = createRouter({
           meta: { title: '我的项目', sidebar: true },
         },
         {
+          path: 'library',
+          name: 'library',
+          component: () => import('@/views/AssetLibraryView.vue'),
+          meta: { title: '素材库', sidebar: true },
+        },
+        {
           path: 'projects/:projectId',
           name: 'project-detail',
           component: () => import('@/views/ProjectDetailView.vue'),

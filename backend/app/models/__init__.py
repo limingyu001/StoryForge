@@ -6,6 +6,13 @@ from app.models.analysis import (
     EngineStatus,
     IndexStatus,
 )
+from app.models.asset_library import (
+    LibraryAsset,
+    LibraryAssetUsage,
+    LibraryAssetVector,
+    LibrarySyncMeta,
+    LibraryType,
+)
 from app.models.media_file import MediaFile
 from app.models.project import Project, ProjectStatus
 
@@ -30,6 +37,11 @@ __all__ = [
     "EmbeddingCache",
     "EngineStatus",
     "IndexStatus",
+    "LibraryAsset",
+    "LibraryAssetUsage",
+    "LibraryAssetVector",
+    "LibrarySyncMeta",
+    "LibraryType",
     "MediaFile",
     "Project",
     "ProjectStatus",

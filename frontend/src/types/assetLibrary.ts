@@ -15,8 +15,20 @@ export interface LibraryAssetCard {
   manifest_id?: string | null
   license?: string | null
   attribution?: string | null
+  structured?: Record<string, unknown>
+  recall_reason?: string | null
+  imported?: boolean
+  installed?: boolean
   preview_url: string
   content_url: string
+}
+
+export interface LibraryEmbeddingStatus {
+  available: boolean
+  configured: boolean
+  degraded: boolean
+  reason?: string | null
+  model?: string | null
 }
 
 export interface LibraryTypeInfo {
@@ -34,6 +46,8 @@ export interface LibraryTypesResult {
   items: LibraryTypeInfo[]
   cached_at: string
   stale: boolean
+  total_assets?: number
+  embedding?: LibraryEmbeddingStatus | null
 }
 
 export interface LibrarySearchResult {
@@ -47,6 +61,53 @@ export interface LibrarySearchResult {
 
 export interface LibraryRefreshResult {
   asset_count: number
+  cached_at: string
+  stale: boolean
+  embedding?: LibraryEmbeddingStatus | null
+}
+
+export interface LibraryHybridSearchParams {
+  intent: string
+  type?: string
+  genre?: string
+  mood?: string
+  bpm?: number
+  bpm_min?: number
+  bpm_max?: number
+  duration_min_ms?: number
+  duration_max_ms?: number
+  category?: string
+  family?: string
+  style?: string
+  tags?: string[]
+  cursor?: string
+  project_id?: string
+}
+
+export interface LibraryHybridSearchResult {
+  items: LibraryAssetCard[]
+  has_more: boolean
+  next_cursor?: string | null
+  candidate_count: number
+  degraded: boolean
+  degraded_reason?: string | null
+  filters_applied: Record<string, unknown>
+  cached_at: string
+  stale: boolean
+}
+
+export interface LibraryBrowseParams {
+  type?: string
+  cursor?: string
+  limit?: number
+  project_id?: string
+}
+
+export interface LibraryBrowseResult {
+  items: LibraryAssetCard[]
+  total: number
+  has_more: boolean
+  next_cursor?: string | null
   cached_at: string
   stale: boolean
 }

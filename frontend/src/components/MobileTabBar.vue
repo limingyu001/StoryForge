@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import { House, FolderOpened } from '@element-plus/icons-vue'
+import { House, FolderOpened, Collection } from '@element-plus/icons-vue'
 import SettingsGearIcon from '@/components/icons/SettingsGearIcon.vue'
 
 /**
- * 竖屏底部导航栏：首页 / 我的项目 / 设置。
+ * 竖屏底部导航栏：首页 / 我的项目 / 素材库 / 设置。
  * 横屏仍使用左侧 AppSidebar 与左下角设置齿轮。
  */
 interface TabEntry {
-  key: 'home' | 'projects' | 'settings'
+  key: 'home' | 'projects' | 'library' | 'settings'
   label: string
   to: string
   icon: typeof House | typeof SettingsGearIcon
@@ -20,12 +20,14 @@ interface TabEntry {
 const tabs: TabEntry[] = [
   { key: 'home', label: '首页', to: '/', icon: House },
   { key: 'projects', label: '我的项目', to: '/projects', icon: FolderOpened },
+  { key: 'library', label: '素材库', to: '/library', icon: Collection },
   { key: 'settings', label: '设置', to: '/settings', icon: SettingsGearIcon, custom: true },
 ]
 
 const route = useRoute()
 const activeKey = computed(() => {
   if (route.name === 'projects' || route.name === 'project-detail') return 'projects'
+  if (route.name === 'library') return 'library'
   if (route.name === 'settings') return 'settings'
   return 'home'
 })
@@ -56,7 +58,7 @@ const activeKey = computed(() => {
   left: 0;
   z-index: 60;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding-bottom: env(safe-area-inset-bottom, 0px);
   background-clip: padding-box;
   background: var(--paper-50);

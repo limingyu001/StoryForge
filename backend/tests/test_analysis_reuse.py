@@ -349,3 +349,95 @@ def test_different_video_is_not_reused(fixtures_dir, sqlite_factory, storage) ->
     assert len(runner.calls) == 2
     with sqlite_factory() as db:
         assert db.get(AnalysisRun, second_run_id).reused_from_run_id is None
+
+def test_deleting_analysed_project_preserves_result_for_other_project(
+    fixtures_dir, sqlite_factory, storage
+) -> None:
+    from app.services.project_service import ProjectService
+
+    service, executor, runner = _build_service(fixtures_dir, sqlite_factory, storage)
+    _create_project_media(
+        sqlite_factory, storage, project_id=PROJECT_A, media_id=MEDIA_A
+    )
+    # Legacy target without a stored hash must still be recognised by bytes.
+    _create_project_media(
+        sqlite_factory,
+        storage,
+        project_id=PROJECT_B,
+        media_id=MEDIA_B,
+        with_hash=False,
+    )
+    first_run_id = _start(service, sqlite_factory, PROJECT_A, MEDIA_A)
+    executor.run_all()
+    assert len(runner.calls) == 1
+
+    projects = ProjectService(storage=storage, analysis_service=service)
+    with sqlite_factory() as db:
+        projects.delete_project(db, PROJECT_A)
+
+    with sqlite_factory() as db:
+        assert db.get(Project, PROJECT_A) is None
+        assert db.get(MediaFile, MEDIA_A) is None
+        assert db.get(AnalysisRun, first_run_id) is None
+        preserved = db.scalars(
+            select(AnalysisRun).where(
+                AnalysisRun.project_id == PROJECT_B,
+                AnalysisRun.media_id == MEDIA_B,
+            )
+        ).all()
+        assert len(preserved) == 1
+        kept = preserved[0]
+        kept_id = kept.id
+        assert kept.is_active is True
+        assert kept.index_status == IndexStatus.READY.value
+        assert kept.reused_from_run_id == first_run_id
+        assert db.get(MediaFile, MEDIA_B).content_sha256 == hashlib.sha256(
+            VIDEO_BYTES
+        ).hexdigest()
+        assert db.get(Project, PROJECT_B).status == ProjectStatus.ANALYZED.value
+        assert db.scalar(
+            select(AnalysisChunk.id).where(
+                AnalysisChunk.project_id == PROJECT_B,
+                AnalysisChunk.is_active.is_(True),
+            )
+        ) is not None
+
+    # The preserved copy keeps cross-project reuse working after the source
+    # project is gone.
+    project_c = "project_" + "3" * 12
+    media_c = "media_" + "3" * 12
+    _create_project_media(
+        sqlite_factory, storage, project_id=project_c, media_id=media_c
+    )
+    third_run_id = _start(service, sqlite_factory, project_c, media_c)
+    executor.run_all()
+    assert len(runner.calls) == 1
+    with sqlite_factory() as db:
+        assert db.get(AnalysisRun, third_run_id).reused_from_run_id == kept_id
+
+
+def test_deleting_project_does_not_duplicate_existing_result_in_other_project(
+    fixtures_dir, sqlite_factory, storage
+) -> None:
+    from app.services.project_service import ProjectService
+
+    service, executor, runner, first_run_id = _prepare_two_projects(
+        fixtures_dir, sqlite_factory, storage
+    )
+    second_run_id = _start(service, sqlite_factory, PROJECT_B, MEDIA_B)
+    executor.run_all()
+    assert len(runner.calls) == 1
+
+    with sqlite_factory() as db:
+        ProjectService(storage=storage, analysis_service=service).delete_project(
+            db, PROJECT_A
+        )
+
+    with sqlite_factory() as db:
+        runs = db.scalars(
+            select(AnalysisRun).where(AnalysisRun.project_id == PROJECT_B)
+        ).all()
+        assert [run.id for run in runs] == [second_run_id]
+        assert db.get(AnalysisRun, first_run_id) is None
+        assert runs[0].is_active is True
+        assert runs[0].reused_from_run_id == first_run_id

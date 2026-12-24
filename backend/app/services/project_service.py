@@ -15,8 +15,13 @@ logger = logging.getLogger(__name__)
 
 
 class ProjectService:
-    def __init__(self, storage: LocalStorageService) -> None:
+    def __init__(
+        self, storage: LocalStorageService, analysis_service=None
+    ) -> None:
         self.storage = storage
+        # Optional so storage-only callers (tests, tools) still work; the API
+        # wires the shared AnalysisService in to preserve reusable results.
+        self.analysis_service = analysis_service
 
     def list_projects(self, db: Session) -> list[Project]:
         statement = select(Project).order_by(Project.updated_at.desc(), Project.created_at.desc())
@@ -186,6 +191,16 @@ class ProjectService:
         and the orphan directory is logged for manual cleanup.
         """
         project = self.get_project(db, project_id)
+        if self.analysis_service is not None:
+            try:
+                self.analysis_service.preserve_before_project_delete(db, project_id)
+            except Exception:
+                logger.exception(
+                    "Failed to preserve reusable analysis before deleting project %s",
+                    project_id,
+                )
+                db.rollback()
+            project = self.get_project(db, project_id)
         run_ids = list(
             db.scalars(
                 select(AnalysisRun.id).where(AnalysisRun.project_id == project_id)

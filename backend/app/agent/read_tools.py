@@ -1390,6 +1390,41 @@ def _read_speech_intervals(
     )
 
 
+_LIBRARY_FILTER_KEYS = (
+    "genre",
+    "mood",
+    "bpm",
+    "bpm_min",
+    "bpm_max",
+    "duration_min_ms",
+    "duration_max_ms",
+    "category",
+    "family",
+    "style",
+    "tags",
+)
+
+
+def _current_project_library_ids(ctx: AgentContext) -> set[str]:
+    ids: set[str] = set()
+    try:
+        document = ctx.current_document()
+    except Exception:
+        return ids
+    assets = getattr(getattr(document, "assets", None), "items", None) or []
+    for asset in assets:
+        library = getattr(getattr(asset, "source", None), "library", None)
+        asset_id = getattr(library, "asset_id", None) if library is not None else None
+        if asset_id:
+            ids.add(str(asset_id))
+    for font in getattr(document, "fonts", []) or []:
+        library = getattr(font, "library", None)
+        asset_id = getattr(library, "asset_id", None) if library is not None else None
+        if asset_id:
+            ids.add(str(asset_id))
+    return ids
+
+
 def _search_library(
     ctx: AgentContext, args: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1402,48 +1437,156 @@ def _search_library(
             hint="改用工程里已有的素材，或让用户手动导入",
             retryable=False,
         )
-    query = str(args.get("query") or args.get("q") or "").strip()
-    asset_type = str(args.get("type") or "").strip() or None
-    try:
-        result = catalog.search(
-            asset_type=asset_type,
-            q=query or None,
-            page=1,
-            page_size=max(1, min(int(args.get("limit") or 10), 30)),
-        )
-    except Exception as exc:
+    intent = str(args.get("intent") or "").strip()
+    if not intent:
         raise AgentToolError(
-            f"素材库搜索失败：{exc}",
-            code="AGENT_ASSET_LIBRARY_UNAVAILABLE",
-            hint="稍后重试，或改用工程里已有素材",
-        ) from exc
-    items = [
-        {
-            "library_asset_id": item.id,
-            "type": item.type,
-            "name": item.name,
-            "description": (item.description or "")[:120],
-            "tags": item.tags[:8],
-            "duration_ms": item.duration_ms,
-            "format": item.format,
-            "family": item.family,
-        }
-        for item in result.items
-    ]
+            "search_library 需要 intent：请用自然语言写清素材用途、场景、风格、情绪、节奏或时长",
+            code="AGENT_INVALID_ARGUMENT",
+            hint=(
+                "示例：intent=\"温暖的婚礼开场背景音乐，节奏轻快，带手风琴\"，"
+                "type=\"bgm\"，可同时传 genre/mood/bpm_min/bpm_max/duration_min_ms/duration_max_ms"
+            ),
+            retryable=True,
+        )
+    asset_type = str(args.get("type") or "").strip() or None
+    filters = {
+        key: args.get(key)
+        for key in _LIBRARY_FILTER_KEYS
+        if args.get(key) not in (None, "", [])
+    }
+    cursor = str(args.get("cursor") or "").strip() or None
+    project_id = str(getattr(getattr(ctx, "project", None), "id", "") or "")
+    hybrid = getattr(catalog, "search_hybrid", None)
+    stale = False
+    degraded = False
+    degraded_reason = None
+    has_more = False
+    next_cursor = None
+    total = None
+    if callable(hybrid):
+        try:
+            result = hybrid(
+                intent=intent,
+                asset_type=asset_type,
+                filters=filters,
+                project_id=project_id,
+                excluded_ids=_current_project_library_ids(ctx),
+                cursor=cursor,
+            )
+        except ValueError as exc:
+            raise AgentToolError(
+                str(exc),
+                code="AGENT_INVALID_ARGUMENT",
+                hint="去掉 cursor 重新搜索，或放宽结构化筛选条件",
+                retryable=True,
+            ) from exc
+        except Exception as exc:
+            raise AgentToolError(
+                f"素材库搜索失败：{exc}",
+                code="AGENT_ASSET_LIBRARY_UNAVAILABLE",
+                hint="稍后重试，或改用工程里已有素材",
+            ) from exc
+        items = list(result.get("items") or [])
+        has_more = bool(result.get("has_more"))
+        next_cursor = result.get("next_cursor")
+        degraded = bool(result.get("degraded"))
+        degraded_reason = result.get("degraded_reason")
+        stale = bool(result.get("stale"))
+        total = result.get("candidate_count")
+    else:
+        # Compatibility for lightweight catalog stubs in older integrations.
+        try:
+            result = catalog.search(
+                asset_type=asset_type,
+                q=intent,
+                page=1,
+                page_size=6,
+            )
+        except Exception as exc:
+            raise AgentToolError(
+                f"素材库搜索失败：{exc}",
+                code="AGENT_ASSET_LIBRARY_UNAVAILABLE",
+                hint="稍后重试，或改用工程里已有素材",
+            ) from exc
+        from app.asset_library.retrieval import build_summary
+
+        items = [
+            {
+                "library_asset_id": item.id,
+                "type": item.type,
+                "name": item.name,
+                "description": build_summary(item.description or "", intent),
+                "tags": item.tags[:8],
+                "duration_ms": item.duration_ms,
+                "structured": {
+                    key: value
+                    for key, value in {
+                        "duration_ms": item.duration_ms,
+                        "family": item.family,
+                    }.items()
+                    if value is not None
+                },
+                "recall_reason": "关键词匹配",
+            }
+            for item in result.items
+        ]
+        stale = bool(result.stale)
+        total = result.total
+
+    audio_type = asset_type in {"bgm", "sfx", "audio", "music"}
     if items:
-        next_hint = "选中后调用 import_asset(library_asset_id=...)"
-    elif asset_type in {"bgm", "sfx", "audio", "music"}:
+        if has_more:
+            next_hint = (
+                "选中后调用 import_asset(library_asset_id=...)；"
+                "需要更多候选时带上 next_cursor 继续翻页，不要重复相同 intent"
+            )
+        else:
+            next_hint = (
+                "选中后调用 import_asset(library_asset_id=...)，已到最后一页；"
+                "换需求时重新写清 intent"
+            )
+    elif filters:
+        next_hint = (
+            "没有满足当前结构化过滤的素材：请放宽 genre/mood/bpm/时长 等筛选条件，"
+            "或换一版更清晰的 intent/type 重新搜索；不要假定系统会自动忽略过滤条件"
+        )
+        if audio_type:
+            next_hint += (
+                "；音频仍为空时不要用视频素材充当 BGM 加到音频轨，"
+                "可跳过该项并把缺失写进 report_stage 的 issues/warnings"
+            )
+    elif audio_type:
         next_hint = (
             "素材库没有可用音频素材：不要用视频素材充当 BGM 加到音频轨；"
-            "可换关键词/类型再搜一次，仍没有就跳过该项，"
+            "可换更具体的关键词/intent 或类型再搜一次，仍没有就跳过该项，"
             "把缺失写进 report_stage 的 issues/warnings"
         )
     else:
-        next_hint = "素材库暂无匹配结果：换关键词或类型，或改用工程已有素材"
+        next_hint = "素材库暂无匹配结果：换关键词/intent 或放宽条件/类型，或改用工程已有素材"
+
+    if degraded:
+        next_hint = (
+            f"向量检索不可用（{degraded_reason or '未配置/失败'}），"
+            "已降级为关键词+结构化过滤。" + next_hint
+        )
+    summary = f"素材库返回 {len(items)} 条"
+    if has_more:
+        summary += "，可继续翻页"
+    if degraded:
+        summary += "（已降级为关键词+结构化检索）"
     return ok(
         "search_library",
-        f"素材库找到 {result.total} 条，返回 {len(items)} 条",
-        {"items": items, "total": result.total, "stale": result.stale},
+        summary,
+        {
+            "items": items,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+            "degraded": degraded,
+            "degraded_reason": degraded_reason,
+            "filters_applied": filters,
+            "candidate_count": total,
+            "stale": stale,
+        },
         next_hint=next_hint,
     )
 
@@ -1900,14 +2043,35 @@ def register_read_tools(box: Toolbox) -> None:
         ),
         ToolSpec(
             "search_library",
-            "搜索在线素材库；type 可选 bgm/sfx/filters/overlays/fonts/art_text",
+            "按素材库本地索引做混合检索：intent 必填（自然语言用途/场景/风格/情绪/节奏/时长），"
+            "type 可选 bgm/sfx/filters/overlays/fonts/art_text/transitions/motion_graphics；"
+            "可传 genre/mood/bpm_min/bpm_max/duration_min_ms/duration_max_ms/category/family/style/tags 硬过滤；"
+            "返回 Top 6 卡片（description 摘要 + 完整 structured + recall_reason），用 cursor 翻页",
             {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string"},
+                    "intent": {
+                        "type": "string",
+                        "description": "必填：自然语言检索意图，写清用途、场景、风格、情绪、节奏或时长",
+                    },
                     "type": {"type": "string"},
-                    "limit": {"type": "integer"},
+                    "genre": {"type": "string"},
+                    "mood": {"type": "string"},
+                    "bpm": {"type": "number"},
+                    "bpm_min": {"type": "number"},
+                    "bpm_max": {"type": "number"},
+                    "duration_min_ms": {"type": "integer"},
+                    "duration_max_ms": {"type": "integer"},
+                    "category": {"type": "string"},
+                    "family": {"type": "string"},
+                    "style": {"type": "string"},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "cursor": {
+                        "type": "string",
+                        "description": "上一页返回的 next_cursor；查询条件不变时继续翻页",
+                    },
                 },
+                "required": ["intent"],
             },
             _search_library,
             stage=["visual", "audio"],

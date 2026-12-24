@@ -29,6 +29,7 @@ from app.core.exceptions import (
 )
 from app.schemas.editing import AddItemRequest, UpdateItemRequest
 from app.editing.service import EditingService
+from app.models.asset_library import LibraryAssetUsage
 from app.models.media_file import MediaFile
 from app.models.project import Project
 from model_gateway.settings_store import ModelSettingsStore, configure_store, reset_store
@@ -620,6 +621,15 @@ def test_import_bgm_is_idempotent(
     assert second["asset"]["id"] == first["asset"]["id"]
 
     with sqlite_factory() as db:
+        usage = (
+            db.query(LibraryAssetUsage)
+            .filter(
+                LibraryAssetUsage.library_asset_id == BGM_ID,
+                LibraryAssetUsage.project_id == project_id,
+            )
+            .all()
+        )
+        assert len(usage) == 1
         project = db.get(Project, project_id)
         document = editing_service.ensure_document(db, project).document
     assert (

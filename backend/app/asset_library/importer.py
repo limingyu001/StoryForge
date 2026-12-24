@@ -22,6 +22,7 @@ from app.asset_library.catalog import AssetCatalog
 from app.asset_library.client import AssetLibraryClient
 from app.asset_library.installs import InstallRegistry
 from app.core.config import Settings
+from app.asset_library.index_store import record_asset_usage
 from app.services.vector_cache import invalidate_project
 from app.core.exceptions import (
     AssetLibraryInvalidContentError,
@@ -266,6 +267,31 @@ class AssetImporter:
         )
 
     def import_asset(
+        self,
+        db: Session,
+        project: Project,
+        library_asset_id: str,
+        *,
+        replace: bool = False,
+    ) -> dict[str, Any]:
+        result = self._import_asset_impl(
+            db, project, library_asset_id, replace=replace
+        )
+        asset_type: str | None = None
+        try:
+            raw = self.catalog.get_raw(library_asset_id)
+            asset_type = str(raw.get("type") or "") or None
+        except Exception:  # noqa: BLE001 - usage bookkeeping must not fail import
+            asset_type = None
+        record_asset_usage(
+            db,
+            library_asset_id=library_asset_id,
+            project_id=project.id,
+            asset_type=asset_type,
+        )
+        return result
+
+    def _import_asset_impl(
         self,
         db: Session,
         project: Project,

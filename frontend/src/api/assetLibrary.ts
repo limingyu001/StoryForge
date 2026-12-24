@@ -2,6 +2,10 @@ import { API_BASE_URL, apiClient } from '@/api/client'
 import type {
   ImportLibraryAssetResult,
   LibraryAssetCard,
+  LibraryBrowseParams,
+  LibraryBrowseResult,
+  LibraryHybridSearchParams,
+  LibraryHybridSearchResult,
   LibraryInstalls,
   LibraryRefreshResult,
   LibrarySearchResult,
@@ -51,6 +55,29 @@ export async function getLibraryAsset(
 
 export function getLibraryAssetContentUrl(assetId: string): string {
   return `${API_BASE_URL}/asset-library/assets/${encodeURIComponent(assetId)}/content`
+}
+
+export async function searchLibraryHybrid(
+  params: LibraryHybridSearchParams,
+): Promise<LibraryHybridSearchResult> {
+  const { data } = await apiClient.get<LibraryHybridSearchResult>(
+    '/asset-library/search',
+    {
+      params,
+      paramsSerializer: params.tags?.length ? { indexes: null } : undefined,
+    },
+  )
+  return data
+}
+
+export async function browseLibraryAssets(
+  params: LibraryBrowseParams = {},
+): Promise<LibraryBrowseResult> {
+  const { data } = await apiClient.get<LibraryBrowseResult>(
+    '/asset-library/browse',
+    { params },
+  )
+  return data
 }
 
 export async function refreshAssetLibrary(): Promise<LibraryRefreshResult> {

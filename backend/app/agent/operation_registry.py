@@ -272,7 +272,7 @@ class OperationRegistry:
                 ],
                 recovery=(
                     "读 read_window 找空位；确认源范围在素材时长内；"
-                    "加 BGM 先 search_library(type=bgm)→import_asset，"
+                    "加 BGM 先 search_library(intent=..., type=bgm)→import_asset（结果多时用 next_cursor 翻页），"
                     "素材库也没有音频素材就跳过并写 report_stage issues"
                 ),
             )
@@ -744,7 +744,7 @@ class OperationRegistry:
                 category="asset",
                 stage=["visual", "audio"],
                 errors=["AGENT_ASSET_LIBRARY_UNAVAILABLE"],
-                recovery="先用 search_library 找到 library_asset_id",
+                recovery="先用 search_library(intent=..., type=...) 找到 library_asset_id；返回 0 条时放宽结构化过滤条件",
             )
         )
 

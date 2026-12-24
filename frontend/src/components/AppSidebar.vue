@@ -9,7 +9,7 @@ interface SidebarItem {
 const primaryItems: SidebarItem[] = [
   { key: 'home', label: '首页', to: '/' },
   { key: 'projects', label: '我的项目', to: '/projects' },
-  { key: 'library', label: '素材库' },
+  { key: 'library', label: '素材库', to: '/library' },
 ]
 
 const trashItems: SidebarItem[] = [{ key: 'trash', label: '回收站' }]

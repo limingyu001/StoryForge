@@ -11,6 +11,7 @@ async function renderSidebar(): Promise<string> {
     routes: [
       { path: '/', name: 'home', component: { template: '<div>home</div>' } },
       { path: '/projects', name: 'projects', component: { template: '<div>projects</div>' } },
+      { path: '/library', name: 'library', component: { template: '<div>library</div>' } },
       { path: '/settings', name: 'settings', component: { template: '<div>settings</div>' } },
     ],
   })
@@ -33,6 +34,7 @@ describe('AppSidebar', () => {
     expect(html).toContain('首页')
     expect(html).toContain('我的项目')
     expect(html).toContain('素材库')
+    expect(html).toContain('href="/library"')
     expect(html).toContain('回收站')
     expect(html).not.toContain('href="/settings"')
     expect(html).not.toContain('设置')

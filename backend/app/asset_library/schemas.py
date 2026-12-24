@@ -14,6 +14,14 @@ class LibrarySourceRead(BaseModel):
     attribution: str | None = None
 
 
+class LibraryEmbeddingStatus(BaseModel):
+    available: bool = False
+    configured: bool = False
+    degraded: bool = True
+    reason: str | None = None
+    model: str | None = None
+
+
 class LibraryAssetCard(BaseModel):
     """Normalised catalog item returned by the workbench API."""
 
@@ -31,6 +39,10 @@ class LibraryAssetCard(BaseModel):
     manifest_id: str | None = None
     license: str | None = None
     attribution: str | None = None
+    structured: dict[str, Any] = Field(default_factory=dict)
+    recall_reason: str | None = None
+    imported: bool = False
+    installed: bool = False
     preview_url: str
     content_url: str
 
@@ -59,11 +71,35 @@ class LibraryTypesResult(BaseModel):
     items: list[LibraryTypeInfo]
     cached_at: str
     stale: bool = False
+    total_assets: int = 0
+    embedding: LibraryEmbeddingStatus | None = None
 
 
 class LibraryRefreshResult(BaseModel):
     asset_count: int
     cached_at: str
+    stale: bool = False
+    embedding: LibraryEmbeddingStatus | None = None
+
+
+class LibraryHybridSearchResult(BaseModel):
+    items: list[LibraryAssetCard]
+    has_more: bool = False
+    next_cursor: str | None = None
+    candidate_count: int = 0
+    degraded: bool = False
+    degraded_reason: str | None = None
+    filters_applied: dict[str, Any] = Field(default_factory=dict)
+    cached_at: str = ""
+    stale: bool = False
+
+
+class LibraryBrowseResult(BaseModel):
+    items: list[LibraryAssetCard]
+    total: int = 0
+    has_more: bool = False
+    next_cursor: str | None = None
+    cached_at: str = ""
     stale: bool = False
 
 

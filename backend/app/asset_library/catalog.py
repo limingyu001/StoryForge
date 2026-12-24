@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
@@ -9,6 +10,13 @@ from pathlib import Path
 from typing import Any
 
 from app.asset_library.client import AssetLibraryClient
+from app.asset_library.index_store import (
+    LocalLibraryIndex,
+    as_utc,
+    build_fallback_factory,
+    iso_utc,
+    resolve_embedding_runtime,
+)
 from app.asset_library.settings import current_asset_library_config
 from app.asset_library.schemas import (
     LibraryAssetCard,
@@ -28,6 +36,69 @@ logger = logging.getLogger(__name__)
 
 _QUERY_SPLIT = re.compile(r"[\s,，、;；|/]+")
 
+CANONICAL_LIBRARY_TYPES: tuple[dict[str, Any], ...] = (
+    {
+        "type": "bgm",
+        "display_name": "背景音乐",
+        "supported_kinds": ["file"],
+        "allowed_formats": ["mp3", "wav", "flac", "ogg", "m4a"],
+        "preview_type": "audio",
+    },
+    {
+        "type": "sfx",
+        "display_name": "音效",
+        "supported_kinds": ["file"],
+        "allowed_formats": ["mp3", "wav", "ogg", "m4a", "flac"],
+        "preview_type": "audio",
+    },
+    {
+        "type": "fonts",
+        "display_name": "字体",
+        "supported_kinds": ["file"],
+        "allowed_formats": ["ttf", "otf", "woff", "woff2"],
+        "preview_type": "font",
+    },
+    {
+        "type": "art_text",
+        "display_name": "艺术字",
+        "supported_kinds": ["file"],
+        "allowed_formats": ["svg"],
+        "preview_type": "image",
+    },
+    {
+        "type": "filters",
+        "display_name": "滤镜",
+        "supported_kinds": ["structured"],
+        "allowed_formats": [],
+        "preview_type": "json",
+        "manifest_kind": "filter",
+        "manifest_schema_id": "storyforge.filter/1",
+    },
+    {
+        "type": "transitions",
+        "display_name": "转场",
+        "supported_kinds": ["structured"],
+        "allowed_formats": [],
+        "preview_type": "json",
+        "manifest_kind": "transition",
+        "manifest_schema_id": "storyforge.transition/1",
+    },
+    {
+        "type": "overlays",
+        "display_name": "视觉叠加",
+        "supported_kinds": ["file"],
+        "allowed_formats": ["png", "jpg", "jpeg", "webp", "svg", "mp4", "webm", "mov", "gif"],
+        "preview_type": "media",
+    },
+    {
+        "type": "motion_graphics",
+        "display_name": "动态图形",
+        "supported_kinds": ["file", "structured"],
+        "allowed_formats": ["mp4", "mov", "webm", "gif"],
+        "preview_type": "media",
+    },
+)
+
 
 def _iso_utc(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -42,7 +113,7 @@ def _as_positive_int(value: Any) -> int | None:
 
 
 def _duration_ms(extra: dict[str, Any]) -> int | None:
-    # The upstream ``extra.duration`` is in seconds.
+    # The upstream extra.duration is in seconds.
     value = extra.get("duration")
     if isinstance(value, bool):
         return None
@@ -52,11 +123,13 @@ def _duration_ms(extra: dict[str, Any]) -> int | None:
 
 
 class AssetCatalog:
-    """Cached, searchable view of the upstream asset index.
+    """Local SQLite-backed view of the upstream asset index.
 
-    The catalog is process-global and intentionally never written into a
-    project document. It survives upstream outages by serving the last disk
-    cache with ``stale=true``.
+    The catalog lazily syncs per-type upstream indexes into SQLite with a TTL,
+    keeps a content-hash diff (unchanged rows are untouched), caches embeddings
+    under the current model configuration, and serves both the workbench search
+    API and the agent's hybrid retrieval. It survives upstream outages by
+    serving the last local sync with stale=true.
     """
 
     def __init__(
@@ -64,16 +137,17 @@ class AssetCatalog:
         *,
         client: AssetLibraryClient,
         settings: Settings,
+        session_factory: Any | None = None,
     ) -> None:
         self.client = client
         self.settings = settings
-        self.cache_dir = settings.asset_library_cache_dir
+        self.cache_dir = Path(settings.asset_library_cache_dir)
         self._lock = threading.RLock()
-        self._index: dict[str, Any] | None = None
-        self._types_payload: dict[str, Any] | None = None
-        self._fetched_at: datetime | None = None
         self._stale = False
+        self._fetched_at: datetime | None = None
         self._loaded_base_url: str | None = None
+        factory = session_factory or build_fallback_factory(self.cache_dir)
+        self._store = LocalLibraryIndex(factory, settings)
 
     # --- Public API ------------------------------------------------------
 
@@ -85,55 +159,89 @@ class AssetCatalog:
     def cached_at(self) -> str:
         return _iso_utc(self._fetched_at) if self._fetched_at else ""
 
+    @property
+    def store(self) -> LocalLibraryIndex:
+        return self._store
+
+    def ensure_ready(self) -> None:
+        self._ensure_loaded(force=False)
+
+    def embedding_status(self) -> dict[str, Any]:
+        runtime = resolve_embedding_runtime(self.settings)
+        return {
+            "available": bool(runtime.available),
+            "configured": bool(runtime.available),
+            "degraded": not bool(runtime.available),
+            "reason": runtime.reason,
+            "model": runtime.model or None,
+        }
+
     def get_types(self, *, refresh: bool = False) -> LibraryTypesResult:
         with self._lock:
             self._ensure_loaded(force=refresh)
-            assert self._index is not None
-            counts: dict[str, int] = {}
-            for item in self._index.get("assets", []):
-                asset_type = str(item.get("type") or "")
-                if asset_type:
-                    counts[asset_type] = counts.get(asset_type, 0) + 1
-
-            raw_types = (
-                (self._types_payload or {}).get("types")
-                if self._types_payload
-                else None
-            )
-            items: list[LibraryTypeInfo] = []
-            for raw in raw_types or []:
-                if not isinstance(raw, dict) or not raw.get("type"):
+            counts = self._store.asset_counts_by_type()
+            rows_by_type = {
+                str(row["type"]): row for row in self._store.list_type_rows()
+            }
+            ordered_types: list[dict[str, Any]] = []
+            canonical_names: set[str] = set()
+            for canonical in CANONICAL_LIBRARY_TYPES:
+                type_name = str(canonical["type"])
+                canonical_names.add(type_name)
+                row = rows_by_type.get(type_name, {})
+                ordered_types.append(
+                    {
+                        "type": type_name,
+                        "display_name": str(
+                            row.get("display_name")
+                            or canonical.get("display_name")
+                            or type_name
+                        ),
+                        "supported_kinds": list(
+                            row.get("supported_kinds")
+                            or canonical.get("supported_kinds")
+                            or []
+                        ),
+                        "allowed_formats": list(
+                            row.get("allowed_formats")
+                            or canonical.get("allowed_formats")
+                            or []
+                        ),
+                        "preview_type": row.get("preview_type")
+                        or canonical.get("preview_type"),
+                        "manifest_kind": row.get("manifest_kind")
+                        or canonical.get("manifest_kind"),
+                        "manifest_schema_id": row.get("manifest_schema_id")
+                        or canonical.get("manifest_schema_id"),
+                    }
+                )
+            for type_name in sorted(rows_by_type):
+                if type_name in canonical_names:
                     continue
-                asset_type = str(raw["type"])
+                row = rows_by_type[type_name]
+                ordered_types.append(
+                    {
+                        "type": type_name,
+                        "display_name": str(row.get("display_name") or type_name),
+                        "supported_kinds": list(row.get("supported_kinds") or []),
+                        "allowed_formats": list(row.get("allowed_formats") or []),
+                        "preview_type": row.get("preview_type"),
+                        "manifest_kind": row.get("manifest_kind"),
+                        "manifest_schema_id": row.get("manifest_schema_id"),
+                    }
+                )
+            items: list[LibraryTypeInfo] = []
+            for row in ordered_types:
+                asset_type = str(row["type"])
                 items.append(
                     LibraryTypeInfo(
                         type=asset_type,
-                        display_name=str(
-                            raw.get("display_name") or asset_type
-                        ),
-                        supported_kinds=[
-                            str(kind)
-                            for kind in (raw.get("supported_kinds") or [])
-                        ],
-                        allowed_formats=[
-                            str(fmt)
-                            for fmt in (raw.get("allowed_formats") or [])
-                        ],
-                        preview_type=(
-                            str(raw["preview_type"])
-                            if raw.get("preview_type")
-                            else None
-                        ),
-                        manifest_kind=(
-                            str(raw["manifest_kind"])
-                            if raw.get("manifest_kind")
-                            else None
-                        ),
-                        manifest_schema_id=(
-                            str(raw["manifest_schema_id"])
-                            if raw.get("manifest_schema_id")
-                            else None
-                        ),
+                        display_name=str(row.get("display_name") or asset_type),
+                        supported_kinds=list(row.get("supported_kinds") or []),
+                        allowed_formats=list(row.get("allowed_formats") or []),
+                        preview_type=row.get("preview_type"),
+                        manifest_kind=row.get("manifest_kind"),
+                        manifest_schema_id=row.get("manifest_schema_id"),
                         asset_count=counts.get(asset_type, 0),
                     )
                 )
@@ -141,6 +249,8 @@ class AssetCatalog:
                 items=items,
                 cached_at=self.cached_at,
                 stale=self._stale,
+                total_assets=self._store.asset_count(),
+                embedding=self.embedding_status(),
             )
 
     def search(
@@ -156,22 +266,18 @@ class AssetCatalog:
         page_size: int = 20,
         refresh: bool = False,
     ) -> LibrarySearchResult:
+        """Legacy workbench keyword search backed by the local SQLite rows."""
+
         with self._lock:
             self._ensure_loaded(force=refresh)
-            assert self._index is not None
-            items = [
-                item
-                for item in self._index.get("assets", [])
-                if isinstance(item, dict)
-            ]
+            items = [record.raw for record in self._store.load_records()]
+            items = [item for item in items if isinstance(item, dict)]
             if asset_type:
                 items = [
                     item for item in items if item.get("type") == asset_type
                 ]
             if kind:
-                items = [
-                    item for item in items if item.get("kind") == kind
-                ]
+                items = [item for item in items if item.get("kind") == kind]
             tokens = self._query_tokens(q or "")
             if tokens:
                 scored = [
@@ -210,9 +316,7 @@ class AssetCatalog:
                     item
                     for item in items
                     if str(
-                        item.get("manifest_category")
-                        or item.get("category")
-                        or ""
+                        item.get("manifest_category") or item.get("category") or ""
                     ).casefold()
                     == expected
                 ]
@@ -239,30 +343,60 @@ class AssetCatalog:
                 stale=self._stale,
             )
 
+    def search_hybrid(
+        self,
+        *,
+        intent: str,
+        asset_type: str | None = None,
+        filters: dict[str, Any] | None = None,
+        project_id: str = "",
+        excluded_ids: set[str] | None = None,
+        cursor: str | None = None,
+        now: datetime | None = None,
+        diversity: bool = True,
+        exclude_project_imported: bool = True,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._ensure_loaded(force=False)
+            from app.asset_library.retrieval import hybrid_search
+
+            return hybrid_search(
+                store=self._store,
+                settings=self.settings,
+                intent=intent,
+                asset_type=asset_type,
+                raw_filters=filters,
+                project_id=project_id,
+                excluded_ids=excluded_ids,
+                cursor=cursor,
+                stale=self._stale,
+                now=now,
+                diversity=diversity,
+                exclude_project_imported=exclude_project_imported,
+            )
+
     def get_card(self, asset_id: str) -> LibraryAssetCard:
         return self._to_card(self.get_raw(asset_id))
 
     def get_raw(self, asset_id: str) -> dict[str, Any]:
         with self._lock:
             self._ensure_loaded(force=False)
-            assert self._index is not None
-            for item in self._index.get("assets", []):
-                if isinstance(item, dict) and item.get("id") == asset_id:
-                    return item
-        raise AssetLibraryNotFoundError(asset_id)
+            raw = self._store.get_raw(asset_id)
+        if raw is None:
+            raise AssetLibraryNotFoundError(asset_id)
+        return raw
 
     def refresh(self) -> dict[str, Any]:
         with self._lock:
-            self._require_runtime_base_url()
-            self._fetch_and_store()
-            assert self._index is not None
+            base_url = self._require_runtime_base_url()
+            self._fetch_and_store(base_url)
             return {
-                "asset_count": len(self._index.get("assets", [])),
+                "asset_count": self._store.asset_count(),
                 "cached_at": self.cached_at,
                 "stale": self._stale,
             }
 
-    # --- Cache lifecycle -------------------------------------------------
+    # --- Load / sync lifecycle ------------------------------------------
 
     def _current_base_url(self) -> str:
         return current_asset_library_config().base_url
@@ -278,115 +412,265 @@ class AssetCatalog:
         return config.base_url
 
     def _reset_memory_cache(self) -> None:
-        self._index = None
-        self._types_payload = None
         self._fetched_at = None
         self._stale = False
         self._loaded_base_url = None
 
+    def _ttl_seconds(self) -> int:
+        try:
+            return max(0, int(self.settings.asset_library_cache_ttl_seconds))
+        except (AttributeError, TypeError, ValueError):
+            return 300
+
+    @staticmethod
+    def _same_base(url: str | None, current: str) -> bool:
+        return normalize_base_url(url) == normalize_base_url(current)
+
+    def _fresh_local(self, base_url: str) -> datetime | None:
+        meta = self._store.get_meta()
+        if not meta or not self._same_base(meta.get("base_url"), base_url):
+            return None
+        synced_at = as_utc(meta.get("synced_at"))
+        if synced_at is None:
+            return None
+        ttl = self._ttl_seconds()
+        if ttl == 0:
+            return None
+        if datetime.now(timezone.utc) - synced_at > timedelta(seconds=ttl):
+            return None
+        return synced_at
+
     def _ensure_loaded(self, *, force: bool) -> None:
         current_base_url = self._require_runtime_base_url()
-        if (
-            self._loaded_base_url is not None
-            and current_base_url != self._loaded_base_url
+        if self._loaded_base_url is not None and not self._same_base(
+            current_base_url, self._loaded_base_url
         ):
             self._reset_memory_cache()
-        if self._index is None:
-            self._load_disk_cache(current_base_url)
-        if force or self._is_expired():
-            try:
-                self._fetch_and_store()
-            except Exception:
-                if self._index is None:
-                    raise
+        if not force:
+            synced_at = self._fresh_local(current_base_url)
+            if synced_at is not None:
+                self._fetched_at = synced_at
+                self._stale = False
+                self._loaded_base_url = current_base_url
+                return
+            disk_time = self._import_legacy_cache(
+                current_base_url, require_fresh=True
+            )
+            if disk_time is not None:
+                self._fetched_at = disk_time
+                self._stale = False
+                self._loaded_base_url = current_base_url
+                return
+        try:
+            self._fetch_and_store(current_base_url)
+        except Exception:
+            meta = self._store.get_meta()
+            local_matches = bool(
+                meta and self._same_base(meta.get("base_url"), current_base_url)
+            )
+            if local_matches:
+                self._fetched_at = as_utc(meta.get("synced_at"))
                 self._stale = True
+                self._loaded_base_url = current_base_url
                 logger.warning(
-                    "Using stale asset library cache after refresh failure",
+                    "Using stale local asset library index after refresh failure",
                     exc_info=True,
                 )
+                return
+            disk_time = self._import_legacy_cache(
+                current_base_url, require_fresh=False
+            )
+            if disk_time is not None:
+                self._fetched_at = disk_time
+                self._stale = True
+                self._loaded_base_url = current_base_url
+                logger.warning(
+                    "Using stale asset library disk cache after refresh failure",
+                    exc_info=True,
+                )
+                return
+            self._reset_memory_cache()
+            raise
 
-    def _is_expired(self) -> bool:
-        if (
-            self._index is None
-            or self._types_payload is None
-            or self._fetched_at is None
-        ):
-            return True
-        ttl = max(0, int(self.settings.asset_library_cache_ttl_seconds))
-        if ttl == 0:
-            return True
-        return datetime.now(timezone.utc) - self._fetched_at > timedelta(
-            seconds=ttl
-        )
-
-    def _fetch_and_store(self) -> None:
-        base_url = self._current_base_url()
-        self._types_payload = self.client.fetch_types()
-        index = self.client.fetch_index()
-        self._index = index
-        self._fetched_at = datetime.now(timezone.utc)
-        self._stale = False
-        self._loaded_base_url = base_url
-        self._write_disk_cache()
-
-    # --- Disk cache ------------------------------------------------------
-
-    def _load_disk_cache(self, base_url: str) -> None:
-        if not base_url:
-            return
+    def _import_legacy_cache(
+        self, base_url: str, *, require_fresh: bool
+    ) -> datetime | None:
         index_path = self.cache_dir / "index.json"
         types_path = self.cache_dir / "types.json"
         meta_path = self.cache_dir / "meta.json"
         try:
             index = json.loads(index_path.read_text(encoding="utf-8"))
-            types_payload = json.loads(
-                types_path.read_text(encoding="utf-8")
-            )
+            types_payload = json.loads(types_path.read_text(encoding="utf-8"))
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return
-        if not isinstance(index, dict) or "assets" not in index:
-            return
-        meta_base_url = (
-            normalize_base_url(meta.get("base_url"))
-            if isinstance(meta, dict)
-            else ""
-        )
-        if meta_base_url != base_url:
-            logger.info(
-                "Ignoring asset library disk cache written for a different base URL"
-            )
-            return
-        self._index = index
-        self._types_payload = (
-            types_payload if isinstance(types_payload, dict) else None
-        )
-        self._loaded_base_url = base_url
-        fetched_at = meta.get("fetched_at") if isinstance(meta, dict) else None
-        if isinstance(fetched_at, str):
+            return None
+        if not isinstance(index, dict) or not isinstance(index.get("assets"), list):
+            return None
+        if not isinstance(meta, dict) or not self._same_base(
+            meta.get("base_url"), base_url
+        ):
+            return None
+        fetched_at: datetime | None = None
+        raw_fetched = meta.get("fetched_at")
+        if isinstance(raw_fetched, str):
             try:
-                self._fetched_at = datetime.fromisoformat(
-                    fetched_at.replace("Z", "+00:00")
-                )
+                fetched_at = datetime.fromisoformat(
+                    raw_fetched.replace("Z", "+00:00")
+                ).astimezone(timezone.utc)
             except ValueError:
-                self._fetched_at = None
+                fetched_at = None
+        if require_fresh:
+            ttl = self._ttl_seconds()
+            if fetched_at is None or ttl == 0:
+                return None
+            if datetime.now(timezone.utc) - fetched_at > timedelta(seconds=ttl):
+                return None
+        synced_at = fetched_at or datetime.now(timezone.utc)
+        grouped: dict[str, list[Any]] = {}
+        for item in index.get("assets", []):
+            if not isinstance(item, dict):
+                continue
+            asset_type = str(item.get("type") or "")
+            grouped.setdefault(asset_type, []).append(item)
+        assets_by_type = {
+            asset_type: {"assets": assets}
+            for asset_type, assets in grouped.items()
+        }
+        self._store.sync_payload(
+            assets_by_type=assets_by_type,
+            types_payload=types_payload if isinstance(types_payload, dict) else None,
+            base_url=base_url,
+            generated_at=(
+                str(index.get("generated_at"))
+                if index.get("generated_at")
+                else None
+            ),
+            synced_at=synced_at,
+            with_embeddings=True,
+        )
+        return synced_at
 
-    def _write_disk_cache(self) -> None:
+    def _call_fetch_index(self, asset_type: str | None) -> dict[str, Any]:
+        fn = self.client.fetch_index
+        try:
+            parameters = inspect.signature(fn).parameters
+            accepts_type = "asset_type" in parameters
+        except (TypeError, ValueError):
+            accepts_type = True
+        if accepts_type:
+            payload = fn(asset_type)
+            return payload if isinstance(payload, dict) else {"assets": []}
+        payload = fn()
+        if not isinstance(payload, dict):
+            return {"assets": []}
+        if asset_type is None:
+            return payload
+        filtered = [
+            item
+            for item in payload.get("assets", [])
+            if isinstance(item, dict)
+            and str(item.get("type") or asset_type) == asset_type
+        ]
+        return {**payload, "assets": filtered}
+
+    def _fetch_and_store(self, base_url: str) -> dict[str, Any]:
+        types_payload = self.client.fetch_types()
+        if not isinstance(types_payload, dict):
+            types_payload = {"types": []}
+        raw_types = types_payload.get("types")
+        if not isinstance(raw_types, list):
+            raw_types = []
+        assets_by_type: dict[str, dict[str, Any]] = {}
+        all_assets: list[Any] = []
+        generated_at: str | None = None
+        if raw_types:
+            for raw_type in raw_types:
+                if not isinstance(raw_type, dict):
+                    continue
+                type_name = str(raw_type.get("type") or "").strip()
+                if not type_name:
+                    continue
+                payload = self._call_fetch_index(type_name)
+                assets = payload.get("assets")
+                if not isinstance(assets, list):
+                    assets = []
+                fixed_assets: list[Any] = []
+                for item in assets:
+                    if isinstance(item, dict) and not item.get("type"):
+                        item = {**item, "type": type_name}
+                    fixed_assets.append(item)
+                all_assets.extend(fixed_assets)
+                assets_by_type[type_name] = {"assets": fixed_assets}
+                if not generated_at and payload.get("generated_at"):
+                    generated_at = str(payload.get("generated_at"))
+        else:
+            payload = self._call_fetch_index(None)
+            assets = payload.get("assets")
+            if not isinstance(assets, list):
+                assets = []
+            all_assets = assets
+            grouped: dict[str, list[Any]] = {}
+            for item in assets:
+                if not isinstance(item, dict):
+                    continue
+                type_name = str(item.get("type") or "").strip()
+                if not type_name:
+                    continue
+                grouped.setdefault(type_name, []).append(item)
+            assets_by_type = {
+                type_name: {"assets": items}
+                for type_name, items in grouped.items()
+            }
+            if payload.get("generated_at"):
+                generated_at = str(payload.get("generated_at"))
+
+        now = datetime.now(timezone.utc)
+        stats = self._store.sync_payload(
+            assets_by_type=assets_by_type,
+            types_payload=types_payload,
+            base_url=base_url,
+            generated_at=generated_at,
+            synced_at=now,
+            with_embeddings=True,
+        )
+        self._fetched_at = now
+        self._stale = False
+        self._loaded_base_url = base_url
+        self._write_disk_cache(
+            base_url=base_url,
+            assets=all_assets,
+            types_payload=types_payload,
+            generated_at=generated_at,
+            fetched_at=now,
+        )
+        return stats
+
+    # --- Legacy disk cache (compatibility / migration) -------------------
+
+    def _write_disk_cache(
+        self,
+        *,
+        base_url: str,
+        assets: list[Any],
+        types_payload: dict[str, Any],
+        generated_at: str | None,
+        fetched_at: datetime,
+    ) -> None:
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             self._atomic_write(
-                self.cache_dir / "index.json", self._index or {}
+                self.cache_dir / "index.json",
+                {
+                    "schema_version": "1.0.0",
+                    "generated_at": generated_at or _iso_utc(fetched_at),
+                    "asset_count": len(assets),
+                    "assets": assets,
+                },
             )
-            self._atomic_write(
-                self.cache_dir / "types.json", self._types_payload or {}
-            )
+            self._atomic_write(self.cache_dir / "types.json", types_payload)
             self._atomic_write(
                 self.cache_dir / "meta.json",
-                {
-                    "fetched_at": self.cached_at,
-                    "base_url": self._loaded_base_url
-                    or self._current_base_url(),
-                },
+                {"fetched_at": _iso_utc(fetched_at), "base_url": base_url},
             )
         except OSError:
             logger.warning(

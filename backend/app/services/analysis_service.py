@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -812,6 +812,205 @@ class AnalysisService:
             .limit(1)
         )
         return db.scalar(statement)
+
+    def preserve_before_project_delete(
+        self, db: Session, project_id: str
+    ) -> list[dict[str, Any]]:
+        """Hand reusable analysis results to surviving projects before deletion.
+
+        Analysis documents live under the owning project's directory and rows.
+        Deleting the only analysed copy of a video would also destroy the only
+        result other projects could reuse. When another project still holds the
+        same video bytes, materialise a reused run there first.
+        """
+
+        preserved: list[dict[str, Any]] = []
+        source_runs = list(
+            db.scalars(
+                select(AnalysisRun)
+                .join(MediaFile, MediaFile.id == AnalysisRun.media_id)
+                .where(
+                    AnalysisRun.project_id == project_id,
+                    AnalysisRun.is_active.is_(True),
+                    AnalysisRun.engine_status.in_(
+                        [EngineStatus.SUCCEEDED.value, EngineStatus.PARTIAL.value]
+                    ),
+                    AnalysisRun.index_status == IndexStatus.READY.value,
+                )
+                .order_by(
+                    AnalysisRun.finished_at.desc().nullslast(),
+                    AnalysisRun.created_at.desc(),
+                    AnalysisRun.id.desc(),
+                )
+            ).unique().all()
+        )
+        for source in source_runs:
+            if not source.pipeline_signature:
+                continue
+            media = db.get(MediaFile, source.media_id)
+            if media is None or media.file_type not in ("video", "image"):
+                continue
+            digest = media.content_sha256 or self._ensure_content_sha256(db, media)
+            if not digest:
+                continue
+            candidates = self._other_media_with_same_bytes(
+                db,
+                digest=digest,
+                file_type=media.file_type,
+                file_size=media.file_size,
+                exclude_project_id=project_id,
+            )
+            if not candidates:
+                continue
+            existing = self._find_reusable_run(
+                db,
+                content_sha256=digest,
+                pipeline_signature=source.pipeline_signature,
+                exclude_run_id=source.id,
+                file_type=media.file_type,
+            )
+            if existing is not None and existing.project_id != project_id:
+                # Another project already keeps a matching completed result.
+                continue
+            target = next(
+                (
+                    item
+                    for item in candidates
+                    if not self._media_analysis_occupied(db, item)
+                ),
+                None,
+            )
+            if target is None:
+                continue
+            created = self._materialize_preserved_run(db, source, target)
+            if created is not None:
+                preserved.append(created)
+        return preserved
+
+    def _other_media_with_same_bytes(
+        self,
+        db: Session,
+        *,
+        digest: str,
+        file_type: str,
+        file_size: int,
+        exclude_project_id: str,
+    ) -> list[MediaFile]:
+        found = list(
+            db.scalars(
+                select(MediaFile)
+                .where(
+                    MediaFile.project_id != exclude_project_id,
+                    MediaFile.content_sha256 == digest,
+                    MediaFile.file_type == file_type,
+                )
+                .order_by(MediaFile.created_at.asc(), MediaFile.id.asc())
+            ).all()
+        )
+        # Legacy rows can predate content_sha256; hash same-size candidates.
+        pending = list(
+            db.scalars(
+                select(MediaFile).where(
+                    MediaFile.project_id != exclude_project_id,
+                    MediaFile.content_sha256.is_(None),
+                    MediaFile.file_type == file_type,
+                    MediaFile.file_size == file_size,
+                )
+            ).all()
+        )
+        for candidate in pending:
+            if self._ensure_content_sha256(db, candidate) == digest:
+                found.append(candidate)
+        return found
+
+    @staticmethod
+    def _media_analysis_occupied(db: Session, media: MediaFile) -> bool:
+        occupied = db.scalar(
+            select(AnalysisRun.id)
+            .where(
+                AnalysisRun.media_id == media.id,
+                or_(
+                    AnalysisRun.engine_status.in_(
+                        [EngineStatus.QUEUED.value, EngineStatus.RUNNING.value]
+                    ),
+                    AnalysisRun.index_status == IndexStatus.INDEXING.value,
+                    and_(
+                        AnalysisRun.is_active.is_(True),
+                        AnalysisRun.engine_status.in_(
+                            [EngineStatus.SUCCEEDED.value, EngineStatus.PARTIAL.value]
+                        ),
+                        AnalysisRun.index_status == IndexStatus.READY.value,
+                    ),
+                ),
+            )
+            .limit(1)
+        )
+        return occupied is not None
+
+    def _materialize_preserved_run(
+        self, db: Session, source: AnalysisRun, target: MediaFile
+    ) -> dict[str, Any] | None:
+        run_id = generate_run_id()
+        work_dir = f"analysis/{target.id}/{run_id}"
+        try:
+            self.storage.ensure_analysis_run_dir(target.project_id, target.id, run_id)
+        except StorageError:
+            logger.exception(
+                "Could not prepare directory to preserve analysis %s for project %s",
+                source.id,
+                target.project_id,
+            )
+            return None
+        run = AnalysisRun(
+            id=run_id,
+            project_id=target.project_id,
+            media_id=target.id,
+            engine_status=EngineStatus.QUEUED.value,
+            index_status=IndexStatus.PENDING.value,
+            stage="queued",
+            progress=0,
+            message=STAGE_MESSAGES["queued"],
+            work_dir=work_dir,
+            warnings=[],
+            pipeline_signature=source.pipeline_signature,
+            reuse_allowed=True,
+        )
+        db.add(run)
+        db.commit()
+        db.refresh(run)
+        output_dir = self.storage.resolve_analysis_path(target.project_id, work_dir)
+        try:
+            handled = self._try_reuse(db, run, target, output_dir)
+        except Exception:
+            logger.exception(
+                "Failed to preserve analysis %s for project %s",
+                source.id,
+                target.project_id,
+            )
+            handled = False
+        db.expire_all()
+        final = db.get(AnalysisRun, run_id)
+        if (
+            handled
+            and final is not None
+            and final.index_status == IndexStatus.READY.value
+        ):
+            return {
+                "source_run_id": source.id,
+                "target_project_id": target.project_id,
+                "target_media_id": target.id,
+                "run_id": run_id,
+            }
+        if final is not None and final.index_status != IndexStatus.READY.value:
+            final.engine_status = EngineStatus.FAILED.value
+            final.index_status = IndexStatus.FAILED.value
+            final.stage = "failed"
+            final.message = "保留分析结果失败"
+            final.error = "删除项目前复制分析结果失败"
+            final.finished_at = datetime.now(timezone.utc)
+            self._refresh_project_status(db, target.project_id)
+            db.commit()
+        return None
 
     def _ensure_content_sha256(self, db: Session, media: MediaFile) -> str | None:
         if media.content_sha256:

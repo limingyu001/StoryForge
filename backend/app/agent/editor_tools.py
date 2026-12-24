@@ -1001,7 +1001,7 @@ def _execute(
                 "add_item 的 clip 按素材类型决定入轨：视频/图片素材只能进视频轨，"
                 "音频轨只能放音频素材（type=audio）。不要在音频轨添加视频素材来充当 "
                 "BGM。先 list_assets 看工程里有没有音频素材；没有就 search_library"
-                '(type="bgm" 或 "sfx") 再 import_asset；素材库也没有音频素材时跳过 '
+                '(intent="...", type="bgm" 或 "sfx") 再 import_asset，结果多时用 next_cursor 翻页；素材库也没有音频素材时跳过 '
                 "BGM，把“缺少可用音频素材”写进 report_stage 的 issues/warnings，"
                 "不要重复提交同一调用。"
             )
@@ -1820,7 +1820,7 @@ def _import_asset(
         raise AgentToolError(
             f"素材导入失败：{exc}",
             code="AGENT_ASSET_IMPORT_FAILED",
-            hint="换一个素材，或先用 search_library 确认 id",
+            hint="换一个素材，或先用 search_library(intent=..., type=...) 确认 id",
         ) from exc
     finally:
         IMPORT_DEADLINE_MONOTONIC.reset(deadline_token)

@@ -40,7 +40,10 @@ def get_render_service() -> RenderService:
 
 @lru_cache
 def get_project_service() -> ProjectService:
-    return ProjectService(storage=get_storage_service())
+    return ProjectService(
+        storage=get_storage_service(),
+        analysis_service=get_analysis_service(),
+    )
 
 
 @lru_cache
@@ -58,6 +61,7 @@ def get_asset_catalog() -> AssetCatalog:
     return AssetCatalog(
         client=get_asset_library_client(),
         settings=get_settings(),
+        session_factory=SessionLocal,
     )
 
 

@@ -219,9 +219,10 @@ STAGE_SPECS: dict[str, StageSpec] = {
             "工具返回 no_change=true 时不要重复同一调用。",
             "叠加素材用 add_item kind=overlay；艺术字用 art_text 模板，"
             "不要用普通字幕代替。",
-            "内置效果不够时，search_library(type=\"filters\") 找到后用 "
-            "import_asset 导入；叠加/艺术字同理。",
-            "艺术字流程：search_library(type=\"art_text\") → import_asset，"
+            "内置效果不够时，search_library(intent=\"...\", type=\"filters\") 找到后用 "
+            "import_asset 导入；intent 必填写清用途/风格/画面需求，结果多时用 next_cursor 翻页；"
+            "叠加/艺术字同理。",
+            "艺术字流程：search_library(intent=\"...\", type=\"art_text\") → import_asset，"
             "从返回的 asset.art_text.slots 取槽位 → add_item kind=overlay，"
             "art_text={template_asset_id: <asset_id>, slots: {...}}；"
             "改字用 update_item 的 art_text，必须保留 template_asset_id。",
@@ -250,7 +251,10 @@ STAGE_SPECS: dict[str, StageSpec] = {
         ),
         rules=(
             "BGM/SFX 只能放在音频轨；现有工程没有合适素材时，"
-            "先 search_library(type=\"bgm\" 或 \"sfx\") 再 import_asset。"
+            "先 search_library(intent=\"...\", type=\"bgm\" 或 \"sfx\") 再 import_asset；"
+            "intent 必填写清场景/情绪/节奏/时长，已知的 genre/mood/bpm_min/bpm_max/时长作为条件传入；"
+            "结果每页 Top 6，description 是摘要、structured 含 genre/bpm/mood 等事实，"
+            "候选多时带 next_cursor 翻页，不要重复相同 intent。"
             "search_library 返回 0 条且工程里也没有音频素材时，不要用视频素材充当 "
             "BGM 加到音频轨（add_item 按素材类型入轨，视频素材只能进视频轨）；"
             "跳过该项，把“缺少可用音频素材”写进 report_stage 的 issues/warnings。",
