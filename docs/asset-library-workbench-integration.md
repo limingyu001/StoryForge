@@ -34,9 +34,9 @@ flowchart LR
 
 ## 2. 配置
 
-素材库地址与 AI Agent Key 属于运行时设置，和模型设置共用一个存储文件
-`<data_dir>/model_settings.json`（`ModelSettingsStore`，schema_version 2），
-由设置页读写；部署项（TLS/Host/超时/缓存）来自进程环境变量（后端不读取 `.env` 文件）。
+素材库地址、AI Agent Key、Host 头覆盖与 TLS 证书校验属于运行时设置，和模型设置共用一个存储文件
+`<data_dir>/model_settings.json`（`ModelSettingsStore`，schema_version 2），由设置页读写并热生效；
+超时/缓存等部署项仍来自进程环境变量（后端不读取 `.env` 文件）。
 
 | 变量 / 设置 | 来源 | 说明 |
 | --- | --- | --- |
@@ -44,8 +44,10 @@ flowchart LR
 | `agent_key` | 设置页（`/api/settings/asset-library`） | 只读 Agent Key（Bearer）。不返回明文，仅返回脱敏值；不存在管理 Key |
 | `ASSET_LIBRARY_BASE_URL` | 进程环境变量，**仅迁移时读取一次** | 当 `model_settings.json` 为有效 JSON 且 `asset_library.migrated_at` 为空时，启动时写入一次并标记；之后改该环境变量无效 |
 | `ASSET_LIBRARY_AGENT_KEY` | 进程环境变量，**仅迁移时读取一次** | 同上；已有非空值不会被覆盖，迁移后运行时不再读取 |
-| `ASSET_LIBRARY_VERIFY_TLS` | 环境变量 | TLS 校验 |
-| `ASSET_LIBRARY_HOST_HEADER` | 环境变量 | 本地联调时的 Host 覆盖 |
+| `verify_tls` | 设置页「连接选项」（`/api/settings/asset-library`） | 是否校验上游 TLS 证书，默认 `true`；IP 直连自签名证书服务器时设为 `false` |
+| `host_header` | 设置页「连接选项」（`/api/settings/asset-library`） | 可选 Host 头覆盖（纯主机名，可带 :端口）；域名未备案被 SNI 阻断时用 IP 作为 base_url 并填写服务器域名 |
+| `ASSET_LIBRARY_VERIFY_TLS` | 进程环境变量（可选，优先级高于设置页） | 覆盖 `verify_tls` |
+| `ASSET_LIBRARY_HOST_HEADER` | 进程环境变量（可选，优先级高于设置页） | 覆盖 `host_header` |
 | `ASSET_LIBRARY_TIMEOUT_SECONDS` | 环境变量 | 单请求超时 |
 | `ASSET_LIBRARY_CACHE_TTL_SECONDS` | 环境变量 | 索引缓存 TTL |
 | `ASSET_LIBRARY_MAX_BYTES` | 环境变量 | 单素材下载上限 |
@@ -59,9 +61,10 @@ flowchart LR
 设置接口（前缀 `/api/settings/asset-library`）：
 
 - `GET`：返回 `base_url{configured,value,source}`、`agent_key{configured,masked,source}`、
-  `legacy_migrated_at`、`updated_at`、`apply_mode="hot"`、`restart_required=false`；不含明文 Key。
-- `PUT`：可选 `base_url` / `agent_key` / `clear_agent_key`（省略或 null 保持；空串/纯空白清空；
-  `clear_agent_key=true` 优先）。保存后清除 client/catalog/importer 缓存并立即生效。
+  `verify_tls`、`host_header`、`legacy_migrated_at`、`updated_at`、`apply_mode="hot"`、`restart_required=false`；不含明文 Key。
+- `PUT`：可选 `base_url` / `agent_key` / `clear_agent_key` / `verify_tls` / `host_header`（省略或 null 保持；
+  地址与 Host 头空串/纯空白清空，`clear_agent_key=true` 优先；Host 头只接受主机名或主机名:端口）。
+  保存后清除 client/catalog/importer 缓存并立即生效。
 - `POST /test`：只用服务端已保存配置探测 `GET {base_url}/asset-types`（绕过且不写 catalog 缓存），
   返回 `{ok,code,message,elapsed_ms}`，区分缺地址/缺 Key/认证失败/404/超时/不可达/上游 5xx。
 

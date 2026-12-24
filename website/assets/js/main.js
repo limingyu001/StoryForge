@@ -1,4 +1,4 @@
-/* StoryForge 静态介绍页交互：模式标签页、截图大图、入场显示。 */
+/* StoryForge 静态介绍页交互：模式标签页、云盘访问码复制、截图大图、入场显示。 */
 (function () {
   'use strict';
 
@@ -42,6 +42,33 @@
         if (nextIndex === null) return;
         event.preventDefault();
         activateMode(tabs[nextIndex].getAttribute('data-mode-tab'), true);
+      });
+    });
+
+    /* ---------- 复制云盘访问码 ---------- */
+    var copyButtons = Array.prototype.slice.call(document.querySelectorAll('[data-copy]'));
+    copyButtons.forEach(function (btn) {
+      var resetTimer = null;
+      btn.addEventListener('click', function () {
+        var value = btn.getAttribute('data-copy') || '';
+        function showResult(text, ok) {
+          btn.textContent = text;
+          btn.classList.toggle('is-copied', !!ok);
+          if (resetTimer) window.clearTimeout(resetTimer);
+          resetTimer = window.setTimeout(function () {
+            btn.textContent = '复制';
+            btn.classList.remove('is-copied');
+          }, 1800);
+        }
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(value).then(function () {
+            showResult('已复制', true);
+          }, function () {
+            showResult('请手动复制', false);
+          });
+        } else {
+          showResult('请手动复制', false);
+        }
       });
     });
 

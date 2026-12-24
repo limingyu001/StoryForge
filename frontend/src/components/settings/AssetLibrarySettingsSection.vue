@@ -13,6 +13,8 @@ const store = useAssetLibrarySettingsStore()
 
 const {
   baseUrl,
+  hostHeader,
+  verifyTls,
   agentKeyInput,
   clearAgentKey,
   saveNotice,
@@ -197,6 +199,48 @@ onMounted(() => {
             >
               保存后将替换为新 Key
             </span>
+          </div>
+        </article>
+        <article class="asset-settings__card asset-settings__card--wide" data-field="connection-options">
+          <header class="asset-settings__card-head">
+            <div>
+              <h3 class="asset-settings__card-title">连接选项</h3>
+              <p class="asset-settings__card-desc">
+                上游域名未备案或使用自签名证书时：地址填 IP，Host 头填服务器域名，并关闭 TLS 证书校验。
+              </p>
+            </div>
+          </header>
+
+          <label class="asset-settings__field">
+            <span class="asset-settings__label">Host 头（可选）</span>
+            <el-input
+              v-model="hostHeader"
+              class="asset-settings__control"
+              placeholder="例如 storyforge.starring.asia"
+              aria-label="Host 头"
+              :disabled="store.saving"
+              @input="clearNotices"
+            />
+          </label>
+          <p class="asset-settings__hint">
+            留空表示使用素材库地址中的主机名；IP 直连时填写服务器域名，保存后即时生效。
+          </p>
+
+          <div class="asset-settings__switch-row">
+            <div>
+              <span class="asset-settings__label">跳过 TLS 证书校验</span>
+              <p class="asset-settings__hint">
+                仅用于自签名证书或 IP 直连场景，会降低连接安全性；服务端换成受信任证书后请关闭。
+              </p>
+            </div>
+            <el-switch
+              v-model="verifyTls"
+              :active-value="false"
+              :inactive-value="true"
+              aria-label="跳过 TLS 证书校验"
+              :disabled="store.saving"
+              @change="clearNotices"
+            />
           </div>
         </article>
       </div>
@@ -432,6 +476,22 @@ onMounted(() => {
   background: var(--paper-50);
   border: 1px solid rgba(35, 28, 22, 0.22);
   box-shadow: var(--shadow-paper);
+}
+
+.asset-settings__card--wide {
+  grid-column: 1 / -1;
+}
+
+.asset-settings__switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.asset-settings__switch-row > div {
+  display: grid;
+  gap: 4px;
 }
 
 .asset-settings__card-head {

@@ -140,7 +140,7 @@ cd backend
 - 缺少 Key 时调用模型会返回 `MODEL_NOT_CONFIGURED`（HTTP 503），前端提示“尚未配置模型 API Key，AI 功能不可用；本地剪辑与导出可正常使用”。
 - 在页面「设置 → 模型服务」配置各用途的厂商 / 模型 / Key，保存到 `<数据目录>/model_settings.json`（接口 `/api/settings/models`）。Key 在读取接口中脱敏。
 - 旧的 `.env`、`analysis_engine/api_keys.json`、`analysis_engine/config.json` 不再被运行时读取；启动时**不会**自动迁移旧 Key（迁移函数只供显式导入/测试调用）。
-- 在线素材库的 base URL 与 Agent Key 也在同一 `model_settings.json` 的 `asset_library` 段中配置，未配置时仅使用项目本地素材。
+- 在线素材库的 base URL、Agent Key、Host 头覆盖与 TLS 证书校验（`verify_tls` / `host_header`）也在同一 `model_settings.json` 的 `asset_library` 段中配置，可在「设置 → 在线素材库 → 连接选项」编辑；未配置时仅使用项目本地素材。域名未备案时可用 IP 作为地址并填写服务器域名作为 Host 头，同时关闭证书校验。
 
 ## 数据目录
 
@@ -307,7 +307,7 @@ flowchart LR
 | `/projects/{id}/editing/renders` | 导出任务、封面、进度、下载 |
 | `/projects/{id}/agent` | 会话、turn、事件/SSE、回答、取消、产物、草稿、操作目录 |
 | `/settings/models` | 六类模型用途读取/保存、厂商与模型目录、连接测试 |
-| `/settings/asset-library` | 在线素材库地址/Key 读取、保存、测试 |
+| `/settings/asset-library` | 在线素材库地址/Key/Host 头/TLS 校验读取、保存、测试 |
 | `/system/data-dir` / `/system/shutdown` | 数据目录读取与保存（重启生效）、桌面后端优雅退出 |
 | `/asset-library` | 在线素材库类型、搜索、内容代理、刷新、安装记录 |
 
@@ -447,5 +447,6 @@ npm run build
 - **剪辑返回 409 `EDITING_REVISION_CONFLICT`**：页面持有的 revision 过期，刷新后重试。
 - **Agent 一直停在“等待模型返回”**：检查「设置 → 模型服务」中导演/剪辑用途的 Key、模型名与网络连通性，可用设置页“测试连接”。
 - **Agent 提交冲突**：用户或另一个页面改了正式文档；按冲突提示选择重试或丢弃草稿，系统不会自动合并。
+- **AI 校验失败的草稿**：界面提供“保留草稿”和“丢弃草稿”；保留会绕过校验把草稿写入正式时间线并记一次撤销点，若正式文档已被并发修改仍会拒绝保留。
 - **分析一直停在某阶段**：查看 `<data_dir>/projects/<project_id>/logs/analysis-<run_id>.log` 和 `analysis/<media_id>/<run_id>/debug/progress.jsonl`。
 - **导出很慢或 CPU 占满**：导出在 API 进程的后台线程里调用 FFmpeg；不要与分析或 Agent 同时跑。

@@ -25,7 +25,7 @@ from app.editing.ids import new_id
 from app.editing.mutation_core import MutationCore, MutationOutcome
 from app.editing.schema import EditingDocument, LastWrite
 from app.editing.time import utc_now_iso
-from app.editing.validation import validate_document
+from app.editing.validation import collect_warnings, validate_document
 from app.models.project import Project
 from app.schemas.editing import BeatInput, TransactionOperation
 
@@ -92,6 +92,7 @@ class DraftCommitResult:
     storyboard_revision: int | None = None
     changed_item_ids: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    issues: list[str] = field(default_factory=list)
     idempotent_replay: bool = False
 
 
@@ -520,6 +521,29 @@ class DraftMixin:
 
     # --- Commit ----------------------------------------------------------
 
+    def keep_draft(
+        self, db, project: Project, draft_id: str
+    ) -> DraftCommitResult:
+        """Apply an uncommitted AI draft to the formal document on user request.
+
+        The user explicitly overrides the stage validation gate, so semantic
+        validation issues are recorded instead of blocking the write. Revision
+        conflicts are still rejected to avoid overwriting concurrent edits.
+        """
+
+        draft = self.drafts.get(project.id, draft_id)
+        return self.commit_draft(
+            db,
+            project,
+            draft_id,
+            stage="manual",
+            turn_id=draft.turn_id,
+            idempotency_key=f"keep:{draft.draft_id}",
+            actor="user",
+            operation="keep_draft",
+            allow_invalid=True,
+        )
+
     def commit_draft(
         self,
         db,
@@ -529,6 +553,9 @@ class DraftMixin:
         stage: str,
         turn_id: str | None = None,
         idempotency_key: str | None = None,
+        actor: str = "agent",
+        operation: str = "checkpoint",
+        allow_invalid: bool = False,
     ) -> DraftCommitResult:
         draft = self.drafts.get(project.id, draft_id)
         key = idempotency_key or (
@@ -612,9 +639,9 @@ class DraftMixin:
                 revision=candidate.meta.revision,
                 transaction_id=transaction_id,
                 idempotency_key=key,
-                actor="agent",
+                actor=actor,
                 result={
-                    "operation": "checkpoint",
+                    "operation": operation,
                     "stage": stage,
                     "draft_id": draft.draft_id,
                     "turn_id": turn_id or draft.turn_id,
@@ -622,11 +649,18 @@ class DraftMixin:
                 },
             )
 
-            warnings = validate_document(
-                candidate,
-                storage=self.storage,
-                expected_project_id=project.id,
-            )
+            issues: list[str] = []
+            try:
+                warnings = validate_document(
+                    candidate,
+                    storage=self.storage,
+                    expected_project_id=project.id,
+                )
+            except EditingValidationError as exc:
+                if not allow_invalid:
+                    raise
+                issues = list(getattr(exc, "issues", None) or [str(exc)])
+                warnings = collect_warnings(candidate, storage=self.storage)
             before = formal.model_dump(mode="json")
             after = candidate.model_dump(mode="json")
             ops, changed = diff_documents(before, after)
@@ -639,10 +673,14 @@ class DraftMixin:
             self.change_log.append(
                 project.id,
                 revision=candidate.meta.revision,
-                actor="agent",
+                actor=actor,
                 transaction_id=transaction_id,
-                op="checkpoint",
-                summary=f"提交剪辑阶段 {stage}",
+                op=operation,
+                summary=(
+                    f"提交剪辑阶段 {stage}"
+                    if operation == "checkpoint"
+                    else "用户保留 AI 草稿"
+                ),
                 ops=ops,
                 changed=changed,
                 extra={
@@ -658,6 +696,7 @@ class DraftMixin:
                 revision=candidate.meta.revision,
                 result={
                     "checkpoint": stage,
+                    "operation": operation,
                     "draft_id": draft.draft_id,
                 },
             )
@@ -698,6 +737,7 @@ class DraftMixin:
                 ),
                 changed_item_ids=_changed_item_ids(formal, candidate),
                 warnings=warnings,
+                issues=issues,
             )
 
 

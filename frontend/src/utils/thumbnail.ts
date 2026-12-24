@@ -6,12 +6,12 @@ const MAX_CACHE_ENTRIES = 360
  * 同时在解码的视频数。
  *
  * 取帧要等浏览器读元数据、seek、解码并呈现一帧，单帧通常要几百毫秒。
- * 以前所有调用挂在同一根 Promise 链上，一墙二三十张图只能一张一张排队；
  * 实测 6 路比 4 路收尾更快、比 8 路更稳，既能把等待重叠起来，
  * 也不会一次开几十个解码器拖慢页面。
  */
 export const MAX_THUMBNAIL_CONCURRENCY = 6
-const THUMB_TIMEOUT_MS = 12_000
+const METADATA_TIMEOUT_MS = 12_000
+const FRAME_TIMEOUT_MS = 6_000
 /** seeked 之后等画面真正呈现的兜底时限（requestVideoFrameCallback 没回来时用） */
 const CAPTURE_FALLBACK_MS = 250
 /** 浏览器没有 requestVideoFrameCallback 时，seeked 之后等多久再抓 */
@@ -19,31 +19,6 @@ const CAPTURE_DELAY_MS = 40
 
 const cache = new Map<string, string>()
 const inflight = new Map<string, Promise<string | null>>()
-
-interface PendingThumbnail {
-  start: () => void
-}
-
-const urgentQueue: PendingThumbnail[] = []
-const normalQueue: PendingThumbnail[] = []
-let activeJobs = 0
-
-/**
- * 默认 0.1 比例的帧是卡片主图（封面、双图卡的两张图、编辑器素材缩略图），
- * 优先进场；同一视频补齐用的后续帧排在后面，避免一张卡的四帧挡住后面所有项目。
- */
-export function isPrimaryThumbnail(at: number, unit: ThumbnailSeekUnit): boolean {
-  return unit === 'ratio' && Number.isFinite(at) && Math.abs(at - 0.1) < 1e-9
-}
-
-function pumpQueue(): void {
-  while (activeJobs < MAX_THUMBNAIL_CONCURRENCY) {
-    const next = urgentQueue.shift() ?? normalQueue.shift()
-    if (!next) return
-    activeJobs += 1
-    next.start()
-  }
-}
 
 /** 取帧位置的单位：`ratio` 是整段时长的比例（0–1），`seconds` 是视频里的绝对秒数。 */
 export type ThumbnailSeekUnit = 'ratio' | 'seconds'
@@ -94,6 +69,14 @@ function cacheKey(
   nativeAspect = false,
 ): string {
   return `${url}#${unit}:${at.toFixed(3)}@${normalizeThumbnailWidth(width)}${nativeAspect ? ':native' : ''}`
+}
+
+/**
+ * 默认 0.1 比例的帧是卡片主图（封面、双图卡的两张图、编辑器素材缩略图），
+ * 优先进场；同一视频补齐用的后续帧排在后面，避免一张卡的四帧挡住后面所有项目。
+ */
+export function isPrimaryThumbnail(at: number, unit: ThumbnailSeekUnit): boolean {
+  return unit === 'ratio' && Number.isFinite(at) && Math.abs(at - 0.1) < 1e-9
 }
 
 export function cachedThumbnail(
@@ -164,78 +147,218 @@ export function thumbnailSeekSeconds(
   return Math.min(duration * fraction, end)
 }
 
-function generate(
-  url: string,
+interface FrameRequest {
+  key: string
+  at: number
+  unit: ThumbnailSeekUnit
+  width: number
+  nativeAspect: boolean
+  resolve: (data: string | null) => void
+}
+
+type JobState = 'queued' | 'active' | 'done'
+
+interface SourceJob {
+  url: string
+  requests: FrameRequest[]
+  state: JobState
+  /** 在普通队列里又收到主图请求时，把它提升到优先队列。 */
+  urgent: boolean
+}
+
+const urgentQueue: SourceJob[] = []
+const normalQueue: SourceJob[] = []
+const jobsByUrl = new Map<string, SourceJob>()
+let activeJobs = 0
+
+function enqueueRequest(job: SourceJob): void {
+  if (job.state === 'done') return
+  if (job.state === 'active') {
+    // 正在解码的同一视频直接复用，等当前帧完成后再处理这一帧。
+    return
+  }
+  if (job.urgent) {
+    const normalIndex = normalQueue.indexOf(job)
+    if (normalIndex >= 0) normalQueue.splice(normalIndex, 1)
+    if (!urgentQueue.includes(job)) urgentQueue.push(job)
+  } else if (!urgentQueue.includes(job) && !normalQueue.includes(job)) {
+    normalQueue.push(job)
+  }
+}
+
+function pumpQueue(): void {
+  while (activeJobs < MAX_THUMBNAIL_CONCURRENCY) {
+    const next = urgentQueue.shift() ?? normalQueue.shift()
+    if (!next) return
+    if (next.state !== 'queued') continue
+    next.state = 'active'
+    activeJobs += 1
+    void runJob(next)
+  }
+}
+
+/**
+ * 一个视频只创建一个隐藏的 <video>，按目标时间从前往后依次 seek、取帧，
+ * 所有等着同一素材的调用方共用它。
+ *
+ * 以前每个时间点、每种宽度都各自建一个 <video> 并把 src 删掉重载：
+ * 首页一个项目就会同时发起一二十个 Range 请求，浏览器不停中断旧请求
+ * （控制台的 net::ERR_ABORTED），27MB 的素材也被重复解码七八次。
+ */
+async function runJob(job: SourceJob): Promise<void> {
+  const video = document.createElement('video')
+  video.muted = true
+  video.playsInline = true
+  video.preload = 'metadata'
+
+  const failRemaining = (): void => {
+    while (job.requests.length) {
+      const request = job.requests.shift() as FrameRequest
+      inflight.delete(request.key)
+      request.resolve(null)
+    }
+  }
+
+  try {
+    const ready = await loadMetadata(video, job.url)
+    if (!ready) {
+      failRemaining()
+      return
+    }
+    while (job.requests.length) {
+      const duration = Number.isFinite(video.duration) ? video.duration : 0
+      job.requests.sort(
+        (left, right) =>
+          thumbnailSeekSeconds(duration, left.at, left.unit) -
+          thumbnailSeekSeconds(duration, right.at, right.unit),
+      )
+      const request = job.requests.shift() as FrameRequest
+      let data: string | null = null
+      try {
+        data = await extractFrame(
+          video,
+          request.at,
+          request.unit,
+          request.width,
+          request.nativeAspect,
+        )
+      } catch {
+        data = null
+      }
+      if (data) remember(request.key, data)
+      inflight.delete(request.key)
+      request.resolve(data)
+    }
+  } catch {
+    failRemaining()
+  } finally {
+    job.state = 'done'
+    if (jobsByUrl.get(job.url) === job) jobsByUrl.delete(job.url)
+    releaseVideo(video)
+    activeJobs -= 1
+    pumpQueue()
+  }
+}
+
+function loadMetadata(video: HTMLVideoElement, url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    let timer = 0
+    const finish = (ok: boolean): void => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      video.removeEventListener('loadedmetadata', onLoaded)
+      video.removeEventListener('error', onError)
+      resolve(ok)
+    }
+    const onLoaded = (): void => finish(true)
+    const onError = (): void => finish(false)
+    timer = window.setTimeout(() => finish(false), METADATA_TIMEOUT_MS)
+    video.addEventListener('loadedmetadata', onLoaded)
+    video.addEventListener('error', onError)
+    video.src = url
+  })
+}
+
+function extractFrame(
+  video: HTMLVideoElement,
   at: number,
   unit: ThumbnailSeekUnit,
   width: number,
-  nativeAspect = false,
+  nativeAspect: boolean,
 ): Promise<string | null> {
   return new Promise((resolve) => {
-    const video = document.createElement('video')
-    video.muted = true
-    video.playsInline = true
-    video.preload = 'metadata'
-
     let settled = false
-    let timer = 0
+    let timeout = 0
+    let captureTimer = 0
+    let frameCallback = 0
+
+    const cleanup = (): void => {
+      window.clearTimeout(timeout)
+      window.clearTimeout(captureTimer)
+      video.removeEventListener('seeked', onSeeked)
+      if (
+        frameCallback &&
+        typeof video.cancelVideoFrameCallback === 'function'
+      ) {
+        video.cancelVideoFrameCallback(frameCallback)
+      }
+    }
 
     const finish = (data: string | null): void => {
       if (settled) return
       settled = true
-      window.clearTimeout(timer)
-      video.pause()
-      video.removeAttribute('src')
-      video.load()
+      cleanup()
       resolve(data)
     }
 
-    const capture = (): void => {
-      finish(drawFrame(video, width, nativeAspect))
-    }
-
-    let captureQueued = false
-
-    /**
-     * seeked 只说明 currentTime 到位了，不保证这一帧已经画进 video 元素：连着从同一段
-     * 视频取很多帧时，在 seeked 里立刻 drawImage 偶尔会抓出一张只有底色的空片。
-     * 所以优先等浏览器报告「这一帧已经呈现」（requestVideoFrameCallback）再抓；
-     * 没有这个 API 的浏览器退成等一小会儿；再挂一个兜底定时器，防止回调迟迟不来。
-     */
     const captureWhenPainted = (): void => {
-      if (captureQueued || settled) return
-      captureQueued = true
-      const draw = (): void => capture()
+      if (settled) return
+      const draw = (): void => finish(drawFrame(video, width, nativeAspect))
       if (typeof video.requestVideoFrameCallback === 'function') {
-        video.requestVideoFrameCallback(draw)
-        window.setTimeout(draw, CAPTURE_FALLBACK_MS)
+        frameCallback = video.requestVideoFrameCallback(draw)
+        captureTimer = window.setTimeout(draw, CAPTURE_FALLBACK_MS)
         return
       }
-      window.setTimeout(draw, CAPTURE_DELAY_MS)
+      captureTimer = window.setTimeout(draw, CAPTURE_DELAY_MS)
     }
 
-    const seekToSample = (): void => {
-      const target = thumbnailSeekSeconds(video.duration, at, unit)
-      // 取片头（第 0 秒）时 currentTime 本来就是 0，浏览器不会真的去 seek；
-      // 而 loadeddata 阶段首帧还没解码进画面，drawImage 出来是一整张黑。
-      // 往后挪 1 毫秒强制走一次 seek，等 seeked 之后的画面才是解码好的那一帧。
-      video.currentTime = target > 0 ? target : 0.001
-    }
+    const target = thumbnailSeekSeconds(video.duration, at, unit)
+    // 取片头（第 0 秒）时 currentTime 本来就是 0，浏览器不会真的去 seek；
+    // 而后挪 1 毫秒强制走一次 seek，等 seeked 之后的画面才是解码好的那一帧。
+    const desired = target > 0 ? target : 0.001
 
-    const captureIfSeeked = (): void => {
+    const onSeeked = (): void => {
       if (video.readyState < 2) return
-      const target = thumbnailSeekSeconds(video.duration, at, unit)
       if (Math.abs(video.currentTime - target) < 0.06) captureWhenPainted()
     }
 
-    timer = window.setTimeout(() => finish(null), THUMB_TIMEOUT_MS)
-    video.addEventListener('loadedmetadata', seekToSample, { once: true })
-    // 不用 once：万一浏览器先来一次别的 seeked，还等得到落在目标时间点上的那次
-    video.addEventListener('seeked', captureIfSeeked)
-    video.addEventListener('error', () => finish(null), { once: true })
-    video.src = url
-    video.load()
+    timeout = window.setTimeout(() => finish(null), FRAME_TIMEOUT_MS)
+    // 同一视频的多帧复用一个元素时，不同时间点可能落到同一个目标秒数
+    // （例如片尾附近的多个请求都被夹到 duration-0.05）。此时不会触发
+    // seeked，直接抓当前已解码画面，避免白等 6 秒超时。
+    if (Math.abs(video.currentTime - desired) < 1e-3 && video.readyState >= 2) {
+      captureWhenPainted()
+      return
+    }
+    video.addEventListener('seeked', onSeeked)
+    try {
+      video.currentTime = desired
+    } catch {
+      finish(null)
+    }
   })
+}
+
+function releaseVideo(video: HTMLVideoElement): void {
+  try {
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+  } catch {
+    // 元素已不可用时忽略清理异常
+  }
 }
 
 /**
@@ -264,24 +387,22 @@ export function loadThumbnail(
   if (pending) return pending
 
   const job = new Promise<string | null>((resolve) => {
-    const start = (): void => {
-      void Promise.resolve()
-        .then(() => generate(url, at, unit, normalizedWidth, nativeAspect))
-        .then((data) => {
-          if (data) remember(key, data)
-          resolve(data)
-        })
-        .catch(() => resolve(null))
-        .finally(() => {
-          inflight.delete(key)
-          activeJobs -= 1
-          pumpQueue()
-        })
+    let existing = jobsByUrl.get(url)
+    if (!existing || existing.state === 'done') {
+      existing = { url, requests: [], state: 'queued', urgent: false }
+      jobsByUrl.set(url, existing)
     }
-
-    const entry: PendingThumbnail = { start }
-    if (isPrimaryThumbnail(at, unit)) urgentQueue.push(entry)
-    else normalQueue.push(entry)
+    const request: FrameRequest = {
+      key,
+      at,
+      unit,
+      width: normalizedWidth,
+      nativeAspect,
+      resolve,
+    }
+    existing.requests.push(request)
+    if (isPrimaryThumbnail(at, unit)) existing.urgent = true
+    enqueueRequest(existing)
     pumpQueue()
   })
 

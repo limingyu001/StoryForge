@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import { Promotion, VideoPause } from '@element-plus/icons-vue'
 
 import DraftTimelinePreview from '@/components/editor/DraftTimelinePreview.vue'
 import { useAgentStore } from '@/stores/agent'
+import type { AgentKeepDraftResult } from '@/types/agent'
 import {
   agentStageLabel,
   countAgentSteps,
@@ -25,6 +27,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'completed'): void
   (event: 'discarded'): void
+  (event: 'kept', result: AgentKeepDraftResult): void
   (event: 'toggle-draft'): void
 }>()
 
@@ -64,6 +67,12 @@ const draftAvailable = computed(() => Boolean(store.draftProject))
 
 const canDiscard = computed(
   () => Boolean(store.draftId) && !store.running,
+)
+
+// A revision conflict means the formal document changed under the draft;
+// keeping it would overwrite those edits, so only discard is offered then.
+const canKeep = computed(
+  () => canDiscard.value && !Boolean(store.turn?.result?.conflict),
 )
 
 const canSubmit = computed(
@@ -276,6 +285,24 @@ async function stop(): Promise<void> {
 async function discard(): Promise<void> {
   await store.discardDraft(props.projectId)
   emit('discarded')
+}
+
+async function keep(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '该草稿未通过 AI 校验或尚未提交到正式时间线。保留后会直接写入正式文档，校验问题可能仍然存在；可用一次撤销回退。',
+      '保留草稿',
+      {
+        confirmButtonText: '保留草稿',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+  const result = await store.keepDraft(props.projectId)
+  if (result) emit('kept', result)
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -494,6 +521,9 @@ const artifactJson = computed(() => {
           <span class="ai-panel__keys">Enter 发送 · Shift+Enter 换行</span>
           <el-button v-if="store.running" size="small" :icon="VideoPause" @click="stop">
             停止
+          </el-button>
+          <el-button v-if="canKeep" size="small" text type="primary" @click="keep">
+            保留草稿
           </el-button>
           <el-button v-if="canDiscard" size="small" text type="danger" @click="discard">
             丢弃草稿

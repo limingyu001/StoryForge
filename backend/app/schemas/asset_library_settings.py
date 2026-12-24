@@ -24,6 +24,8 @@ class AssetLibraryAgentKeySettingsRead(BaseModel):
 class AssetLibrarySettingsRead(BaseModel):
     base_url: AssetLibraryBaseUrlSettingsRead
     agent_key: AssetLibraryAgentKeySettingsRead
+    verify_tls: bool = True
+    host_header: str = ""
     legacy_migrated_at: str | None = None
     updated_at: str | None = None
     apply_mode: Literal["hot"] = "hot"
@@ -36,6 +38,8 @@ class AssetLibrarySettingsUpdate(BaseModel):
     base_url: str | None = None
     agent_key: str | None = None
     clear_agent_key: bool = False
+    verify_tls: bool | None = None
+    host_header: str | None = None
 
 
 class AssetLibraryTestResult(BaseModel):

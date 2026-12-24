@@ -13,6 +13,7 @@ import {
   describeAssetLibraryTestFailure,
   isAssetLibraryDirty,
   validateAssetLibraryBaseUrl,
+  validateAssetLibraryHostHeader,
 } from '@/utils/assetLibrarySettings'
 
 function makeSettings(
@@ -38,14 +39,13 @@ const BASE_FORM = {
 }
 
 describe('在线素材库设置文案与来源', () => {
-  it('固定说明包含即时生效与部署级 .env 限制', () => {
+  it('固定说明包含即时生效与连接选项可编辑说明', () => {
     expect(ASSET_LIBRARY_HOT_APPLY_NOTICE).toBe('保存后即时生效，无需重启后端')
-    expect(ASSET_LIBRARY_ENV_NOTICE).toContain('TLS 校验')
+    expect(ASSET_LIBRARY_ENV_NOTICE).toContain('TLS 证书校验')
     expect(ASSET_LIBRARY_ENV_NOTICE).toContain('超时')
-    expect(ASSET_LIBRARY_ENV_NOTICE).toContain('Host 覆盖')
-    expect(ASSET_LIBRARY_ENV_NOTICE).toContain('.env')
-    expect(ASSET_LIBRARY_ENV_NOTICE).toContain('重启')
-    expect(ASSET_LIBRARY_ENV_NOTICE).toContain('本页不编辑')
+    expect(ASSET_LIBRARY_ENV_NOTICE).toContain('Host 头覆盖')
+    expect(ASSET_LIBRARY_ENV_NOTICE).toContain('连接选项')
+    expect(ASSET_LIBRARY_ENV_NOTICE).toContain('部署级配置')
   })
 
   it('把来源枚举映射为统一文案', () => {
@@ -228,5 +228,50 @@ describe('素材库地址校验与测试失败说明', () => {
     const empty = describeAssetLibraryTestFailure({ code: null, message: '' })
     expect(empty.title).toBe('AI Agent Key 不可用')
     expect(empty.detail.length).toBeGreaterThan(0)
+  })
+})
+
+describe('连接选项（Host 头与 TLS 校验）', () => {
+  it('只在 host_header / verify_tls 变化时提交', () => {
+    const changed = {
+      ...BASE_FORM,
+      hostHeader: ' storyforge.starring.asia ',
+      savedHostHeader: '',
+      verifyTls: false,
+      savedVerifyTls: true,
+    }
+    expect(buildAssetLibraryUpdatePayload(changed)).toEqual({
+      host_header: 'storyforge.starring.asia',
+      verify_tls: false,
+    })
+    expect(isAssetLibraryDirty(changed)).toBe(true)
+
+    expect(
+      buildAssetLibraryUpdatePayload({
+        ...BASE_FORM,
+        hostHeader: 'storyforge.starring.asia',
+        savedHostHeader: 'storyforge.starring.asia',
+        verifyTls: false,
+        savedVerifyTls: false,
+      }),
+    ).toEqual({})
+  })
+
+  it('Host 头为空表示清空，非法格式被拒绝', () => {
+    expect(
+      buildAssetLibraryUpdatePayload({
+        ...BASE_FORM,
+        hostHeader: '',
+        savedHostHeader: 'storyforge.starring.asia',
+      }),
+    ).toEqual({ host_header: '' })
+
+    expect(validateAssetLibraryHostHeader('')).toBe('')
+    expect(validateAssetLibraryHostHeader('storyforge.starring.asia')).toBe('')
+    expect(validateAssetLibraryHostHeader('127.0.0.1:8443')).toBe('')
+    expect(validateAssetLibraryHostHeader('https://storyforge.starring.asia')).not.toBe('')
+    expect(validateAssetLibraryHostHeader('evil.example\r\nX-Test: 1')).not.toBe('')
+    expect(validateAssetLibraryHostHeader('host/path')).not.toBe('')
+    expect(validateAssetLibraryHostHeader('host:99999')).not.toBe('')
   })
 })

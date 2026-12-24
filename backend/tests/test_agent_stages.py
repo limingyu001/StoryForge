@@ -426,15 +426,20 @@ def test_timeline_asr_generates_and_commits_subtitles_without_llm_guessing(
         session = store.get_or_create_session(db, project_id)
         job, _ = orchestrator.start_turn(db, project, session, text="剪掉废话，添加字幕")
         db.refresh(job)
-        assert job.status == ("completed" if recognition_status == "ok" else "partial"), job.error_message
+        # 字幕已提交时，个别句段识别为空只作为提醒，整轮仍算完成。
+        assert job.status == "completed", job.error_message
         result = json.loads(job.result_json)
         assert "subtitles" in result["committed_checkpoints"]
         assert "subtitles" not in llm.stage_calls
+        assert "subtitles" in result["completed_stages"]
         sequence = service.ensure_document(db, project).document.sequences[0]
         captions = [item for track in sequence.tracks if track.type == "subtitle" for item in track.items]
         assert [(item.timeline_start_ms, item.timeline_start_ms + item.duration_ms, item.text.content) for item in captions] == [(cue.start_ms, cue.end_ms, cue.text) for cue in cues]
         if recognition_status == "partial":
             assert "1 个句段识别失败" in result["warnings"]
+            assert result["advisories"] == ["1 个句段识别失败"]
+            assert "1 个句段识别失败" in result["human_summary"]
+            assert not any(stage["stage"] == "subtitles" for stage in result["stages"] if stage.get("issues"))
         else:
             before_video = next(track for track in sequence.tracks if track.type == "video")
             before_audio = next(track for track in sequence.tracks if track.type == "audio")

@@ -29,6 +29,7 @@ import { usePortrait } from '@/composables/usePortrait'
 import { useRecordingSession } from '@/composables/useRecordingSession'
 import { useAgentStore } from '@/stores/agent'
 import { useEditingStore } from '@/stores/editing'
+import type { AgentKeepDraftResult } from '@/types/agent'
 import {
   LAYOUT_RESIZE_STEP,
   clampLeftPanelWidth,
@@ -700,6 +701,21 @@ async function handleAgentCompleted(): Promise<void> {
   // A committed turn always lands on the formal document; reload so the stage
   // and timeline immediately show what AI submitted.
   await store.reload()
+}
+
+async function handleAgentKept(result: AgentKeepDraftResult): Promise<void> {
+  draftHidden.value = false
+  await store.reload()
+  if (!result.committed) {
+    ElMessage.info('草稿与正式文档一致，已直接收起。')
+    return
+  }
+  const issueNote = result.issues.length
+    ? `；仍有 ${result.issues.length} 项校验问题`
+    : ''
+  ElMessage.success(
+    `已按你的选择保留 AI 草稿并写入正式时间线${issueNote}；可用一次撤销回退。`,
+  )
 }
 
 function notifyFailure(): void {
@@ -1587,6 +1603,7 @@ function handleKeydown(event: KeyboardEvent): void {
               :selected-item-label="selectedItem ? selectedItemLabel : ''"
               :draft-mode="draftMode"
               @completed="handleAgentCompleted"
+              @kept="handleAgentKept"
               @toggle-draft="draftHidden = !draftHidden"
             />
           </MobileSheet>
@@ -1665,6 +1682,7 @@ function handleKeydown(event: KeyboardEvent): void {
             @delete="handleDelete"
             @unlink="handleUnlink"
             @agent-completed="handleAgentCompleted"
+            @kept="handleAgentKept"
             @toggle-draft="draftHidden = !draftHidden"
           />
         </aside>

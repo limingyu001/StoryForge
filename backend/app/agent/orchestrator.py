@@ -1590,16 +1590,13 @@ class TurnOrchestrator:
                 to_state="running",
             )
             if report.get("timeline_asr_partial"):
-                self._block_draft(
-                    db, job, stage=stage, artifact_id=artifact_id, state=state,
-                    validation={
-                        "issues": ["剪后音轨存在未识别成功的语音句段"],
-                        "warnings": list(validation["warnings"]),
-                        "reconcile": {},
-                    },
-                    message="已提交识别成功的字幕，其余语音句段待重新转录或人工校对",
-                )
-                return False
+                # 字幕识别已成功提交；个别 VAD 段的 ASR 结果为空（多为停顿/噪声）
+                # 只作为提醒降级告知，不能把已提交的阶段判成 blocked。
+                advisories = state.setdefault("advisories", [])
+                for warning in report.get("warnings") or []:
+                    text = str(warning).strip()
+                    if text and text not in advisories:
+                        advisories.append(text)
         return True
 
     def _maybe_resume_preview(
@@ -3454,6 +3451,11 @@ class TurnOrchestrator:
             human_summary += (
                 f"；已提交 {len(state['committed_checkpoints'])} 个 checkpoint"
             )
+        advisories = [
+            str(item) for item in state.get("advisories") or [] if str(item).strip()
+        ]
+        if advisories:
+            human_summary += "；" + "；".join(advisories)
         result = {
             "status": "completed",
             "completed_stages": list(state["completed_stages"]),
@@ -3467,6 +3469,7 @@ class TurnOrchestrator:
             "beats": reconcile.get("beats", []),
             "total_duration_ms": total_duration,
             "warnings": list(state["warnings"]),
+            "advisories": advisories,
             "human_summary": human_summary,
         }
         self.store.finish_job(

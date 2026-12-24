@@ -19,7 +19,10 @@ from app.api.deps import (
     get_model_settings_store,
 )
 from app.asset_library.client import AssetLibraryClient
-from app.asset_library.settings import validate_asset_library_base_url
+from app.asset_library.settings import (
+    validate_asset_library_base_url,
+    validate_asset_library_host_header,
+)
 from app.schemas.asset_library_settings import (
     AssetLibraryAgentKeySettingsRead,
     AssetLibraryBaseUrlSettingsRead,
@@ -58,6 +61,8 @@ def _to_dto(store) -> AssetLibrarySettingsRead:
             masked=mask_key(agent_key),
             source=_source(sources.get("agent_key")) if agent_key else "none",
         ),
+        verify_tls=data.get("verify_tls") is not False,
+        host_header=str(data.get("host_header") or ""),
         legacy_migrated_at=data.get("migrated_at"),
         updated_at=data.get("updated_at"),
         apply_mode="hot",
@@ -86,6 +91,8 @@ def update_asset_library_settings(
     current = store.snapshot().asset_library()
     base_url = str(current.get("base_url") or "")
     agent_key = str(current.get("agent_key") or "")
+    verify_tls = current.get("verify_tls") is not False
+    host_header = str(current.get("host_header") or "")
     sources = dict(current.get("sources") or {})
     if not sources.get("base_url"):
         sources["base_url"] = "settings" if base_url else "none"
@@ -124,10 +131,24 @@ def update_asset_library_settings(
             agent_key = raw_key
             sources["agent_key"] = "settings"
 
+    if payload.verify_tls is not None:
+        verify_tls = bool(payload.verify_tls)
+
+    if payload.host_header is not None:
+        try:
+            host_header = validate_asset_library_host_header(payload.host_header)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+
     store.save_asset_library(
         {
             "base_url": base_url,
             "agent_key": agent_key,
+            "verify_tls": verify_tls,
+            "host_header": host_header,
             "sources": sources,
             "migrated_at": current.get("migrated_at"),
             "updated_at": _now_iso(),

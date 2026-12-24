@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections.abc import Iterator
 from contextvars import ContextVar
@@ -111,19 +112,38 @@ class AssetLibraryClient:
             # Content-Length still describes the compressed body.
             "Accept-Encoding": "identity",
         }
-        if self.settings.asset_library_host_header:
-            headers["Host"] = self.settings.asset_library_host_header
+        host_header = self._host_header(config)
+        if host_header:
+            headers["Host"] = host_header
         if range_header:
             headers["Range"] = range_header
         return headers
 
-    def _new_client(self) -> httpx.Client:
+    def _host_header(self, config: AssetLibraryRuntimeConfig) -> str:
+        """Explicit ASSET_LIBRARY_HOST_HEADER env wins; otherwise stored settings."""
+
+        if os.environ.get("ASSET_LIBRARY_HOST_HEADER", "").strip():
+            return self.settings.asset_library_host_header
+        return config.host_header or self.settings.asset_library_host_header
+
+    def _verify_tls(self, config: AssetLibraryRuntimeConfig) -> bool:
+        """Explicit ASSET_LIBRARY_VERIFY_TLS env wins; otherwise stored settings."""
+
+        raw = os.environ.get("ASSET_LIBRARY_VERIFY_TLS", "").strip()
+        if raw:
+            return bool(self.settings.asset_library_verify_tls)
+        return config.verify_tls
+
+    def _new_client(
+        self, config: AssetLibraryRuntimeConfig | None = None
+    ) -> httpx.Client:
+        resolved = config or self.config
         options = {}
         if self._transport is not None:
             options["transport"] = self._transport
         return httpx.Client(
             timeout=self.settings.asset_library_timeout_seconds,
-            verify=self.settings.asset_library_verify_tls,
+            verify=self._verify_tls(resolved),
             follow_redirects=True,
             **options,
         )
@@ -174,7 +194,7 @@ class AssetLibraryClient:
                 "尚未配置在线素材库 AI Agent Key，请先保存 Agent Key",
             )
         try:
-            with self._new_client() as client:
+            with self._new_client(config) as client:
                 response = client.get(
                     self._url("/asset-types", config.base_url),
                     headers=self._headers(config),
@@ -229,7 +249,7 @@ class AssetLibraryClient:
         config = self._ensure_configured()
         self._ensure_time_left()
         try:
-            with self._new_client() as client:
+            with self._new_client(config) as client:
                 response = client.get(
                     self._url(path, config.base_url),
                     headers=self._headers(config),
@@ -280,7 +300,7 @@ class AssetLibraryClient:
         config = self._ensure_configured()
         self._ensure_time_left()
         url = self._url(f"/assets/{quote(asset_id)}/content", config.base_url)
-        client = self._new_client()
+        client = self._new_client(config)
         try:
             request = client.build_request(
                 "GET",
@@ -323,7 +343,7 @@ class AssetLibraryClient:
         chunks: list[bytes] = []
         total = 0
         try:
-            with self._new_client() as client:
+            with self._new_client(config) as client:
                 with client.stream(
                     "GET", url, headers=self._headers(config)
                 ) as response:
@@ -357,7 +377,7 @@ class AssetLibraryClient:
         chunks: list[bytes] = []
         total = 0
         try:
-            with self._new_client() as client:
+            with self._new_client(config) as client:
                 with client.stream(
                     "GET", url, headers=self._headers(config)
                 ) as response:

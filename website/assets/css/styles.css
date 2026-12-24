@@ -140,22 +140,40 @@ footer[id] {
   transition: transform 0.16s var(--ease), box-shadow 0.16s var(--ease), background-color 0.16s var(--ease);
 }
 
-.btn--download {
+.btn--primary {
   color: var(--ink-900);
   background-color: var(--note-yellow);
   background-image: var(--grain);
   box-shadow: 4px 4px 0 var(--ink-900);
 }
 
-.btn--download:hover {
+.btn--primary:hover {
   background-color: #f3d986;
   transform: translate(-2px, -2px);
   box-shadow: 6px 6px 0 var(--ink-900);
 }
 
-.btn--download:active {
+.btn--primary:active {
   transform: translate(2px, 2px);
   box-shadow: 1px 1px 0 var(--ink-900);
+}
+
+.btn--repo {
+  color: var(--ink-900);
+  background-color: var(--paper-100);
+  background-image: var(--grain);
+  box-shadow: 4px 4px 0 rgba(35, 28, 22, 0.72);
+}
+
+.btn--repo:hover {
+  background-color: #fffaf0;
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0 rgba(35, 28, 22, 0.72);
+}
+
+.btn--repo:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 rgba(35, 28, 22, 0.72);
 }
 
 .btn--small {
@@ -172,6 +190,11 @@ footer[id] {
   width: 19px;
   height: 19px;
   flex: none;
+}
+
+.btn__icon--github {
+  width: 18px;
+  height: 18px;
 }
 
 /* ---------- 顶部导航 ---------- */
@@ -265,6 +288,15 @@ footer[id] {
 
 .site-nav a:hover::after {
   transform: scaleX(1);
+}
+
+.site-nav a.site-nav__repo {
+  color: var(--thread-dark);
+}
+
+.site-nav a.site-nav__repo::after {
+  transform: scaleX(1);
+  opacity: 0.35;
 }
 
 .mobile-nav {
@@ -378,7 +410,7 @@ footer[id] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 16px 26px;
+  gap: 14px 16px;
 }
 
 .link-hand {
@@ -440,6 +472,77 @@ footer[id] {
   font-size: 11.5px;
   letter-spacing: 0.02em;
   color: rgba(252, 248, 238, 0.76);
+}
+
+.access-code {
+  padding: 2px 8px;
+  color: var(--thread-dark);
+  background: rgba(182, 58, 46, 0.08);
+  border: 1px dashed rgba(182, 58, 46, 0.48);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  line-height: 1.35;
+}
+
+.access-code--inline {
+  padding: 1px 6px;
+  font-size: 12.5px;
+  letter-spacing: 0.08em;
+}
+
+.quiet-link {
+  color: var(--ink-500);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: rgba(35, 28, 22, 0.35);
+  text-underline-offset: 2px;
+}
+
+.quiet-link:hover {
+  color: var(--ink-900);
+  text-decoration-color: currentColor;
+}
+
+.copy-btn {
+  appearance: none;
+  min-width: 44px;
+  padding: 4px 9px;
+  color: var(--ink-900);
+  background: var(--paper-50);
+  border: 1.5px solid var(--ink-900);
+  font-family: var(--font-body);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease), color 0.15s var(--ease), border-color 0.15s var(--ease), transform 0.15s var(--ease);
+}
+
+.copy-btn:hover {
+  color: var(--paper-50);
+  background: var(--ink-900);
+}
+
+.copy-btn:active {
+  transform: translateY(1px);
+}
+
+.copy-btn.is-copied {
+  color: #fff;
+  background: var(--success);
+  border-color: var(--success);
+}
+
+.copy-btn--tiny {
+  margin-left: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  vertical-align: middle;
 }
 
 /* HERO 拼贴 */
@@ -2407,8 +2510,21 @@ footer[id] {
   font-size: 12.5px;
 }
 
-.step__btn {
+.step__body .step__hint--quiet {
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.step__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
   margin: 4px 0 12px;
+}
+
+.step__actions .step__btn {
+  margin: 0;
 }
 
 .config-wrap {
@@ -2681,16 +2797,25 @@ footer[id] {
   font-size: 14px;
 }
 
-.final-note .btn {
-  margin: 0 auto;
+.final-note__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.final-note__actions .btn {
+  margin: 0;
 }
 
 .final-note__fine {
   display: block;
   margin-top: 14px;
-  color: var(--ink-500);
+  color: var(--ink-700);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.7;
 }
 
 .final-note__meta {
@@ -3179,11 +3304,15 @@ footer[id] {
   }
 
   .hero__actions {
-    gap: 14px 20px;
+    gap: 12px 14px;
   }
 
   .hero__tags {
-    margin-top: 24px;
+    margin-top: 22px;
+  }
+
+  .final-note__actions {
+    gap: 12px;
   }
 
   .hero__collage {

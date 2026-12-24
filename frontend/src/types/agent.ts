@@ -127,6 +127,18 @@ export interface AgentDraftTimeline {
   draft_revision: number | null
 }
 
+export interface AgentKeepDraftResult {
+  draft_id: string
+  project_id: string
+  kept: boolean
+  committed: boolean
+  revision: number
+  sequence_revision: number | null
+  changed_item_ids: string[]
+  warnings: string[]
+  issues: string[]
+}
+
 export interface AgentStoryboardBeat {
   id: string
   order: number

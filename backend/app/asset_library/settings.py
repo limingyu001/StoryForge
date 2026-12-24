@@ -13,6 +13,7 @@ read once by the first-start migration and never at runtime.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -36,6 +37,8 @@ SOURCE_SETTINGS = "settings"
 class AssetLibraryRuntimeConfig:
     base_url: str = ""
     agent_key: str = field(default="", repr=False)
+    verify_tls: bool = True
+    host_header: str = ""
     base_url_source: str = SOURCE_NONE
     agent_key_source: str = SOURCE_NONE
     legacy_migrated_at: str | None = None
@@ -56,6 +59,31 @@ class AssetLibraryRuntimeConfig:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+_HOST_HEADER_PATTERN = re.compile(r"^[A-Za-z0-9.\-]+(?::[0-9]{1,5})?$")
+
+
+def validate_asset_library_host_header(value: str | None) -> str:
+    """Validate the optional Host override used for IP direct connections.
+
+    Empty is allowed (means "use the host in base_url"). Only a bare hostname
+    or hostname:port is accepted; schemes, paths, whitespace and CR/LF are
+    rejected so the value cannot inject extra headers.
+    """
+
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) > 255:
+        raise ValueError("Host 头不能超过 255 个字符")
+    if not _HOST_HEADER_PATTERN.fullmatch(text):
+        raise ValueError("Host 头格式不正确，只填写主机名（可带 :端口），不要带协议或路径")
+    if ":" in text:
+        port = int(text.rsplit(":", 1)[1])
+        if port < 1 or port > 65535:
+            raise ValueError("Host 头中的端口必须在 1-65535 之间")
+    return text
 
 
 def validate_asset_library_base_url(value: str | None) -> str:
@@ -101,6 +129,8 @@ def current_asset_library_config() -> AssetLibraryRuntimeConfig:
     return AssetLibraryRuntimeConfig(
         base_url=str(raw.get("base_url") or ""),
         agent_key=str(raw.get("agent_key") or ""),
+        verify_tls=raw.get("verify_tls") is not False,
+        host_header=str(raw.get("host_header") or ""),
         base_url_source=str(sources.get("base_url") or SOURCE_NONE),
         agent_key_source=str(sources.get("agent_key") or SOURCE_NONE),
         legacy_migrated_at=raw.get("migrated_at"),
@@ -174,9 +204,23 @@ def migrate_legacy_asset_library(
         agent_key = env_key
         sources["agent_key"] = SOURCE_ENV_MIGRATION
 
+    env_verify_raw = getattr(settings, "asset_library_verify_tls", None)
+    env_host_raw = getattr(settings, "asset_library_host_header", "")
+    env_verify = env_verify_raw if isinstance(env_verify_raw, bool) else True
+    try:
+        env_host = validate_asset_library_host_header(
+            env_host_raw if isinstance(env_host_raw, str) else ""
+        )
+    except ValueError as exc:
+        logger.warning(
+            "Legacy ASSET_LIBRARY_HOST_HEADER is invalid (%s); ignoring it", exc
+        )
+        env_host = ""
     payload["asset_library"] = {
         "base_url": base_url,
         "agent_key": agent_key,
+        "verify_tls": env_verify,
+        "host_header": env_host,
         "sources": sources,
         "migrated_at": now,
         "updated_at": now,
@@ -200,4 +244,5 @@ __all__ = [
     "current_asset_library_config",
     "migrate_legacy_asset_library",
     "validate_asset_library_base_url",
+    "validate_asset_library_host_header",
 ]

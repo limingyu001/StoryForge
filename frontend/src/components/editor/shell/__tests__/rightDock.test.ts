@@ -107,6 +107,84 @@ describe('RightDock', () => {
     expect(html).not.toContain('AI 正在工作')
   })
 
+  it('offers both keep-draft and discard-draft after a failed validation', async () => {
+    const html = await render({ ...base, projectId: 'p1' }, () => {
+      const agent = useAgentStore()
+      agent.turn = {
+        turn_id: 't2',
+        project_id: 'p1',
+        session_id: 's1',
+        status: 'partial',
+        stage: null,
+        draft_id: 'drf_keep',
+        input: {},
+        result: { human_summary: '粗剪校验未通过，草稿未提交' },
+        error_code: 'AGENT_STAGE_BLOCKED',
+        error_message: null,
+        tokens_in: 0,
+        tokens_out: 0,
+        cost_usd: 0,
+        model: '',
+        prompt_version: '',
+        started_at: null,
+        finished_at: null,
+        updated_at: null,
+      }
+      agent.draftProject = {
+        project_id: 'p1',
+        project_name: '港口黄昏',
+        schema_version: 1,
+        revision: 1,
+        assets: [],
+        fonts: [],
+        text_styles: [],
+        sequences: [],
+      } as never
+      agent.draftRevision = 2
+    })
+    expect(html).toContain('保留草稿')
+    expect(html).toContain('丢弃草稿')
+  })
+
+  it('hides keep-draft on a revision conflict so concurrent edits are not overwritten', async () => {
+    const html = await render({ ...base, projectId: 'p1' }, () => {
+      const agent = useAgentStore()
+      agent.turn = {
+        turn_id: 't3',
+        project_id: 'p1',
+        session_id: 's1',
+        status: 'partial',
+        stage: null,
+        draft_id: 'drf_conflict',
+        input: {},
+        result: { conflict: { changed: [] } },
+        error_code: 'AGENT_STAGE_BLOCKED',
+        error_message: null,
+        tokens_in: 0,
+        tokens_out: 0,
+        cost_usd: 0,
+        model: '',
+        prompt_version: '',
+        started_at: null,
+        finished_at: null,
+        updated_at: null,
+      }
+      agent.draftProject = {
+        project_id: 'p1',
+        project_name: '港口黄昏',
+        schema_version: 1,
+        revision: 1,
+        assets: [],
+        fonts: [],
+        text_styles: [],
+        sequences: [],
+      } as never
+      agent.draftRevision = 2
+    })
+    expect(html).toContain('丢弃草稿')
+    expect(html).not.toContain('保留草稿')
+  })
+
   it('carries the draft switch inside the AI panel instead of a top banner', async () => {
     const html = await render({ ...base, projectId: 'p1' }, () => {
       const agent = useAgentStore()

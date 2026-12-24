@@ -555,9 +555,13 @@ def test_step_limit_keeps_draft_for_preview(
 
         artifact = db.query(DirectorArtifact).one()
         assert artifact.status == "blocked"
-        # The formal document still has no storyboard.
+        # The formal document still has no storyboard until the user keeps it.
         loaded = service.ensure_document(db, project)
         assert loaded.document.storyboards == []
+        kept = service.keep_draft(db, project, draft.draft_id)
+        assert kept.committed is True
+        loaded = service.ensure_document(db, project)
+        assert len(loaded.document.storyboards) == 1
         service.discard_draft(project_id, draft.draft_id)
 
 

@@ -435,3 +435,126 @@ def test_draft_api_reads_and_discard(
         f"/api/projects/{project_id}/agent/drafts/{draft.draft_id}/timeline"
     )
     assert missing.status_code == 404
+
+
+def test_keep_draft_applies_unvalidated_draft_and_records_undo(
+    sqlite_factory, storage, project_media, analysis_run, editing_service, monkeypatch
+) -> None:
+    project_id, _ = project_media
+    asset_id, _, meta_revision, _ = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        draft = editing_service.create_draft(db, project)
+        editing_service.apply_draft_operations(
+            project_id, draft.draft_id, [_add_operation(asset_id)]
+        )
+
+    def boom(*args, **kwargs):
+        raise EditingValidationError(["校验未通过：示例问题"])
+
+    monkeypatch.setattr("app.editing.drafts.validate_document", boom)
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        commit = editing_service.keep_draft(db, project, draft.draft_id)
+        loaded = editing_service.ensure_document(db, project)
+    assert commit.committed is True
+    assert commit.revision == meta_revision + 1
+    assert commit.issues == ["校验未通过：示例问题"]
+    assert len(_items(loaded.document)) == 1
+    assert loaded.document.meta.last_write.actor == "user"
+    assert loaded.document.meta.last_write.result["operation"] == "keep_draft"
+    assert list(storage.editing_undo_dir(project_id).glob("*.json"))
+
+
+def test_keep_draft_still_rejects_revision_conflict(
+    sqlite_factory, storage, project_media, analysis_run, editing_service
+) -> None:
+    project_id, _ = project_media
+    asset_id, sequence_id, _, sequence_revision = _bootstrap(
+        editing_service, sqlite_factory, project_id
+    )
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        draft = editing_service.create_draft(db, project)
+        editing_service.apply_draft_operations(
+            project_id, draft.draft_id, [_add_operation(asset_id)]
+        )
+
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        editing_service.add_item(
+            db,
+            project,
+            sequence_id,
+            AddItemRequest(
+                asset_id=asset_id,
+                source_out_ms=1000,
+                link_audio=False,
+                expected_revision=sequence_revision,
+            ),
+        )
+
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        with pytest.raises(EditingDraftConflictError):
+            editing_service.keep_draft(db, project, draft.draft_id)
+    assert editing_service.get_draft(project_id, draft.draft_id).draft_revision == 1
+
+
+def test_draft_api_keep_applies_draft_and_clears_session(
+    api_client, sqlite_factory, project_media, analysis_run
+) -> None:
+    from app.agent.models import DirectorSession
+    from app.agent.store import AgentStore
+
+    project_id, _ = project_media
+    full = api_client.get(f"/api/projects/{project_id}/editing")
+    assert full.status_code == 200, full.text
+    asset_id = full.json()["assets"][0]["id"]
+    sequence_id = full.json()["sequences"][0]["id"]
+
+    base = f"/api/projects/{project_id}/agent"
+    session_response = api_client.post(f"{base}/sessions")
+    assert session_response.status_code == 200, session_response.text
+    session_id = session_response.json()["session_id"]
+
+    service = api_client.editing_service
+    with sqlite_factory() as db:
+        project = db.get(Project, project_id)
+        draft = service.create_draft(db, project, session_id=session_id)
+    step = service.apply_draft_operations(
+        project_id, draft.draft_id, [_add_operation(asset_id)]
+    )
+    item_id = step.created_items[0].id
+    with sqlite_factory() as db:
+        session = db.get(DirectorSession, session_id)
+        AgentStore().update_session_state(
+            db, session, active_draft_id=draft.draft_id
+        )
+
+    kept = api_client.post(f"{base}/drafts/{draft.draft_id}/keep")
+    assert kept.status_code == 200, kept.text
+    payload = kept.json()
+    assert payload["kept"] is True
+    assert payload["committed"] is True
+    assert payload["issues"] == []
+
+    timeline = api_client.get(
+        f"/api/projects/{project_id}/editing/sequences/{sequence_id}/timeline"
+    )
+    assert timeline.status_code == 200, timeline.text
+    items = [
+        item
+        for track in timeline.json()["tracks"]
+        for item in track["items"]
+    ]
+    assert any(item["id"] == item_id for item in items)
+    assert (
+        api_client.get(f"{base}/drafts/{draft.draft_id}/timeline").status_code
+        == 404
+    )
+    session_after = api_client.get(f"{base}/sessions/{session_id}")
+    assert session_after.status_code == 200
+    assert session_after.json()["active_draft_id"] is None

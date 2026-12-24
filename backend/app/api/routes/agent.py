@@ -11,10 +11,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.agent.models import DirectorJob
+from app.agent.models import DirectorJob, DirectorSession
 from app.agent.operation_registry import operation_registry
 from app.agent.orchestrator import TurnOrchestrator
 from app.agent.store import TERMINAL_TURN_STATES, AgentStore
+from app.core.exceptions import EditingDraftNotFoundError
 from app.api.deps import (
     get_agent_store,
     get_editing_service,
@@ -64,6 +65,30 @@ def _require_project(project_id: str, db: Session, service: ProjectService):
     return service.get_project(db, project_id)
 
 
+def _reconcile_stale_draft(
+    db: Session,
+    session: DirectorSession,
+    store: AgentStore,
+    editing_service: EditingService,
+) -> None:
+    """Clear a session's draft reference when the in-process draft is gone.
+
+    Drafts live only in backend memory (TTL or process restart drops them),
+    while director_sessions keeps the last active_draft_id. Without this the
+    frontend keeps offering 保留/丢弃草稿 for a draft the server no longer has.
+    """
+
+    draft_id = session.active_draft_id
+    if not draft_id:
+        return
+    try:
+        editing_service.get_draft(session.project_id, draft_id)
+    except EditingDraftNotFoundError:
+        store.update_session_state(
+            db, session, active_draft_id=None, replace_draft=True
+        )
+
+
 # --- Sessions / turns -----------------------------------------------------
 
 
@@ -73,9 +98,11 @@ def create_session(
     db: Session = Depends(get_db),
     project_service: ProjectService = Depends(get_project_service),
     store: AgentStore = Depends(get_agent_store),
+    editing_service: EditingService = Depends(get_editing_service),
 ) -> AgentSessionRead:
     _require_project(project_id, db, project_service)
     session = store.get_or_create_session(db, project_id)
+    _reconcile_stale_draft(db, session, store, editing_service)
     return AgentSessionRead(**store.session_read(session))
 
 
@@ -86,9 +113,11 @@ def get_session(
     db: Session = Depends(get_db),
     project_service: ProjectService = Depends(get_project_service),
     store: AgentStore = Depends(get_agent_store),
+    editing_service: EditingService = Depends(get_editing_service),
 ) -> AgentSessionRead:
     _require_project(project_id, db, project_service)
     session = store.get_session(db, project_id, session_id)
+    _reconcile_stale_draft(db, session, store, editing_service)
     return AgentSessionRead(**store.session_read(session))
 
 
@@ -424,4 +453,85 @@ def discard_draft(
         "draft_id": draft.draft_id,
         "project_id": draft.project_id,
         "discarded": True,
+    }
+
+
+@router.post("/drafts/{draft_id}/keep", response_model=dict)
+def keep_draft(
+    project_id: str,
+    draft_id: str,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+    editing_service: EditingService = Depends(get_editing_service),
+    store: AgentStore = Depends(get_agent_store),
+) -> dict[str, Any]:
+    """Manually apply a validation-failed AI draft to the formal document."""
+
+    project = project_service.get_project(db, project_id)
+    draft = editing_service.get_draft(project_id, draft_id)
+    session_id = draft.session_id
+    turn_id = draft.turn_id
+    commit = editing_service.keep_draft(db, project, draft_id)
+
+    if session_id:
+        session = db.get(DirectorSession, session_id)
+        if session is not None and session.active_draft_id == draft_id:
+            store.update_session_state(
+                db,
+                session,
+                active_draft_id=None,
+                replace_draft=True,
+            )
+
+    if turn_id:
+        job = db.get(DirectorJob, turn_id)
+        if (
+            job is not None
+            and job.project_id == project_id
+            and job.draft_id == draft_id
+        ):
+            try:
+                result = json.loads(job.result_json or "{}")
+            except (TypeError, ValueError):
+                result = {}
+            if not isinstance(result, dict):
+                result = {}
+            result.update(
+                {
+                    "draft_kept": True,
+                    "kept_draft_id": draft_id,
+                    "kept_revision": commit.revision,
+                }
+            )
+            store.update_job(
+                db,
+                job,
+                draft_id=None,
+                result_json=json.dumps(result, ensure_ascii=False),
+            )
+            store.append_event(
+                db,
+                job_id=job.id,
+                event="draft.kept",
+                payload={
+                    "draft_id": draft_id,
+                    "revision": commit.revision,
+                    "committed": commit.committed,
+                    "issues": commit.issues,
+                },
+                from_state=job.status,
+                to_state=job.status,
+            )
+
+    editing_service.discard_draft(project_id, draft_id)
+    return {
+        "draft_id": draft_id,
+        "project_id": project_id,
+        "kept": True,
+        "committed": commit.committed,
+        "revision": commit.revision,
+        "sequence_revision": commit.sequence_revision,
+        "changed_item_ids": commit.changed_item_ids,
+        "warnings": commit.warnings,
+        "issues": commit.issues,
     }

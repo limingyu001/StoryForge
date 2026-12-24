@@ -11,6 +11,7 @@ import {
   getAgentTurn,
   getDraftProject,
   getDraftTimeline,
+  keepAgentDraft,
   sendAgentMessage,
 } from '@/api/agent'
 import { extractErrorMessage } from '@/api/client'
@@ -18,6 +19,7 @@ import type {
   AgentArtifact,
   AgentDraftTimeline,
   AgentEvent,
+  AgentKeepDraftResult,
   AgentSession,
   AgentStoryboardBeat,
   AgentTurn,
@@ -73,6 +75,9 @@ export const useAgentStore = defineStore('agent', () => {
   const draftId = computed(() => {
     // A completed/cancelled/failed turn has already released its draft.
     if (['completed', 'cancelled', 'failed'].includes(status.value)) return null
+    // After a manual discard/keep or TTL expiry the server no longer has the
+    // draft; do not keep offering actions against a stale draft id.
+    if (!draftTimeline.value && !draftProject.value) return null
     return turn.value?.draft_id ?? session.value?.active_draft_id ?? null
   })
   const pendingQuestion = computed(() => {
@@ -352,8 +357,12 @@ export const useAgentStore = defineStore('agent', () => {
         timelineResult.status === 'rejected' &&
         !['completed', 'cancelled', 'failed'].includes(nextTurn.status)
       ) {
-        error.value = 'AI 草稿已过期或已被丢弃，请重新发起。'
-        if (session.value) session.value.active_draft_id = null
+        // 服务端会话已清理悬空引用时不重复报错（草稿失效，但已提交阶段仍在正式时间线里）。
+        const advertised = session.value?.active_draft_id === currentDraft
+        if (advertised) {
+          error.value = 'AI 草稿已过期或已被丢弃，请重新发起。'
+          session.value!.active_draft_id = null
+        }
       }
     }
   }
@@ -413,10 +422,7 @@ export const useAgentStore = defineStore('agent', () => {
     if (!current) return
     try {
       await discardAgentDraft(id, current)
-      draftTimeline.value = null
-      draftProject.value = null
-      draftRevision.value = null
-      if (session.value) session.value.active_draft_id = null
+      dropDraftState(current)
       chat.value.push({
         id: `s-${Date.now()}`,
         role: 'system',
@@ -424,7 +430,62 @@ export const useAgentStore = defineStore('agent', () => {
         at: nowIso(),
       })
     } catch (reason) {
+      if ((reason as { response?: { status?: number } })?.response?.status === 404) {
+        dropDraftState(current)
+        error.value = 'AI 草稿已过期或服务已重启，已自动收起。'
+        return
+      }
       error.value = extractErrorMessage(reason)
+    }
+  }
+
+  async function keepDraft(id: string): Promise<AgentKeepDraftResult | null> {
+    const current = draftId.value
+    if (!current) return null
+    error.value = null
+    try {
+      const result = await keepAgentDraft(id, current)
+      if (turn.value && turn.value.draft_id === current) {
+        turn.value = {
+          ...turn.value,
+          result: {
+            ...(turn.value.result ?? {}),
+            draft_kept: true,
+            kept_revision: result.revision,
+          },
+        }
+      }
+      dropDraftState(current)
+      const issueNote = result.issues.length
+        ? `；仍有 ${result.issues.length} 项校验问题`
+        : ''
+      chat.value.push({
+        id: `s-${Date.now()}`,
+        role: 'system',
+        text: result.committed
+          ? `已保留 AI 草稿并写入正式时间线（r${result.revision}），可撤销一次${issueNote}。`
+          : '草稿与正式文档一致，已直接收起。',
+        at: nowIso(),
+      })
+      return result
+    } catch (reason) {
+      if ((reason as { response?: { status?: number } })?.response?.status === 404) {
+        dropDraftState(current)
+        error.value = 'AI 草稿已过期或服务已重启，已自动收起。'
+        return null
+      }
+      error.value = extractErrorMessage(reason)
+      return null
+    }
+  }
+
+  function dropDraftState(releasedId: string): void {
+    draftTimeline.value = null
+    draftProject.value = null
+    draftRevision.value = null
+    if (session.value) session.value.active_draft_id = null
+    if (turn.value && turn.value.draft_id === releasedId) {
+      turn.value = { ...turn.value, draft_id: null }
     }
   }
 
@@ -456,5 +517,6 @@ export const useAgentStore = defineStore('agent', () => {
     pollTurn,
     cancel,
     discardDraft,
+    keepDraft,
   }
 })

@@ -8,7 +8,7 @@ import type {
 export const ASSET_LIBRARY_HOT_APPLY_NOTICE = '保存后即时生效，无需重启后端'
 
 export const ASSET_LIBRARY_ENV_NOTICE =
-  'TLS 校验、超时与 Host 覆盖仍是部署级 .env 配置，修改需重启后端，本页不编辑。'
+  'Host 头覆盖与 TLS 证书校验可在本页「连接选项」中配置，保存后即时生效；超时与缓存仍是部署级配置。'
 
 export const ASSET_LIBRARY_AGENT_KEY_NOT_CONFIGURED = 'ASSET_LIBRARY_AGENT_KEY_NOT_CONFIGURED'
 export const ASSET_LIBRARY_BASE_URL_NOT_CONFIGURED = 'ASSET_LIBRARY_BASE_URL_NOT_CONFIGURED'
@@ -19,6 +19,10 @@ export interface AssetLibraryFormInput {
   agentKeyInput: string
   clearAgentKey: boolean
   savedAgentKeyConfigured: boolean
+  hostHeader?: string
+  savedHostHeader?: string
+  verifyTls?: boolean
+  savedVerifyTls?: boolean
 }
 
 export type AssetLibraryStatusTone = 'set' | 'partial' | 'unset'
@@ -93,6 +97,18 @@ export function buildAssetLibraryUpdatePayload(
     payload.clear_agent_key = true
   }
 
+  const nextHostHeader = (input.hostHeader ?? '').trim()
+  const savedHostHeader = (input.savedHostHeader ?? '').trim()
+  if (nextHostHeader !== savedHostHeader) {
+    payload.host_header = nextHostHeader
+  }
+
+  const nextVerifyTls = input.verifyTls ?? true
+  const savedVerifyTls = input.savedVerifyTls ?? true
+  if (nextVerifyTls !== savedVerifyTls) {
+    payload.verify_tls = nextVerifyTls
+  }
+
   return payload
 }
 
@@ -106,6 +122,23 @@ export function validateAssetLibraryBaseUrl(value: string): string {
   if (!trimmed) return ''
   if (/\s/.test(trimmed) || !/^https?:\/\/[^/?#\s]+/i.test(trimmed)) {
     return '素材库地址需要以 http:// 或 https:// 开头'
+  }
+  return ''
+}
+
+/** Host 头只允许主机名（可带 :端口），不能包含协议、路径或空白。 */
+export function validateAssetLibraryHostHeader(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  if (trimmed.length > 255) return 'Host 头不能超过 255 个字符'
+  if (!/^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(trimmed)) {
+    return 'Host 头格式不正确，只填写主机名（可带 :端口），不要带协议或路径'
+  }
+  if (trimmed.includes(':')) {
+    const port = Number(trimmed.slice(trimmed.lastIndexOf(':') + 1))
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return 'Host 头中的端口必须在 1-65535 之间'
+    }
   }
   return ''
 }

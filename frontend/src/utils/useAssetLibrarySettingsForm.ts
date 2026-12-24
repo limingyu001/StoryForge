@@ -10,6 +10,7 @@ import {
   describeAssetLibraryTestFailure,
   isAssetLibraryDirty,
   validateAssetLibraryBaseUrl,
+  validateAssetLibraryHostHeader,
 } from '@/utils/assetLibrarySettings'
 
 /**
@@ -20,6 +21,8 @@ export function useAssetLibrarySettingsForm() {
   const store = useAssetLibrarySettingsStore()
 
   const baseUrl = ref('')
+  const hostHeader = ref('')
+  const verifyTls = ref(true)
   const agentKeyInput = ref('')
   const clearAgentKey = ref(false)
   const saveNotice = ref('')
@@ -28,6 +31,8 @@ export function useAssetLibrarySettingsForm() {
   function syncFromSettings(settings: AssetLibrarySettings | null): void {
     if (!settings) return
     baseUrl.value = settings.base_url.value ?? ''
+    hostHeader.value = settings.host_header ?? ''
+    verifyTls.value = settings.verify_tls !== false
     agentKeyInput.value = ''
     clearAgentKey.value = false
     saveErrorLocal.value = ''
@@ -43,11 +48,17 @@ export function useAssetLibrarySettingsForm() {
   )
 
   const savedBaseUrl = computed(() => store.settings?.base_url.value ?? '')
+  const savedHostHeader = computed(() => store.settings?.host_header ?? '')
+  const savedVerifyTls = computed(() => store.settings?.verify_tls !== false)
   const savedKeyConfigured = computed(() => Boolean(store.settings?.agent_key.configured))
 
   const formInput = computed(() => ({
     baseUrl: baseUrl.value,
     savedBaseUrl: savedBaseUrl.value,
+    hostHeader: hostHeader.value,
+    savedHostHeader: savedHostHeader.value,
+    verifyTls: verifyTls.value,
+    savedVerifyTls: savedVerifyTls.value,
     agentKeyInput: agentKeyInput.value,
     clearAgentKey: clearAgentKey.value,
     savedAgentKeyConfigured: savedKeyConfigured.value,
@@ -130,6 +141,15 @@ export function useAssetLibrarySettingsForm() {
       }
     }
 
+    if (payload.host_header) {
+      const hostError = validateAssetLibraryHostHeader(payload.host_header)
+      if (hostError) {
+        saveErrorLocal.value = hostError
+        ElMessage.error(hostError)
+        return
+      }
+    }
+
     const saved = await store.saveSettings(payload)
     if (!saved) {
       const message = store.saveError || '保存失败'
@@ -152,6 +172,8 @@ export function useAssetLibrarySettingsForm() {
 
   return {
     baseUrl,
+    hostHeader,
+    verifyTls,
     agentKeyInput,
     clearAgentKey,
     saveNotice,

@@ -30,6 +30,8 @@ def empty_asset_library() -> dict[str, Any]:
     return {
         "base_url": "",
         "agent_key": "",
+        "verify_tls": True,
+        "host_header": "",
         "sources": {"base_url": "none", "agent_key": "none"},
         "migrated_at": None,
         "updated_at": None,
@@ -79,8 +81,16 @@ def normalize_asset_library(payload: Any) -> dict[str, Any]:
     agent_key = str(payload.get("agent_key") or "").strip()
     raw_sources = payload.get("sources")
     sources = raw_sources if isinstance(raw_sources, dict) else {}
+    raw_verify = payload.get("verify_tls")
+    verify_tls = raw_verify if isinstance(raw_verify, bool) else True
+    raw_host = payload.get("host_header")
+    host_header = str(raw_host or "").strip() if isinstance(raw_host, str) else ""
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in host_header):
+        host_header = ""
     base["base_url"] = base_url
     base["agent_key"] = agent_key
+    base["verify_tls"] = verify_tls
+    base["host_header"] = host_header
     base["sources"] = {
         "base_url": _normalize_source(
             sources.get("base_url"), has_value=bool(base_url)

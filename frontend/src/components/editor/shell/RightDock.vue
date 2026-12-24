@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import AgentPanel from '@/components/editor/AgentPanel.vue'
 import InspectorHost, { type InspectorTab } from '@/components/editor/InspectorHost.vue'
 import { useAgentStore } from '@/stores/agent'
+import type { AgentKeepDraftResult } from '@/types/agent'
 import type { EditingAsset, EditingItem, TrackType } from '@/types/editing'
 import {
   RIGHT_DOCK_DEFAULT_RATIO,
@@ -36,6 +37,7 @@ const emit = defineEmits<{
   (event: 'delete'): void
   (event: 'unlink'): void
   (event: 'agent-completed'): void
+  (event: 'kept', result: AgentKeepDraftResult): void
   (event: 'toggle-draft'): void
 }>()
 
@@ -129,6 +131,7 @@ onBeforeUnmount(stopDragging)
           :selected-item-label="selectedItemLabel"
           :draft-mode="draftMode"
           @completed="emit('agent-completed')"
+          @kept="emit('kept', $event)"
           @toggle-draft="emit('toggle-draft')"
         />
       </div>

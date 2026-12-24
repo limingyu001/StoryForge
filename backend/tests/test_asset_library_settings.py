@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -862,3 +863,98 @@ def test_model_source_backfill_and_put_marks_settings_preserving_asset(
     assert stored["purposes"]["editor"]["api_key"] == "sk-editor-key-bbbb"
     assert stored["asset_library"]["base_url"] == "https://changed.example/api/v1"
     assert stored["asset_library"]["agent_key"] == DEFAULT_AGENT_KEY
+
+
+# --- Connection options (Host header / TLS verification) ------------------
+
+
+def test_migration_carries_tls_and_host_header_from_legacy_env(tmp_path) -> None:
+    path = tmp_path / "model_settings.json"
+    path.write_text(json.dumps({"purposes": {}}), encoding="utf-8")
+    settings = SimpleNamespace(
+        asset_library_base_url="https://8.156.41.171:8443/storyforge/api/v1",
+        asset_library_agent_key="sk-legacy-key-4444",
+        asset_library_verify_tls=False,
+        asset_library_host_header="storyforge.starring.asia",
+    )
+    store = ModelSettingsStore(path)
+
+    assert migrate_legacy_asset_library(store, settings) is True
+    library = store.load()["asset_library"]
+    assert library["verify_tls"] is False
+    assert library["host_header"] == "storyforge.starring.asia"
+
+
+def test_connection_options_roundtrip_and_validation(asset_env, api_client) -> None:
+    initial = api_client.get("/api/settings/asset-library")
+    assert initial.status_code == 200
+    assert initial.json()["verify_tls"] is True
+    assert initial.json()["host_header"] == ""
+
+    updated = api_client.put(
+        "/api/settings/asset-library",
+        json={"verify_tls": False, "host_header": " storyforge.starring.asia "},
+    )
+    assert updated.status_code == 200, updated.text
+    body = updated.json()
+    assert body["verify_tls"] is False
+    assert body["host_header"] == "storyforge.starring.asia"
+    stored = json.loads(asset_env.read_text(encoding="utf-8"))["asset_library"]
+    assert stored["verify_tls"] is False
+    assert stored["host_header"] == "storyforge.starring.asia"
+
+    # Omitting the fields keeps the stored values.
+    kept = api_client.put(
+        "/api/settings/asset-library",
+        json={"base_url": None, "agent_key": None},
+    )
+    assert kept.status_code == 200
+    assert kept.json()["verify_tls"] is False
+    assert kept.json()["host_header"] == "storyforge.starring.asia"
+
+    rejected = api_client.put(
+        "/api/settings/asset-library",
+        json={"host_header": "https://storyforge.starring.asia/path"},
+    )
+    assert rejected.status_code == 422
+    assert json.loads(asset_env.read_text(encoding="utf-8"))["asset_library"]["host_header"] == (
+        "storyforge.starring.asia"
+    )
+
+    cleared = api_client.put(
+        "/api/settings/asset-library",
+        json={"host_header": ""},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["host_header"] == ""
+
+
+def test_client_uses_saved_host_header_and_verify_tls(
+    asset_env, api_client, monkeypatch
+) -> None:
+    monkeypatch.delenv("ASSET_LIBRARY_HOST_HEADER", raising=False)
+    monkeypatch.delenv("ASSET_LIBRARY_VERIFY_TLS", raising=False)
+    saved = api_client.put(
+        "/api/settings/asset-library",
+        json={
+            "base_url": "https://8.156.41.171:8443/storyforge/api/v1",
+            "verify_tls": False,
+            "host_header": "storyforge.starring.asia",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+
+    seen: dict[str, str | None] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["host"] = request.headers.get("host")
+        return httpx.Response(200, json={"data": {"types": []}})
+
+    client = _install_mock_client(api_client, handler)
+    result = client.test_connection()
+    assert result["ok"] is True
+    assert seen["host"] == "storyforge.starring.asia"
+    assert client.config.verify_tls is False
+    assert client.config.host_header == "storyforge.starring.asia"
+    assert client._verify_tls(client.config) is False
+    assert client._host_header(client.config) == "storyforge.starring.asia"

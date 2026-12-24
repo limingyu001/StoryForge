@@ -211,7 +211,7 @@ S1 把创作选择和数值排程分开：LLM 只负责为每个 beat 选择素�
   - `partial`：部分阶段已提交，当前阶段未完成；
   - `failed`：无法继续；
   - `cancelled`：用户取消。
-  草稿保留供预览/丢弃，已提交的早期 checkpoint 保留。
+  草稿保留供预览/丢弃/人工保留：用户可点“保留草稿”，绕过阶段校验把未提交草稿写入正式时间线（记一次撤销点；修订冲突仍会拒绝，避免覆盖并发编辑）。已提交的早期 checkpoint 保留。
 - 导演 `ask_user` 与剪辑反馈都写入事件，前端可展示问题并提交答案。
 - 重建轮次中，改顺序、删错场景、修正叙事逻辑由导演和 S1 完成；`fine_cut.enabled`
   的持久化默认值不会单独启动 S2。只有用户额外明确要求修剪、节奏、转场或变速
@@ -272,6 +272,7 @@ GET  /drafts/{draft_id}/project
 GET  /drafts/{draft_id}/brief
 GET  /drafts/{draft_id}/timeline
 POST /drafts/{draft_id}/discard
+POST /drafts/{draft_id}/keep           # 用户人工保留未通过校验的草稿并写入正式时间线
 ```
 
 草稿读接口返回与正式文档相同的 DTO，额外带 `draft_revision`。

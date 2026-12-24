@@ -3,6 +3,7 @@ import type {
   AgentArtifact,
   AgentDraftTimeline,
   AgentEventsResponse,
+  AgentKeepDraftResult,
   AgentMessagePayload,
   AgentSession,
   AgentTurn,
@@ -98,4 +99,14 @@ export async function getDraftProject(
 
 export async function discardAgentDraft(projectId: string, draftId: string): Promise<void> {
   await apiClient.post(`${base(projectId)}/drafts/${draftId}/discard`)
+}
+
+export async function keepAgentDraft(
+  projectId: string,
+  draftId: string,
+): Promise<AgentKeepDraftResult> {
+  const { data } = await apiClient.post<AgentKeepDraftResult>(
+    `${base(projectId)}/drafts/${draftId}/keep`,
+  )
+  return data
 }
