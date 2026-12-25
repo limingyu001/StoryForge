@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
-import { getMediaContentUrl } from '@/api/projects'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { useMediaProxyStatuses } from '@/composables/useMediaProxyStatuses'
 import WallNoteSticker from '@/components/story/WallNoteSticker.vue'
 import { ORIENTATION_ASPECT, type MediaFile, type Project } from '@/types/project'
 import { formatShortDate, getProjectMediaCount } from '@/utils/format'
@@ -25,6 +25,8 @@ const props = defineProps<{
   project: Project
   spec: NoteSpec
 }>()
+
+const { previewUrlFor } = useMediaProxyStatuses(() => props.project.id)
 
 interface Shot {
   key: string
@@ -103,14 +105,22 @@ const compactSources = computed<Array<string | null>>(() => {
 const emptyHint = computed(() => (activeShots.value.length ? '画面正在显影…' : '还没有素材'))
 const shortHint = computed(() => (activeShots.value.length ? '待显影' : '无素材'))
 
+const shotUrls = computed(() =>
+  activeShots.value.map((shot) =>
+    previewUrlFor(shot.media.id, shot.media.file_type),
+  ),
+)
+
 watch(
-  activeShots,
-  (list) => {
+  () => [activeShots.value, shotUrls.value] as const,
+  ([list]) => {
     const token = ++loadToken
     mediaSources.value = [null, null, null, null]
 
     list.forEach((shot, index) => {
-      const url = getMediaContentUrl(props.project.id, shot.media.id)
+      const url = shotUrls.value[index] ?? ''
+      // 视频代理尚未 direct/ready 时不请求预览接口，等状态变化后自动重跑。
+      if (!url) return
       const apply = (data: string | null): void => {
         if (token !== loadToken || !data) return
         mediaSources.value = mediaSources.value.map((source, sourceIndex) =>

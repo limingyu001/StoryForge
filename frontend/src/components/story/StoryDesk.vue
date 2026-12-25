@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, type CSSProperties } from 'vue'
 
-import { getMediaContentUrl } from '@/api/projects'
+import { useMultiProjectProxyStatuses } from '@/composables/useMediaProxyStatuses'
 import type { Project } from '@/types/project'
 import { assetUrl, WOOD_TEXTURE_URL } from '@/utils/storyWallAssets'
 import {
@@ -29,6 +29,11 @@ const props = defineProps<{
   /** 超过 10 个项目时，桌面中央还有一张溢出票根；十格长卷让到靠墙一侧。 */
   overflowing?: boolean
 }>()
+
+const proxy = useMultiProjectProxyStatuses(() =>
+  (props.projects ?? []).map((project) => project.id),
+)
+const { previewUrlFor, statusFor, errorFor } = proxy
 
 const scene = computed(() => getDeskScene(props.layoutKey))
 const film = computed(() => scene.value.film)
@@ -107,15 +112,39 @@ async function loadPosterSource(project: Project): Promise<string | null> {
   const videos = project.media_files.filter((media) => media.file_type === 'video')
   const images = project.media_files.filter((media) => media.file_type === 'image')
   for (const media of videos) {
-    const source = await loadThumbnail(getMediaContentUrl(project.id, media.id))
+    const url = previewUrlFor(project.id, media.id, media.file_type)
+    if (!url) {
+      const status = statusFor(project.id, media.id)
+      if (status?.status === 'failed' || errorFor(project.id)) continue
+      // 代理仍在检测/生成：保持空白，状态就绪后由下面的 watch 重新取帧。
+      return null
+    }
+    const source = await loadThumbnail(url)
     if (source) return source
   }
   const still = images[0]
-  return still ? getMediaContentUrl(project.id, still.id) : null
+  if (!still) return null
+  return previewUrlFor(project.id, still.id, still.file_type) || null
 }
 
+const proxyStatusKey = computed(() => {
+  const projects = props.projects ?? []
+  return projects
+    .slice(0, 10)
+    .map((project) =>
+      project.media_files
+        .map((media) => {
+          const status = statusFor(project.id, media.id)
+          const url = previewUrlFor(project.id, media.id, media.file_type)
+          return `${media.id}:${status?.status ?? ''}:${status?.revision ?? ''}:${url}`
+        })
+        .join(','),
+    )
+    .join('|')
+})
+
 watch(
-  () => [scene.value.id, props.projects] as const,
+  () => [scene.value.id, props.projects, proxyStatusKey.value] as const,
   ([, projects]) => {
     const token = ++posterToken
     posterSources.value = Array.from({ length: 10 }, () => null)
@@ -142,8 +171,15 @@ const STRIP_FRAME_SECONDS = [0, 0.5, 1] as const
 const stripFrames = ref<Array<string | null>>([null, null, null])
 let stripToken = 0
 
+const stripUrl = computed(() => {
+  const first = (props.projects ?? [])[0]
+  const video = first?.media_files.find((media) => media.file_type === 'video')
+  if (!first || !video) return ''
+  return previewUrlFor(first.id, video.id, video.file_type)
+})
+
 watch(
-  () => [scene.value.id, props.projects] as const,
+  () => [scene.value.id, props.projects, stripUrl.value] as const,
   ([, projects]) => {
     const token = ++stripToken
     stripFrames.value = [null, null, null]
@@ -152,7 +188,8 @@ watch(
     const first = (projects ?? [])[0]
     const video = first?.media_files.find((media) => media.file_type === 'video')
     if (!first || !video) return
-    const url = getMediaContentUrl(first.id, video.id)
+    const url = stripUrl.value
+    if (!url) return
 
     STRIP_FRAME_SECONDS.forEach((seconds, index) => {
       void loadThumbnail(url, seconds, 'seconds').then((source) => {

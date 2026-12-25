@@ -5,7 +5,7 @@ import { Delete } from '@element-plus/icons-vue'
 
 import { extractErrorMessage } from '@/api/client'
 import { synthesizeTextToSpeech } from '@/api/editing'
-import { getMediaContentUrl } from '@/api/projects'
+import { getMediaPreviewUrl } from '@/api/projects'
 import TransformInspector from '@/components/editor/TransformInspector.vue'
 import { useEditingStore } from '@/stores/editing'
 import { useSubtitleStore } from '@/stores/subtitles'
@@ -217,7 +217,7 @@ const styleSource = computed<TextVisualStyle | null>(() => {
 
 const ttsAudioUrl = computed(() => {
   if (!ttsResult.value || !editing.projectId) return ''
-  return getMediaContentUrl(editing.projectId, ttsResult.value.media_id)
+  return getMediaPreviewUrl(editing.projectId, ttsResult.value.media_id)
 })
 
 const warnings = computed(() =>

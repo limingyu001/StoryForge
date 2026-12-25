@@ -242,13 +242,16 @@ def api_client(sqlite_factory, storage, editing_config):
 
     from app.api.deps import (
         get_editing_service,
+        get_media_proxy_service,
         get_media_service,
         get_project_service,
         get_storage_service,
         get_tts_service,
     )
+    from app.core.config import get_settings
     from app.db.session import get_db
     from app.main import app
+    from app.services.media_proxy_service import MediaProxyService
     from app.services.media_service import MediaService
     from app.services.project_service import ProjectService
     from app.services.tts_service import TTSService
@@ -273,6 +276,14 @@ def api_client(sqlite_factory, storage, editing_config):
     app.dependency_overrides[get_storage_service] = lambda: storage
     app.dependency_overrides[get_editing_service] = lambda: editing_service
     app.dependency_overrides[get_media_service] = lambda: MediaService(storage=storage)
+    # Use the fixture storage so uploads/imports schedule preview work in the
+    # same isolated project tree; proxy tests override the config with the
+    # bundled LGPL ffmpeg/ffprobe paths.
+    proxy_service = MediaProxyService(
+        storage=storage,
+        config=get_settings(),
+    )
+    app.dependency_overrides[get_media_proxy_service] = lambda: proxy_service
     tts_service = TTSService(
         settings=SimpleNamespace(
             tts_model="mimo-v2.5-tts",

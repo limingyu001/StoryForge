@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
-import { getMediaContentUrl, getWaveform } from '@/api/projects'
+import { getWaveform } from '@/api/projects'
 import EditorContextMenu, {
   type ContextMenuItem,
 } from '@/components/editor/EditorContextMenu.vue'
+import { useMediaProxyStatuses } from '@/composables/useMediaProxyStatuses'
 import {
   isClipItem,
   isOverlayItem,
@@ -55,6 +56,15 @@ const props = defineProps<{
 }>()
 
 const editDisabled = computed(() => props.disabled || Boolean(props.readonly))
+
+const proxy = useMediaProxyStatuses(() => props.projectId)
+const { previewUrlFor, statuses: proxyStatuses } = proxy
+const proxyVersion = computed(() => {
+  return Object.values(proxyStatuses.value)
+    .map((status) => `${status.media_id}:${status.status}:${status.revision ?? ''}`)
+    .sort()
+    .join('|')
+})
 
 const emit = defineEmits<{
   (event: 'select-item', itemId: string): void
@@ -421,7 +431,7 @@ function clipAssetUrl(item: EditingItem): string {
   if (audioItemIds.value.has(item.id)) return ''
   const asset = props.assetsById[item.source.asset_id]
   if (!asset?.media_id || asset.type === 'audio') return ''
-  return getMediaContentUrl(props.projectId, asset.media_id)
+  return previewUrlFor(asset.media_id, asset.type === 'image' ? 'image' : asset.type)
 }
 
 const EMPTY_CLIP_FRAMES: Array<string | null> = []
@@ -1591,7 +1601,7 @@ watch(
 const FRAME_RESCALE_DELAY_MS = 220
 
 watch(
-  () => [props.sequence, props.projectId, settledPxPerSecond.value] as const,
+  () => [props.sequence, props.projectId, settledPxPerSecond.value, proxyVersion.value] as const,
   () => ensureClipFrames(),
   { immediate: true },
 )

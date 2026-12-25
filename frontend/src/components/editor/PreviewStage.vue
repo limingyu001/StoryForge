@@ -26,10 +26,10 @@ import {
   visualTransformFromBase,
 } from '@/composables/usePreviewTransformSession'
 import type { PreviewTransformTarget } from '@/composables/usePreviewTransformSession'
+import { useMediaProxyStatuses } from '@/composables/useMediaProxyStatuses'
 import { useTimelinePlayer } from '@/composables/useTimelinePlayer'
 import { useEditingStore } from '@/stores/editing'
 import { renderArtText } from '@/api/editing'
-import { getMediaContentUrl } from '@/api/projects'
 import {
   isClipItem,
   isOverlayItem,
@@ -95,6 +95,26 @@ const emit = defineEmits<{
 
 const playbackError = ref('')
 const editing = useEditingStore()
+
+const proxy = useMediaProxyStatuses(() => props.projectId)
+const {
+  statusFor: proxyStatusFor,
+  previewUrlFor,
+  retry: retryProxy,
+  refresh: refreshProxy,
+  statuses: proxyStatuses,
+  error: proxyError,
+  hasLoaded: proxyHasLoaded,
+  isRetrying: isProxyRetrying,
+} = proxy
+
+const proxySourceVersion = computed(() => {
+  const statuses = proxyStatuses.value
+  return Object.values(statuses)
+    .map((status) => `${status.media_id}:${status.status}:${status.revision ?? ''}`)
+    .sort()
+    .join('|')
+})
 
 const fontsById = computed<Record<string, EditingFont>>(() =>
   Object.fromEntries(props.fonts.map((font) => [font.id, font])),
@@ -239,15 +259,21 @@ const {
   handleVideoError,
   activeVideoItem,
   durationMs,
-  play,
+  play: playTimeline,
   pause,
-  toggle,
+  toggle: toggleTimeline,
   getPositionMs,
   setMonitorMuted,
 } = useTimelinePlayer({
   projectId: () => props.projectId,
   sequence: () => props.sequence,
   assetsById: () => props.assetsById,
+  mediaUrl: (asset) => {
+    if (!asset.media_id) return ''
+    if (asset.type === 'video') return previewUrlFor(asset.media_id)
+    return previewUrlFor(asset.media_id, asset.type)
+  },
+  sourceVersion: () => proxySourceVersion.value,
   transitionCatalog: () => editing.transitionCatalog,
   playheadMs: () => props.playheadMs,
   frameScale: () => frameScale.value,
@@ -275,6 +301,87 @@ const activeAsset = computed<EditingAsset | null>(() => {
 })
 const duration = computed(() => Math.max(0, durationMs()))
 const canPlay = computed(() => duration.value > 0)
+
+type PreviewProxyState = 'none' | 'loading' | 'pending' | 'failed' | 'error' | 'ready'
+
+const activeProxyStatus = computed(() => {
+  const asset = activeAsset.value
+  if (!asset || asset.type !== 'video' || !asset.media_id) return null
+  if (asset.availability === 'offline') return null
+  return proxyStatusFor(asset.media_id)
+})
+
+const activeProxyState = computed<PreviewProxyState>(() => {
+  const asset = activeAsset.value
+  if (!activeItem.value || !asset || asset.type !== 'video' || !asset.media_id) {
+    return 'none'
+  }
+  if (asset.availability === 'offline') return 'none'
+  const status = activeProxyStatus.value
+  if (status?.status === 'failed') return 'failed'
+  if (status?.status === 'direct' || status?.status === 'ready') return 'ready'
+  // 状态接口失败时优先显示错误和重试，避免旧的 queued 状态卡住播放。
+  if (proxyError.value) return 'error'
+  if (status) return 'pending'
+  if (!proxyHasLoaded.value) return 'loading'
+  return 'error'
+})
+
+const proxyBlocked = computed(
+  () => activeProxyState.value !== 'none' && activeProxyState.value !== 'ready',
+)
+
+const proxyProgress = computed<number | null>(() => {
+  const value = activeProxyStatus.value?.progress
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return Math.round(Math.min(100, Math.max(0, value)))
+})
+
+const proxyMessage = computed(() => {
+  if (activeProxyState.value === 'failed') {
+    return activeProxyStatus.value?.error || '预览代理生成失败，请重试。'
+  }
+  if (activeProxyState.value === 'error') {
+    return proxyError.value || '暂时无法获取预览状态，请重试。'
+  }
+  if (activeProxyState.value === 'loading') return '正在检查预览状态…'
+  if (activeProxyState.value === 'pending') return '预览代理生成中…'
+  return ''
+})
+
+const proxyRetrying = computed(() => {
+  const asset = activeAsset.value
+  return Boolean(asset?.media_id && isProxyRetrying(asset.media_id))
+})
+
+async function handleProxyRetry(): Promise<void> {
+  const asset = activeAsset.value
+  if (!asset?.media_id) return
+  playbackError.value = ''
+  if (activeProxyStatus.value?.status === 'failed') {
+    await retryProxy(asset.media_id)
+  } else {
+    await refreshProxy()
+  }
+}
+
+function play(): void {
+  if (proxyBlocked.value || !canPlay.value) return
+  playTimeline()
+}
+
+function toggle(): void {
+  if (isPlaying.value) {
+    pause()
+    return
+  }
+  if (proxyBlocked.value || !canPlay.value) return
+  toggleTimeline()
+}
+
+watch(proxyBlocked, (blocked) => {
+  if (blocked && isPlaying.value) pause()
+})
 
 const timelineEmpty = computed(
   () =>
@@ -457,7 +564,7 @@ const overlayLayers = computed<OverlayLayer[]>(() => {
     if (!asset || asset.type === 'video' || !asset.media_id) continue
     layers.push({
       key: `${item.id}:${asset.media_id}`,
-      src: getMediaContentUrl(props.projectId, asset.media_id),
+      src: previewUrlFor(asset.media_id, asset.type === 'art_text' ? 'image' : asset.type),
       zIndex: 500 + entry.trackIndex * 10,
       lutOps,
       style: {
@@ -1345,7 +1452,7 @@ function openPreviewMenu(event: MouseEvent): void {
   event.preventDefault()
   event.stopPropagation()
   menuItems.value = [
-    { id: 'toggle', label: isPlaying.value ? '暂停播放' : '播放时间线', hint: '空格', disabled: !canPlay.value || editing.recordingLocked },
+    { id: 'toggle', label: isPlaying.value ? '暂停播放' : '播放时间线', hint: '空格', disabled: !canPlay.value || proxyBlocked.value || editing.recordingLocked },
     { id: 'restart', label: '回到时间线开头', disabled: !canPlay.value || editing.recordingLocked },
     { id: 'divider-help', divider: true },
     { id: 'shortcuts', label: '快捷键说明', hint: '?' },
@@ -1521,10 +1628,44 @@ defineExpose({
           />
         </template>
 
-        <div v-if="loadingFrame && !timelineEmpty" class="frame-hint">正在加载画面…</div>
+        <div v-if="loadingFrame && !timelineEmpty && !proxyBlocked" class="frame-hint">正在加载画面…</div>
 
         <div v-else-if="mediaUnavailable && activeItem" class="frame-hint">
           当前画面素材离线，播放会跳过画面。
+        </div>
+
+        <div
+          v-if="activeProxyState !== 'none' && activeProxyState !== 'ready'"
+          class="proxy-status"
+          :class="`proxy-status--${activeProxyState}`"
+          role="status"
+        >
+          <template
+            v-if="activeProxyState === 'pending' || activeProxyState === 'loading'"
+          >
+            <span class="proxy-status__spinner" aria-hidden="true"></span>
+            <strong class="proxy-status__title">{{ proxyMessage }}</strong>
+            <template v-if="proxyProgress !== null">
+              <span class="proxy-status__detail">已完成 {{ proxyProgress }}%</span>
+              <el-progress
+                :percentage="proxyProgress"
+                :show-text="false"
+                :stroke-width="4"
+              />
+            </template>
+          </template>
+          <template v-else>
+            <strong class="proxy-status__title">预览暂时不可用</strong>
+            <span class="proxy-status__detail">{{ proxyMessage }}</span>
+            <el-button
+              size="small"
+              type="primary"
+              :loading="proxyRetrying"
+              @click.stop="handleProxyRetry"
+            >
+              重试
+            </el-button>
+          </template>
         </div>
 
         <div v-if="timelineEmpty" class="frame-empty">
@@ -1546,7 +1687,7 @@ defineExpose({
         </div>
 
         <button
-          v-if="!isPlaying && canPlay && !timelineEmpty && previewCandidates.length === 0"
+          v-if="!isPlaying && canPlay && !proxyBlocked && !timelineEmpty && previewCandidates.length === 0"
           type="button"
           class="frame-play"
           aria-label="播放时间线"
@@ -1578,7 +1719,7 @@ defineExpose({
       <button
         type="button"
         class="transport-play"
-        :disabled="!canPlay || editing.recordingLocked"
+        :disabled="!canPlay || proxyBlocked || editing.recordingLocked"
         :aria-label="isPlaying ? '暂停' : '播放'"
         :title="isPlaying ? '暂停（空格）' : '播放（空格）'"
         @click="handleTransportToggle"
@@ -2152,4 +2293,55 @@ defineExpose({
 /* 文字叠加层保持原样，只统一内边距与描边视觉 */
 .text-overlay {
   --overlay-outline: 0;
-}</style>
+}
+
+/* 预览代理生成中 / 失败占位 */
+.proxy-status {
+  position: absolute;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  color: #f3f0e4;
+  text-align: center;
+  background: rgba(10, 10, 10, 0.86);
+}
+
+.proxy-status__title {
+  color: #f3f0e4;
+  font-family: var(--bold-body, sans-serif);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.proxy-status__detail {
+  color: #b3c4ff;
+  font-family: var(--bold-mono, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.proxy-status :deep(.el-progress) {
+  width: min(240px, 70%);
+}
+
+.proxy-status__spinner {
+  width: 22px;
+  height: 22px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #6f8cff;
+  border-radius: 50%;
+  animation: proxy-stage-spin 0.9s linear infinite;
+}
+
+@keyframes proxy-stage-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

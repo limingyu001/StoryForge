@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Delete, Scissor } from '@element-plus/icons-vue'
 
-import { getMediaContentUrl } from '@/api/projects'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { useMediaProxyStatuses } from '@/composables/useMediaProxyStatuses'
 import type { MediaFile, Project } from '@/types/project'
 import { ORIENTATION_ASPECT, ORIENTATION_LABELS } from '@/types/project'
 import {
@@ -30,6 +30,12 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const {
+  previewUrlFor,
+  statusFor,
+  error: proxyError,
+  hasLoaded: proxyHasLoaded,
+} = useMediaProxyStatuses(() => props.project.id)
 
 type CoverState = 'loading' | 'ready' | 'fallback'
 type FallbackKind = 'empty' | 'audio' | 'other'
@@ -47,6 +53,32 @@ const coverMedia = computed<MediaFile | undefined>(() => {
     candidates.find((media) => media.file_type === 'image') ??
     candidates[0]
   )
+})
+const coverPreviewUrl = computed(() => {
+  const media = coverMedia.value
+  if (!media) return ''
+  return previewUrlFor(media.id, media.file_type)
+})
+const coverProxyStatusKey = computed(() => {
+  const media = coverMedia.value
+  if (!media || media.file_type !== 'video') return ''
+  const status = statusFor(media.id)
+  if (!status) return ''
+  return `${status.status}:${status.revision ?? ''}:${status.error ?? ''}:${status.progress ?? ''}`
+})
+const coverLoadingLabel = computed(() => {
+  const media = coverMedia.value
+  if (!media || media.file_type !== 'video') return '正在取一帧画面'
+  const status = statusFor(media.id)
+  if (!status) return '正在准备预览…'
+  if (status.status !== 'queued' && status.status !== 'generating') {
+    return '正在取一帧画面'
+  }
+  const value = status.progress
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return `正在生成预览代理 ${Math.round(Math.min(100, Math.max(0, value)))}%`
+  }
+  return '正在生成预览代理…'
 })
 const mediaCount = computed(() => getProjectMediaCount(props.project))
 const totalSize = computed(() => getProjectMediaSize(props.project))
@@ -136,11 +168,15 @@ async function resolveCover(): Promise<void> {
     return
   }
 
-  const url = getMediaContentUrl(props.project.id, media.id)
+  const url = coverPreviewUrl.value
   const posterWidth = props.featured ? 960 : DEFAULT_THUMBNAIL_WIDTH
 
   // 图片可以直接作为封面；视频则从 10% 处取一帧，并复用编辑器同一份缓存。
   if (media.file_type === 'image') {
+    if (!url) {
+      coverState.value = 'fallback'
+      return
+    }
     coverUrl.value = url
     coverState.value = 'ready'
     return
@@ -148,6 +184,21 @@ async function resolveCover(): Promise<void> {
 
   if (media.file_type !== 'video') {
     coverState.value = 'fallback'
+    return
+  }
+
+  // 视频只在预览代理 direct/ready 后才拿到 URL；生成中显示占位，失败回退封面。
+  if (!url) {
+    const status = statusFor(media.id)
+    if (
+      status?.status === 'failed' ||
+      proxyError.value ||
+      (proxyHasLoaded.value && !status)
+    ) {
+      coverState.value = 'fallback'
+    } else {
+      coverState.value = 'loading'
+    }
     return
   }
 
@@ -171,7 +222,16 @@ async function resolveCover(): Promise<void> {
 }
 
 watch(
-  () => [props.project.id, coverMedia.value?.id, props.featured] as const,
+  () =>
+    [
+      props.project.id,
+      coverMedia.value?.id,
+      props.featured,
+      coverPreviewUrl.value,
+      coverProxyStatusKey.value,
+      proxyError.value,
+      proxyHasLoaded.value,
+    ] as const,
   () => {
     void resolveCover()
   },
@@ -216,7 +276,7 @@ function openEditor(): void {
 
         <div v-else-if="coverState === 'loading'" class="project-cover__loading" aria-hidden="true">
           <span class="cover-spinner"></span>
-          <span>正在取一帧画面</span>
+          <span>{{ coverLoadingLabel }}</span>
         </div>
 
         <div

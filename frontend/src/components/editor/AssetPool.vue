@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage, type UploadFile } from 'element-plus'
 import { Delete, Refresh, Upload } from '@element-plus/icons-vue'
 
-import { getMediaContentUrl } from '@/api/projects'
+import { useMediaProxyStatuses } from '@/composables/useMediaProxyStatuses'
 import EditorContextMenu, {
   type ContextMenuItem,
 } from '@/components/editor/EditorContextMenu.vue'
@@ -41,6 +41,16 @@ const emit = defineEmits<{
 }>()
 
 const assets = computed<EditingAsset[]>(() => props.project?.assets ?? [])
+const proxy = useMediaProxyStatuses(() => props.project?.project_id ?? '')
+const {
+  statusFor,
+  previewUrlFor,
+  retry: retryProxy,
+  refresh: refreshProxy,
+  hasLoaded: proxyHasLoaded,
+  error: proxyError,
+  isRetrying,
+} = proxy
 const thumbnails = ref<Record<string, string>>({})
 const menuVisible = ref(false)
 const menuX = ref(0)
@@ -52,12 +62,53 @@ const replaceAssetTarget = ref<EditingAsset | null>(null)
 
 function mediaUrl(asset: EditingAsset): string {
   if (!props.project?.project_id || !asset.media_id) return ''
-  return getMediaContentUrl(props.project.project_id, asset.media_id)
+  return previewUrlFor(asset.media_id, asset.type)
 }
 
 function thumbnailFor(asset: EditingAsset): string {
   const url = mediaUrl(asset)
   return url ? thumbnails.value[url] ?? '' : ''
+}
+
+type AssetProxyPhase = 'none' | 'loading' | 'pending' | 'failed' | 'error' | 'ready'
+
+function proxyPhase(asset: EditingAsset): AssetProxyPhase {
+  if (asset.type !== 'video' || !asset.media_id) return 'none'
+  const status = statusFor(asset.media_id)
+  if (status?.status === 'failed') return 'failed'
+  if (status?.status === 'direct' || status?.status === 'ready') return 'ready'
+  if (proxyError.value) return 'error'
+  if (status) return 'pending'
+  if (!proxyHasLoaded.value) return 'loading'
+  return 'error'
+}
+
+function isProxyIssue(asset: EditingAsset): boolean {
+  const phase = proxyPhase(asset)
+  return phase === 'failed' || phase === 'error'
+}
+
+function proxyLabel(asset: EditingAsset): string {
+  const phase = proxyPhase(asset)
+  if (phase === 'pending') {
+    const value = statusFor(asset.media_id ?? '')?.progress
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return `生成中 ${Math.round(Math.min(100, Math.max(0, value)))}%`
+    }
+    return '生成中…'
+  }
+  if (phase === 'loading') return '准备预览…'
+  if (phase === 'failed' || phase === 'error') return '预览失败'
+  return ''
+}
+
+async function retryAssetProxy(asset: EditingAsset): Promise<void> {
+  if (!asset.media_id) return
+  if (statusFor(asset.media_id)?.status === 'failed') {
+    await retryProxy(asset.media_id)
+  } else {
+    await refreshProxy()
+  }
 }
 
 function ensureThumbnail(asset: EditingAsset): void {
@@ -81,11 +132,19 @@ function ensureThumbnail(asset: EditingAsset): void {
 }
 
 watch(
-  assets,
-  (list) => {
-    for (const asset of list) ensureThumbnail(asset)
+  () => assets.value.map((asset) => [asset.id, asset.media_id, mediaUrl(asset)] as const),
+  () => {
+    for (const asset of assets.value) ensureThumbnail(asset)
   },
   { immediate: true },
+)
+
+// 上传/替换素材后状态表可能还没有新素材，已加载过状态时补拉一次。
+watch(
+  () => assets.value.map((asset) => `${asset.id}:${asset.media_id}:${asset.type}`).join('|'),
+  (key) => {
+    if (key && proxyHasLoaded.value) void refreshProxy()
+  },
 )
 
 function openAssetMenu(event: MouseEvent, asset: EditingAsset): void {
@@ -353,9 +412,29 @@ function handleChange(uploadFile: UploadFile): void {
             loading="lazy"
             draggable="false"
           />
+          <span
+            v-else-if="
+              asset.type === 'video' &&
+              proxyPhase(asset) !== 'none' &&
+              proxyPhase(asset) !== 'ready'
+            "
+            class="asset-thumb-fallback asset-thumb-proxy"
+            :class="{ 'asset-thumb-proxy--failed': isProxyIssue(asset) }"
+          >
+            {{ proxyLabel(asset) }}
+          </span>
           <span v-else class="asset-thumb-fallback">
             {{ asset.type === 'audio' ? '音频' : '视频' }}
           </span>
+          <button
+            v-if="asset.type === 'video' && isProxyIssue(asset)"
+            type="button"
+            class="asset-proxy-retry"
+            :disabled="isRetrying(asset.media_id ?? '')"
+            @click.stop="retryAssetProxy(asset)"
+          >
+            {{ isRetrying(asset.media_id ?? '') ? '重试中' : '重试' }}
+          </button>
           <span class="asset-thumb-play" aria-hidden="true">
             {{ asset.type === 'audio' ? '♪' : '▶' }}
           </span>
@@ -917,6 +996,30 @@ function handleChange(uploadFile: UploadFile): void {
   font-weight: 800;
   letter-spacing: 0.1em;
   text-transform: uppercase;
+}
+
+.asset-thumb-proxy--failed {
+  color: #fff;
+  background: var(--bold-red, #ff3b30);
+}
+
+.asset-proxy-retry {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  padding: 1px 6px;
+  color: var(--bold-acid-ink, #080b20);
+  background: var(--bold-acid, #6f8cff);
+  border: 2px solid var(--bold-ink, #0a0a0a);
+  font-family: var(--bold-mono, monospace);
+  font-size: 8px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.asset-proxy-retry:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .asset-thumb-play {

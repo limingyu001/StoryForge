@@ -14,7 +14,7 @@ npm run package
 
 脚本按固定顺序完成：
 
-1. **Electron 依赖缓存检查**：比较 `electron/package.json` + `electron/package-lock.json` 的 SHA256（marker：`electron/.install-hash`），未变化直接复用 `electron/node_modules`。随后校验根 `VERSION` 与 `electron/package.json` 的 `version` 一致，不一致直接报错退出。
+1. **版本号同步与 Electron 依赖缓存检查**：先读取根 `VERSION.txt` 作为唯一版本来源（缺失时回退 `electron/package.json`），自动把 `electron/package.json` 与 `electron/package-lock.json` 的顶层 `version` 同步为同一值（无需手动改两处）。随后比较 `electron/package.json` + `electron/package-lock.json` 的依赖内容哈希（忽略 `version` 字段，marker：`electron/.install-hash`），未变化直接复用 `electron/node_modules`；仅升级版本号不会触发 `npm install`。
 2. **前端构建**：在 `frontend/` 执行 `npm run build`（`vue-tsc --noEmit && vite build`），产物进入 `frontend/dist`。
 3. **统一 Python 运行时缓存检查**：比较 `backend/requirements-lock.txt` 的 SHA256 与 Python embeddable zip 的 SHA256（marker：`build/phase4/stage/runtime/.package-cache.json`），未变化直接复用。
 4. **资源组装（stage）**：重建 `build/phase4/stage/app` 与 `stage/bin`，按白名单复制后端、模型网关、分析引擎入口/源码/模型/CED、前端 `dist`、素材库种子、字体、FFmpeg/ffprobe/resvg 与第三方声明 `THIRD_PARTY_NOTICES.txt`；同时清理 `site-packages/bin` 与 `__pycache__`，并抹除 `ced-cli.exe` 内编译期断言路径（只改 stage 副本，不动仓库源文件）。
@@ -56,7 +56,7 @@ npm run package
 | 改 Electron 依赖 | `electron/package.json`、`electron/package-lock.json` | `npm run package` | 依赖哈希变化会触发 `npm install`（npmmirror）；如果 `electron.exe` 缺失，脚本会再用 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` 运行 `install.js`。耗时取决于网络。 |
 | 升级 FFmpeg / 字体 / 固定组件 | 固定版本常量 | 更新 `scripts/package-windows.mjs` 中 URL+SHA256 与 `scripts/verify_package.py` 中 `EXPECTED_SHA256`，删除对应 `build/phase4/cache/` 子目录后重新 `npm run package` | 重新下载并校验固定 SHA256；扫描会再次校验哈希、LGPL 配置、版本、滤镜与编码器。 |
 | 只验证组装与扫描（不打安装包） | — | `node scripts/package-windows.mjs --skip-installer` | 约 10–12s（含前端构建约 30s），产出 `stage/` 与 `scan-report.json`。 |
-| 版本号升级 | `electron/package.json`、`VERSION` | 同步两处版本号后 `npm run package` | 脚本会校验根 `VERSION` 与 `electron/package.json` 的 `version` 一致，不一致直接报错退出。 |
+| 版本号升级 | 仅 `VERSION.txt` | 修改根 `VERSION.txt`（如 `0.4.0`）后 `npm run package` | 脚本自动同步 `electron/package.json` 与 `electron/package-lock.json` 的版本号，并用于安装包文件名、`app.getVersion()` 与报告；无需再手动改第二处。 |
 
 ### 脚本参数
 
@@ -125,4 +125,4 @@ smoke 模式会自动使用临时 APPDATA 下的配置（未配置时自动选�
 - **扫描失败**：查看 `build/phase4/scan-report.json` 的 `failures`。新增项目文件若包含真实密钥/开发机路径需先清理；新增第三方包若被通用正则误报，应仅对项目自身文件做通用扫描，不得跳过真实密钥值比对。
 - **FFmpeg 下载失败**：GitHub 直连不可用时脚本会依次尝试 `ghfile.geekertao.top`、`gh.monlor.com`、`ghfast.top`、`gh-proxy.com` 代理镜像；也可手工把 zip 放到 `build/phase4/cache/ffmpeg/ffmpeg-n9.1-latest-win64-lgpl-9.1.zip`（必须哈希一致）。
 - **运行时重新安装慢**：仅当 `backend/requirements-lock.txt` 变化或传 `--rebuild-runtime` 才会重装；未变化时 0 秒命中缓存。
-- **版本号不一致**：同步修改 `VERSION` 与 `electron/package.json` 的 `version`。
+- **版本号问题**：只需检查根 `VERSION.txt` 是否为合法版本号（如 `0.4.0`）；脚本会自动同步 `electron/package.json` 与 `electron/package-lock.json`，无需手动改两处。

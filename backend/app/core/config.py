@@ -99,6 +99,15 @@ class Settings(BaseSettings):
     # Encoder overrides for benchmarking; defaults match the render contract.
     render_video_encoder: str = "libx264"
     render_video_preset: str = "veryfast"
+    # Browser preview proxy (preview/timeline/thumbnails only; analysis and
+    # export always use the original source file).
+    media_proxy_enabled: bool = True
+    media_proxy_max_workers: int = Field(default=1, ge=1, le=4)
+    media_proxy_max_long_edge: int = Field(default=1280, ge=160, le=4096)
+    media_proxy_max_bitrate_kbps: int = Field(default=3000, ge=200, le=20000)
+    media_proxy_min_bitrate_kbps: int = Field(default=600, ge=100, le=5000)
+    media_proxy_audio_bitrate_kbps: int = Field(default=128, ge=32, le=512)
+    media_proxy_gop_seconds: float = Field(default=1.0, ge=0.25, le=10.0)
 
     # --- Unified model settings (single source of truth) ---------------
     # Runtime model configuration lives ONLY in storage/model_settings.json.

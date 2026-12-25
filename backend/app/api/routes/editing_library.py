@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import (
     get_asset_importer,
     get_editing_service,
+    get_media_proxy_service,
     get_project_service,
     get_storage_service,
 )
@@ -32,6 +33,7 @@ from app.editing.projection import build_asset_read
 from app.editing.service import EditingService
 from app.schemas.editing import AssetReplaceRead
 from app.services.asset_content_service import AssetContentService
+from app.services.media_proxy_service import MediaProxyService
 from app.rendering.art_text import (
     apply_art_text_fonts,
     apply_art_text_slots,
@@ -87,9 +89,12 @@ async def replace_asset_content(
     project_service: ProjectService = Depends(get_project_service),
     editing_service: EditingService = Depends(get_editing_service),
     storage: LocalStorageService = Depends(get_storage_service),
+    proxy_service: MediaProxyService = Depends(get_media_proxy_service),
 ) -> AssetReplaceRead:
     project = project_service.get_project(db, project_id)
-    service = AssetContentService(storage, editing_service)
+    service = AssetContentService(
+        storage, editing_service, proxy_service=proxy_service
+    )
     result = await service.replace_upload(
         db,
         project,

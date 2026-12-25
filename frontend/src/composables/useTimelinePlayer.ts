@@ -41,6 +41,10 @@ export interface TimelinePlayerOptions {
   projectId: () => string
   sequence: () => EditingSequence | null
   assetsById: () => Record<string, EditingAsset>
+  /** 解析时间线素材的预览地址；预览舞台用它接入代理 URL。 */
+  mediaUrl?: (asset: EditingAsset) => string
+  /** 响应式版本号；变化时刷新现有视频/音频槽位源（如代理就绪或 revision 变更）。 */
+  sourceVersion?: () => string | number
   transitionCatalog?: () => TransitionCatalogEntry[]
   playheadMs: () => number
   frameScale?: () => number
@@ -315,6 +319,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
   function mediaUrlFor(item: EditingClipItem): string {
     const asset = options.assetsById()[item.source.asset_id]
     if (!asset?.media_id) return ''
+    if (options.mediaUrl) return options.mediaUrl(asset)
     return getMediaContentUrl(options.projectId(), asset.media_id)
   }
 
@@ -1030,6 +1035,14 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     () => options.sequence(),
     () => {
       syncMedia(options.playheadMs(), true)
+    },
+  )
+
+  // 代理状态或 revision 变化后，重新解析素材源并让槽位加载新 URL。
+  watch(
+    () => (mounted.value ? (options.sourceVersion?.() ?? '') : ''),
+    (version, previous) => {
+      if (mounted.value && version !== previous) syncMedia(options.playheadMs(), true)
     },
   )
 

@@ -49,4 +49,27 @@ describe('useTimelinePlayer setup ordering', () => {
     expect(player.durationMs()).toBe(0)
     app.unmount()
   })
+
+  it('accepts mediaUrl/sourceVersion options without reading sourceVersion during setup', async () => {
+    let sourceVersion!: ComputedRef<string>
+    let player!: ReturnType<typeof useTimelinePlayer>
+    const { app, mount } = createHeadlessApp(() => {
+      player = useTimelinePlayer({
+        projectId: () => 'project_1',
+        sequence: () => null,
+        assetsById: () => ({}),
+        mediaUrl: () => '',
+        playheadMs: () => 0,
+        sourceVersion: () => sourceVersion.value,
+        onPlayhead: () => undefined,
+      })
+      sourceVersion = computed(() => 'v1')
+    })
+
+    expect(() => mount()).not.toThrow()
+    await nextTick()
+    expect(player.isPlaying.value).toBe(false)
+    expect(player.durationMs()).toBe(0)
+    app.unmount()
+  })
 })

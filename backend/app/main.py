@@ -108,11 +108,14 @@ async def lifespan(app: FastAPI):
     yield
     # A closed ThreadPoolExecutor cannot be reused. Clearing the dependency
     # cache keeps repeated app lifespans (mainly the test suite) working.
-    from app.api.deps import get_turn_orchestrator
+    from app.api.deps import get_media_proxy_service, get_turn_orchestrator
 
     if get_turn_orchestrator.cache_info().currsize:
         get_turn_orchestrator().shutdown()
     get_turn_orchestrator.cache_clear()
+    if get_media_proxy_service.cache_info().currsize:
+        get_media_proxy_service().shutdown()
+    get_media_proxy_service.cache_clear()
     get_asset_importer.cache_clear()
     get_asset_catalog.cache_clear()
     get_asset_library_client.cache_clear()

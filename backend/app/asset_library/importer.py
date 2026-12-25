@@ -256,14 +256,16 @@ class AssetImporter:
         storage: LocalStorageService,
         editing_service: EditingService,
         settings: Settings,
+        proxy_service: Any | None = None,
     ) -> None:
         self.catalog = catalog
         self.client = client
         self.storage = storage
         self.editing_service = editing_service
         self.settings = settings
+        self.proxy_service = proxy_service
         self.asset_content = AssetContentService(
-            storage, editing_service, settings
+            storage, editing_service, settings, proxy_service=proxy_service
         )
 
     def import_asset(
@@ -853,6 +855,7 @@ class AssetImporter:
             file_path=stored.relative_path,
             file_type="video" if is_video else "image",
             file_size=stored.size,
+            content_sha256=digest,
         )
         try:
             db.add(media)
@@ -932,6 +935,8 @@ class AssetImporter:
             asset,
         )
         self.editing_service.mark_project_editing(db, project)
+        if is_video:
+            self._schedule_proxy(project.id, media.id, stored.relative_path, digest)
         return {
             "kind": "asset",
             "library_asset_id": card.id,
@@ -942,6 +947,31 @@ class AssetImporter:
                 stored_asset, created, self.storage
             ).model_dump(mode="json"),
         }
+
+    def _schedule_proxy(
+        self,
+        project_id: str,
+        media_id: str,
+        relative_path: str,
+        content_sha256: str,
+    ) -> None:
+        if self.proxy_service is None:
+            return
+        try:
+            self.proxy_service.schedule(
+                project_id,
+                media_id,
+                relative_path=relative_path,
+                file_type="video",
+                content_sha256=content_sha256,
+            )
+        except Exception:  # noqa: BLE001 - proxy is best-effort preview work
+            logger.warning(
+                "Failed to schedule preview proxy for %s/%s",
+                project_id,
+                media_id,
+                exc_info=True,
+            )
 
     def _import_art_text(
         self,

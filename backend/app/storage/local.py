@@ -50,6 +50,7 @@ class LocalStorageService:
 
     PROJECT_SUBDIRECTORIES = (
         "source",
+        "proxies",
         "analysis",
         "assets",
         "assets/frames",

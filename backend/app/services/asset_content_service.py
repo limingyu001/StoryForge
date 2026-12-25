@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import UploadFile
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from app.core.config import get_settings
 from app.models.analysis import AnalysisChunk, AnalysisRun
@@ -47,10 +47,12 @@ class AssetContentService:
         storage: LocalStorageService,
         editing_service,
         config: Any | None = None,
+        proxy_service: Any | None = None,
     ) -> None:
         self.storage = storage
         self.editing_service = editing_service
         self.config = config if config is not None else get_settings()
+        self.proxy_service = proxy_service
 
     @property
     def ffprobe_bin(self) -> str | None:
@@ -235,6 +237,39 @@ class AssetContentService:
                 )
 
         self._deactivate_analysis(db, project.id, asset.source.media_id)
+
+        if self.proxy_service is not None:
+            keep_old_hashes: set[str] = set()
+            old_sha = old.get("content_sha256")
+            if old_sha:
+                other = db.scalar(
+                    select(MediaFile.id)
+                    .where(
+                        MediaFile.project_id == project.id,
+                        MediaFile.content_sha256 == old_sha,
+                        MediaFile.id != media.id,
+                    )
+                    .limit(1)
+                )
+                if other is not None:
+                    keep_old_hashes.add(old_sha)
+            try:
+                self.proxy_service.replace_media(
+                    project.id,
+                    media.id,
+                    old_content_sha256=old_sha,
+                    keep_old_hashes=keep_old_hashes,
+                    relative_path=stored.relative_path,
+                    file_type=media.file_type,
+                    content_sha256=sha256,
+                )
+            except Exception:  # noqa: BLE001 - proxy refresh is best-effort
+                logger.warning(
+                    "Failed to refresh preview proxy for replaced media %s/%s",
+                    project.id,
+                    media.id,
+                    exc_info=True,
+                )
 
         stored_asset = next(
             (

@@ -72,6 +72,106 @@ function sha256File(file) {
 
 function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); }
 
+const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+
+function normalizeVersion(raw, source) {
+  const value = String(raw ?? '').trim().replace(/^v/i, '');
+  if (!SEMVER_PATTERN.test(value)) {
+    fail('版本号格式无效（' + source + '）：' + JSON.stringify(raw) + '，应类似 0.4.0');
+  }
+  return value;
+}
+
+// Single source of truth: root VERSION.txt (legacy VERSION is still accepted,
+// then fallback to electron/package.json when neither file exists).
+const VERSION_FILE_NAMES = ['VERSION.txt', 'VERSION'];
+
+function findVersionFileName(root = ROOT) {
+  return VERSION_FILE_NAMES.find((name) => fs.existsSync(path.join(root, name))) || null;
+}
+
+function resolveAppVersion(root = ROOT) {
+  const versionFileName = findVersionFileName(root);
+  if (versionFileName) {
+    const versionPath = path.join(root, versionFileName);
+    const declared = fs.readFileSync(versionPath, 'utf8').trim();
+    if (!declared) fail(versionFileName + ' 文件为空');
+    return normalizeVersion(declared, versionFileName);
+  }
+  const pkgPath = path.join(root, 'electron', 'package.json');
+  if (!fs.existsSync(pkgPath)) fail('缺少 VERSION.txt 与 electron/package.json，无法确定版本号');
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  return normalizeVersion(pkg.version, 'electron/package.json');
+}
+
+// Keep electron-builder, packaged app.getVersion() and lockfile metadata in
+// sync with VERSION.txt without requiring a manual second edit.
+function syncElectronVersion(root, version) {
+  const normalized = normalizeVersion(version, '同步目标');
+  const electronDir = path.join(root, 'electron');
+  const changedPaths = [];
+  for (const [fileName, updateLock] of [['package.json', false], ['package-lock.json', true]]) {
+    const filePath = path.join(electronDir, fileName);
+    if (!fs.existsSync(filePath)) continue;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch (error) {
+      fail(filePath + ' 不是合法 JSON：' + error.message);
+    }
+    let changed = false;
+    if (data.version !== normalized) {
+      data.version = normalized;
+      changed = true;
+    }
+    if (updateLock && data.packages && data.packages[''] && data.packages[''].version !== normalized) {
+      data.packages[''].version = normalized;
+      changed = true;
+    }
+    if (!changed) continue;
+    const trailingNewline = raw.endsWith('\n') ? '\n' : '';
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + trailingNewline, 'utf8');
+    changedPaths.push(path.relative(root, filePath));
+  }
+  const pkgPath = path.join(electronDir, 'package.json');
+  if (!fs.existsSync(pkgPath)) fail('缺少 electron/package.json，无法同步版本号');
+  const synced = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version;
+  if (synced !== normalized) {
+    fail('版本号同步失败：electron/package.json 为 ' + synced + '，期望 ' + normalized);
+  }
+  if (changedPaths.length) {
+    log('version synced to ' + normalized + ' -> ' + changedPaths.join(', '));
+  }
+  return changedPaths;
+}
+
+// App version changes should not invalidate the node_modules install cache.
+function electronDepsHash(electronDir) {
+  const pkgPath = path.join(electronDir, 'package.json');
+  const lockPath = path.join(electronDir, 'package-lock.json');
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  delete pkg.version;
+  const hash = crypto.createHash('sha256').update(JSON.stringify(pkg));
+  if (fs.existsSync(lockPath)) {
+    const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    delete lock.version;
+    if (lock.packages && lock.packages['']) delete lock.packages[''].version;
+    hash.update(JSON.stringify(lock));
+  } else {
+    hash.update(Buffer.from(''));
+  }
+  return hash.digest('hex');
+}
+
+function legacyElectronDepsHash(electronDir) {
+  const packageLock = path.join(electronDir, 'package-lock.json');
+  return crypto.createHash('sha256')
+    .update(fs.readFileSync(path.join(electronDir, 'package.json')))
+    .update(fs.existsSync(packageLock) ? fs.readFileSync(packageLock) : Buffer.from(''))
+    .digest('hex');
+}
+
 function copyFiltered(src, dest, predicate) {
   if (!fs.existsSync(src)) return;
   const stat = fs.statSync(src);
@@ -214,15 +314,18 @@ function ensureFont() {
 function ensureElectronDeps() {
   const electronDir = path.join(ROOT, 'electron');
   const markerPath = path.join(electronDir, '.install-hash');
-  const packageLock = path.join(electronDir, 'package-lock.json');
-  const inputHash = crypto.createHash('sha256')
-    .update(fs.readFileSync(path.join(electronDir, 'package.json')))
-    .update(fs.existsSync(packageLock) ? fs.readFileSync(packageLock) : Buffer.from(''))
-    .digest('hex');
+  const inputHash = electronDepsHash(electronDir);
+  // Accept the previous raw-file hash once so existing installs do not need a
+  // network reinstall just because the hash now ignores the app version field.
+  const legacyInputHash = legacyElectronDepsHash(electronDir);
   const binary = path.join(electronDir, 'node_modules', 'electron', 'dist', 'electron.exe');
   if (fs.existsSync(markerPath) && fs.existsSync(binary)) {
     try {
-      if (JSON.parse(fs.readFileSync(markerPath, 'utf8')).inputHash === inputHash) {
+      const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+      if (marker.inputHash === inputHash || marker.inputHash === legacyInputHash) {
+        if (marker.inputHash !== inputHash) {
+          fs.writeFileSync(markerPath, JSON.stringify({ ...marker, inputHash }, null, 2) + '\n', 'utf8');
+        }
         cacheFlags.electronDepsReused = true;
         log('Electron dependencies cache hit');
         return electronDir;
@@ -342,16 +445,14 @@ function stageResources() {
 
 function main() {
   log('StoryForge Windows packaging started');
+  // Resolve and sync the single-source version before the electron dependency
+  // cache check so electron-builder and app.getVersion() always agree.
+  const appVersion = resolveAppVersion();
+  const versionSource = findVersionFileName(ROOT) || 'electron/package.json';
+  syncElectronVersion(ROOT, appVersion);
+  log('version: ' + appVersion + ' (source: ' + versionSource + ')');
   ensureDir(BUILD); ensureDir(CACHE); ensureDir(STAGE); ensureDir(RELEASE);
   const electronDir = timed('electron-deps', ensureElectronDeps);
-  const rootVersionPath = path.join(ROOT, 'VERSION');
-  if (fs.existsSync(rootVersionPath)) {
-    const declaredVersion = fs.readFileSync(rootVersionPath, 'utf8').trim();
-    const electronVersion = JSON.parse(fs.readFileSync(path.join(electronDir, 'package.json'), 'utf8')).version;
-    if (declaredVersion !== electronVersion) {
-      fail('VERSION (' + declaredVersion + ') 与 electron/package.json version (' + electronVersion + ') 不一致，请先同步');
-    }
-  }
   if (!skipFrontend) timed('frontend-build', buildFrontend);
   timed('runtime', ensurePythonRuntime);
   timed('stage', stageResources);
@@ -413,4 +514,15 @@ function main() {
   log('cache flags: ' + JSON.stringify(cacheFlags));
 }
 
-main();
+const invokedDirectly = process.argv[1]
+  && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (invokedDirectly) main();
+
+export {
+  electronDepsHash,
+  findVersionFileName,
+  legacyElectronDepsHash,
+  normalizeVersion,
+  resolveAppVersion,
+  syncElectronVersion,
+};

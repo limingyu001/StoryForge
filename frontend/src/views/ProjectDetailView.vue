@@ -40,6 +40,7 @@ import {
 } from '@/components/detail/format'
 import BackButton from '@/components/BackButton.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { useMediaProxyStatuses } from '@/composables/useMediaProxyStatuses'
 import { usePortrait } from '@/composables/usePortrait'
 import { useProjectStore, type UploadFailure } from '@/stores/projects'
 import type {
@@ -119,6 +120,7 @@ const router = useRouter()
 const { isPortrait } = usePortrait()
 
 const projectId = computed(() => String(route.params.projectId ?? ''))
+const proxy = useMediaProxyStatuses(() => projectId.value)
 const project = computed(() => {
   const current = store.currentProject
   return current && current.id === projectId.value ? current : null
@@ -259,6 +261,17 @@ watch(selectedMediaId, () => {
   void loadSelectedIndex()
 })
 
+// 上传/删除素材后素材列表会变化；状态接口已经可用时重新拉一次代理状态。
+watch(
+  () =>
+    project.value?.media_files
+      .map((media) => `${media.id}:${media.file_type}`)
+      .join('|') ?? '',
+  (key) => {
+    if (key && proxy.hasLoaded.value) void proxy.refresh()
+  },
+)
+
 onBeforeUnmount(() => {
   stopPolling()
   if (uploadFlushTimer !== null) {
@@ -281,9 +294,51 @@ const selectedMedia = computed(() => {
     getPrimaryVideo(project.value)
   )
 })
+type PreviewProxyState = 'none' | 'loading' | 'pending' | 'failed' | 'error' | 'ready'
+const selectedProxyStatus = computed(() => {
+  const media = selectedMedia.value
+  if (!media || media.file_type !== 'video') return null
+  return proxy.statusFor(media.id)
+})
+const selectedProxyState = computed<PreviewProxyState>(() => {
+  const media = selectedMedia.value
+  if (!media || media.file_type !== 'video') return 'none'
+  const status = selectedProxyStatus.value
+  if (status?.status === 'failed') return 'failed'
+  if (status?.status === 'direct' || status?.status === 'ready') return 'ready'
+  // 批量状态轮询失败时优先给出可重试的错误，避免旧的 queued 状态卡在生成中。
+  if (proxy.error.value) return 'error'
+  if (status) return 'pending'
+  if (!proxy.hasLoaded.value) return 'loading'
+  return 'error'
+})
+const selectedProxyProgress = computed<number | null>(() => {
+  const value = selectedProxyStatus.value?.progress
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return Math.round(Math.min(100, Math.max(0, value)))
+})
+const selectedProxyMessage = computed(() => {
+  if (selectedProxyState.value === 'failed') {
+    return selectedProxyStatus.value?.error || '预览代理生成失败，请重试。'
+  }
+  if (selectedProxyState.value === 'error') {
+    return proxy.error.value || '暂时无法获取预览状态，请重试。'
+  }
+  return ''
+})
+const selectedProxyRetrying = computed(() => {
+  const media = selectedMedia.value
+  return Boolean(media && proxy.isRetrying(media.id))
+})
 const videoUrl = computed(() => {
   if (!project.value || !selectedMedia.value) return ''
-  return getMediaContentUrl(project.value.id, selectedMedia.value.id)
+  const media = selectedMedia.value
+  if (media.file_type === 'video') {
+    if (selectedProxyState.value !== 'ready') return ''
+    return proxy.previewUrlFor(media.id)
+  }
+  // 图片/音频后端直出原文件，保持原有立即显示/播放。
+  return getMediaContentUrl(project.value.id, media.id)
 })
 const isImageMedia = computed(() => {
   const fileType = selectedMedia.value?.file_type
@@ -929,6 +984,17 @@ function handleVideoError() {
   playbackError.value = '这个视频浏览器可能放不了，试试 MP4（H.264）格式吧。'
 }
 
+async function handleProxyRetry() {
+  const media = selectedMedia.value
+  if (!media) return
+  playbackError.value = ''
+  if (media.file_type === 'video' && selectedProxyStatus.value?.status === 'failed') {
+    await proxy.retry(media.id)
+  } else {
+    await proxy.refresh()
+  }
+}
+
 function handleAudioError() {
   playbackError.value = '这个音频浏览器可能放不了，试试 MP3 或 WAV 格式吧。'
 }
@@ -1090,6 +1156,53 @@ function retryLoad() {
                 preload="metadata"
                 @error="handleAudioError"
               ></audio>
+            </div>
+
+            <div
+              v-else-if="
+                selectedMedia &&
+                selectedProxyState !== 'none' &&
+                selectedProxyState !== 'ready'
+              "
+              class="m-stage__frame m-stage__frame--proxy"
+              role="status"
+            >
+              <template
+                v-if="
+                  selectedProxyState === 'pending' || selectedProxyState === 'loading'
+                "
+              >
+                <span class="proxy-status-card__spinner" aria-hidden="true"></span>
+                <strong>
+                  {{
+                    selectedProxyState === 'pending'
+                      ? '正在生成预览代理…'
+                      : '正在检查预览状态…'
+                  }}
+                </strong>
+                <template v-if="selectedProxyProgress !== null">
+                  <span class="proxy-status-card__progress">
+                    已完成 {{ selectedProxyProgress }}%
+                  </span>
+                  <el-progress
+                    :percentage="selectedProxyProgress"
+                    :show-text="false"
+                    :stroke-width="4"
+                  />
+                </template>
+              </template>
+              <template v-else>
+                <strong>预览暂时不可用</strong>
+                <span class="proxy-status-card__error">{{ selectedProxyMessage }}</span>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="selectedProxyRetrying"
+                  @click="handleProxyRetry"
+                >
+                  重试
+                </el-button>
+              </template>
             </div>
 
             <div v-else-if="selectedMedia && videoUrl" class="m-stage__frame">
@@ -1932,6 +2045,58 @@ function retryLoad() {
                       preload="metadata"
                       @error="handleAudioError"
                     ></audio>
+                  </div>
+                </div>
+
+                <div
+                  v-else-if="
+                    selectedMedia &&
+                    selectedProxyState !== 'none' &&
+                    selectedProxyState !== 'ready'
+                  "
+                  class="media-stage media-stage--proxy"
+                  role="status"
+                >
+                  <div class="proxy-status-card">
+                    <template
+                      v-if="
+                        selectedProxyState === 'pending' ||
+                        selectedProxyState === 'loading'
+                      "
+                    >
+                      <span class="proxy-status-card__spinner" aria-hidden="true"></span>
+                      <strong>
+                        {{
+                          selectedProxyState === 'pending'
+                            ? '正在生成预览代理…'
+                            : '正在检查预览状态…'
+                        }}
+                      </strong>
+                      <template v-if="selectedProxyProgress !== null">
+                        <span class="proxy-status-card__progress">
+                          已完成 {{ selectedProxyProgress }}%
+                        </span>
+                        <el-progress
+                          :percentage="selectedProxyProgress"
+                          :show-text="false"
+                          :stroke-width="4"
+                        />
+                      </template>
+                    </template>
+                    <template v-else>
+                      <strong>预览暂时不可用</strong>
+                      <span class="proxy-status-card__error">
+                        {{ selectedProxyMessage }}
+                      </span>
+                      <el-button
+                        size="small"
+                        type="primary"
+                        :loading="selectedProxyRetrying"
+                        @click="handleProxyRetry"
+                      >
+                        重试
+                      </el-button>
+                    </template>
                   </div>
                 </div>
 
@@ -7242,6 +7407,57 @@ function retryLoad() {
 .detail-mobile .m-panel--tool :deep(.el-input__wrapper),
 .detail-mobile .m-panel--tool :deep(.el-select__wrapper) {
   min-height: 44px;
+}
+
+/* ---------- 预览代理生成中 / 失败占位 ---------- */
+
+.media-stage--proxy,
+.m-stage__frame--proxy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: #111713;
+}
+
+.proxy-status-card {
+  display: flex;
+  max-width: 420px;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: #f7f4ea;
+  text-align: center;
+}
+
+.proxy-status-card strong {
+  font-size: 14px;
+}
+
+.proxy-status-card__progress,
+.proxy-status-card__error {
+  color: #c9c4b4;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.proxy-status-card :deep(.el-progress) {
+  width: min(260px, 70vw);
+}
+
+.proxy-status-card__spinner {
+  width: 22px;
+  height: 22px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #8fa6ff;
+  border-radius: 50%;
+  animation: proxy-spin 0.9s linear infinite;
+}
+
+@keyframes proxy-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 </style>

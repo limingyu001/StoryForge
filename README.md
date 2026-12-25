@@ -426,6 +426,7 @@ npm run build
 | [docs/architecture.md](docs/architecture.md) | 分层、数据流、存储、Agent/渲染边界、数据目录与打包形态 |
 | [docs/director-editor-agent.md](docs/director-editor-agent.md) | 导演/剪辑 Agent 当前实现 |
 | [docs/model-gateway-design.md](docs/model-gateway-design.md) | 统一模型网关设计与实现记录 |
+| [docs/media-preview-proxy.md](docs/media-preview-proxy.md) | 预览代理（HEVC/10-bit/ProRes 等浏览器不支持格式）参数、缓存、接口与 HDR 已知限制 |
 | [docs/asset-library-workbench-integration.md](docs/asset-library-workbench-integration.md) | 在线素材库接入现状 |
 | [docs/asset-library-manifests.md](docs/asset-library-manifests.md) | 滤镜/转场 manifest 规范 |
 | [docs/filter-customization.md](docs/filter-customization.md) | 滤镜与表达式 |

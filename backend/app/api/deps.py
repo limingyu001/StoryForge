@@ -11,6 +11,7 @@ from app.services.analysis_engine import AnalysisEngineRunner
 from app.services.analysis_ingest import AnalysisIngestService
 from app.services.analysis_service import AnalysisService
 from app.services.embedding_service import create_embedding_service
+from app.services.media_proxy_service import MediaProxyService
 from app.services.media_service import MediaService
 from app.services.project_service import ProjectService
 from app.services.retrieval_service import RetrievalService
@@ -30,6 +31,11 @@ def get_storage_service() -> LocalStorageService:
         audio_extensions=settings.allowed_audio_extension_set,
         image_extensions=settings.allowed_image_extension_set,
     )
+
+
+@lru_cache
+def get_media_proxy_service() -> MediaProxyService:
+    return MediaProxyService(storage=get_storage_service(), config=get_settings())
 
 
 @lru_cache
@@ -73,6 +79,7 @@ def get_asset_importer() -> AssetImporter:
         storage=get_storage_service(),
         editing_service=get_editing_service(),
         settings=get_settings(),
+        proxy_service=get_media_proxy_service(),
     )
 
 

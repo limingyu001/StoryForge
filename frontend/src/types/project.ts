@@ -16,6 +16,28 @@ export interface MediaFile {
   created_at: string
 }
 
+/** 浏览器预览代理状态。direct 表示直出原文件，ready 表示 H.264/AAC 代理已就绪。 */
+export type MediaProxyStatusKind =
+  | 'direct'
+  | 'queued'
+  | 'generating'
+  | 'ready'
+  | 'failed'
+
+export interface MediaProxyStatus {
+  media_id: string
+  required: boolean
+  status: MediaProxyStatusKind
+  error: string | null
+  revision: string | null
+  progress: number | null
+}
+
+export interface ProjectProxyStatusResponse {
+  project_id: string
+  items: Record<string, MediaProxyStatus>
+}
+
 export type ProjectOrientation = 'landscape' | 'portrait' | 'square'
 
 /** How the director authors a new cut. ``null`` lets it decide per turn. */
