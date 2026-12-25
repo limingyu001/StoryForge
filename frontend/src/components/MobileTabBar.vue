@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { House, FolderOpened, Collection } from '@element-plus/icons-vue'
 import SettingsGearIcon from '@/components/icons/SettingsGearIcon.vue'
 
@@ -25,6 +25,23 @@ const tabs: TabEntry[] = [
 ]
 
 const route = useRoute()
+const router = useRouter()
+
+/**
+ * 底部 Tab 互为平级：切换时用 replace，不把每个 Tab 压进浏览器历史，
+ * 这样返回键不会在四个 Tab 之间倒着跳（原生 APP 的 Tab 行为）。
+ * 再点一次当前 Tab 等于「回到顶部」。
+ */
+function openTab(event: MouseEvent, tab: TabEntry): void {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+  event.preventDefault()
+  if (route.name === tab.key) {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    return
+  }
+  void router.replace(tab.to)
+}
+
 const activeKey = computed(() => {
   if (route.name === 'projects' || route.name === 'project-detail') return 'projects'
   if (route.name === 'library') return 'library'
@@ -42,6 +59,7 @@ const activeKey = computed(() => {
       class="mobile-tabbar__item"
       :class="{ 'is-active': activeKey === tab.key }"
       :aria-current="activeKey === tab.key ? 'page' : undefined"
+      @click="openTab($event, tab)"
     >
       <SettingsGearIcon v-if="tab.custom" class="mobile-tabbar__icon" />
       <el-icon v-else class="mobile-tabbar__icon"><component :is="tab.icon" /></el-icon>
