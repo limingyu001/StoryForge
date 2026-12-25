@@ -425,6 +425,18 @@ function openEditor(): void {
   transform: translateY(-4px);
 }
 
+/* 按下：从悬停的抬起状态落回原位并微微缩小，像被手指压住 */
+.project-card:active {
+  border-color: rgba(143, 42, 33, 0.44);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.8) inset,
+    0 2px 5px rgba(35, 28, 22, 0.12);
+  transform: translateY(0) scale(0.985);
+  transition:
+    transform 90ms var(--ease-paper),
+    box-shadow 90ms var(--ease-paper);
+}
+
 .project-card__main {
   display: flex;
   min-width: 0;

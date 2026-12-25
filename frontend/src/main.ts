@@ -5,6 +5,7 @@ import { createPinia } from 'pinia'
 
 import 'element-plus/dist/index.css'
 import '@/assets/main.css'
+import '@/assets/motion.css'
 import '@/assets/editor-theme.css'
 
 import App from '@/App.vue'

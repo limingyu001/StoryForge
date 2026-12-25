@@ -1254,6 +1254,14 @@ async function runValidate(): Promise<void> {
   transform: translate(-2px, -2px);
 }
 
+.shot-card:active {
+  box-shadow: 1px 1px 0 var(--bold-ink, #0a0a0a);
+  transform: translate(0, 0) scale(0.985);
+  transition:
+    transform 90ms var(--ease-paper),
+    box-shadow 90ms var(--ease-paper);
+}
+
 .shot-card--selected {
   color: var(--bold-acid-ink, #080b20);
   background: var(--bold-acid, #6f8cff);

@@ -244,6 +244,14 @@ const metaBits = computed(() => {
   transform: translateY(-2px) rotate(-0.25deg);
 }
 
+.asset-note:active {
+  box-shadow: var(--note-shadow-rest);
+  transform: translateY(0) scale(0.985);
+  transition:
+    transform 90ms var(--ease-paper),
+    box-shadow 90ms var(--ease-paper);
+}
+
 .asset-note.is-imported {
   border-color: rgba(77, 122, 102, 0.55);
 }

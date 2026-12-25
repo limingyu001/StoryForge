@@ -1,0 +1,182 @@
+/* ==========================================================================
+   StoryForge 交互动效层
+   目标：每个能点的东西，按下就有反应；页面跳转走原生栈转场（见 MainLayout）。
+   分层：
+     1. 令牌：统一按压时长 / 回弹曲线；
+     2. 兜底：原生 button / a[href] / [role=button] 的按压反馈（:where 零特异性，
+        组件自己写的 transition 或 :hover 不会被这种兜底规则压住）；
+     3. 纸片按钮家族（.btn/.settings-btn/.back-button/.tl-btn…）：按下位移 + 投影收缩；
+     4. Element Plus 按钮；
+     5. 网格入场：卡片依次轻浮上来（backwards 填充，动画结束不占 transform，不影响 hover）。
+   ========================================================================== */
+
+:root {
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-enter: 280ms;
+  /* 轻微过冲的回弹曲线：手指抬起时弹回，像原生控件 */
+  --motion-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* ---------- 1. 兜底：原生可点元素 ---------- */
+:where(button, a[href], [role="button"], summary) {
+  transition:
+    transform var(--motion-fast) var(--ease-paper),
+    box-shadow var(--motion-fast) var(--ease-paper),
+    background-color var(--motion-fast) var(--ease-paper),
+    color var(--motion-fast) var(--ease-paper),
+    border-color var(--motion-fast) var(--ease-paper),
+    opacity var(--motion-fast) var(--ease-paper);
+}
+
+:where(button:not(:disabled), a[href], [role="button"]):active {
+  transform: scale(0.965);
+}
+
+/* ---------- 2. 纸片按钮家族：按下去位移 + 压暗 ---------- */
+:is(
+    .btn,
+    .settings-btn,
+    .back-button,
+    .tl-btn,
+    .mobile-action,
+    .stage-play,
+    .nf-home,
+    .new-note,
+    .text-dismiss,
+    .recording-btn,
+    .remove-button,
+    .card-action,
+    .inspector-tab,
+    .filter-tab,
+    .type-tab,
+    .output-chip,
+    .preset-chip,
+    .app-sidebar__item,
+    .seek-row button,
+    .window-row button,
+    .sheet-head button
+  ) {
+  transition:
+    transform var(--motion-fast) var(--ease-paper),
+    box-shadow var(--motion-fast) var(--ease-paper),
+    background-color var(--motion-fast) var(--ease-paper),
+    color var(--motion-fast) var(--ease-paper),
+    border-color var(--motion-fast) var(--ease-paper),
+    filter var(--motion-fast) var(--ease-paper) !important;
+}
+
+:is(
+    .btn,
+    .settings-btn,
+    .back-button,
+    .tl-btn,
+    .mobile-action,
+    .stage-play,
+    .nf-home,
+    .new-note,
+    .text-dismiss,
+    .recording-btn,
+    .remove-button,
+    .card-action,
+    .inspector-tab,
+    .filter-tab,
+    .type-tab,
+    .output-chip,
+    .preset-chip,
+    .app-sidebar__item
+  ):not(:disabled):active {
+  transform: translateY(1px) scale(0.96) !important;
+  filter: brightness(0.94);
+}
+
+/* ---------- 3. Element Plus 按钮 ---------- */
+.el-button:not(.is-disabled) {
+  transition:
+    transform var(--motion-fast) var(--ease-paper),
+    box-shadow var(--motion-fast) var(--ease-paper),
+    background-color var(--motion-fast) var(--ease-paper),
+    color var(--motion-fast) var(--ease-paper),
+    border-color var(--motion-fast) var(--ease-paper),
+    filter var(--motion-fast) var(--ease-paper) !important;
+}
+
+.el-button:not(.is-disabled):active {
+  transform: translateY(1px) scale(0.96) !important;
+  filter: brightness(0.94);
+}
+
+/* ---------- 4. 底部 Tab：按下缩放 + 指示条弹出 ---------- */
+.mobile-tabbar__item {
+  transition:
+    color var(--motion-fast) var(--ease-paper),
+    transform var(--motion-fast) var(--motion-spring);
+}
+
+.mobile-tabbar__item:active {
+  transform: scale(0.92);
+}
+
+.mobile-tabbar__item.is-active .mobile-tabbar__icon {
+  animation: sf-tab-pop var(--motion-base) var(--motion-spring);
+}
+
+@keyframes sf-tab-pop {
+  0% {
+    transform: scale(0.82) translateY(2px);
+  }
+  60% {
+    transform: scale(1.12) translateY(-1px);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+  }
+}
+
+/* ---------- 5. 网格入场：卡片依次浮上来 ---------- */
+@keyframes sf-grid-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.projects-page .project-grid > *,
+.library-page .card-grid > * {
+  animation: sf-grid-enter var(--motion-enter) var(--ease-paper) backwards;
+}
+
+.projects-page .project-grid > :nth-child(2),
+.library-page .card-grid > :nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.projects-page .project-grid > :nth-child(3),
+.library-page .card-grid > :nth-child(3) {
+  animation-delay: 80ms;
+}
+
+.projects-page .project-grid > :nth-child(4),
+.library-page .card-grid > :nth-child(4) {
+  animation-delay: 120ms;
+}
+
+.projects-page .project-grid > :nth-child(5),
+.library-page .card-grid > :nth-child(5) {
+  animation-delay: 160ms;
+}
+
+.projects-page .project-grid > :nth-child(6),
+.library-page .card-grid > :nth-child(6) {
+  animation-delay: 200ms;
+}
+
+/* 骨架屏不要做入场动画（它本身在呼吸） */
+.projects-page .project-grid > .skeleton-card,
+.library-page .card-grid > .card-skeleton {
+  animation: none;
+}

@@ -303,6 +303,14 @@ watch(
   transform: rotate(calc(var(--box-rot, 0deg) * 0.35)) translateY(-4px) scale(1.012);
 }
 
+/* 按下：便签往手心里压下去一点 */
+.story-note:active {
+  transform: rotate(calc(var(--box-rot, 0deg) * 0.6)) translateY(0) scale(0.985);
+  transition:
+    transform 90ms var(--ease-paper),
+    box-shadow 90ms var(--ease-paper);
+}
+
 .story-note--butter {
   --note-paper: var(--note-yellow);
 }

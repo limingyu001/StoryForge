@@ -97,7 +97,14 @@ const activeKey = computed(() => {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
-  transition: color var(--dur-fast) var(--ease-paper);
+  transition:
+    color var(--dur-fast) var(--ease-paper),
+    transform var(--motion-fast, 120ms) var(--motion-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+/* 按下整格轻微缩一下 */
+.mobile-tabbar__item:active {
+  transform: scale(0.92);
 }
 
 .mobile-tabbar__icon {
@@ -112,12 +119,23 @@ const activeKey = computed(() => {
   color: var(--thread-600);
 }
 
-.mobile-tabbar__item.is-active::after {
+/* 选中指示条：常驻但缩成 0 宽，选中时用带过冲的曲线弹出来 */
+.mobile-tabbar__item::after {
   width: 18px;
   height: 2px;
   margin-top: 1px;
   background: var(--thread-600);
   border-radius: 2px;
   content: "";
+  opacity: 0;
+  transform: scaleX(0);
+  transition:
+    transform 220ms var(--motion-spring, cubic-bezier(0.34, 1.56, 0.64, 1)),
+    opacity 160ms var(--ease-paper);
+}
+
+.mobile-tabbar__item.is-active::after {
+  opacity: 1;
+  transform: scaleX(1);
 }
 </style>
