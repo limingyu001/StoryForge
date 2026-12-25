@@ -165,9 +165,19 @@ const showTabBar = computed(() => isNavRoute.value && isPortrait.value)
 }
 
 @media (max-width: 767px) {
+  .site-header {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
   .site-header__inner {
-    min-height: var(--topbar-h);
+    min-height: calc(var(--topbar-h) - env(safe-area-inset-top, 0px));
     padding: 0 14px;
+  }
+
+  /* 触控目标 ≥44px：品牌链接整块可点 */
+  .brand {
+    min-height: 44px;
+    padding-right: 8px;
   }
 
   .brand :deep(.brand-mark) {

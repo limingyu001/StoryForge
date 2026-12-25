@@ -201,4 +201,41 @@ function handleScrub(event: Event): void {
     display: none;
   }
 }
+
+/* 手机：播放键和进度条按触控尺寸放大 */
+@media (max-width: 767px) {
+  .stage-bar {
+    min-height: 54px;
+    gap: 10px;
+    padding: 0 10px;
+  }
+
+  .stage-play {
+    width: 44px;
+    height: 44px;
+  }
+
+  .stage-play :deep(.el-icon) {
+    font-size: 20px;
+  }
+
+  .stage-scrub {
+    height: 10px;
+  }
+
+  .stage-scrub::-webkit-slider-thumb {
+    width: 22px;
+    height: 22px;
+  }
+
+  .stage-scrub::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+  }
+
+  .stage-time strong {
+    font-size: 14px;
+  }
+}
+
 </style>

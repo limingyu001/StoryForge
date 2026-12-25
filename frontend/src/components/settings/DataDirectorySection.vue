@@ -199,4 +199,13 @@ onMounted(() => {
   color: #1f5b32;
   font-size: 13px;
 }
+
+/* 手机：按钮与输入框按触控尺寸放大 */
+@media (max-width: 767px) {
+  .settings-btn {
+    min-height: 42px;
+    padding: 0 16px;
+    font-size: 13px;
+  }
+}
 </style>

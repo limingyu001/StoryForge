@@ -917,4 +917,18 @@ async function saveCard(purpose: string): Promise<void> {
     grid-template-columns: 1fr;
   }
 }
+
+/* 手机：设置按钮、输入框、下拉按触控尺寸放大 */
+@media (max-width: 767px) {
+  .settings-btn {
+    min-height: 42px;
+    padding: 0 16px;
+    font-size: 13px;
+  }
+
+  .settings-purpose :deep(.el-input__wrapper),
+  .settings-purpose :deep(.el-select__wrapper) {
+    min-height: 42px;
+  }
+}
 </style>

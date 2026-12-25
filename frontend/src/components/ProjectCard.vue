@@ -1096,4 +1096,16 @@ function openEditor(): void {
     display: none;
   }
 }
+
+/* 手机：卡片右上角删除键放大到 40px 可点 */
+@media (max-width: 767px) {
+  .card-delete {
+    width: 40px;
+    height: 40px;
+  }
+
+  .card-delete .el-icon {
+    font-size: 17px;
+  }
+}
 </style>

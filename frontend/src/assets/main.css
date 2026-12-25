@@ -467,6 +467,25 @@ svg {
 
 @media (max-width: 767px) {
   :root {
-    --topbar-h: 52px;
+    /* 顶栏高度把刘海／状态栏安全区算进去，页面里用 100dvh - --topbar-h 的整屏计算才对得上 */
+    --topbar-h: calc(52px + env(safe-area-inset-top, 0px));
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    overscroll-behavior-y: none;
+  }
+
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  [role="button"],
+  label,
+  select,
+  input {
+    touch-action: manipulation;
   }
 }

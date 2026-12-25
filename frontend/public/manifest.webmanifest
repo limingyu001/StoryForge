@@ -1,0 +1,19 @@
+{
+  "name": "StoryForge",
+  "short_name": "StoryForge",
+  "description": "AI 智能自动剪辑工作台",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#be8f5f",
+  "theme_color": "#fcf8ee",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

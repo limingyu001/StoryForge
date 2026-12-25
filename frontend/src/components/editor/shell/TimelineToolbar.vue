@@ -403,4 +403,35 @@ function handleRippleScope(event: Event): void {
     display: none;
   }
 }
+
+/* 手机：把 26px 的小按钮放大到手指能点准的尺寸，工具条本来就横向可滚 */
+@media (max-width: 767px) {
+  .timeline-toolbar {
+    gap: 6px;
+    padding: 6px 8px;
+  }
+
+  .tool-cluster {
+    gap: 4px;
+    padding-right: 8px;
+  }
+
+  .tl-btn {
+    height: 40px;
+    min-width: 40px;
+    padding: 0 9px;
+    font-size: 13px;
+  }
+
+  .tl-btn :deep(.el-icon) {
+    font-size: 18px;
+  }
+
+  .tool-select {
+    height: 40px;
+    padding: 0 22px 0 9px;
+    font-size: 12px;
+  }
+}
+
 </style>

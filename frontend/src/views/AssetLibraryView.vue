@@ -1263,4 +1263,36 @@ onMounted(async () => {
     width: 100%;
   }
 }
+
+/* 手机：类型页签、搜索框、同步按钮按触控尺寸放大 */
+@media (max-width: 767px) {
+  .type-tab {
+    min-height: 44px;
+    padding: 0 12px;
+    font-size: 12.5px;
+  }
+
+  .search-box {
+    height: 44px;
+  }
+
+  .status-link,
+  .notice a {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    padding: 0 2px;
+  }
+
+  .filter-field input,
+  .range-inputs input {
+    min-height: 44px;
+  }
+
+
+  .library-page :deep(.el-button) {
+    min-height: 44px;
+    padding: 0 16px;
+  }
+}
 </style>

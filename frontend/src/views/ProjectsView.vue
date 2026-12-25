@@ -1451,6 +1451,7 @@ function handleCreated(project: Project) {
 }
 
 @media (max-width: 767px) {
+
   .page-shell {
     /* 竖屏设置入口已并入底部导航栏，这里只留常规底部呼吸空间。 */
     padding: 19px 13px 28px;
@@ -1602,6 +1603,33 @@ function handleCreated(project: Project) {
 @media (max-width: 360px) {
   .project-grid {
     gap: 13px 10px;
+  }
+}
+
+/* 手机：筛选页签、搜索框、主按钮按触控尺寸放大（≥44px） */
+@media (max-width: 767px) {
+  .filter-tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .filter-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* 只加高到 44px，内边距和字号保持原有紧凑值，五个页签仍在同一行放得下 */
+  .filter-tab {
+    min-height: 44px;
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+
+  .search-box {
+    height: 44px;
+  }
+
+  .page-actions .btn {
+    min-height: 44px;
   }
 }
 </style>

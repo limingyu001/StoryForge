@@ -746,4 +746,18 @@ onMounted(() => {
     grid-template-columns: 1fr;
   }
 }
+
+/* 手机：按钮与输入框按触控尺寸放大 */
+@media (max-width: 767px) {
+  .settings-btn {
+    min-height: 42px;
+    padding: 0 16px;
+    font-size: 13px;
+  }
+
+  :deep(.el-input__wrapper),
+  :deep(.el-select__wrapper) {
+    min-height: 42px;
+  }
+}
 </style>

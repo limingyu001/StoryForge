@@ -2160,6 +2160,30 @@ function handleKeydown(event: KeyboardEvent): void {
   background: var(--thread-600);
 }
 
+/* 手机：预览走带播放键 44px、进度条更粗，时间线把手留出可抓的高度。
+   注意 .mobile-timeline > :deep(*) 在后文会把子项压成 min-height:0，
+   所以这里要用子选择器的优先级把它顶回来。 */
+@media (max-width: 767px) {
+  .editor-mobile :deep(.stage-play) {
+    width: 44px;
+    height: 44px;
+  }
+
+  .editor-mobile :deep(.stage-play .el-icon) {
+    font-size: 20px;
+  }
+
+  .editor-mobile :deep(.stage-scrub) {
+    height: 10px;
+  }
+
+  .mobile-timeline > .mobile-timeline__grip {
+    min-height: 32px;
+    flex: 0 0 auto;
+  }
+}
+
+
 .mobile-timeline > :deep(*) {
   min-width: 0;
   min-height: 0;
