@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { AudioEnvelopePoint } from '../audioEnvelope'
 
 interface PeakEntry {
   durationMs: number
@@ -15,6 +16,8 @@ const props = defineProps<{
   widthPx: number
   heightPx?: number
   color?: string
+  envelope?: AudioEnvelopePoint[] | null
+  envelopeDurationMs?: number
 }>()
 
 const cache = new Map<string, PeakEntry>()
@@ -60,6 +63,43 @@ async function loadPeaks(): Promise<PeakEntry | null> {
   }
 }
 
+function drawEnvelope(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, dpr: number) {
+  const envelope = props.envelope
+  const durationMs = props.envelopeDurationMs ?? 0
+  if (!envelope || envelope.length < 2 || !(durationMs > 0)) return
+  const ordered = [...envelope].sort((left, right) => left.at_ms - right.at_ms)
+  const top = 2 * dpr
+  const bottom = canvas.height - 2 * dpr
+  const span = Math.max(1, bottom - top)
+  const positions = ordered.map((point) => {
+    const timeRatio = Math.max(0, Math.min(1, point.at_ms / durationMs))
+    const gainRatio = Math.max(0, Math.min(1, -point.gain_db / 60))
+    return {
+      x: timeRatio * canvas.width,
+      y: top + gainRatio * span,
+    }
+  })
+  ctx.save()
+  ctx.strokeStyle = '#ffd166'
+  ctx.fillStyle = '#ffd166'
+  ctx.lineWidth = 1.5 * dpr
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  positions.forEach((position, index) => {
+    if (index === 0) ctx.moveTo(position.x, position.y)
+    else ctx.lineTo(position.x, position.y)
+  })
+  ctx.stroke()
+  const radius = 2 * dpr
+  for (const position of positions) {
+    ctx.beginPath()
+    ctx.arc(position.x, position.y, radius, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
 function draw(entry: PeakEntry | null) {
   const canvas = canvasRef.value
   if (!canvas) return
@@ -100,6 +140,7 @@ function draw(entry: PeakEntry | null) {
     const h = Math.max(1, peak * canvas.height * 0.86)
     ctx.fillRect(i * barW, mid - h / 2, Math.max(1, barW * 0.62), h)
   }
+  drawEnvelope(ctx, canvas, dpr)
 }
 
 async function refresh() {
@@ -109,7 +150,16 @@ async function refresh() {
 }
 
 watch(
-  () => [props.assetId, props.sourceInMs, props.sourceOutMs, props.widthPx, props.projectId, props.color],
+  () => [
+    props.assetId,
+    props.sourceInMs,
+    props.sourceOutMs,
+    props.widthPx,
+    props.projectId,
+    props.color,
+    props.envelope,
+    props.envelopeDurationMs,
+  ],
   () => {
     if (redrawTimer) clearTimeout(redrawTimer)
     redrawTimer = setTimeout(() => {

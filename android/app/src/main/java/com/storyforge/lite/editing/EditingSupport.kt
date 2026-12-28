@@ -528,6 +528,8 @@ object EditingDocuments {
                         put("speed_curve", projectedCurve ?: JsonNull)
                         put("fade_in_ms", item.intVal("fade_in_ms") ?: 0)
                         put("fade_out_ms", item.intVal("fade_out_ms") ?: 0)
+                        put("audio_envelope", AudioSupport.projectEnvelope(item))
+                        put("audio_gain_db", AudioSupport.audioGainDb(item))
                         val (volume, muted) = audioState(item)
                         put("volume", volume)
                         put("muted", muted)
@@ -904,27 +906,7 @@ object EditingDocuments {
                                 issues.add("clip muted 必须为布尔值：$itemId")
                             }
                         }
-                        if (type == "audio") {
-                            val fadeIn = item.intVal("fade_in_ms") ?: 0
-                            val fadeOut = item.intVal("fade_out_ms") ?: 0
-                            if (fadeIn < 0 || fadeOut < 0) issues.add("音频淡入淡出不能为负：$itemId")
-                            if (fadeIn + fadeOut > duration) issues.add("音频淡入淡出之和超过片段时长：$itemId")
-                            item.arrVal("audio_envelope")?.let { env ->
-                                if (env.size !in 2..64) issues.add("音频包络点数需为 2–64：$itemId")
-                                if (env.size > 64 || (env.isNotEmpty() && env.size < 2)) {
-                                    // already reported
-                                }
-                                for (pointElement in env) {
-                                    val point = pointElement as? JsonObject ?: run {
-                                        issues.add("音频包络点必须为对象：$itemId"); null
-                                    } ?: continue
-                                    val at = point.intVal("at_ms")
-                                    val gain = point.doubleVal("gain_db")
-                                    if (at == null || at < 0 || at > duration) issues.add("音频包络 at_ms 超出片段时长：$itemId")
-                                    if (gain == null || gain > 0.0 || gain < -60.0) issues.add("音频包络 gain_db 超出范围：$itemId")
-                                }
-                            }
-                        }
+                        issues.addAll(AudioSupport.validateAudioControls(item, type, duration, "clip[$itemId]"))
                     } else if (kind == "text") {
                         val text = item.objVal("text")
                         if (text?.strVal("content").isNullOrBlank()) issues.add("text 内容为空：$itemId")

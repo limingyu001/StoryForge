@@ -129,7 +129,48 @@ class EditingWorkbenchService(
             }
             "audio" -> {
                 val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
-                working.setAudio(itemId, body.doubleVal("volume"), body.boolVal("muted"))
+                fun optionalInt(key: String): Int? {
+                    if (!body.containsKey(key)) return null
+                    return when (val element = body[key]) {
+                        null, is JsonNull -> null
+                        is JsonPrimitive -> {
+                            if (element.isString) throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                            element.content.toIntOrNull() ?: throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                        }
+                        else -> throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                    }
+                }
+                fun optionalNumber(key: String): Double? {
+                    if (!body.containsKey(key)) return null
+                    return when (val element = body[key]) {
+                        null, is JsonNull -> null
+                        is JsonPrimitive -> {
+                            if (element.isString) throw EditingException("EDITING_OP_INVALID", "$key 必须为数字")
+                            element.content.toDoubleOrNull()?.takeIf { it.isFinite() }
+                                ?: throw EditingException("EDITING_OP_INVALID", "$key 必须为数字")
+                        }
+                        else -> throw EditingException("EDITING_OP_INVALID", "$key 必须为数字")
+                    }
+                }
+                val volume = optionalNumber("volume")
+                val muted = when {
+                    !body.containsKey("muted") -> null
+                    body["muted"] is JsonNull -> null
+                    else -> body.boolVal("muted") ?: throw EditingException("EDITING_OP_INVALID", "muted 必须为布尔值")
+                }
+                val hasEnvelope = body.containsKey("audio_envelope")
+                val hasAudioGain = body.containsKey("audio_gain_db")
+                working.setAudio(
+                    itemId = itemId,
+                    volume = volume,
+                    muted = muted,
+                    fadeInMs = optionalInt("fade_in_ms"),
+                    fadeOutMs = optionalInt("fade_out_ms"),
+                    envelope = body["audio_envelope"],
+                    hasEnvelope = hasEnvelope,
+                    audioGainDb = optionalNumber("audio_gain_db"),
+                    hasAudioGain = hasAudioGain,
+                )
             }
             "filter_add" -> {
                 val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
@@ -267,6 +308,89 @@ class EditingWorkbenchService(
             docs.saveHistory(projectId, savedDraftId, EditHistory.push(undoBefore.first, baseDoc), emptyList())
         }
         state(projectId, savedDraftId)
+    }
+
+
+    /** Read-only speech map from enabled subtitles + transcripts mapped onto used clips (PC parity). */
+    fun speechIntervals(projectId: String, draftIdOverride: String? = null): JsonObject = synchronized(lock) {
+        projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        val (_, doc) = loadCurrent(projectId, draftIdOverride)
+        val seq = EditingDocuments.firstSequence(doc)
+        if (seq == null) {
+            return buildJsonObject {
+                put("sequence_id", "")
+                put("intervals", JsonArray(emptyList()))
+                put("warnings", JsonArray(listOf(JsonPrimitive("编辑工程缺少主序列"))))
+            }
+        }
+        val raw = ArrayList<Pair<Int, Int>>()
+        val tracks = seq.arrVal("tracks")?.mapNotNull { it as? JsonObject } ?: emptyList()
+        for (track in tracks) {
+            if (track.strVal("type") != "subtitle") continue
+            if (track.objVal("state")?.boolVal("hidden") == true) continue
+            val items = track.arrVal("items")?.mapNotNull { it as? JsonObject } ?: continue
+            for (item in items) {
+                if (item.strVal("kind") != "text" || item.boolVal("enabled") == false) continue
+                val start = item.intVal("timeline_start_ms") ?: continue
+                val end = start + EditingDocuments.itemDurationMs(item)
+                if (end > start) raw.add(start to end)
+            }
+        }
+        val transcripts = doc.arrVal("transcripts")?.mapNotNull { it as? JsonObject } ?: emptyList()
+        for (transcript in transcripts) {
+            val assetId = transcript.strVal("asset_id") ?: continue
+            val segments = transcript.arrVal("segments")?.mapNotNull { it as? JsonObject } ?: continue
+            for (videoTrack in tracks) {
+                if (videoTrack.strVal("type") != "video") continue
+                if (videoTrack.objVal("state")?.boolVal("hidden") == true) continue
+                val clips = videoTrack.arrVal("items")?.mapNotNull { it as? JsonObject } ?: continue
+                for (clip in clips) {
+                    if (clip.strVal("kind") != "clip" || clip.boolVal("enabled") == false) continue
+                    val source = clip.objVal("source") ?: continue
+                    if (source.strVal("asset_id") != assetId) continue
+                    val inMs = source.intVal("in_ms") ?: continue
+                    val outMs = source.intVal("out_ms") ?: continue
+                    val clipStart = clip.intVal("timeline_start_ms") ?: continue
+                    val speed = (clip.doubleVal("speed") ?: 1.0).takeIf { it > 0.0 } ?: 1.0
+                    val curve = SpeedCurveSupport.parseCurve(clip["speed_curve"])
+                    val clipDuration = EditingDocuments.itemDurationMs(clip)
+                    for (segment in segments) {
+                        val segStart = segment.intVal("start_ms") ?: continue
+                        val segEnd = segment.intVal("end_ms") ?: continue
+                        val start = maxOf(segStart, inMs)
+                        val end = minOf(segEnd, outMs)
+                        if (end <= start) continue
+                        val localStart = SpeedCurveSupport.timelineLocalMs(start.toDouble(), inMs, outMs, speed, curve, clipDuration)
+                        val localEnd = SpeedCurveSupport.timelineLocalMs(end.toDouble(), inMs, outMs, speed, curve, clipDuration)
+                        val timelineStart = clipStart + kotlin.math.round(localStart).toInt()
+                        val timelineEnd = clipStart + kotlin.math.round(localEnd).toInt()
+                        if (timelineEnd > timelineStart) raw.add(timelineStart to timelineEnd)
+                    }
+                }
+            }
+        }
+        val merged = ArrayList<Pair<Int, Int>>()
+        for ((start, end) in raw.sortedWith(compareBy({ it.first }, { it.second }))) {
+            if (merged.isNotEmpty() && start <= merged.last().second) {
+                merged[merged.size - 1] = merged.last().first to maxOf(merged.last().second, end)
+            } else {
+                merged.add(start to end)
+            }
+        }
+        val warnings = if (raw.isEmpty()) listOf("没有可用的字幕或转录句段，无法生成对白区间") else emptyList()
+        buildJsonObject {
+            put("sequence_id", seq.strVal("id") ?: "")
+            put(
+                "intervals",
+                JsonArray(merged.map { (start, end) ->
+                    buildJsonObject {
+                        put("start_ms", start)
+                        put("end_ms", end)
+                    }
+                }),
+            )
+            put("warnings", JsonArray(warnings.map { JsonPrimitive(it) }))
+        }
     }
 
     /** Resolves an editing asset (committed, active draft, or bundled BGM) for media cache endpoints. */

@@ -5,8 +5,6 @@ import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.DefaultGainProvider
-import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
@@ -17,6 +15,7 @@ import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import com.storyforge.lite.data.ProjectRecord
 import com.storyforge.lite.data.StoryForgePaths
+import com.storyforge.lite.editing.AudioSupport
 import com.storyforge.lite.editing.EditingDocuments
 import com.storyforge.lite.editing.SpeedCurveSupport
 import com.storyforge.lite.editing.TextStyleSupport
@@ -110,10 +109,38 @@ object CompositionBuilder {
         return if (abs(speed - 1.0) > 1e-6) ConstantSpeedProvider(speed.toFloat()) else null
     }
 
-    private fun gainProcessors(volume: Double): List<AudioProcessor> {
-        if (volume >= 0.999) return emptyList()
-        val factor = volume.coerceIn(0.0, 1.0).toFloat()
-        return listOf(GainProcessor(DefaultGainProvider.Builder(factor).build()))
+    /**
+     * Builds the single P9 audio processor for a clip: static gain (volume fallback × audio_gain,
+     * positive audio_gain clamped to 0 dB like PC) plus linear fades and a 2–64 point envelope.
+     * Audio-track clips use audio_envelope as absolute gain when present; video embedded audio
+     * only applies volume × audio_gain (PC rejects fades/envelopes on non-audio tracks).
+     */
+    private fun audioProcessorsFor(
+        clip: JsonObject,
+        durationMs: Int,
+        volume: Double,
+        muted: Boolean,
+        allowEnvelope: Boolean,
+    ): List<AudioProcessor> {
+        val points = if (allowEnvelope) AudioSupport.envelopePointsFromItem(clip) else null
+        val fadeIn = if (allowEnvelope) (clip.intVal("fade_in_ms") ?: 0).coerceAtLeast(0) else 0
+        val fadeOut = if (allowEnvelope) (clip.intVal("fade_out_ms") ?: 0).coerceAtLeast(0) else 0
+        val audioGain = AudioSupport.audioGainFactor(clip)
+        val extension = AudioSupport.audioExtensionState(clip)
+        val baseVolume = when {
+            muted -> 0.0
+            points != null -> if (extension != null && volume <= 0.0001) 0.0 else 1.0
+            else -> volume.coerceIn(0.0, 1.0)
+        }
+        val staticGain = (baseVolume * audioGain).coerceIn(0.0, 1.0).toFloat()
+        val processor = AudioEnvelopeProcessor(
+            durationMs = durationMs,
+            fadeInMs = fadeIn,
+            fadeOutMs = fadeOut,
+            points = points ?: emptyList(),
+            staticGain = staticGain,
+        )
+        return if (processor.shouldProcess) listOf(processor) else emptyList()
     }
 
     fun buildProjectComposition(
@@ -218,10 +245,10 @@ object CompositionBuilder {
                 val (volume, muted) = EditingDocuments.audioState(clip)
                 val effective = if (muted) 0.0 else volume
                 val audioProcessors = ArrayList<AudioProcessor>()
-                if (effective <= 0.0001) {
+                if (muted || effective <= 0.0001) {
                     builder.setRemoveAudio(true)
-                } else if (effective < 0.999) {
-                    audioProcessors.addAll(gainProcessors(effective))
+                } else {
+                    audioProcessors.addAll(audioProcessorsFor(clip, itemDurationMs, effective, false, allowEnvelope = false))
                 }
                 if (audioProcessors.isNotEmpty() || filterEffects.isNotEmpty()) {
                     builder.setEffects(Effects(audioProcessors, filterEffects))
@@ -283,8 +310,9 @@ object CompositionBuilder {
                     warnings.add("音频片段存在重叠，已顺延处理：${asset.strVal("name") ?: assetId}")
                 }
                 val (volume, muted) = EditingDocuments.audioState(clip)
+                val envPoints = AudioSupport.envelopePointsFromItem(clip)
                 val effective = if (muted) 0.0 else volume
-                if (effective <= 0.0001) {
+                if (muted || (envPoints == null && effective <= 0.0001)) {
                     audioSeqBuilder.addGap(itemDurationMs.toLong() * 1000L)
                     audioCursorMs = max(audioCursorMs, startMs) + itemDurationMs
                     audioClipCount += 1
@@ -309,7 +337,7 @@ object CompositionBuilder {
                     .setDurationUs(fullSourceMs.toLong() * 1000L)
                     .setRemoveVideo(true)
                 speedProviderFor(clip, speed, sourceDurationMs)?.let { builder.setSpeed(it) }
-                val processors = gainProcessors(effective)
+                val processors = audioProcessorsFor(clip, itemDurationMs, effective, muted, allowEnvelope = true)
                 if (processors.isNotEmpty()) {
                     builder.setEffects(Effects(processors, emptyList()))
                 }

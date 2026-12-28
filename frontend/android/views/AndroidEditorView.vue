@@ -30,6 +30,19 @@ import {
   type SpeedPoint,
   type SpeedPreset,
 } from '../speedCurve'
+import {
+  ENVELOPE_EASING_OPTIONS,
+  buildDuckingEnvelope,
+  isConstantEnvelope,
+  validateEnvelopePoints,
+  type AudioEnvelopePoint,
+} from '../audioEnvelope'
+
+interface SpeechIntervalsResponse {
+  sequence_id?: string
+  intervals: { start_ms: number; end_ms: number }[]
+  warnings?: string[]
+}
 
 interface FilterParamSpec {
   name: string
@@ -111,6 +124,8 @@ interface WorkbenchItem {
   speed_curve?: SpeedCurve | null
   fade_in_ms?: number
   fade_out_ms?: number
+  audio_envelope?: AudioEnvelopePoint[] | null
+  audio_gain_db?: number | null
   volume?: number
   muted?: boolean
   content?: string
@@ -309,6 +324,17 @@ const speedPointIndex = ref(0)
 let speedDragIndex: number | null = null
 const volumeDraft = ref(100)
 const mutedDraft = ref(false)
+const fadeInDraft = ref(0)
+const fadeOutDraft = ref(0)
+const audioGainDraft = ref(0)
+const envelopeEnabledDraft = ref(false)
+const envelopeDraft = ref<AudioEnvelopePoint[]>([])
+const envelopeError = ref('')
+const duckDbDraft = ref(-12)
+const duckAttackDraft = ref(200)
+const duckReleaseDraft = ref(400)
+const duckingBusy = ref(false)
+const duckWarning = ref('')
 const editingItemId = ref('')
 const filterDraft = ref<Record<string, Record<string, number>>>({})
 const textStyleEdit = ref<{ itemId: string; presetId: string | null; draft: TextStyleDraft }>({
@@ -453,7 +479,7 @@ const sheetTitle = computed(() => {
     case 'speed':
       return '变速'
     case 'volume':
-      return '音量 / 静音'
+      return '音频增强'
     case 'filter':
       return '滤镜与调色'
     default:
@@ -480,7 +506,11 @@ const sheetMaskStyle = computed(() => ({
 }))
 const sheetStyle = computed(() => {
   const vh = Math.max(1, sheetViewportHeight.value)
-  const isCompact = activeSheet.value === 'filter' || activeSheet.value === 'text-style' || activeSheet.value === 'speed'
+  const isCompact =
+    activeSheet.value === 'filter' ||
+    activeSheet.value === 'text-style' ||
+    activeSheet.value === 'speed' ||
+    activeSheet.value === 'volume'
   return {
     // Filter/style/speed sheets stay below the preview host so the live native preview remains visible above them.
     maxHeight: Math.round(isCompact ? Math.min(vh * 0.42, 380) : Math.min(vh * 0.82, 680)) + 'px',
@@ -743,7 +773,13 @@ function stopPreviewTimersAndDetach() {
 }
 
 function sheetBlocksPreview(): boolean {
-  return !!activeSheet.value && activeSheet.value !== 'filter' && activeSheet.value !== 'text-style' && activeSheet.value !== 'speed'
+  return (
+    !!activeSheet.value &&
+    activeSheet.value !== 'filter' &&
+    activeSheet.value !== 'text-style' &&
+    activeSheet.value !== 'speed' &&
+    activeSheet.value !== 'volume'
+  )
 }
 
 function attachPreviewNow() {
@@ -1160,6 +1196,43 @@ const speedSelectedPointIsLast = computed(
 const speedRealtimeHint = computed(() => realtimeSpeedHint(speedDraftValue.value, speedActiveCurve.value))
 const speedEasingOptions = Object.entries(SPEED_EASING_LABELS) as [SpeedEasing, string][]
 
+const ENV_CHART_WIDTH = 300
+const ENV_CHART_HEIGHT = 104
+const ENV_CHART_PAD_X = 10
+const ENV_CHART_PAD_Y = 10
+const audioSheetItem = computed<WorkbenchItem | null>(() => {
+  const id = editingItemId.value
+  if (id) {
+    const hit = allItems.value.find((item) => item.id === id)
+    if (hit) return hit
+  }
+  return selectedItem.value
+})
+const audioIsAudioTrack = computed(() => audioSheetItem.value?.track_type === 'audio')
+const audioEnvelopeDuration = computed(() => Math.max(1, Math.round(audioSheetItem.value?.duration_ms ?? 0)))
+const envelopeChartDots = computed(() => {
+  const duration = audioEnvelopeDuration.value
+  const innerW = ENV_CHART_WIDTH - ENV_CHART_PAD_X * 2
+  const innerH = ENV_CHART_HEIGHT - ENV_CHART_PAD_Y * 2
+  return [...envelopeDraft.value]
+    .sort((left, right) => left.at_ms - right.at_ms)
+    .map((point) => ({
+      x: ENV_CHART_PAD_X + Math.min(1, Math.max(0, point.at_ms / duration)) * innerW,
+      y: ENV_CHART_PAD_Y + (Math.min(60, Math.max(0, -point.gain_db)) / 60) * innerH,
+    }))
+})
+const envelopeChartPath = computed(() =>
+  envelopeChartDots.value
+    .map((dot, index) => (index === 0 ? 'M' : 'L') + dot.x.toFixed(1) + ' ' + dot.y.toFixed(1))
+    .join(' '),
+)
+const envelopeChartGuides = computed(() =>
+  [0, -20, -40, -60].map((db) => ({
+    db,
+    y: ENV_CHART_PAD_Y + (-db / 60) * (ENV_CHART_HEIGHT - ENV_CHART_PAD_Y * 2),
+  })),
+)
+
 const SPEED_CHART_WIDTH = 300
 const SPEED_CHART_HEIGHT = 140
 const SPEED_CHART_PAD_X = 18
@@ -1378,12 +1451,200 @@ function onSpeedChartDoubleClick(event: MouseEvent) {
   addSpeedPointAt(speedAtFromChartX(x), speedFromChartY(y))
 }
 
+function clampAudioValue(value: number, minimum: number, maximum: number): number {
+  return Math.min(maximum, Math.max(minimum, value))
+}
+
+function audioDbForVolume(volume: number, muted: boolean): number {
+  if (muted || !Number.isFinite(volume) || volume <= 0.0001) return -60
+  return Math.round(clampAudioValue(20 * Math.log10(volume), -60, 0) * 10) / 10
+}
+
+function defaultEnvelopeDraft(): AudioEnvelopePoint[] {
+  const duration = audioEnvelopeDuration.value
+  const db = audioDbForVolume(Number(volumeDraft.value) / 100, mutedDraft.value)
+  return [
+    { at_ms: 0, gain_db: db, easing: 'linear' },
+    { at_ms: duration, gain_db: db, easing: 'linear' },
+  ]
+}
+
+/** Returns envelope points only when they are user automation rather than the P5 constant mirror. */
+function customEnvelopePoints(item: WorkbenchItem): AudioEnvelopePoint[] | null {
+  const env = item.audio_envelope
+  if (!Array.isArray(env) || env.length < 2) return null
+  if (env.length === 2 && isConstantEnvelope(env, item.volume ?? 1, !!item.muted)) return null
+  return env
+}
+
+function itemHasAudioGain(item: WorkbenchItem): boolean {
+  return Math.abs(Number(item.audio_gain_db ?? 0)) > 0.05
+}
+
 function openVolume(item: WorkbenchItem | null) {
   if (!item) return
   editingItemId.value = item.id
   volumeDraft.value = Math.round((item.volume ?? 1) * 100)
   mutedDraft.value = !!item.muted
+  fadeInDraft.value = Math.max(0, Math.round(Number(item.fade_in_ms ?? 0)))
+  fadeOutDraft.value = Math.max(0, Math.round(Number(item.fade_out_ms ?? 0)))
+  const rawGain = Number(item.audio_gain_db ?? 0)
+  audioGainDraft.value = Number.isFinite(rawGain)
+    ? Math.round(clampAudioValue(rawGain, -60, 0) * 10) / 10
+    : 0
+  const rawEnv = Array.isArray(item.audio_envelope)
+    ? item.audio_envelope
+        .map((point) => ({
+          ...point,
+          at_ms: Math.max(0, Math.round(Number(point.at_ms) || 0)),
+          gain_db: Math.round(clampAudioValue(Number(point.gain_db) || 0, -60, 0) * 10) / 10,
+          easing: point.easing || 'linear',
+        }))
+        .sort((left, right) => left.at_ms - right.at_ms)
+    : []
+  const custom = rawEnv.length >= 2 && !(rawEnv.length === 2 && isConstantEnvelope(rawEnv, item.volume ?? 1, !!item.muted))
+  envelopeEnabledDraft.value = custom
+  envelopeDraft.value = rawEnv.length >= 2 ? rawEnv : defaultEnvelopeDraft()
+  envelopeError.value = ''
+  duckDbDraft.value = -12
+  duckAttackDraft.value = 200
+  duckReleaseDraft.value = 400
+  duckWarning.value = ''
+  actionError.value = ''
   openSheet('volume')
+}
+
+function onEnvelopeToggle(event: Event) {
+  const checked = !!(event.target as HTMLInputElement | null)?.checked
+  envelopeEnabledDraft.value = checked
+  envelopeError.value = ''
+  if (checked && envelopeDraft.value.length < 2) envelopeDraft.value = defaultEnvelopeDraft()
+}
+
+function resetEnvelopeFlat() {
+  envelopeDraft.value = defaultEnvelopeDraft()
+  envelopeError.value = ''
+}
+
+function addEnvelopePointAtPlayhead() {
+  if (envelopeDraft.value.length >= 64) {
+    envelopeError.value = '包络点最多 64 个'
+    return
+  }
+  const duration = audioEnvelopeDuration.value
+  const item = audioSheetItem.value
+  const desired = clampAudioValue(
+    Math.round(currentMs.value - (item?.timeline_start_ms ?? 0)),
+    0,
+    duration,
+  )
+  const used = new Set(envelopeDraft.value.map((point) => point.at_ms))
+  let free: number | null = used.has(desired) ? null : desired
+  if (free === null) {
+    for (let delta = 1; delta <= duration; delta += 1) {
+      if (desired + delta <= duration && !used.has(desired + delta)) {
+        free = desired + delta
+        break
+      }
+      if (desired - delta >= 0 && !used.has(desired - delta)) {
+        free = desired - delta
+        break
+      }
+    }
+  }
+  if (free === null) {
+    envelopeError.value = '没有可用的时间点'
+    return
+  }
+  const next = [...envelopeDraft.value, { at_ms: free, gain_db: 0, easing: 'linear' }]
+  next.sort((left, right) => left.at_ms - right.at_ms)
+  envelopeDraft.value = next
+  envelopeError.value = ''
+}
+
+function onEnvelopeGainInput(index: number, event: Event) {
+  const point = envelopeDraft.value[index]
+  if (!point) return
+  const value = Math.round(clampAudioValue(readRangeNumber(event), -60, 0) * 10) / 10
+  const next = envelopeDraft.value.map((entry, i) => (i === index ? { ...entry, gain_db: value } : entry))
+  envelopeDraft.value = next
+  envelopeError.value = ''
+}
+
+function onEnvelopeAtChange(index: number, event: Event) {
+  const point = envelopeDraft.value[index]
+  const input = event.target as HTMLInputElement | null
+  if (!point) return
+  const duration = audioEnvelopeDuration.value
+  const raw = Number(input?.value)
+  const at = Math.round(clampAudioValue(Number.isFinite(raw) ? raw : point.at_ms, 0, duration))
+  if (envelopeDraft.value.some((entry, i) => i !== index && entry.at_ms === at)) {
+    if (input) input.value = String(point.at_ms)
+    envelopeError.value = '包络点时间不能重复'
+    return
+  }
+  const next = envelopeDraft.value.map((entry, i) => (i === index ? { ...entry, at_ms: at } : entry))
+  next.sort((left, right) => left.at_ms - right.at_ms)
+  envelopeDraft.value = next
+  envelopeError.value = ''
+}
+
+function onEnvelopeEasingChange(index: number, event: Event) {
+  const value = (event.target as HTMLSelectElement | null)?.value || 'linear'
+  envelopeDraft.value = envelopeDraft.value.map((entry, i) =>
+    i === index ? { ...entry, easing: value } : entry,
+  )
+  envelopeError.value = ''
+}
+
+function removeEnvelopePoint(index: number) {
+  if (envelopeDraft.value.length <= 2) {
+    envelopeError.value = '至少保留两个包络点'
+    return
+  }
+  envelopeDraft.value = envelopeDraft.value.filter((_, i) => i !== index)
+  envelopeError.value = ''
+}
+
+async function applyDuckingToDraft() {
+  const item = audioSheetItem.value
+  if (!item || !audioIsAudioTrack.value || duckingBusy.value) return
+  duckingBusy.value = true
+  envelopeError.value = ''
+  duckWarning.value = ''
+  try {
+    const query = wb.value?.draft_id ? '?draft_id=' + encodeURIComponent(wb.value.draft_id) : ''
+    const data = await apiGet<SpeechIntervalsResponse>(
+      '/projects/' + encodeURIComponent(projectId.value) + '/workbench/speech-intervals' + query,
+    )
+    const result = buildDuckingEnvelope(
+      data.intervals || [],
+      item.timeline_start_ms,
+      item.duration_ms,
+      {
+        gainDb: Number(duckDbDraft.value) || -12,
+        attackMs: Number(duckAttackDraft.value),
+        releaseMs: Number(duckReleaseDraft.value),
+      },
+    )
+    if (!result.envelope.length) {
+      envelopeError.value = result.warning || '当前音频片段范围内没有对白区间'
+      return
+    }
+    const validation = validateEnvelopePoints(result.envelope, item.duration_ms)
+    if (validation) {
+      envelopeError.value = validation
+      return
+    }
+    envelopeEnabledDraft.value = true
+    envelopeDraft.value = result.envelope.map((point) => ({ ...point }))
+    duckWarning.value = [result.warning, ...(data.warnings || [])].filter(Boolean).join('；')
+    showNotice('已生成 ' + result.envelope.length + ' 个包络点，点「应用音频」生效')
+  } catch (error) {
+    envelopeError.value = extractErrorMessage(error) || '读取对白区间失败'
+  } finally {
+    duckingBusy.value = false
+  }
 }
 
 async function applySpeed() {
@@ -1430,11 +1691,56 @@ async function applySpeed() {
 }
 
 async function applyVolume() {
-  const id = editingItemId.value
-  if (!id) return
-  const volume = Math.max(0, Math.min(100, Math.round(Number(volumeDraft.value) || 0))) / 100
-  const ok = await applyOp('audio', { item_id: id, volume, muted: mutedDraft.value })
-  if (ok) closeSheet()
+  const item = audioSheetItem.value
+  const id = editingItemId.value || item?.id || ''
+  if (!id || !item) return
+  const isAudioTrack = item.track_type === 'audio'
+  const duration = Math.max(1, Math.round(item.duration_ms))
+  const volume = clampAudioValue(Math.round(Number(volumeDraft.value) || 0), 0, 100) / 100
+  const gainDb = Math.round(
+    clampAudioValue(Number.isFinite(Number(audioGainDraft.value)) ? Number(audioGainDraft.value) : 0, -60, 0) * 10,
+  ) / 10
+  actionError.value = ''
+  envelopeError.value = ''
+  const payload: Record<string, any> = {
+    item_id: id,
+    volume: isAudioTrack && envelopeEnabledDraft.value ? 1 : volume,
+    muted: mutedDraft.value,
+    audio_gain_db: Math.abs(gainDb) < 0.05 ? null : gainDb,
+  }
+  if (isAudioTrack) {
+    const fadeIn = Math.max(0, Math.round(Number(fadeInDraft.value) || 0))
+    const fadeOut = Math.max(0, Math.round(Number(fadeOutDraft.value) || 0))
+    if (fadeIn + fadeOut > duration) {
+      actionError.value = '淡入和淡出总时长不能超过片段时长'
+      return
+    }
+    payload.fade_in_ms = fadeIn
+    payload.fade_out_ms = fadeOut
+    if (envelopeEnabledDraft.value) {
+      const points = envelopeDraft.value
+        .map((point) => ({
+          ...point,
+          at_ms: Math.round(Number(point.at_ms) || 0),
+          gain_db: Math.round(clampAudioValue(Number(point.gain_db) || 0, -60, 0) * 10) / 10,
+          easing: point.easing || 'linear',
+        }))
+        .sort((left, right) => left.at_ms - right.at_ms)
+      const validation = validateEnvelopePoints(points, duration)
+      if (validation) {
+        envelopeError.value = validation
+        return
+      }
+      payload.audio_envelope = points
+    } else {
+      payload.audio_envelope = null
+    }
+  }
+  const ok = await applyOp('audio', payload)
+  if (ok) {
+    closeSheet()
+    showNotice(isAudioTrack ? '已应用音频增强' : '已应用音量')
+  }
 }
 
 // --- filters -----------------------------------------------------------------------------
@@ -2768,6 +3074,7 @@ onBeforeUnmount(() => {
                         <span v-else-if="(item.speed ?? 1) !== 1" class="wb-badge">{{ item.speed }}×</span>
                         <span v-if="item.muted" class="wb-badge">静音</span>
                         <span v-else-if="(item.volume ?? 1) < 0.999" class="wb-badge">{{ Math.round((item.volume ?? 1) * 100) }}%</span>
+                        <span v-if="itemHasAudioGain(item)" class="wb-badge">增益 {{ item.audio_gain_db }}dB</span>
                       </div>
                       <template v-if="selectedId === item.id && canEditNow">
                         <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
@@ -2810,11 +3117,16 @@ onBeforeUnmount(() => {
                           :asset-duration-ms="item.asset_duration_ms ?? 12000"
                           :width-px="itemWidthPx(item)"
                           :height-px="30"
+                          :envelope="customEnvelopePoints(item)"
+                          :envelope-duration-ms="item.duration_ms"
                         />
                       </div>
                       <div class="wb-clip-meta">
                         <span class="wb-clip-name">{{ item.asset_name || '音频' }}</span>
-                        <span class="wb-badge">{{ item.muted ? '静音' : Math.round((item.volume ?? 1) * 100) + '%' }}</span>
+                        <span v-if="customEnvelopePoints(item)" class="wb-badge">包络</span>
+                        <span v-if="item.muted" class="wb-badge">静音</span>
+                        <span v-else-if="!customEnvelopePoints(item)" class="wb-badge">{{ Math.round((item.volume ?? 1) * 100) + '%' }}</span>
+                        <span v-if="itemHasAudioGain(item)" class="wb-badge">增益 {{ item.audio_gain_db }}dB</span>
                       </div>
                       <template v-if="selectedId === item.id && canEditNow">
                         <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
@@ -2853,7 +3165,7 @@ onBeforeUnmount(() => {
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="doDuplicate">复制</button>
           <button v-if="selectedItem.kind === 'clip' && selectedItem.track_type === 'video'" type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openFilterSheet(selectedItem)">滤镜{{ selectedFilterEffects.length ? '（' + selectedFilterEffects.length + '）' : '' }}</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openSpeed(selectedItem)">变速</button>
-          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openVolume(selectedItem)">音量{{ selectedItem.muted ? '（静音）' : '' }}</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openVolume(selectedItem)">音频{{ selectedItem.muted ? '（静音）' : customEnvelopePoints(selectedItem) ? '（包络）' : '' }}</button>
           <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
         </template>
       </footer>
@@ -3357,15 +3669,224 @@ onBeforeUnmount(() => {
               </template>
 
               <template v-else-if="activeSheet === 'volume'">
-<p class="wb-sheet-note">音量 {{ volumeDraft }}%{{ mutedDraft ? ' · 已静音' : '' }}</p>
-          <input v-model.number="volumeDraft" class="wb-range" type="range" min="0" max="100" step="1" :disabled="mutedDraft" />
-          <div class="wb-sheet-actions">
-            <button type="button" class="wb-mini-btn" :class="{ 'is-danger': mutedDraft }" @click="mutedDraft = !mutedDraft">
-              {{ mutedDraft ? '取消静音' : '静音' }}
-            </button>
-            <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="applyVolume">应用音量</button>
-            <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
-          </div>
+                <p v-if="!audioSheetItem || audioSheetItem.kind !== 'clip'" class="wb-sheet-empty">请先在时间线选择一个片段。</p>
+                <template v-else>
+                  <p class="wb-sheet-note">
+                    已选：{{ audioSheetItem.asset_name || audioSheetItem.name || '片段' }} · {{ audioIsAudioTrack ? '音频增强（预览保持可见）' : '视频原声音量' }}
+                  </p>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">基础音量与增益</div>
+                    <div class="wb-style-row">
+                      <span>音量</span>
+                      <input
+                        v-model.number="volumeDraft"
+                        class="wb-range"
+                        type="range"
+                        min="0"
+                        max="100"
+                        step="1"
+                        :disabled="mutedDraft || (audioIsAudioTrack && envelopeEnabledDraft)"
+                      />
+                      <em>{{ volumeDraft }}%</em>
+                    </div>
+                    <div v-if="audioIsAudioTrack && envelopeEnabledDraft" class="wb-sheet-note wb-audio-hint">自定义包络使用绝对增益，音量在包络点中设置。</div>
+                    <div class="wb-style-row">
+                      <span>静音</span>
+                      <div class="wb-style-chips">
+                        <button
+                          type="button"
+                          class="wb-chip"
+                          :class="{ 'is-active': mutedDraft }"
+                          :disabled="!canEditNow"
+                          @click="mutedDraft = !mutedDraft"
+                        >
+                          {{ mutedDraft ? '已静音（点击取消）' : '静音' }}
+                        </button>
+                      </div>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>增益</span>
+                      <input
+                        class="wb-range"
+                        type="range"
+                        min="-60"
+                        max="0"
+                        step="0.5"
+                        :value="audioGainDraft"
+                        :disabled="!canEditNow"
+                        @input="audioGainDraft = Math.round(readRangeNumber($event) * 10) / 10"
+                      />
+                      <em>{{ Number(audioGainDraft).toFixed(1) }} dB</em>
+                    </div>
+                  </div>
+
+                  <template v-if="audioIsAudioTrack">
+                    <div class="wb-style-section">
+                      <div class="wb-style-section-title">淡入 / 淡出</div>
+                      <div class="wb-style-row">
+                        <span>淡入</span>
+                        <input
+                          class="wb-range"
+                          type="range"
+                          :min="0"
+                          :max="audioEnvelopeDuration"
+                          step="10"
+                          :value="fadeInDraft"
+                          :disabled="!canEditNow"
+                          @input="fadeInDraft = Math.round(readRangeNumber($event))"
+                        />
+                        <em>{{ fadeInDraft }} ms</em>
+                      </div>
+                      <div class="wb-style-row">
+                        <span>淡出</span>
+                        <input
+                          class="wb-range"
+                          type="range"
+                          :min="0"
+                          :max="audioEnvelopeDuration"
+                          step="10"
+                          :value="fadeOutDraft"
+                          :disabled="!canEditNow"
+                          @input="fadeOutDraft = Math.round(readRangeNumber($event))"
+                        />
+                        <em>{{ fadeOutDraft }} ms</em>
+                      </div>
+                    </div>
+
+                    <div class="wb-style-section">
+                      <div class="wb-style-section-title">音量包络（2–64 点）</div>
+                      <div class="wb-style-row">
+                        <span>自定义</span>
+                        <label class="wb-switch">
+                          <input
+                            type="checkbox"
+                            :checked="envelopeEnabledDraft"
+                            :disabled="!canEditNow"
+                            @change="onEnvelopeToggle"
+                          />
+                          <span>{{ envelopeEnabledDraft ? '启用包络' : '使用基础音量' }}</span>
+                        </label>
+                        <button
+                          type="button"
+                          class="wb-mini-btn"
+                          :disabled="!canEditNow || !envelopeEnabledDraft"
+                          @click="resetEnvelopeFlat"
+                        >拉平</button>
+                      </div>
+                      <template v-if="envelopeEnabledDraft">
+                        <svg class="wb-speed-chart wb-env-chart" viewBox="0 0 300 104" role="img" aria-label="音量包络图">
+                          <rect x="1" y="1" width="298" height="102" rx="8" class="wb-speed-chart-bg" />
+                          <template v-for="guide in envelopeChartGuides" :key="guide.db">
+                            <line
+                              :x1="ENV_CHART_PAD_X"
+                              :x2="ENV_CHART_WIDTH - ENV_CHART_PAD_X"
+                              :y1="guide.y"
+                              :y2="guide.y"
+                              class="wb-speed-chart-grid"
+                            />
+                            <text :x="2" :y="guide.y + 3" class="wb-speed-chart-label">{{ guide.db }}dB</text>
+                          </template>
+                          <path :d="envelopeChartPath" class="wb-speed-chart-curve" />
+                          <circle
+                            v-for="(dot, index) in envelopeChartDots"
+                            :key="index"
+                            :cx="dot.x"
+                            :cy="dot.y"
+                            r="4"
+                            class="wb-speed-chart-point is-selected"
+                          />
+                        </svg>
+                        <div class="wb-env-point-list">
+                          <div v-for="(point, index) in envelopeDraft" :key="index + '-' + point.at_ms" class="wb-env-point-row">
+                            <span class="wb-env-index">{{ index + 1 }}</span>
+                            <input
+                              class="wb-env-time"
+                              type="number"
+                              min="0"
+                              :max="audioEnvelopeDuration"
+                              step="10"
+                              :value="point.at_ms"
+                              :disabled="!canEditNow"
+                              @change="onEnvelopeAtChange(index, $event)"
+                            />
+                            <input
+                              class="wb-range wb-env-gain-range"
+                              type="range"
+                              min="-60"
+                              max="0"
+                              step="0.5"
+                              :value="point.gain_db"
+                              :disabled="!canEditNow"
+                              @input="onEnvelopeGainInput(index, $event)"
+                            />
+                            <em class="wb-env-gain">{{ Number(point.gain_db).toFixed(1) }} dB</em>
+                            <select
+                              class="wb-env-select"
+                              :value="point.easing || 'linear'"
+                              :disabled="!canEditNow"
+                              @change="onEnvelopeEasingChange(index, $event)"
+                            >
+                              <option v-for="opt in ENVELOPE_EASING_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                            </select>
+                            <button
+                              type="button"
+                              class="wb-mini-btn is-danger wb-env-del"
+                              :disabled="!canEditNow || envelopeDraft.length <= 2"
+                              @click="removeEnvelopePoint(index)"
+                            >删</button>
+                          </div>
+                        </div>
+                        <div class="wb-style-row">
+                          <button
+                            type="button"
+                            class="wb-mini-btn"
+                            :disabled="!canEditNow || envelopeDraft.length >= 64"
+                            @click="addEnvelopePointAtPlayhead"
+                          >在播放头加点（{{ envelopeDraft.length }}/64）</button>
+                        </div>
+                      </template>
+                    </div>
+
+                    <div class="wb-style-section">
+                      <div class="wb-style-section-title">按对白闪避</div>
+                      <div class="wb-style-row">
+                        <span>压低</span>
+                        <input v-model.number="duckDbDraft" class="wb-range" type="range" min="-60" max="-1" step="1" :disabled="!canEditNow" />
+                        <em>{{ duckDbDraft }} dB</em>
+                      </div>
+                      <div class="wb-style-row">
+                        <span>提前</span>
+                        <input v-model.number="duckAttackDraft" class="wb-range" type="range" min="0" max="1000" step="50" :disabled="!canEditNow" />
+                        <em>{{ duckAttackDraft }} ms</em>
+                      </div>
+                      <div class="wb-style-row">
+                        <span>恢复</span>
+                        <input v-model.number="duckReleaseDraft" class="wb-range" type="range" min="0" max="1000" step="50" :disabled="!canEditNow" />
+                        <em>{{ duckReleaseDraft }} ms</em>
+                      </div>
+                      <div class="wb-style-row">
+                        <button
+                          type="button"
+                          class="wb-mini-btn"
+                          :disabled="!canEditNow || duckingBusy"
+                          @click="applyDuckingToDraft"
+                        >{{ duckingBusy ? '读取对白…' : '按字幕生成包络' }}</button>
+                        <span class="wb-sheet-note wb-audio-hint">默认 -12 dB / 200 / 400 ms，最多 15 段</span>
+                      </div>
+                      <p v-if="duckWarning" class="wb-sheet-note wb-audio-warn">{{ duckWarning }}</p>
+                    </div>
+                  </template>
+                  <p v-else class="wb-sheet-note wb-audio-hint">视频片段仅支持基础音量与 audio_gain；淡入淡出、包络和对白闪避请对音频轨片段使用。</p>
+                  <p v-if="actionError" class="wb-sheet-error">{{ actionError }}</p>
+                  <p v-if="envelopeError" class="wb-sheet-error">{{ envelopeError }}</p>
+                  <p class="wb-sheet-note">
+                    已选增益 {{ Number(audioGainDraft).toFixed(1) }} dB · 音量 {{ volumeDraft }}%{{ mutedDraft ? ' · 静音' : '' }}{{ audioIsAudioTrack && envelopeEnabledDraft ? ' · 包络 ' + envelopeDraft.length + ' 点' : '' }}
+                  </p>
+                  <div class="wb-sheet-actions">
+                    <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="applyVolume">应用音频</button>
+                    <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
+                  </div>
+                </template>
               </template>
 
               <template v-else-if="activeSheet === 'filter'">
@@ -5045,6 +5566,95 @@ onBeforeUnmount(() => {
   font-size: 11px;
   color: #e7e2d8;
 }
+
+/* P9 audio sheet */
+.wb-env-chart {
+  max-height: 132px;
+  margin-top: 8px;
+}
+
+.wb-env-point-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-env-point-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.wb-env-index {
+  flex: none;
+  width: 18px;
+  font-size: 10px;
+  color: #a9a397;
+  text-align: center;
+}
+
+.wb-env-time {
+  flex: none;
+  width: 64px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1ece1;
+  font-size: 11px;
+}
+
+.wb-env-gain-range {
+  flex: 1 1 100px;
+  min-width: 80px;
+  width: auto;
+}
+
+.wb-env-gain {
+  flex: none;
+  min-width: 54px;
+  text-align: right;
+  font-style: normal;
+  font-size: 10px;
+  color: #f4d6a4;
+}
+
+.wb-env-select {
+  flex: none;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #242428;
+  color: #f1ece1;
+  font-size: 11px;
+}
+
+.wb-env-del {
+  flex: none;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.wb-audio-hint {
+  margin: 4px 0 0;
+  font-size: 11px;
+}
+
+.wb-audio-warn {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: #ffd28a;
+}
+
 
 @media (orientation: landscape) {
   .workbench {

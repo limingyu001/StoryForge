@@ -143,7 +143,7 @@ function goEditor() {
       <button type="button" class="android-back" @click="goProjects">← 项目</button>
       <div>
         <h1 class="android-title">{{ project?.name || '项目素材' }}</h1>
-        <p class="android-subtitle">本地 SQLite 项目 · 相册导入视频/图片 · P8 新增变速曲线（匀速/慢入快出/快入慢出/慢-快-慢预设、2–8 点自定义曲线与缓动、时长即时更新），沿用可编辑工作台、AI 剪辑、滤镜、文字样式、预览与 720p 导出</p>
+        <p class="android-subtitle">本地 SQLite 项目 · 相册导入视频/图片 · P9 新增音频增强（淡入淡出、2–64 点音量包络、按对白闪避、audio_gain），沿用可编辑工作台、AI 剪辑、滤镜、文字样式、变速曲线、预览与 720p 导出</p>
       </div>
     </div>
 

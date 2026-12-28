@@ -506,6 +506,20 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                     }
                 }
 
+                get("/{projectId}/workbench/speech-intervals") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val draftId = call.request.queryParameters["draft_id"]?.takeIf { it.isNotBlank() }
+                    try {
+                        val result = withContext(Dispatchers.IO) { container.workbenchEditing.speechIntervals(projectId, draftId) }
+                        call.respondJson(result)
+                    } catch (error: WorkbenchNotFoundException) {
+                        call.respondError(HttpStatusCode.NotFound, "PROJECT_NOT_FOUND", error.message ?: "项目不存在")
+                    } catch (error: EditingException) {
+                        call.respondError(HttpStatusCode.Conflict, error.code, error.message)
+                    }
+                }
+
                 post("/{projectId}/editing/ops") {
                     if (!call.authorize(token)) return@post
                     val projectId = call.parameters["projectId"].orEmpty()

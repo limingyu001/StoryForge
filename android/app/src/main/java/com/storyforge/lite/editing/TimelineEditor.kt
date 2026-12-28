@@ -381,8 +381,32 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                 payload.boolVal("enabled")?.let { next = next.withKey("enabled", JsonPrimitive(it)) }
                 payload.strVal("beat_id")?.let { next = next.withText("beat_id", it) }
                 payload.strVal("name")?.let { next = next.withText("name", it.take(200)) }
-                payload.intVal("fade_in_ms")?.let { next = next.withInt("fade_in_ms", max(0, it)) }
-                payload.intVal("fade_out_ms")?.let { next = next.withInt("fade_out_ms", max(0, it)) }
+                val trackTypeNow = track.strVal("type") ?: ""
+                val hasFadeUpdate = payload.containsKey("fade_in_ms") || payload.containsKey("fade_out_ms")
+                val hasEnvelopeUpdate = payload.containsKey("audio_envelope")
+                if ((hasFadeUpdate || hasEnvelopeUpdate) && trackTypeNow != "audio") {
+                    fail("EDITING_VALIDATION_FAILED", "淡入淡出/音量包络只能用于音频片段")
+                }
+                if (payload.containsKey("fade_in_ms")) {
+                    val fadeIn = payload.intVal("fade_in_ms")
+                        ?: fail("EDITING_VALIDATION_FAILED", "fade_in_ms 必须为整数")
+                    if (fadeIn < 0) fail("EDITING_VALIDATION_FAILED", "fade_in_ms 不能为负")
+                    next = next.withInt("fade_in_ms", fadeIn)
+                }
+                if (payload.containsKey("fade_out_ms")) {
+                    val fadeOut = payload.intVal("fade_out_ms")
+                        ?: fail("EDITING_VALIDATION_FAILED", "fade_out_ms 必须为整数")
+                    if (fadeOut < 0) fail("EDITING_VALIDATION_FAILED", "fade_out_ms 不能为负")
+                    next = next.withInt("fade_out_ms", fadeOut)
+                }
+                if (hasEnvelopeUpdate) {
+                    when (val envElement = payload["audio_envelope"]) {
+                        null, is kotlinx.serialization.json.JsonNull ->
+                            next = next.withKey("audio_envelope", kotlinx.serialization.json.JsonNull)
+                        is JsonArray -> next = next.withKey("audio_envelope", envElement)
+                        else -> fail("EDITING_OP_INVALID", "audio_envelope 必须为数组或 null")
+                    }
+                }
                 val provenance = next.objVal("provenance") ?: buildJsonObject { put("created_by", "agent") }
                 next = next.withKey(
                     "provenance",
@@ -396,7 +420,11 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
 
                 val newDuration = EditingDocuments.itemDurationMs(next)
                 if (newDuration <= 0) fail("EDITING_VALIDATION_FAILED", "条目时长必须大于 0")
-                next = normalizeAudio(next, track.strVal("type") ?: "", newDuration)
+                val fadeIssues = AudioSupport.validateAudioControls(next, trackTypeNow, newDuration, "clip[$itemId]")
+                if (fadeIssues.isNotEmpty()) {
+                    fail("EDITING_VALIDATION_FAILED", fadeIssues.joinToString("；").take(400))
+                }
+                next = normalizeAudio(next, trackTypeNow, newDuration)
                 val enabledNext = next.boolVal("enabled") != false
                 val replacement = items.toMutableList()
                 replacement[index] = next
@@ -497,7 +525,30 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                     ),
                 )
                 if (curve != null && rightCurve != null) right = right.withKey("speed_curve", rightCurve)
+                right = rewriteEffectIds(right)
                 val trackType = track.strVal("type") ?: ""
+                if (trackType == "audio") {
+                    val (leftFades, rightFades) = AudioSupport.splitFades(
+                        original.intVal("fade_in_ms") ?: 0,
+                        original.intVal("fade_out_ms") ?: 0,
+                        leftDur,
+                        rightDur,
+                    )
+                    left = left.withInt("fade_in_ms", leftFades.first).withInt("fade_out_ms", leftFades.second)
+                    right = right.withInt("fade_in_ms", rightFades.first).withInt("fade_out_ms", rightFades.second)
+                    val envElement = original["audio_envelope"]
+                    if (envElement != null && envElement !is kotlinx.serialization.json.JsonNull) {
+                        val (leftEnv, rightEnv) = AudioSupport.sliceEnvelope(
+                            envElement,
+                            splitMs = leftDur,
+                            leftDurationMs = leftDur,
+                            rightDurationMs = rightDur,
+                            originalDurationMs = duration,
+                        )
+                        left = if (leftEnv == null) left.withKey("audio_envelope", kotlinx.serialization.json.JsonNull) else left.withKey("audio_envelope", leftEnv)
+                        right = if (rightEnv == null) right.withKey("audio_envelope", kotlinx.serialization.json.JsonNull) else right.withKey("audio_envelope", rightEnv)
+                    }
+                }
                 val leftNorm = normalizeAudio(left, trackType, leftDur)
                 val rightNorm = normalizeAudio(right, trackType, rightDur)
                 val totalDelta = leftDur + rightDur - duration
@@ -777,20 +828,49 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
         return updateItem(itemId, payload, updatedBy)
     }
 
-    /** Sets clip volume (0..1) and/or muted flag. Audio-track clips also sync native audio_envelope. */
-    fun setAudio(itemId: String, volume: Double? = null, muted: Boolean? = null, updatedBy: String = "user"): JsonObject {
+    /**
+     * P9 audio controls: atomically sets volume/muted, fade in/out, audio_envelope (array or null)
+     * and audio_gain while preserving unknown fields. Audio-track clips keep the P5 two-point
+     * constant envelope mirror in sync; custom envelopes are treated as absolute automation and
+     * shifted when the legacy volume slider changes.
+     */
+    fun setAudio(
+        itemId: String,
+        volume: Double? = null,
+        muted: Boolean? = null,
+        updatedBy: String = "user",
+        fadeInMs: Int? = null,
+        fadeOutMs: Int? = null,
+        envelope: JsonElement? = null,
+        hasEnvelope: Boolean = false,
+        audioGainDb: Double? = null,
+        hasAudioGain: Boolean = false,
+    ): JsonObject {
+        if (volume != null && (!volume.isFinite() || volume < 0.0 || volume > 1.0)) {
+            fail("EDITING_VALIDATION_FAILED", "音量需在 0–1")
+        }
+        if (fadeInMs != null && fadeInMs < 0) fail("EDITING_VALIDATION_FAILED", "fade_in_ms 不能为负")
+        if (fadeOutMs != null && fadeOutMs < 0) fail("EDITING_VALIDATION_FAILED", "fade_out_ms 不能为负")
+        if (audioGainDb != null && (!audioGainDb.isFinite() || audioGainDb < -60.0 || audioGainDb > 12.0)) {
+            fail("EDITING_VALIDATION_FAILED", "音频增益需在 -60..12 dB")
+        }
         var result: JsonObject? = null
         mutate { seq ->
             val tracks = tracksOf(seq)
             var handled = false
             for (ti in tracks.indices) {
                 val track = tracks[ti]
+                val trackType = track.strVal("type") ?: ""
                 val items = (track.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
                 val idx = items.indexOfFirst { it.strVal("id") == itemId }
                 if (idx < 0) continue
                 if (track.objVal("state")?.boolVal("locked") == true) fail("EDITING_TRACK_LOCKED", "轨道已锁定")
                 val original = items[idx]
                 if ((original.strVal("kind") ?: "clip") != "clip") fail("EDITING_OPERATION_UNSUPPORTED", "只有片段支持音量设置")
+                if (trackType != "audio" && (fadeInMs != null || fadeOutMs != null || hasEnvelope)) {
+                    fail("EDITING_VALIDATION_FAILED", "淡入淡出/音量包络只能用于音频片段")
+                }
+                val duration = EditingDocuments.itemDurationMs(original)
                 val (oldVolume, oldMuted) = EditingDocuments.audioState(original)
                 val newVolume = (volume ?: oldVolume).coerceIn(0.0, 1.0)
                 val newMuted = muted ?: oldMuted
@@ -801,9 +881,54 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                         put("muted", newMuted)
                     },
                 )
+                if (fadeInMs != null) next = next.withInt("fade_in_ms", fadeInMs)
+                if (fadeOutMs != null) next = next.withInt("fade_out_ms", fadeOutMs)
+                val nextFadeIn = next.intVal("fade_in_ms") ?: 0
+                val nextFadeOut = next.intVal("fade_out_ms") ?: 0
+                if (nextFadeIn + nextFadeOut > duration) {
+                    fail("EDITING_VALIDATION_FAILED", "音频淡入淡出之和超过片段时长")
+                }
+                val existingEnv = next["audio_envelope"]
+                val legacyEnvelope = existingEnv == null || existingEnv is JsonNull ||
+                    AudioSupport.isConstantLegacyEnvelope(existingEnv, oldVolume, oldMuted, duration) ||
+                    AudioSupport.isConstantLegacyEnvelope(existingEnv, oldVolume, false, duration) ||
+                    AudioSupport.isConstantLegacyEnvelope(existingEnv, oldVolume, true, duration)
+                if (!hasEnvelope && trackType == "audio" && (volume != null || muted != null) && legacyEnvelope) {
+                    next = next.withKey(
+                        "audio_envelope",
+                        EditingDocuments.audioEnvelopeJson(duration, if (newMuted) 0.0 else newVolume),
+                    )
+                }
+                if (hasEnvelope) {
+                    when (val envElement = envelope) {
+                        null, is JsonNull -> next = next.withKey("audio_envelope", JsonNull)
+                        is JsonArray -> {
+                            val issues = AudioSupport.validateEnvelope(envElement, duration, "audio_envelope")
+                            if (issues.isNotEmpty()) fail("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
+                            next = next.withKey("audio_envelope", envElement)
+                        }
+                        else -> fail("EDITING_OP_INVALID", "audio_envelope 必须为数组或 null")
+                    }
+                } else if (trackType == "audio" && volume != null && kotlin.math.abs(newVolume - oldVolume) > 1e-9) {
+                    val envElement = next["audio_envelope"]
+                    if (!legacyEnvelope && envElement is JsonArray) {
+                        fun volDb(v: Double): Double = if (v <= 0.0001) -60.0 else 20.0 * kotlin.math.log10(v)
+                        val deltaDb = volDb(newVolume) - volDb(oldVolume)
+                        val shifted = envElement.mapNotNull { it as? JsonObject }.map { point ->
+                            val gain = ((point.doubleVal("gain_db") ?: 0.0) + deltaDb).coerceIn(-60.0, 0.0)
+                            point.withKeys(mapOf("gain_db" to JsonPrimitive(gain)))
+                        }
+                        next = next.withKey("audio_envelope", JsonArray(shifted))
+                    }
+                }
+                if (hasAudioGain) {
+                    next = AudioSupport.applyAudioGain(next, audioGainDb)
+                }
                 next = next.withKey("provenance", provenanceForUser(next.objVal("provenance"), updatedBy))
                 next = next.withText("updated_at", TimeUtil.nowIso())
-                next = normalizeAudio(next, track.strVal("type") ?: "", EditingDocuments.itemDurationMs(next))
+                val envIssues = AudioSupport.validateEnvelope(next["audio_envelope"], duration, "audio_envelope")
+                if (envIssues.isNotEmpty()) fail("EDITING_VALIDATION_FAILED", envIssues.joinToString("；").take(400))
+                next = normalizeAudio(next, trackType, duration)
                 items[idx] = next
                 tracks[ti] = track.withKey("items", JsonArray(items))
                 result = next
@@ -977,7 +1102,7 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                     ),
                 )
                 val trackType = track.strVal("type") ?: ""
-                val normalized = normalizeAudio(copy, trackType, duration)
+                val normalized = normalizeAudio(rewriteEffectIds(copy), trackType, duration)
                 replacement.add(idx + 1, normalized)
                 replacement.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
                 tracks[ti] = track.withKey("items", JsonArray(replacement))
@@ -1124,26 +1249,33 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
         return base.withText("updated_by", updatedBy)
     }
 
-    /** Keeps audio extension/envelope consistent with duration for audio-track clips. */
+    /** Gives a split/duplicated item fresh effect ids so document-wide uniqueness holds. */
+    private fun rewriteEffectIds(item: JsonObject): JsonObject {
+        val effects = item.arrVal("effects") ?: return item
+        val remapped = effects.map { element ->
+            val effect = element as? JsonObject
+            if (effect != null && effect.containsKey("id")) {
+                effect.withKey("id", JsonPrimitive(EditingIds.effect()))
+            } else {
+                element
+            }
+        }
+        return item.withKey("effects", JsonArray(remapped))
+    }
+
+    /** Keeps fade/envelope valid after duration changes and preserves custom envelopes. */
     private fun normalizeAudio(item: JsonObject, trackType: String, durationMs: Int): JsonObject {
         if (trackType != "audio") return item
-        val audio = item.objVal("audio")
-        if (audio != null) {
-            val vol = (audio.doubleVal("volume") ?: 1.0).coerceIn(0.0, 1.0)
-            val muted = audio.boolVal("muted") ?: false
-            val effective = if (muted) 0.0 else vol
-            return item.withKey("audio_envelope", EditingDocuments.audioEnvelopeJson(durationMs, effective))
+        var next = AudioSupport.fitAudioControls(item, trackType, durationMs)
+        val audio = next.objVal("audio") ?: return next
+        val vol = (audio.doubleVal("volume") ?: 1.0).coerceIn(0.0, 1.0)
+        val muted = audio.boolVal("muted") ?: false
+        val effective = if (muted) 0.0 else vol
+        val envElement = next["audio_envelope"]
+        if (envElement == null || envElement is JsonNull) {
+            next = next.withKey("audio_envelope", EditingDocuments.audioEnvelopeJson(durationMs, effective))
         }
-        val env = item.arrVal("audio_envelope") ?: return item
-        val points = env.mapNotNull { it as? JsonObject }.map { p ->
-            val at = (p.intVal("at_ms") ?: 0).coerceIn(0, max(0, durationMs))
-            val gain = (p.doubleVal("gain_db") ?: 0.0).coerceIn(-60.0, 0.0)
-            p.withKeys(mapOf("at_ms" to JsonPrimitive(at), "gain_db" to JsonPrimitive(gain)))
-        }.toMutableList()
-        if (points.size == 1) points.add(points[0].withInt("at_ms", max(1, durationMs)))
-        if (points.isEmpty()) return item.withKey("audio_envelope", EditingDocuments.audioEnvelopeJson(durationMs, 1.0))
-        while (points.size > 64) points.removeAt(points.size - 2)
-        return item.withKey("audio_envelope", JsonArray(points))
+        return next
     }
 
     fun deleteItem(itemId: String, mode: String = "lift"): JsonObject {
