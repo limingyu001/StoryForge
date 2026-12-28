@@ -300,15 +300,15 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
         if (fitValue !in OverlaySupport.FIT_MODES) fail("EDITING_VALIDATION_FAILED", "fit 非法：$fitValue")
         val blendValue = blendMode ?: "normal"
         if (blendValue !in OverlaySupport.BLEND_MODES) fail("EDITING_VALIDATION_FAILED", "blend_mode 非法：$blendValue")
+        val duration = durationMs ?: OverlaySupport.DEFAULT_DURATION_MS
+        if (duration <= 0) fail("EDITING_VALIDATION_FAILED", "叠加时长必须大于 0")
         val transformValue = if (transform == null) {
             OverlaySupport.defaultTransform()
         } else {
-            val issues = OverlaySupport.validateTransform(transform, "transform")
+            val issues = TransformSupport.validateTransform(transform, duration, "transform")
             if (issues.isNotEmpty()) fail("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
             OverlaySupport.projectedTransform(transform)
         }
-        val duration = durationMs ?: OverlaySupport.DEFAULT_DURATION_MS
-        if (duration <= 0) fail("EDITING_VALIDATION_FAILED", "叠加时长必须大于 0")
         val nowIso = TimeUtil.nowIso()
         var created: JsonObject? = null
         mutate { seq ->
@@ -461,28 +461,12 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                         }
                         nextBlend = blendText
                     }
-                    var nextTransform: JsonObject = original.objVal("transform") ?: OverlaySupport.defaultTransform()
-                    if (payload.containsKey("transform")) {
-                        when (val t = payload["transform"]) {
-                            is JsonObject -> {
-                                val merged = OverlaySupport.mergeTransform(original.objVal("transform"), t)
-                                val issues = OverlaySupport.validateTransform(merged, "transform")
-                                if (issues.isNotEmpty()) {
-                                    fail("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
-                                }
-                                nextTransform = merged
-                            }
-                            is JsonNull -> nextTransform = OverlaySupport.defaultTransform()
-                            else -> fail("EDITING_OP_INVALID", "transform 必须为对象或 null")
-                        }
-                    }
                     next = next.withKeys(
                         mapOf(
                             "timeline_start_ms" to JsonPrimitive(newStart),
                             "duration_ms" to JsonPrimitive(newDuration),
                             "fit" to JsonPrimitive(nextFit),
                             "blend_mode" to JsonPrimitive(nextBlend),
-                            "transform" to nextTransform,
                         ),
                     )
                 } else if (kind == "text") {
@@ -517,6 +501,21 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                             "text" to newText,
                         ),
                     )
+                }
+                if (payload.containsKey("transform")) {
+                    val candidateDuration = max(1, EditingDocuments.itemDurationMs(next))
+                    when (val transformElement = payload["transform"]) {
+                        is JsonObject -> {
+                            val merged = TransformSupport.mergeTransform(original.objVal("transform"), transformElement)
+                            val issues = TransformSupport.validateTransform(merged, candidateDuration, "transform")
+                            if (issues.isNotEmpty()) {
+                                fail("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
+                            }
+                            next = next.withKey("transform", merged)
+                        }
+                        is JsonNull -> next = next.withKey("transform", TransformSupport.defaultTransform())
+                        else -> fail("EDITING_OP_INVALID", "transform 必须为对象或 null")
+                    }
                 }
                 payload.boolVal("enabled")?.let { next = next.withKey("enabled", JsonPrimitive(it)) }
                 payload.strVal("beat_id")?.let { next = next.withText("beat_id", it) }
@@ -560,6 +559,11 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
 
                 val newDuration = EditingDocuments.itemDurationMs(next)
                 if (newDuration <= 0) fail("EDITING_VALIDATION_FAILED", "条目时长必须大于 0")
+                if (next["transform"] is JsonObject) {
+                    TransformSupport.normalizeTransform(next.objVal("transform"), newDuration)?.let { normalized ->
+                        next = next.withKey("transform", normalized)
+                    }
+                }
                 val fadeIssues = AudioSupport.validateAudioControls(next, trackTypeNow, newDuration, "clip[$itemId]")
                 if (fadeIssues.isNotEmpty()) {
                     fail("EDITING_VALIDATION_FAILED", fadeIssues.joinToString("；").take(400))
@@ -653,6 +657,13 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                     ),
                 )
                 if (curve != null && leftCurve != null) left = left.withKey("speed_curve", leftCurve)
+                val originalTransform = original.objVal("transform")
+                originalTransform?.let { transform ->
+                    left = left.withKey(
+                        "transform",
+                        TransformSupport.normalizeTransform(transform, leftDur) ?: transform,
+                    )
+                }
                 val rightId = EditingIds.item()
                 var right = original.withKeys(
                     mapOf(
@@ -664,6 +675,12 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                         "provenance" to provenanceForUser(original.objVal("provenance"), updatedBy),
                     ),
                 )
+                originalTransform?.let { transform ->
+                    right = right.withKey(
+                        "transform",
+                        TransformSupport.sliceTransform(transform, elapsed, rightDur) ?: transform,
+                    )
+                }
                 if (curve != null && rightCurve != null) right = right.withKey("speed_curve", rightCurve)
                 right = rewriteEffectIds(right)
                 val trackType = track.strVal("type") ?: ""
@@ -779,6 +796,12 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                         "provenance",
                         provenanceForUser(nextOverlay.objVal("provenance"), updatedBy),
                     )
+                    val overlayTransform = nextOverlay.objVal("transform")
+                    if (overlayTransform != null) {
+                        TransformSupport.normalizeTransform(overlayTransform, requestedDuration)?.let { normalized ->
+                            nextOverlay = nextOverlay.withKey("transform", normalized)
+                        }
+                    }
                     nextOverlay = nextOverlay.withText("updated_at", nowIso)
                     items[idx] = nextOverlay
                     items.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
@@ -944,6 +967,12 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                             ensureNoOverlap(track, oldStart, oldStart + newDur, ignoreItemId = itemId)
                         }
                         next = normalizeAudio(next, trackType, newDur)
+                    }
+                }
+                if (next["transform"] is JsonObject) {
+                    val clipDuration = max(1, EditingDocuments.itemDurationMs(next))
+                    TransformSupport.normalizeTransform(next.objVal("transform"), clipDuration)?.let { normalized ->
+                        next = next.withKey("transform", normalized)
                     }
                 }
                 next = next.withKey("provenance", provenanceForUser(next.objVal("provenance"), updatedBy))

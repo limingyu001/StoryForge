@@ -20,7 +20,7 @@ object OverlaySupport {
         "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion",
     )
     val RENDERABLE_BLEND_MODES = listOf("normal", "multiply", "screen", "overlay")
-    val ANCHORS = listOf("center", "top_left", "top_right", "bottom_left", "bottom_right")
+    val ANCHORS = TransformSupport.ANCHORS
     const val DEFAULT_DURATION_MS = 3000
 
     const val X_MIN = -100000.0
@@ -39,14 +39,7 @@ object OverlaySupport {
         val anchor: String = "center",
     )
 
-    fun defaultTransform(): JsonObject = buildJsonObject {
-        put("x", 0.0)
-        put("y", 0.0)
-        put("scale", 1.0)
-        put("rotation", 0.0)
-        put("opacity", 1.0)
-        put("anchor", "center")
-    }
+    fun defaultTransform(): JsonObject = TransformSupport.defaultTransform()
 
     fun fitOf(item: JsonObject): String =
         item.strVal("fit")?.takeIf { it in FIT_MODES } ?: "contain"
@@ -143,36 +136,23 @@ object OverlaySupport {
     }
 
     fun resolveTransform(input: JsonObject?): TransformValues {
-        val t = input ?: return TransformValues()
+        val spec = TransformSupport.parse(input)
         return TransformValues(
-            x = numberField(t["x"]) ?: 0.0,
-            y = numberField(t["y"]) ?: 0.0,
-            scale = (numberField(t["scale"]) ?: 1.0).takeIf { it > 0.0 } ?: 1.0,
-            rotation = numberField(t["rotation"]) ?: 0.0,
-            opacity = (numberField(t["opacity"]) ?: 1.0).coerceIn(0.0, 1.0),
-            anchor = t.strVal("anchor")?.takeIf { it in ANCHORS } ?: "center",
+            x = spec.x,
+            y = spec.y,
+            scale = spec.scale,
+            rotation = spec.rotation,
+            opacity = spec.opacity,
+            anchor = spec.anchor,
         )
     }
 
     /** Projected transform keeps unknown/keyframe fields and fills PC defaults for known keys. */
-    fun projectedTransform(input: JsonObject?): JsonObject {
-        val t = input ?: JsonObject(emptyMap())
-        val values = resolveTransform(t)
-        var result = t
-        result = result.withKey("x", JsonPrimitive(numberField(t["x"]) ?: values.x))
-        result = result.withKey("y", JsonPrimitive(numberField(t["y"]) ?: values.y))
-        result = result.withKey("scale", JsonPrimitive(numberField(t["scale"]) ?: values.scale))
-        result = result.withKey("rotation", JsonPrimitive(numberField(t["rotation"]) ?: values.rotation))
-        result = result.withKey("opacity", JsonPrimitive(numberField(t["opacity"]) ?: values.opacity))
-        if (t.strVal("anchor") == null) result = result.withText("anchor", values.anchor)
-        return result
-    }
+    fun projectedTransform(input: JsonObject?): JsonObject = TransformSupport.projectedTransform(input)
 
     /** Shallow merge for update payloads: supplied transform keys replace, other keys preserve. */
-    fun mergeTransform(existing: JsonObject?, patch: JsonObject): JsonObject {
-        val base = projectedTransform(existing)
-        return JsonObject(base + patch)
-    }
+    fun mergeTransform(existing: JsonObject?, patch: JsonObject): JsonObject =
+        TransformSupport.mergeTransform(existing, patch)
 
     fun isGifName(value: String?): Boolean {
         val name = value?.trim()?.lowercase() ?: return false
@@ -182,43 +162,8 @@ object OverlaySupport {
     fun assetIsGif(asset: JsonObject): Boolean =
         isGifName(asset.strVal("name")) || isGifName(asset.objVal("source")?.strVal("relative_path"))
 
-    fun validateTransform(element: JsonElement?, label: String): List<String> {
-        if (element == null || element is JsonNull) return emptyList()
-        if (element !is JsonObject) return listOf("$label 必须为对象")
-        val issues = ArrayList<String>()
-        fun checkNumber(key: String, min: Double, max: Double) {
-            val value = element[key] ?: return
-            if (value is JsonNull) return
-            val primitive = value as? JsonPrimitive
-            if (primitive == null || primitive.isString) {
-                issues.add("$label.$key 必须为数字")
-                return
-            }
-            val number = primitive.content.toDoubleOrNull()
-            if (number == null || !number.isFinite()) {
-                issues.add("$label.$key 必须为数字")
-            } else if (number < min || number > max) {
-                issues.add("$label.$key 超出范围 [$min, $max]：$number")
-            }
-        }
-        checkNumber("x", X_MIN, X_MAX)
-        checkNumber("y", X_MIN, X_MAX)
-        checkNumber("scale", SCALE_MIN, SCALE_MAX)
-        checkNumber("rotation", ROTATION_MIN, ROTATION_MAX)
-        checkNumber("opacity", 0.0, 1.0)
-        element["anchor"]?.let { anchor ->
-            if (anchor !is JsonNull) {
-                val text = (anchor as? JsonPrimitive)?.takeIf { it.isString }?.content
-                if (text == null || text !in ANCHORS) issues.add("$label.anchor 非法：${anchor.toString().take(40)}")
-            }
-        }
-        element["keyframes"]?.let { keyframes ->
-            if (keyframes !is JsonNull && keyframes !is JsonObject) {
-                issues.add("$label.keyframes 必须为对象")
-            }
-        }
-        return issues
-    }
+    fun validateTransform(element: JsonElement?, durationMs: Int, label: String): List<String> =
+        TransformSupport.validateTransform(element, durationMs, label)
 
     fun validateOverlayItem(
         item: JsonObject,
@@ -243,7 +188,6 @@ object OverlaySupport {
                 if (text == null || text !in BLEND_MODES) issues.add("叠加 blend_mode 非法：$itemId")
             }
         }
-        issues.addAll(validateTransform(item["transform"], "$label.transform"))
 
         val artTextElement = item["art_text"]
         if (artTextElement != null && artTextElement !is JsonNull) {

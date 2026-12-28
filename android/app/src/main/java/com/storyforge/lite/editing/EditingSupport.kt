@@ -534,6 +534,7 @@ object EditingDocuments {
                         val (volume, muted) = audioState(item)
                         put("volume", volume)
                         put("muted", muted)
+                        put("transform", TransformSupport.projectedTransform(item.objVal("transform")))
                     } else if (kind == "text") {
                         val text = item.objVal("text")
                         val role = text?.strVal("role") ?: "subtitle"
@@ -544,6 +545,7 @@ object EditingDocuments {
                             TextStyleSupport.normalizeStyle(TextStyleSupport.resolveEffectiveStyle(doc, text), role),
                         )
                         text?.strVal("style_id")?.let { put("style_id", it) }
+                        put("transform", TransformSupport.projectedTransform(item.objVal("transform")))
                     } else if (kind == "overlay") {
                         val assetId = item.strVal("asset_id") ?: ""
                         put("asset_id", assetId)
@@ -873,6 +875,13 @@ object EditingDocuments {
                     if (start == null || start < 0) issues.add("item 缺少合法 timeline_start_ms：$itemId")
                     val duration = itemDurationMs(item)
                     if (duration <= 0) issues.add("item 时长必须 > 0：$itemId")
+                    issues.addAll(
+                        TransformSupport.validateTransform(
+                            item["transform"],
+                            max(0, duration),
+                            "item[$itemId].transform",
+                        ),
+                    )
                     val effectsElement = item["effects"]
                     if (effectsElement != null) {
                         if (effectsElement !is JsonArray) {

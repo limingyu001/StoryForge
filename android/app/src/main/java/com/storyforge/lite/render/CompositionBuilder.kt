@@ -20,6 +20,7 @@ import com.storyforge.lite.editing.EditingDocuments
 import com.storyforge.lite.editing.OverlaySupport
 import com.storyforge.lite.editing.SpeedCurveSupport
 import com.storyforge.lite.editing.TextStyleSupport
+import com.storyforge.lite.editing.TransformSupport
 import com.storyforge.lite.editing.arrVal
 import com.storyforge.lite.editing.boolVal
 import com.storyforge.lite.editing.doubleVal
@@ -175,6 +176,9 @@ object CompositionBuilder {
             }
             warmLut
         }
+        val format = EditingDocuments.firstSequence(doc)?.objVal("format")
+        val formatWidth = format?.intVal("width") ?: 1920
+        val formatHeight = format?.intVal("height") ?: 1080
         val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO))
         var cursorMs = 0
         var clipCount = 0
@@ -210,6 +214,11 @@ object CompositionBuilder {
                 warnings.add("片段存在重叠，已顺延处理：${asset.strVal("name") ?: assetId}")
             }
             val filterEffects = ColorFilterPipeline.buildEffects(clip, warmLutProvider, warnings)
+            val clipTransformSpec = TransformSupport.parse(clip.objVal("transform"))
+            val clipVideoEffects = ArrayList<Effect>(filterEffects)
+            if (!clipTransformSpec.isNeutral()) {
+                clipVideoEffects.add(ClipTransformEffect(clipTransformSpec, formatWidth, formatHeight))
+            }
             val edited = if (assetType == "image") {
                 val item = MediaItem.Builder()
                     .setUri(Uri.fromFile(file))
@@ -219,8 +228,8 @@ object CompositionBuilder {
                     .setDurationUs(itemDurationMs.toLong() * 1000L)
                     .setRemoveAudio(true)
                     .setFrameRate(30)
-                if (filterEffects.isNotEmpty()) {
-                    builder.setEffects(Effects(emptyList<AudioProcessor>(), filterEffects))
+                if (clipVideoEffects.isNotEmpty()) {
+                    builder.setEffects(Effects(emptyList<AudioProcessor>(), clipVideoEffects))
                 }
                 builder.build()
             } else {
@@ -252,8 +261,8 @@ object CompositionBuilder {
                 } else {
                     audioProcessors.addAll(audioProcessorsFor(clip, itemDurationMs, effective, false, allowEnvelope = false))
                 }
-                if (audioProcessors.isNotEmpty() || filterEffects.isNotEmpty()) {
-                    builder.setEffects(Effects(audioProcessors, filterEffects))
+                if (audioProcessors.isNotEmpty() || clipVideoEffects.isNotEmpty()) {
+                    builder.setEffects(Effects(audioProcessors, clipVideoEffects))
                 }
                 builder.build()
             }
@@ -378,9 +387,6 @@ object CompositionBuilder {
         val overlayEntries = collectTextEntries(doc)
         val videoEffects = ArrayList<Effect>()
         videoEffects.add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT))
-        val format = EditingDocuments.firstSequence(doc)?.objVal("format")
-        val formatWidth = format?.intVal("width") ?: 1920
-        val formatHeight = format?.intVal("height") ?: 1080
         val overlayImages = collectOverlayImageEntries(doc, assetById, paths, project.id, warnings)
         for (entry in overlayImages) {
             videoEffects.add(ImageOverlayEffect(entry, formatWidth, formatHeight))
@@ -479,7 +485,7 @@ object CompositionBuilder {
                         endMs = start + duration,
                         fit = OverlaySupport.fitOf(item),
                         blendMode = blend,
-                        transform = OverlaySupport.resolveTransform(item.objVal("transform")),
+                        transform = TransformSupport.parse(item.objVal("transform")),
                     ),
                 )
             }
@@ -523,6 +529,7 @@ object CompositionBuilder {
                         transformX = transform?.doubleVal("x"),
                         transformY = transform?.doubleVal("y"),
                         hasTransform = transform != null,
+                        transform = TransformSupport.parse(transform),
                     ),
                 )
             }

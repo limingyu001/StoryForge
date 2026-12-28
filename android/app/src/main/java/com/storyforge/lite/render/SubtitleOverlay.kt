@@ -3,6 +3,7 @@ package com.storyforge.lite.render
 import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -10,13 +11,16 @@ import android.os.Build
 import androidx.media3.common.OverlaySettings
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.StaticOverlaySettings
+import com.storyforge.lite.editing.ScaledTextMetrics
 import com.storyforge.lite.editing.TextStyleSupport
 import com.storyforge.lite.editing.TextStyleValues
-import com.storyforge.lite.editing.objVal
-import com.storyforge.lite.editing.strVal
+import com.storyforge.lite.editing.TransformSupport
 import kotlinx.serialization.json.JsonObject
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** One text overlay (subtitle/title) mapped onto the output timeline in milliseconds. */
 data class OverlayTextEntry(
@@ -24,12 +28,13 @@ data class OverlayTextEntry(
     val endMs: Int,
     val content: String,
     val role: String,
-    val style: JsonObject?,
+    val style: JsonObject? = null,
     val xPct: Double = 50.0,
     val yPct: Double = 82.0,
     val transformX: Double? = null,
     val transformY: Double? = null,
     val hasTransform: Boolean = false,
+    val transform: TransformSupport.TransformSpec = TransformSupport.TransformSpec(),
 )
 
 /**
@@ -37,8 +42,9 @@ data class OverlayTextEntry(
  * the entry active at each presentation timestamp. The drawing follows PC rendering/text_render.py
  * for the P7 static style subset: background rounded box -> shadow -> stroke -> fill, wrapped by
  * safe_area width, with block placement by item.transform+anchor (PC) or style.position (legacy
- * Android documents). A transparent full-frame bitmap is returned outside text ranges so the
- * overlay texture size never changes during playback/export.
+ * Android documents). P11 adds transform evaluation per presentation timestamp (x/y/scale/rotation/
+ * opacity + keyframes); entries without keyframes keep the cached static bitmap path. A transparent
+ * full-frame bitmap is returned outside text ranges so the overlay texture size never changes.
  */
 class SubtitleBitmapOverlay(
     private val entries: List<OverlayTextEntry>,
@@ -47,7 +53,17 @@ class SubtitleBitmapOverlay(
     private val formatWidth: Int = 1920,
     private val formatHeight: Int = 1080,
 ) : BitmapOverlay() {
-    private val cache = HashMap<Int, Bitmap>()
+    private data class RenderedBlock(
+        val bitmap: Bitmap,
+        val blockWidth: Int,
+        val blockHeight: Int,
+        val values: TextStyleValues,
+        val metrics: ScaledTextMetrics,
+    )
+
+    private val staticCache = HashMap<Int, Bitmap>()
+    private val dynamicCache = HashMap<Int, Pair<String, Bitmap>>()
+    private val blockCache = HashMap<Int, RenderedBlock>()
     private var blank: Bitmap? = null
     private val settings: OverlaySettings = StaticOverlaySettings.Builder()
         .setScale(1f, 1f)
@@ -65,10 +81,33 @@ class SubtitleBitmapOverlay(
         val ms = (presentationTimeUs / 1000L).toInt()
         val index = entries.indexOfFirst { ms >= it.startMs && ms < it.endMs }
         if (index < 0) return blankBitmap()
-        val cached = cache[index]
-        if (cached != null && !cached.isRecycled) return cached
-        return renderEntry(entries[index]).also { cache[index] = it }
+        val entry = entries[index]
+        if (!entry.transform.hasKeyframes()) {
+            val cached = staticCache[index]
+            if (cached != null && !cached.isRecycled) return cached
+            val rendered = renderEntry(index, entry, entry.transform.evaluate(0.0))
+            staticCache[index] = rendered
+            return rendered
+        }
+        val localMs = ms - entry.startMs
+        val values = entry.transform.evaluate(localMs.toDouble())
+        val key = buildString {
+            append(round3(values.x)).append('|')
+            append(round3(values.y)).append('|')
+            append(round4(values.scale)).append('|')
+            append(round3(values.rotation)).append('|')
+            append(round4(values.opacity))
+        }
+        val cached = dynamicCache[index]
+        if (cached != null && cached.first == key && !cached.second.isRecycled) return cached.second
+        val rendered = renderEntry(index, entry, values)
+        dynamicCache[index] = key to rendered
+        return rendered
     }
+
+    private fun round3(value: Double): Long = kotlin.math.round(value * 1000.0).toLong()
+
+    private fun round4(value: Double): Long = kotlin.math.round(value * 10000.0).toLong()
 
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = settings
 
@@ -111,7 +150,9 @@ class SubtitleBitmapOverlay(
         return (((sigma - 0.5f) / 0.57735f).coerceAtLeast(0.5f))
     }
 
-    private fun renderEntry(entry: OverlayTextEntry): Bitmap {
+    private fun blockFor(index: Int, entry: OverlayTextEntry): RenderedBlock {
+        val cached = blockCache[index]
+        if (cached != null && !cached.bitmap.isRecycled) return cached
         val values = TextStyleSupport.parseStyle(entry.style, entry.role)
         val metrics = TextStyleSupport.scaleMetrics(values, width, height, formatWidth, formatHeight)
         val face = typefaceFor(values)
@@ -207,20 +248,50 @@ class SubtitleBitmapOverlay(
             if (line.isEmpty()) continue
             canvas.drawText(line, lineLeft(index), baseline(index), fillPaint)
         }
+        val result = RenderedBlock(block, blockWidth, blockHeight, values, metrics)
+        blockCache[index] = result
+        return result
+    }
 
+    private fun renderEntry(index: Int, entry: OverlayTextEntry, transformValues: TransformSupport.Evaluated): Bitmap {
+        val block = blockFor(index, entry)
         val full = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val (left, top) = TextStyleSupport.blockOrigin(
-            values = values,
-            metrics = metrics,
-            layout = layout,
-            outputWidth = width,
-            outputHeight = height,
-            transformX = entry.transformX,
-            transformY = entry.transformY,
-            hasTransform = entry.hasTransform,
+        val scale = if (transformValues.scale.isFinite() && transformValues.scale > 0.0) transformValues.scale else 1.0
+        val rotation = transformValues.rotation
+        val opacity = transformValues.opacity.coerceIn(0.0, 1.0)
+        val anchorX: Double
+        val anchorY: Double
+        if (entry.hasTransform) {
+            anchorX = width / 2.0 + transformValues.x * block.metrics.scaleX
+            anchorY = height / 2.0 + transformValues.y * block.metrics.scaleY
+        } else {
+            anchorX = width * block.values.xPct / 100.0
+            anchorY = height * block.values.yPct / 100.0
+        }
+        val bw = block.blockWidth.toDouble()
+        val bh = block.blockHeight.toDouble()
+        val theta = Math.toRadians(rotation)
+        val cosAbs = abs(cos(theta))
+        val sinAbs = abs(sin(theta))
+        val rotatedWidth = bw * scale * cosAbs + bh * scale * sinAbs
+        val rotatedHeight = bw * scale * sinAbs + bh * scale * cosAbs
+        val baseLeft = when (block.values.anchor) {
+            "left" -> anchorX
+            "right" -> anchorX - rotatedWidth
+            else -> anchorX - rotatedWidth / 2.0
+        }
+        val baseTop = anchorY - rotatedHeight / 2.0
+        val matrix = Matrix()
+        matrix.postScale(scale.toFloat(), scale.toFloat(), (bw / 2.0).toFloat(), (bh / 2.0).toFloat())
+        matrix.postRotate(rotation.toFloat(), (bw / 2.0).toFloat(), (bh / 2.0).toFloat())
+        matrix.postTranslate(
+            (baseLeft + rotatedWidth / 2.0 - bw / 2.0).toFloat(),
+            (baseTop + rotatedHeight / 2.0 - bh / 2.0).toFloat(),
         )
-        Canvas(full).drawBitmap(block, left.roundToInt().toFloat(), top.roundToInt().toFloat(), null)
-        block.recycle()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            alpha = (opacity * 255.0).roundToInt().coerceIn(0, 255)
+        }
+        Canvas(full).drawBitmap(block.bitmap, matrix, paint)
         return full
     }
 }

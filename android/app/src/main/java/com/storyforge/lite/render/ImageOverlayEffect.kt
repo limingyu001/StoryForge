@@ -17,15 +17,14 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import com.storyforge.lite.editing.OverlaySupport
+import com.storyforge.lite.editing.TransformSupport
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
 
-/** One active static image sticker mapped onto the output timeline in milliseconds. */
+/** One active image sticker mapped onto the output timeline in milliseconds (P10 + P11 keyframes). */
 data class OverlayImageEntry(
     val id: String,
     val assetId: String,
@@ -35,10 +34,10 @@ data class OverlayImageEntry(
     val endMs: Int,
     val fit: String,
     val blendMode: String,
-    val transform: OverlaySupport.TransformValues,
+    val transform: TransformSupport.TransformSpec,
 )
 
-/** Pure-ish Android bitmap helpers for static sticker layers (PC layers.py fit/transform rules). */
+/** Pure-ish Android bitmap helpers for static sticker layers (PC layers.py fit stage). */
 object ImageOverlayBitmapRenderer {
     private const val TAG = "ImageOverlay"
     private const val MAX_DECODE_SIDE = 2048
@@ -86,27 +85,25 @@ object ImageOverlayBitmapRenderer {
     }
 
     /**
-     * Renders the sticker into a full-frame ARGB bitmap at frameW x frameH following PC
-     * layers.py: fit (contain/cover/original; original scales by output/format), then zoom about
-     * the frame center, clockwise rotation, opacity and x/y translation in format coordinates.
+     * Stage 1 of PC layers.py fit: fit (contain/cover/original; original scales by
+     * output/format) into a full-frame transparent bitmap. Keeping this static lets the GL
+     * effect apply animated zoom/rotation/opacity/translation per frame (P11) instead of
+     * re-rasterizing the whole frame on the CPU.
      */
-    fun render(
+    fun renderFitLayer(
         source: DecodedSource,
         frameW: Int,
         frameH: Int,
         formatW: Int,
         formatH: Int,
-        entry: OverlayImageEntry,
+        fit: String,
     ): Bitmap {
-        val opacity = entry.transform.opacity.coerceIn(0.0, 1.0)
         val origW = source.width.toDouble()
         val origH = source.height.toDouble()
         val decW = source.bitmap.width.toDouble().coerceAtLeast(1.0)
         val decH = source.bitmap.height.toDouble().coerceAtLeast(1.0)
-        val scaleX = frameW.toDouble() / max(1, formatW).toDouble()
-        val scaleY = frameH.toDouble() / max(1, formatH).toDouble()
         val placement = OverlaySupport.fitPlacement(
-            entry.fit,
+            fit,
             origW,
             origH,
             frameW.toDouble(),
@@ -116,8 +113,6 @@ object ImageOverlayBitmapRenderer {
         )
         val displayW = placement.width
         val displayH = placement.height
-        // Stage 1: PC _fit_overlay_image() crops/fits into a full-frame transparent layer first.
-        // Keeping this separate is essential for fit=cover (overflow is clipped before zoom).
         val fitFrame = Bitmap.createBitmap(frameW, frameH, Bitmap.Config.ARGB_8888)
         val fitCanvas = Canvas(fitFrame)
         val fitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -129,36 +124,15 @@ object ImageOverlayBitmapRenderer {
             ((frameH - displayH) / 2.0).toFloat(),
         )
         fitCanvas.drawBitmap(source.bitmap, fitMatrix, fitPaint)
-
-        // Stage 2: PC apply_static_transform() zoom -> rotate clockwise -> translate x/y.
-        val full = Bitmap.createBitmap(frameW, frameH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(full)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            alpha = (opacity * 255.0).roundToInt().coerceIn(0, 255)
-        }
-        val matrix = Matrix()
-        val userScale = entry.transform.scale
-        if (kotlin.math.abs(userScale - 1.0) > 0.0005) {
-            matrix.postScale(userScale.toFloat(), userScale.toFloat(), frameW / 2f, frameH / 2f)
-        }
-        if (kotlin.math.abs(entry.transform.rotation) > 0.0005) {
-            matrix.postRotate(entry.transform.rotation.toFloat(), frameW / 2f, frameH / 2f)
-        }
-        val tx = entry.transform.x * scaleX
-        val ty = entry.transform.y * scaleY
-        if (kotlin.math.abs(tx) > 0.0005 || kotlin.math.abs(ty) > 0.0005) {
-            matrix.postTranslate(tx.toFloat(), ty.toFloat())
-        }
-        canvas.drawBitmap(fitFrame, matrix, paint)
-        fitFrame.recycle()
-        return full
+        return fitFrame
     }
 }
 
 /**
- * P10 custom GL effect for one static image overlay. Uses the PC alpha-aware blend formula for
- * normal/multiply/screen/overlay; unsupported PC blend modes fall back to normal before this
- * effect is built (with a warning in CompositionBuilder).
+ * P11 custom GL effect for one static/animated image overlay. Fit is baked once into a
+ * full-frame texture (P10 lesson: cover overflow is clipped before zoom). Transform values are
+ * evaluated per presentation timestamp by TransformSupport (PC animation.py) and passed as
+ * inverse-sampling uniforms; blending keeps the PC alpha-aware formulas for v1 modes.
  */
 @OptIn(UnstableApi::class)
 class ImageOverlayEffect(
@@ -179,8 +153,9 @@ private class ImageOverlayShaderProgram(
     private val glProgram: GlProgram
     private var frameWidth = 0
     private var frameHeight = 0
+    private var frameAspect = 1.0f
     private var decoded: ImageOverlayBitmapRenderer.DecodedSource? = null
-    private var cachedBitmap: Bitmap? = null
+    private var cachedFitBitmap: Bitmap? = null
     private var cachedGeneration = -1
     private var overlayTexId = C.INDEX_UNSET
     private var failed = false
@@ -202,9 +177,10 @@ private class ImageOverlayShaderProgram(
         if (frameWidth != inputWidth || frameHeight != inputHeight) {
             frameWidth = inputWidth
             frameHeight = inputHeight
-            cachedBitmap = null
+            cachedFitBitmap = null
             cachedGeneration = -1
         }
+        frameAspect = (inputWidth.toFloat() / inputHeight.coerceAtLeast(1).toFloat()).coerceAtLeast(0.01f)
         return Size(inputWidth, inputHeight)
     }
 
@@ -243,12 +219,14 @@ private class ImageOverlayShaderProgram(
         GlUtil.checkGlError()
     }
 
+    private fun isActive(ms: Long): Boolean = ms >= entry.startMs && ms < entry.endMs
+
     private fun overlayTextureFor(presentationTimeUs: Long): Int {
         if (failed) return C.INDEX_UNSET
         val ms = presentationTimeUs / 1000L
-        if (ms < entry.startMs || ms >= entry.endMs) return C.INDEX_UNSET
+        if (!isActive(ms)) return C.INDEX_UNSET
         if (frameWidth <= 0 || frameHeight <= 0) return C.INDEX_UNSET
-        var bitmap = cachedBitmap
+        var bitmap = cachedFitBitmap
         if (bitmap == null || bitmap.isRecycled) {
             val source = decoded ?: ImageOverlayBitmapRenderer.decode(entry.file).also { decoded = it }
             if (source == null) {
@@ -256,8 +234,15 @@ private class ImageOverlayShaderProgram(
                 Log.w("ImageOverlay", "decode_failed file=${entry.file.name} asset=${entry.assetId}")
                 return C.INDEX_UNSET
             }
-            bitmap = ImageOverlayBitmapRenderer.render(source, frameWidth, frameHeight, formatWidth, formatHeight, entry)
-            cachedBitmap = bitmap
+            bitmap = ImageOverlayBitmapRenderer.renderFitLayer(
+                source,
+                frameWidth,
+                frameHeight,
+                formatWidth,
+                formatHeight,
+                entry.fit,
+            )
+            cachedFitBitmap = bitmap
             cachedGeneration = -1
         }
         if (bitmap.generationId != cachedGeneration) {
@@ -272,6 +257,12 @@ private class ImageOverlayShaderProgram(
         try {
             val overlayTex = overlayTextureFor(presentationTimeUs)
             val active = overlayTex != C.INDEX_UNSET
+            val sampling = if (active) {
+                val localMs = presentationTimeUs / 1000.0 - entry.startMs.toDouble()
+                TransformGeometry.sampling(entry.transform.evaluate(localMs), formatWidth, formatHeight)
+            } else {
+                null
+            }
             glProgram.use()
             glProgram.setSamplerTexIdUniform("uVideoTexSampler", inputTexId, 0)
             glProgram.setSamplerTexIdUniform(
@@ -281,6 +272,16 @@ private class ImageOverlayShaderProgram(
             )
             glProgram.setIntUniform("uBlendMode", OverlaySupport.blendModeIndex(entry.blendMode))
             glProgram.setFloatUniform("uOverlayActive", if (active) 1f else 0f)
+            if (sampling != null) {
+                glProgram.setFloatUniform("uL00", sampling.l00.toFloat())
+                glProgram.setFloatUniform("uL01", sampling.l01.toFloat())
+                glProgram.setFloatUniform("uL10", sampling.l10.toFloat())
+                glProgram.setFloatUniform("uL11", sampling.l11.toFloat())
+                glProgram.setFloatUniform("uTx", sampling.tx.toFloat())
+                glProgram.setFloatUniform("uTy", sampling.ty.toFloat())
+                glProgram.setFloatUniform("uOpacity", sampling.opacity.toFloat())
+                glProgram.setFloatUniform("uAspect", frameAspect)
+            }
             glProgram.bindAttributesAndUniforms()
             GLES20.glDisable(GLES20.GL_BLEND)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -303,7 +304,7 @@ private class ImageOverlayShaderProgram(
         }
         // Do not recycle bitmaps in release(): Media3 may tear down/recreate shader programs
         // while frames still reference them (same P6 lesson as SubtitleOverlay).
-        cachedBitmap = null
+        cachedFitBitmap = null
         decoded = null
     }
 
@@ -326,6 +327,14 @@ uniform sampler2D uVideoTexSampler;
 uniform sampler2D uOverlayTexSampler;
 uniform int uBlendMode;
 uniform float uOverlayActive;
+uniform float uL00;
+uniform float uL01;
+uniform float uL10;
+uniform float uL11;
+uniform float uTx;
+uniform float uTy;
+uniform float uOpacity;
+uniform float uAspect;
 varying vec2 vTexCoord;
 float pcBlend(float b, float t) {
   if (uBlendMode == 1) {
@@ -348,7 +357,17 @@ void main() {
     gl_FragColor = base;
     return;
   }
-  vec4 top = texture2D(uOverlayTexSampler, vTexCoord);
+  vec2 d = vec2((vTexCoord.x - 0.5 - uTx) * uAspect, vTexCoord.y - 0.5 - uTy);
+  vec2 srcQ = vec2(
+    uL00 * d.x + uL01 * d.y,
+    uL10 * d.x + uL11 * d.y
+  );
+  vec2 src = vec2(0.5 + srcQ.x / uAspect, 0.5 + srcQ.y);
+  vec4 top = vec4(0.0);
+  if (src.x >= 0.0 && src.x <= 1.0 && src.y >= 0.0 && src.y <= 1.0) {
+    top = texture2D(uOverlayTexSampler, src);
+    top.a *= uOpacity;
+  }
   float ba = clamp(base.a, 0.0, 1.0);
   float ta = clamp(top.a, 0.0, 1.0);
   float outA = ta + ba * (1.0 - ta);

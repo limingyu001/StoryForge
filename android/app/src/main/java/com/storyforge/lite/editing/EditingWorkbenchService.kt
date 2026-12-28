@@ -58,6 +58,7 @@ class EditingWorkbenchService(
                 "text_style_presets" to TextStyleSupport.catalogJson(),
                 "speed_curve_presets" to SpeedCurveSupport.presetCatalogJson(),
                 "overlay_catalog" to overlayCatalogJson(),
+                "transform_catalog" to TransformSupport.catalogJson(),
             ),
         )
     }
@@ -231,6 +232,7 @@ class EditingWorkbenchService(
                     body["text_style"]?.let { put("text_style", it) }
                     body["style"]?.let { put("style", it) }
                     body["position"]?.let { put("position", it) }
+                    body["transform"]?.let { put("transform", it) }
                 }
                 working.updateItem(itemId, payload, "user")
             }
@@ -341,6 +343,21 @@ class EditingWorkbenchService(
                             }
                             else -> throw EditingException("EDITING_OP_INVALID", "enabled 必须为布尔值")
                         }
+                    }
+                }
+                working.updateItem(itemId, payload, "user")
+            }
+            "transform" -> {
+                val itemId = body.strVal("item_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
+                if (!body.containsKey("transform")) {
+                    throw EditingException("EDITING_OP_INVALID", "缺少 transform")
+                }
+                val payload = buildJsonObject {
+                    when (val element = body["transform"]) {
+                        null, is JsonNull -> put("transform", JsonNull)
+                        is JsonObject -> put("transform", element)
+                        else -> throw EditingException("EDITING_OP_INVALID", "transform 必须为对象或 null")
                     }
                 }
                 working.updateItem(itemId, payload, "user")

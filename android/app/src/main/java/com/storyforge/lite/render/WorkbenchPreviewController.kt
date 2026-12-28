@@ -6,8 +6,10 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
+import android.view.View
 import android.widget.FrameLayout
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
@@ -25,6 +27,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.Executors
+import kotlin.math.atan2
+import kotlin.math.hypot
 
 /**
  * P5 embedded workbench preview controller (probe stage).
@@ -83,6 +87,21 @@ class WorkbenchPreviewController(
     private var pendingSeekRequestedMs = -1L
     private var pendingSeekAt = 0L
     private var pendingLoadAfterSurface: Triple<String, String?, Long>? = null
+
+    // P11 preview transform gestures (single-finger drag + two-finger pinch/rotate).
+    private var transformGesturesEnabled = false
+    private var gestureTotalDxPx = 0f
+    private var gestureTotalDyPx = 0f
+    private var gestureLastX = 0f
+    private var gestureLastY = 0f
+    private var gestureMoved = false
+    private var pinchStartDistance = 0f
+    private var pinchStartAngle = 0f
+    private var pinchScale = 1f
+    private var pinchRotationDeg = 0f
+    private var pinchActive = false
+    private var pinchLastCentroidX = 0f
+    private var pinchLastCentroidY = 0f
 
     private val statusTicker = object : Runnable {
         override fun run() {
@@ -316,6 +335,138 @@ class WorkbenchPreviewController(
         }
     }
 
+    fun setTransformGestures(enabled: Boolean) {
+        mainHandler.post {
+            transformGesturesEnabled = enabled
+            if (!enabled) resetGestureState()
+            Log.i(TAG, "transform_gestures enabled=$enabled")
+        }
+    }
+
+    private fun resetGestureState() {
+        gestureTotalDxPx = 0f
+        gestureTotalDyPx = 0f
+        gestureLastX = 0f
+        gestureLastY = 0f
+        gestureMoved = false
+        pinchStartDistance = 0f
+        pinchStartAngle = 0f
+        pinchScale = 1f
+        pinchRotationDeg = 0f
+        pinchActive = false
+        pinchLastCentroidX = 0f
+        pinchLastCentroidY = 0f
+    }
+
+    private fun handleTransformTouch(view: View, ev: MotionEvent): Boolean {
+        if (!transformGesturesEnabled) return false
+        val width = view.width.coerceAtLeast(1).toFloat()
+        val height = view.height.coerceAtLeast(1).toFloat()
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                resetGestureState()
+                gestureLastX = ev.x
+                gestureLastY = ev.y
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (ev.pointerCount >= 2) {
+                    val x0 = ev.getX(0); val y0 = ev.getY(0)
+                    val x1 = ev.getX(1); val y1 = ev.getY(1)
+                    val dist = hypot((x1 - x0).toDouble(), (y1 - y0).toDouble()).toFloat()
+                    val angle = Math.toDegrees(atan2((y1 - y0).toDouble(), (x1 - x0).toDouble())).toFloat()
+                    pinchStartDistance = dist.coerceAtLeast(1f)
+                    pinchStartAngle = angle
+                    pinchScale = 1f
+                    pinchRotationDeg = 0f
+                    pinchLastCentroidX = (x0 + x1) / 2f
+                    pinchLastCentroidY = (y0 + y1) / 2f
+                    pinchActive = true
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (ev.pointerCount >= 2) {
+                    val x0 = ev.getX(0); val y0 = ev.getY(0)
+                    val x1 = ev.getX(1); val y1 = ev.getY(1)
+                    val dist = hypot((x1 - x0).toDouble(), (y1 - y0).toDouble()).toFloat()
+                    val angle = Math.toDegrees(atan2((y1 - y0).toDouble(), (x1 - x0).toDouble())).toFloat()
+                    if (!pinchActive) {
+                        pinchStartDistance = dist.coerceAtLeast(1f)
+                        pinchStartAngle = angle
+                        pinchScale = 1f
+                        pinchRotationDeg = 0f
+                        pinchLastCentroidX = (x0 + x1) / 2f
+                        pinchLastCentroidY = (y0 + y1) / 2f
+                        pinchActive = true
+                    }
+                    val centroidX = (x0 + x1) / 2f
+                    val centroidY = (y0 + y1) / 2f
+                    gestureTotalDxPx += centroidX - pinchLastCentroidX
+                    gestureTotalDyPx += centroidY - pinchLastCentroidY
+                    pinchLastCentroidX = centroidX
+                    pinchLastCentroidY = centroidY
+                    pinchScale = (dist / pinchStartDistance.coerceAtLeast(1f)).coerceIn(0.05f, 20f)
+                    pinchRotationDeg = angle - pinchStartAngle
+                    if (kotlin.math.abs(gestureTotalDxPx) > 2f || kotlin.math.abs(gestureTotalDyPx) > 2f ||
+                        kotlin.math.abs(pinchScale - 1f) > 0.002f || kotlin.math.abs(pinchRotationDeg) > 0.05f
+                    ) {
+                        gestureMoved = true
+                    }
+                } else {
+                    val dx = ev.x - gestureLastX
+                    val dy = ev.y - gestureLastY
+                    gestureTotalDxPx += dx
+                    gestureTotalDyPx += dy
+                    gestureLastX = ev.x
+                    gestureLastY = ev.y
+                    if (kotlin.math.abs(gestureTotalDxPx) > 2f || kotlin.math.abs(gestureTotalDyPx) > 2f) {
+                        gestureMoved = true
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (ev.pointerCount >= 2) {
+                    val lifted = ev.actionIndex
+                    val keep = if (lifted == 0) 1 else 0
+                    if (keep < ev.pointerCount) {
+                        gestureLastX = ev.getX(keep)
+                        gestureLastY = ev.getY(keep)
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (gestureMoved) {
+                    val detail = buildJsonObject {
+                        put("phase", "end")
+                        put("dx", gestureTotalDxPx / width)
+                        put("dy", gestureTotalDyPx / height)
+                        put("scale", pinchScale.toDouble())
+                        put("rotation", pinchRotationDeg.toDouble())
+                    }.toString()
+                    activity.dispatchPreviewTransformEvent(detail)
+                    Log.i(
+                        TAG,
+                        "transform_gesture dx=${gestureTotalDxPx / width} dy=${gestureTotalDyPx / height} " +
+                            "scale=${pinchScale} rotation=${pinchRotationDeg}",
+                    )
+                }
+                resetGestureState()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                runCatching {
+                    activity.dispatchPreviewTransformEvent(buildJsonObject { put("phase", "cancel") }.toString())
+                }
+                resetGestureState()
+                return true
+            }
+        }
+        return true
+    }
+
     fun getState(): String {
         return runCatching {
             buildJsonObject {
@@ -373,7 +524,7 @@ class WorkbenchPreviewController(
         val view = TextureView(activity).apply {
             isClickable = false
             isFocusable = false
-            setOnTouchListener { _, _ -> false }
+            setOnTouchListener { v, event -> handleTransformTouch(v, event) }
             surfaceTextureListener = surfaceListener
         }
         val params = FrameLayout.LayoutParams(1, 1).apply {

@@ -37,6 +37,21 @@ import {
   validateEnvelopePoints,
   type AudioEnvelopePoint,
 } from '../audioEnvelope'
+import {
+  TRANSFORM_LABELS,
+  TRANSFORM_LIMITS,
+  TRANSFORM_PROPERTIES,
+  evaluateTransform,
+  identityTransform,
+  keyframeAt,
+  removeKeyframe,
+  upsertKeyframe,
+  type AnchorPoint,
+  type ItemTransform,
+  type KeyframeEasing,
+  type TransformKeyframe,
+  type TransformProperty,
+} from '../transformKeyframes'
 
 interface SpeechIntervalsResponse {
   sequence_id?: string
@@ -108,6 +123,7 @@ interface OverlayTransformValue {
   rotation?: number
   opacity?: number
   anchor?: string
+  keyframes?: Partial<Record<TransformProperty, TransformKeyframe[]>>
   [key: string]: any
 }
 
@@ -188,6 +204,7 @@ interface WorkbenchState {
   text_style_presets?: TextStylePreset[]
   speed_curve_presets?: SpeedPreset[]
   overlay_catalog?: OverlayCatalog
+  transform_catalog?: TransformCatalog
   sequence: {
     id: string
     name: string
@@ -212,6 +229,27 @@ interface OverlayCatalog {
   blend_modes?: OverlayOption[]
   default_duration_ms?: number
 }
+
+interface TransformCatalogProperty {
+  value: string
+  label: string
+  min: number
+  max: number
+  step: number
+}
+
+interface TransformCatalogEasing {
+  value: string
+  label: string
+}
+
+interface TransformCatalog {
+  properties?: TransformCatalogProperty[]
+  easings?: TransformCatalogEasing[]
+  max_keyframes?: number
+}
+
+type TransformDraft = ItemTransform
 
 interface OverlayDraft {
   itemId: string
@@ -315,7 +353,21 @@ interface PinchState {
   focalX: number
 }
 
-type SheetName = 'ai' | 'export' | 'media' | 'music' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | null
+interface KeyframeDragState {
+  pointerId: number
+  prop: TransformProperty
+  index: number
+  rectLeft: number
+  rectWidth: number
+  duration: number
+  minAt: number
+  maxAt: number
+  startAt: number
+  currentAt: number
+  moved: boolean
+}
+
+type SheetName = 'ai' | 'export' | 'media' | 'music' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | null
 
 const route = useRoute()
 const router = useRouter()
@@ -391,6 +443,13 @@ const overlayDraft = ref<OverlayDraft>({
   duration_ms: 3000,
   transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, anchor: 'center' },
 })
+const transformDraft = ref<TransformDraft>(identityTransform())
+const transformActiveProp = ref<TransformProperty>('x')
+const selectedKeyframeAt = ref<number | null>(null)
+const transformEasing = ref<KeyframeEasing>('linear')
+const kfTrackRef = ref<HTMLElement | null>(null)
+const kfDragMs = ref<number | null>(null)
+const kfDragIndex = ref<number | null>(null)
 
 const sessionId = ref('')
 const messages = ref<AgentMessage[]>([])
@@ -431,6 +490,10 @@ let noticeTimer: ReturnType<typeof setTimeout> | null = null
 let suppressClickUntil = 0
 let reorderState: ReorderState | null = null
 let pinchState: PinchState | null = null
+let keyframeDrag: KeyframeDragState | null = null
+let keyframeSuppressClickUntil = 0
+let transformGestureBusy = false
+let lastPreviewGestureEnabled: boolean | null = null
 let resizeObserver: ResizeObserver | null = null
 let sheetDragStartY = 0
 let sheetDragPointerId: number | null = null
@@ -560,6 +623,8 @@ const sheetTitle = computed(() => {
       return '添加贴纸'
     case 'overlay':
       return '编辑贴纸'
+    case 'transform':
+      return '变换'
     default:
       return ''
   }
@@ -590,7 +655,8 @@ const sheetStyle = computed(() => {
     activeSheet.value === 'speed' ||
     activeSheet.value === 'volume' ||
     activeSheet.value === 'sticker' ||
-    activeSheet.value === 'overlay'
+    activeSheet.value === 'overlay' ||
+    activeSheet.value === 'transform'
   return {
     // Filter/style/speed sheets stay below the preview host so the live native preview remains visible above them.
     maxHeight: Math.round(isCompact ? Math.min(vh * 0.42, 380) : Math.min(vh * 0.82, 680)) + 'px',
@@ -860,7 +926,8 @@ function sheetBlocksPreview(): boolean {
     activeSheet.value !== 'speed' &&
     activeSheet.value !== 'volume' &&
     activeSheet.value !== 'sticker' &&
-    activeSheet.value !== 'overlay'
+    activeSheet.value !== 'overlay' &&
+    activeSheet.value !== 'transform'
   )
 }
 
@@ -2282,6 +2349,742 @@ async function applyOverlay() {
   }
 }
 
+// --- transforms / keyframes (P11) -------------------------------------------------------
+
+const DEFAULT_TRANSFORM_EASINGS: { value: KeyframeEasing; label: string }[] = [
+  { value: 'linear', label: '线性' },
+  { value: 'ease_in', label: '缓入' },
+  { value: 'ease_out', label: '缓出' },
+  { value: 'ease_in_out', label: '缓入缓出' },
+]
+const TRANSFORM_INPUT_STEPS: Record<TransformProperty, number> = {
+  x: 1,
+  y: 1,
+  scale: 0.01,
+  rotation: 1,
+  opacity: 0.01,
+}
+const TRANSFORM_SLIDER_RANGES: Record<TransformProperty, [number, number]> = {
+  x: [-1920, 1920],
+  y: [-1080, 1080],
+  scale: [0.01, 10],
+  rotation: [-360, 360],
+  opacity: [0, 1],
+}
+const TRANSFORM_ANCHORS: AnchorPoint[] = ['center', 'top_left', 'top_right', 'bottom_left', 'bottom_right']
+const TRANSFORM_GESTURE_PROPERTIES: TransformProperty[] = ['x', 'y', 'scale', 'rotation']
+const TRANSFORM_TRACK_INSET_PX = 12
+const PREVIEW_TRANSFORM_EVENT = 'sf-preview-transform'
+
+interface PreviewTransformDetail {
+  phase?: string
+  dx?: number
+  dy?: number
+  scale?: number
+  rotation?: number
+}
+
+function isTransformableItem(item: WorkbenchItem | null | undefined): boolean {
+  if (!item) return false
+  if (item.kind === 'text' || item.kind === 'overlay') return true
+  return item.kind === 'clip' && item.track_type === 'video'
+}
+
+function itemHasTransformKeyframes(item: WorkbenchItem): boolean {
+  const keyframes = item.transform?.keyframes
+  if (!keyframes || typeof keyframes !== 'object') return false
+  return Object.values(keyframes).some((frames) => Array.isArray(frames) && frames.length > 0)
+}
+
+function isKeyframeEasing(value: unknown): value is KeyframeEasing {
+  return value === 'linear' || value === 'ease_in' || value === 'ease_out' || value === 'ease_in_out'
+}
+
+function finiteNumber(value: unknown, fallback: number): number {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
+const transformEditingItem = computed<WorkbenchItem | null>(() => {
+  const id = editingItemId.value || selectedItem.value?.id || ''
+  if (!id) return null
+  return allItems.value.find((item) => item.id === id) ?? null
+})
+
+const transformCatalog = computed<TransformCatalog | null>(() => wb.value?.transform_catalog ?? null)
+const maxTransformKeyframes = computed(() => {
+  const raw = Number(transformCatalog.value?.max_keyframes)
+  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 200
+})
+const transformDurationMs = computed(() =>
+  Math.max(0, Math.round(Number(transformEditingItem.value?.duration_ms) || 0)),
+)
+
+function transformPropertyBounds(prop: TransformProperty): { min: number; max: number; step: number } {
+  const entry = transformCatalog.value?.properties?.find((item) => item && item.value === prop)
+  const fallback = TRANSFORM_LIMITS[prop]
+  const min = finiteNumber(entry?.min, fallback[0])
+  const max = finiteNumber(entry?.max, fallback[1])
+  const step = finiteNumber(entry?.step, TRANSFORM_INPUT_STEPS[prop])
+  return {
+    min: Math.min(min, max),
+    max: Math.max(min, max),
+    step: step > 0 ? step : TRANSFORM_INPUT_STEPS[prop],
+  }
+}
+
+function transformPropertyLabel(prop: TransformProperty): string {
+  const entry = transformCatalog.value?.properties?.find((item) => item && item.value === prop)
+  return entry?.label || TRANSFORM_LABELS[prop]
+}
+
+function transformPropertyStep(prop: TransformProperty): number {
+  return transformPropertyBounds(prop).step
+}
+
+function transformSliderBounds(prop: TransformProperty): { min: number; max: number } {
+  const bounds = transformPropertyBounds(prop)
+  const [sliderMin, sliderMax] = TRANSFORM_SLIDER_RANGES[prop]
+  const min = Math.max(bounds.min, sliderMin)
+  const max = Math.min(bounds.max, sliderMax)
+  return max >= min ? { min, max } : { min: bounds.min, max: bounds.max }
+}
+
+function clampTransformProp(prop: TransformProperty, value: number): number {
+  const bounds = transformPropertyBounds(prop)
+  return Math.min(bounds.max, Math.max(bounds.min, value))
+}
+
+function roundTransformValue(value: number): number {
+  return Math.round(value * 10000) / 10000
+}
+
+function displayTransformValue(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+function transformLocalForItem(item: WorkbenchItem): number {
+  const duration = Math.max(0, Math.round(Number(item.duration_ms) || 0))
+  return Math.max(0, Math.min(duration, Math.round(currentMs.value - item.timeline_start_ms)))
+}
+
+function playheadInsideItem(item: WorkbenchItem): boolean {
+  return currentMs.value >= item.timeline_start_ms && currentMs.value <= item.timeline_start_ms + item.duration_ms
+}
+
+const transformLocalMs = computed(() => {
+  const item = transformEditingItem.value
+  return item ? transformLocalForItem(item) : 0
+})
+
+const playheadInTransformItem = computed(() => {
+  const item = transformEditingItem.value
+  return item ? playheadInsideItem(item) : false
+})
+
+const transformEvaluated = computed(() => evaluateTransform(transformDraft.value, transformLocalMs.value))
+
+function transformDisplayValue(prop: TransformProperty): number {
+  return displayTransformValue(clampTransformProp(prop, transformEvaluated.value[prop]))
+}
+
+function cloneTransformDraft(draft: ItemTransform): TransformDraft {
+  const keyframes: Partial<Record<TransformProperty, TransformKeyframe[]>> = {}
+  for (const prop of TRANSFORM_PROPERTIES) {
+    const frames = draft.keyframes?.[prop]
+    if (frames && frames.length) keyframes[prop] = frames.map((frame) => ({ ...frame }))
+  }
+  return {
+    x: draft.x,
+    y: draft.y,
+    scale: draft.scale,
+    rotation: draft.rotation,
+    opacity: draft.opacity,
+    anchor: draft.anchor,
+    keyframes,
+  }
+}
+
+function normalizeTransformDraft(item: WorkbenchItem): TransformDraft {
+  const raw = (item.transform ?? {}) as OverlayTransformValue
+  const rawKeyframes: Record<string, unknown> =
+    raw.keyframes && typeof raw.keyframes === 'object' ? (raw.keyframes as Record<string, unknown>) : {}
+  const duration = Math.max(0, Math.round(Number(item.duration_ms) || 0))
+  const keyframes: Partial<Record<TransformProperty, TransformKeyframe[]>> = {}
+  for (const prop of TRANSFORM_PROPERTIES) {
+    const list = rawKeyframes[prop]
+    if (!Array.isArray(list)) continue
+    const frames: TransformKeyframe[] = []
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue
+      const record = entry as Record<string, unknown>
+      const at = Math.round(finiteNumber(record.at_ms, NaN))
+      const value = finiteNumber(record.value, NaN)
+      if (!Number.isFinite(at) || at < 0 || at > duration || !Number.isFinite(value)) continue
+      const easing: KeyframeEasing = isKeyframeEasing(record.easing) ? record.easing : 'linear'
+      frames.push({ at_ms: at, value: clampTransformProp(prop, value), easing })
+    }
+    frames.sort((a, b) => a.at_ms - b.at_ms)
+    const deduped: TransformKeyframe[] = []
+    for (const frame of frames) {
+      if (deduped.length && frame.at_ms <= deduped[deduped.length - 1].at_ms) continue
+      deduped.push(frame)
+    }
+    if (deduped.length) keyframes[prop] = deduped
+  }
+  const anchor =
+    typeof raw.anchor === 'string' && (TRANSFORM_ANCHORS as string[]).includes(raw.anchor)
+      ? (raw.anchor as AnchorPoint)
+      : 'center'
+  return {
+    x: clampTransformProp('x', finiteNumber(raw.x, 0)),
+    y: clampTransformProp('y', finiteNumber(raw.y, 0)),
+    scale: clampTransformProp('scale', finiteNumber(raw.scale, 1)),
+    rotation: clampTransformProp('rotation', finiteNumber(raw.rotation, 0)),
+    opacity: clampTransformProp('opacity', finiteNumber(raw.opacity, 1)),
+    anchor,
+    keyframes,
+  }
+}
+
+function initTransformDraft(item: WorkbenchItem, keepUi = false): void {
+  const next = normalizeTransformDraft(item)
+  transformDraft.value = next
+  if (!keepUi) {
+    transformActiveProp.value = 'x'
+    selectedKeyframeAt.value = null
+    transformEasing.value = 'linear'
+    return
+  }
+  if (selectedKeyframeAt.value !== null) {
+    const frames = next.keyframes[transformActiveProp.value] ?? []
+    if (!frames.some((frame) => frame.at_ms === selectedKeyframeAt.value)) selectedKeyframeAt.value = null
+  }
+}
+
+function openTransformSheet(item: WorkbenchItem | null): void {
+  if (!item || !isTransformableItem(item) || !canEditNow.value) return
+  cancelKeyframeDrag()
+  editingItemId.value = item.id
+  actionError.value = ''
+  initTransformDraft(item)
+  openSheet('transform')
+}
+
+function transformFrameCount(prop: TransformProperty): number {
+  return transformDraft.value.keyframes[prop]?.length ?? 0
+}
+
+function transformHasFrames(prop: TransformProperty): boolean {
+  return transformFrameCount(prop) > 0
+}
+
+function transformFramesAtLimit(prop: TransformProperty): boolean {
+  return transformFrameCount(prop) >= maxTransformKeyframes.value
+}
+
+function transformHasFrameAtPlayhead(prop: TransformProperty): boolean {
+  const item = transformEditingItem.value
+  if (!item || !playheadInsideItem(item)) return false
+  return !!keyframeAt(transformDraft.value, prop, transformLocalForItem(item))
+}
+
+const activeTransformFrames = computed<TransformKeyframe[]>(
+  () => transformDraft.value.keyframes[transformActiveProp.value] ?? [],
+)
+
+const selectedKeyframe = computed<TransformKeyframe | null>(() => {
+  const at = selectedKeyframeAt.value
+  if (at === null) return null
+  return activeTransformFrames.value.find((frame) => frame.at_ms === at) ?? null
+})
+
+const transformFramesAtLimitAny = computed(() =>
+  TRANSFORM_PROPERTIES.some((prop) => transformFrameCount(prop) >= maxTransformKeyframes.value),
+)
+
+const transformEasingOptions = computed<{ value: KeyframeEasing; label: string }[]>(() => {
+  const list = transformCatalog.value?.easings
+  if (Array.isArray(list) && list.length) {
+    const options: { value: KeyframeEasing; label: string }[] = []
+    for (const entry of list) {
+      if (!entry || !isKeyframeEasing(entry.value)) continue
+      const fallback = DEFAULT_TRANSFORM_EASINGS.find((item) => item.value === entry.value)
+      options.push({ value: entry.value, label: entry.label || fallback?.label || entry.value })
+    }
+    if (options.length) return options
+  }
+  return DEFAULT_TRANSFORM_EASINGS
+})
+
+function transformTrackPosition(ms: number): string {
+  const duration = transformDurationMs.value
+  const inset = TRANSFORM_TRACK_INSET_PX
+  const ratio = duration > 0 ? Math.min(1, Math.max(0, ms / duration)) : 0
+  return `calc(${inset}px + ${(ratio * 100).toFixed(3)}% - ${(ratio * inset * 2).toFixed(2)}px)`
+}
+
+function seekPlayheadToItemLocal(atMs: number): void {
+  const item = transformEditingItem.value
+  if (!item) return
+  const local = Math.max(0, Math.min(transformDurationMs.value, Math.round(atMs)))
+  if (playing.value) pausePlayback(false)
+  setPlayhead(clampTime(item.timeline_start_ms + local), true)
+  scheduleScrub(currentMs.value)
+  endScrubSoon()
+}
+
+function setTransformPropertyValue(prop: TransformProperty, rawValue: number): boolean {
+  if (!canEditNow.value || !Number.isFinite(rawValue)) return false
+  const item = transformEditingItem.value
+  if (!item) return false
+  const value = roundTransformValue(clampTransformProp(prop, rawValue))
+  const draft = cloneTransformDraft(transformDraft.value)
+  const local = transformLocalForItem(item)
+  const inItem = playheadInsideItem(item)
+  const existing = keyframeAt(draft, prop, local)
+  const frames = draft.keyframes[prop] ?? []
+  if (frames.length > 0 && inItem) {
+    if (!existing && frames.length >= maxTransformKeyframes.value) {
+      showNotice(`每个属性最多 ${maxTransformKeyframes.value} 个关键帧`)
+      return false
+    }
+    const easing = existing ? existing.easing : transformEasing.value
+    transformDraft.value = upsertKeyframe(draft, prop, local, value, easing)
+    return true
+  }
+  if (prop === 'x') draft.x = value
+  else if (prop === 'y') draft.y = value
+  else if (prop === 'scale') draft.scale = value
+  else if (prop === 'rotation') draft.rotation = value
+  else draft.opacity = value
+  transformDraft.value = draft
+  return true
+}
+
+function onTransformRangeInput(prop: TransformProperty, event: Event): void {
+  const target = event.target as HTMLInputElement | null
+  if (!target) return
+  const accepted = setTransformPropertyValue(prop, Number(target.value))
+  if (!accepted) target.value = String(transformDisplayValue(prop))
+}
+
+function onTransformNumberChange(prop: TransformProperty, event: Event): void {
+  const target = event.target as HTMLInputElement | null
+  if (!target) return
+  const raw = Number(target.value)
+  if (Number.isFinite(raw)) setTransformPropertyValue(prop, raw)
+  target.value = String(transformDisplayValue(prop))
+}
+
+function toggleKeyframeAtPlayhead(prop: TransformProperty): void {
+  if (!canEditNow.value) return
+  const item = transformEditingItem.value
+  if (!item) return
+  if (!playheadInsideItem(item)) {
+    showNotice('把播放头移到条目时长内')
+    return
+  }
+  const local = transformLocalForItem(item)
+  const draft = cloneTransformDraft(transformDraft.value)
+  const existing = keyframeAt(draft, prop, local)
+  if (existing) {
+    transformDraft.value = removeKeyframe(draft, prop, local)
+    if (transformActiveProp.value === prop && selectedKeyframeAt.value === existing.at_ms) {
+      selectedKeyframeAt.value = null
+    }
+    return
+  }
+  const frames = draft.keyframes[prop] ?? []
+  if (frames.length >= maxTransformKeyframes.value) {
+    showNotice(`每个属性最多 ${maxTransformKeyframes.value} 个关键帧`)
+    return
+  }
+  const value = roundTransformValue(clampTransformProp(prop, transformEvaluated.value[prop]))
+  transformDraft.value = upsertKeyframe(draft, prop, local, value, transformEasing.value)
+  transformActiveProp.value = prop
+  selectedKeyframeAt.value = local
+}
+
+function selectTransformProperty(prop: TransformProperty): void {
+  if (!canEditNow.value) return
+  if (transformActiveProp.value === prop) return
+  transformActiveProp.value = prop
+  selectedKeyframeAt.value = null
+}
+
+function selectKeyframeAt(prop: TransformProperty, at: number): void {
+  if (!canEditNow.value) return
+  if (Date.now() < keyframeSuppressClickUntil) return
+  const frame = keyframeAt(transformDraft.value, prop, at)
+  if (!frame) return
+  transformActiveProp.value = prop
+  selectedKeyframeAt.value = frame.at_ms
+  if (isKeyframeEasing(frame.easing)) transformEasing.value = frame.easing
+  seekPlayheadToItemLocal(frame.at_ms)
+}
+
+function setTransformEasing(easing: KeyframeEasing): void {
+  if (!canEditNow.value) return
+  transformEasing.value = easing
+  const frame = selectedKeyframe.value
+  if (!frame) return
+  const prop = transformActiveProp.value
+  const draft = cloneTransformDraft(transformDraft.value)
+  const frames = draft.keyframes[prop]
+  const index = frames ? frames.findIndex((entry) => entry.at_ms === frame.at_ms) : -1
+  if (!frames || index < 0) return
+  frames[index] = { ...frames[index], easing }
+  transformDraft.value = draft
+}
+
+function onSelectedKeyframeValueChange(event: Event): void {
+  const input = event.target as HTMLInputElement | null
+  const prop = transformActiveProp.value
+  const frame = selectedKeyframe.value
+  if (!input) return
+  if (!frame || !canEditNow.value) {
+    input.value = frame ? String(displayTransformValue(frame.value)) : ''
+    return
+  }
+  const raw = Number(input.value)
+  if (!Number.isFinite(raw)) {
+    input.value = String(displayTransformValue(frame.value))
+    return
+  }
+  const value = roundTransformValue(clampTransformProp(prop, raw))
+  const draft = cloneTransformDraft(transformDraft.value)
+  const frames = draft.keyframes[prop]
+  const index = frames ? frames.findIndex((entry) => entry.at_ms === frame.at_ms) : -1
+  if (!frames || index < 0) {
+    input.value = String(displayTransformValue(frame.value))
+    return
+  }
+  frames[index] = { ...frames[index], value }
+  transformDraft.value = draft
+  input.value = String(displayTransformValue(value))
+}
+
+function onSelectedKeyframeAtChange(event: Event): void {
+  const input = event.target as HTMLInputElement | null
+  const prop = transformActiveProp.value
+  const frame = selectedKeyframe.value
+  if (!input) return
+  if (!frame || !canEditNow.value) {
+    input.value = frame ? String(frame.at_ms) : ''
+    return
+  }
+  const raw = Number(input.value)
+  if (!Number.isFinite(raw)) {
+    input.value = String(frame.at_ms)
+    return
+  }
+  const draft = cloneTransformDraft(transformDraft.value)
+  const frames = draft.keyframes[prop]
+  const index = frames ? frames.findIndex((entry) => entry.at_ms === frame.at_ms) : -1
+  if (!frames || index < 0) {
+    input.value = String(frame.at_ms)
+    return
+  }
+  const duration = transformDurationMs.value
+  const prev = index > 0 ? frames[index - 1].at_ms : null
+  const next = index < frames.length - 1 ? frames[index + 1].at_ms : null
+  const minAt = prev !== null ? prev + 1 : 0
+  const maxAt = next !== null ? next - 1 : duration
+  const at = Math.max(0, Math.min(duration, Math.max(minAt, Math.min(Math.round(raw), maxAt))))
+  if (at === frame.at_ms) {
+    input.value = String(frame.at_ms)
+    return
+  }
+  frames[index] = { ...frames[index], at_ms: at }
+  frames.sort((a, b) => a.at_ms - b.at_ms)
+  transformDraft.value = draft
+  selectedKeyframeAt.value = at
+  input.value = String(at)
+  seekPlayheadToItemLocal(at)
+}
+
+function deleteSelectedKeyframe(): void {
+  if (!canEditNow.value) return
+  const frame = selectedKeyframe.value
+  if (!frame) return
+  const prop = transformActiveProp.value
+  transformDraft.value = removeKeyframe(cloneTransformDraft(transformDraft.value), prop, frame.at_ms)
+  selectedKeyframeAt.value = null
+}
+
+function cleanupKeyframeDragListeners(): void {
+  window.removeEventListener('pointermove', onKeyframeDragMove)
+  window.removeEventListener('pointerup', onKeyframeDragEnd)
+  window.removeEventListener('pointercancel', onKeyframeDragEnd)
+}
+
+function cancelKeyframeDrag(): void {
+  cleanupKeyframeDragListeners()
+  keyframeDrag = null
+  kfDragIndex.value = null
+  kfDragMs.value = null
+}
+
+function beginKeyframeDrag(event: PointerEvent, index: number): void {
+  if (!canEditNow.value) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  const item = transformEditingItem.value
+  const track = kfTrackRef.value
+  const prop = transformActiveProp.value
+  const frames = transformDraft.value.keyframes[prop] ?? []
+  const frame = frames[index]
+  if (!item || !track || !frame) return
+  event.preventDefault()
+  event.stopPropagation()
+  const rect = track.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return
+  const duration = transformDurationMs.value
+  const rawMin = index > 0 ? frames[index - 1].at_ms + 1 : 0
+  const rawMax = index < frames.length - 1 ? frames[index + 1].at_ms - 1 : duration
+  const minAt = Math.max(0, Math.min(duration, Math.min(rawMin, rawMax)))
+  const maxAt = Math.max(minAt, Math.min(duration, Math.max(rawMin, rawMax)))
+  keyframeDrag = {
+    pointerId: event.pointerId,
+    prop,
+    index,
+    rectLeft: rect.left,
+    rectWidth: rect.width,
+    duration,
+    minAt,
+    maxAt,
+    startAt: frame.at_ms,
+    currentAt: frame.at_ms,
+    moved: false,
+  }
+  kfDragIndex.value = index
+  kfDragMs.value = frame.at_ms
+  selectedKeyframeAt.value = frame.at_ms
+  if (isKeyframeEasing(frame.easing)) transformEasing.value = frame.easing
+  seekPlayheadToItemLocal(frame.at_ms)
+  window.addEventListener('pointermove', onKeyframeDragMove, { passive: false })
+  window.addEventListener('pointerup', onKeyframeDragEnd)
+  window.addEventListener('pointercancel', onKeyframeDragEnd)
+}
+
+function onKeyframeDragMove(event: PointerEvent): void {
+  const drag = keyframeDrag
+  if (!drag || event.pointerId !== drag.pointerId) return
+  event.preventDefault()
+  const usable = Math.max(1, drag.rectWidth - TRANSFORM_TRACK_INSET_PX * 2)
+  const ratio = Math.min(1, Math.max(0, (event.clientX - drag.rectLeft - TRANSFORM_TRACK_INSET_PX) / usable))
+  const at = Math.max(
+    drag.minAt,
+    Math.min(drag.maxAt, Math.max(0, Math.min(drag.duration, Math.round(ratio * drag.duration)))),
+  )
+  if (at !== drag.startAt) drag.moved = true
+  drag.currentAt = at
+  kfDragMs.value = at
+}
+
+function onKeyframeDragEnd(event: PointerEvent): void {
+  const drag = keyframeDrag
+  if (!drag || event.pointerId !== drag.pointerId) return
+  cleanupKeyframeDragListeners()
+  keyframeDrag = null
+  kfDragIndex.value = null
+  kfDragMs.value = null
+  keyframeSuppressClickUntil = Date.now() + 250
+  if (event.type === 'pointercancel' || !canEditNow.value) return
+  if (!drag.moved || drag.currentAt === drag.startAt) return
+  const item = transformEditingItem.value
+  if (!item) return
+  const draft = cloneTransformDraft(transformDraft.value)
+  const frames = draft.keyframes[drag.prop]
+  const frame = frames ? frames[drag.index] : undefined
+  if (!frames || !frame) return
+  frames[drag.index] = { ...frame, at_ms: drag.currentAt }
+  frames.sort((a, b) => a.at_ms - b.at_ms)
+  draft.keyframes[drag.prop] = frames
+  transformDraft.value = draft
+  transformActiveProp.value = drag.prop
+  selectedKeyframeAt.value = drag.currentAt
+  seekPlayheadToItemLocal(drag.currentAt)
+}
+
+function onKeyframeTrackClick(event: MouseEvent): void {
+  if (!canEditNow.value) return
+  const item = transformEditingItem.value
+  const track = kfTrackRef.value
+  if (!item || !track) return
+  const rect = track.getBoundingClientRect()
+  const usable = rect.width - TRANSFORM_TRACK_INSET_PX * 2
+  if (usable <= 0) return
+  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left - TRANSFORM_TRACK_INSET_PX) / usable))
+  seekPlayheadToItemLocal(Math.round(ratio * transformDurationMs.value))
+}
+
+function resetTransformDraft(): void {
+  if (!canEditNow.value) return
+  cancelKeyframeDrag()
+  transformDraft.value = identityTransform()
+  selectedKeyframeAt.value = null
+  transformEasing.value = 'linear'
+  actionError.value = ''
+}
+
+function buildTransformPayload(draft: TransformDraft, durationMs: number): Record<string, unknown> {
+  const keyframes: Record<string, TransformKeyframe[]> = {}
+  const duration = Math.max(0, Math.round(finiteNumber(durationMs, 0)))
+  for (const prop of TRANSFORM_PROPERTIES) {
+    const frames = draft.keyframes[prop]
+    if (!frames || !frames.length) continue
+    const cleaned: TransformKeyframe[] = []
+    for (const frame of [...frames].sort((a, b) => a.at_ms - b.at_ms)) {
+      const at = Math.max(0, Math.round(frame.at_ms))
+      if (at > duration) continue
+      if (cleaned.length && at <= cleaned[cleaned.length - 1].at_ms) continue
+      cleaned.push({
+        at_ms: at,
+        value: roundTransformValue(clampTransformProp(prop, frame.value)),
+        easing: isKeyframeEasing(frame.easing) ? frame.easing : 'linear',
+      })
+    }
+    if (cleaned.length) keyframes[prop] = cleaned
+  }
+  return {
+    x: roundTransformValue(clampTransformProp('x', draft.x)),
+    y: roundTransformValue(clampTransformProp('y', draft.y)),
+    scale: roundTransformValue(clampTransformProp('scale', draft.scale)),
+    rotation: roundTransformValue(clampTransformProp('rotation', draft.rotation)),
+    opacity: roundTransformValue(clampTransformProp('opacity', draft.opacity)),
+    anchor: (TRANSFORM_ANCHORS as string[]).includes(draft.anchor) ? draft.anchor : 'center',
+    keyframes,
+  }
+}
+
+async function submitTransformDraft(
+  options: { close?: boolean; refresh?: boolean; keepUi?: boolean } = {},
+): Promise<boolean> {
+  const item = transformEditingItem.value
+  if (!item || !isTransformableItem(item) || !canEditNow.value) return false
+  const payload = buildTransformPayload(transformDraft.value, item.duration_ms)
+  const ok = await applyOp('transform', { item_id: item.id, transform: payload })
+  if (!ok) return false
+  if (options.refresh) {
+    const updated = allItems.value.find((entry) => entry.id === item.id) ?? null
+    if (updated) initTransformDraft(updated, !!options.keepUi)
+  }
+  if (options.close) {
+    closeSheet()
+    showNotice('已应用变换')
+  }
+  return true
+}
+
+async function applyTransform(): Promise<void> {
+  if (!canEditNow.value) return
+  actionError.value = ''
+  await submitTransformDraft({ close: true, refresh: true })
+}
+
+function isTransformGesturesAllowed(): boolean {
+  const item = transformEditingItem.value
+  return activeSheet.value === 'transform' && canEditNow.value && !!item && isTransformableItem(item)
+}
+
+function syncPreviewTransformGestures(): void {
+  const enabled = isTransformGesturesAllowed()
+  if (lastPreviewGestureEnabled === enabled) return
+  lastPreviewGestureEnabled = enabled
+  try {
+    nativeBridge()?.setPreviewTransformGestures?.(enabled)
+  } catch {
+    // native 尚未实现预览手势时安全 no-op
+  }
+}
+
+function resetPreviewTransformGestures(): void {
+  lastPreviewGestureEnabled = null
+  try {
+    nativeBridge()?.setPreviewTransformGestures?.(false)
+  } catch {
+    // native 尚未实现预览手势时安全 no-op
+  }
+}
+
+watch(
+  [
+    () => activeSheet.value,
+    () => editingItemId.value,
+    () => canEditNow.value,
+    () => transformEditingItem.value?.id ?? '',
+    () => (transformEditingItem.value ? isTransformableItem(transformEditingItem.value) : false),
+  ],
+  () => syncPreviewTransformGestures(),
+)
+
+async function handlePreviewTransformGesture(detail: PreviewTransformDetail): Promise<void> {
+  if (transformGestureBusy) return
+  if (!isTransformGesturesAllowed()) return
+  const item = transformEditingItem.value
+  if (!item) return
+  if (!playheadInsideItem(item)) {
+    showNotice('把播放头移到条目时长内再用手势调整')
+    return
+  }
+  const format = wb.value?.sequence?.format as { width?: number; height?: number } | undefined
+  const rawWidth = finiteNumber(format?.width, 1920)
+  const rawHeight = finiteNumber(format?.height, 1080)
+  const formatWidth = rawWidth > 0 ? rawWidth : 1920
+  const formatHeight = rawHeight > 0 ? rawHeight : 1080
+  const dx = finiteNumber(detail.dx, 0) * formatWidth
+  const dy = finiteNumber(detail.dy, 0) * formatHeight
+  const rawScale = finiteNumber(detail.scale, 1)
+  const scaleFactor = rawScale > 0 ? rawScale : 1
+  const rotationDelta = finiteNumber(detail.rotation, 0)
+  const local = transformLocalForItem(item)
+  const previous = cloneTransformDraft(transformDraft.value)
+  const evaluated = evaluateTransform(previous, local)
+  const targets: Record<TransformProperty, number> = {
+    x: evaluated.x + dx,
+    y: evaluated.y + dy,
+    scale: evaluated.scale * scaleFactor,
+    rotation: evaluated.rotation + rotationDelta,
+    opacity: evaluated.opacity,
+  }
+  let working = cloneTransformDraft(previous)
+  for (const prop of TRANSFORM_GESTURE_PROPERTIES) {
+    const target = roundTransformValue(clampTransformProp(prop, targets[prop]))
+    const frames = working.keyframes[prop] ?? []
+    if (frames.length > 0) {
+      const existing = frames.find((frame) => Math.abs(frame.at_ms - local) < 1) ?? null
+      if (!existing && frames.length >= maxTransformKeyframes.value) {
+        showNotice(`每个属性最多 ${maxTransformKeyframes.value} 个关键帧`)
+        return
+      }
+      working = upsertKeyframe(working, prop, local, target, existing ? existing.easing : transformEasing.value)
+    } else if (prop === 'x') {
+      working.x = target
+    } else if (prop === 'y') {
+      working.y = target
+    } else if (prop === 'scale') {
+      working.scale = target
+    } else if (prop === 'rotation') {
+      working.rotation = target
+    }
+  }
+  transformGestureBusy = true
+  transformDraft.value = working
+  try {
+    const ok = await submitTransformDraft({ close: false, refresh: true, keepUi: true })
+    if (!ok) transformDraft.value = previous
+  } finally {
+    transformGestureBusy = false
+  }
+}
+
+function onPreviewTransformEvent(event: Event): void {
+  const detail = (event as CustomEvent<PreviewTransformDetail | null>).detail
+  if (!detail || detail.phase !== 'end') return
+  void handlePreviewTransformGesture(detail)
+}
+
 // --- trim handles ------------------------------------------------------------------------
 
 function neighborEdgeCandidates(excludeId: string): number[] {
@@ -2662,6 +3465,7 @@ function openSheet(name: Exclude<SheetName, null>) {
 }
 
 function closeSheet() {
+  cancelKeyframeDrag()
   sheetDragOffset.value = 0
   sheetDragPointerId = null
   activeSheet.value = null
@@ -3081,6 +3885,7 @@ watch(projectId, (next, prev) => {
 
 onMounted(() => {
   window.addEventListener('storyforge:resume', handleResume)
+  window.addEventListener(PREVIEW_TRANSFORM_EVENT, onPreviewTransformEvent)
   window.addEventListener('pointermove', onGlobalPointerMove, { passive: false })
   window.addEventListener('pointerup', onGlobalPointerUp)
   window.addEventListener('pointercancel', onGlobalPointerUp)
@@ -3134,7 +3939,10 @@ onBeforeUnmount(() => {
   if (noticeTimer) clearTimeout(noticeTimer)
   if (programmaticTimer) clearTimeout(programmaticTimer)
   cancelReorder()
+  cancelKeyframeDrag()
+  resetPreviewTransformGestures()
   window.removeEventListener('storyforge:resume', handleResume)
+  window.removeEventListener(PREVIEW_TRANSFORM_EVENT, onPreviewTransformEvent)
   window.removeEventListener('pointermove', onGlobalPointerMove)
   window.removeEventListener('pointerup', onGlobalPointerUp)
   window.removeEventListener('pointercancel', onGlobalPointerUp)
@@ -3287,6 +4095,7 @@ onBeforeUnmount(() => {
                         <span v-if="item.muted" class="wb-badge">静音</span>
                         <span v-else-if="(item.volume ?? 1) < 0.999" class="wb-badge">{{ Math.round((item.volume ?? 1) * 100) }}%</span>
                         <span v-if="itemHasAudioGain(item)" class="wb-badge">增益 {{ item.audio_gain_db }}dB</span>
+                        <span v-if="itemHasTransformKeyframes(item)" class="wb-badge">关键帧</span>
                       </div>
                       <template v-if="selectedId === item.id && canEditNow">
                         <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
@@ -3302,6 +4111,7 @@ onBeforeUnmount(() => {
                       @click.stop="onItemClick(item)"
                     >
                       <span class="wb-text-content">{{ item.content || '文字' }}</span>
+                      <span v-if="itemHasTransformKeyframes(item)" class="wb-badge wb-text-kf-badge">关键帧</span>
                       <template v-if="selectedId === item.id && canEditNow">
                         <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
                         <div class="wb-trim-handle is-right" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'right')"></div>
@@ -3324,6 +4134,7 @@ onBeforeUnmount(() => {
                         <span class="wb-clip-name">{{ item.asset_name || item.name || '贴纸' }}</span>
                         <span class="wb-badge">{{ overlayFitLabel(item.fit) }}</span>
                         <span v-if="(item.blend_mode || 'normal') !== 'normal'" class="wb-badge">{{ overlayBlendLabel(item.blend_mode) }}</span>
+                        <span v-if="itemHasTransformKeyframes(item)" class="wb-badge">关键帧</span>
                       </div>
                       <template v-if="selectedId === item.id && canEditNow">
                         <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
@@ -3392,11 +4203,13 @@ onBeforeUnmount(() => {
         <template v-else-if="selectedItem.kind === 'text'">
           <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openTextEdit(selectedItem)">编辑文字</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTextStyle(selectedItem)">样式</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransformSheet(selectedItem)">变换</button>
           <button type="button" class="wb-tool-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除</button>
           <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
         </template>
         <template v-else-if="selectedItem.kind === 'overlay'">
           <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openOverlaySheet(selectedItem)">编辑贴纸</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransformSheet(selectedItem)">变换</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="doDuplicate">复制</button>
           <button type="button" class="wb-tool-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除</button>
           <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
@@ -3406,6 +4219,7 @@ onBeforeUnmount(() => {
           <button type="button" class="wb-tool-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="doDuplicate">复制</button>
           <button v-if="selectedItem.kind === 'clip' && selectedItem.track_type === 'video'" type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openFilterSheet(selectedItem)">滤镜{{ selectedFilterEffects.length ? '（' + selectedFilterEffects.length + '）' : '' }}</button>
+          <button v-if="selectedItem.kind === 'clip' && selectedItem.track_type === 'video'" type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransformSheet(selectedItem)">变换</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openSpeed(selectedItem)">变速</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openVolume(selectedItem)">音频{{ selectedItem.muted ? '（静音）' : customEnvelopePoints(selectedItem) ? '（包络）' : '' }}</button>
           <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
@@ -3669,6 +4483,155 @@ onBeforeUnmount(() => {
                   <div class="wb-sheet-actions">
                     <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="applyOverlay">应用</button>
                     <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
+                  </div>
+                </template>
+              </template>
+
+              <template v-else-if="activeSheet === 'transform'">
+                <p v-if="!transformEditingItem || !isTransformableItem(transformEditingItem)" class="wb-sheet-empty">请先在时间线选择一个可变换的视频片段、文字或贴纸条目。</p>
+                <template v-else>
+                  <p class="wb-sheet-note">
+                    已选：{{ transformEditingItem.asset_name || transformEditingItem.name || transformEditingItem.content || '条目' }} · 播放头 {{ transformLocalMs }} / {{ transformDurationMs }} ms · 菱形按钮在当前播放头添加/删除该属性关键帧
+                  </p>
+                  <p v-if="!playheadInTransformItem" class="wb-sheet-note wb-transform-hint">把播放头移到条目时长内，才能添加/删除关键帧。</p>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">变换属性</div>
+                    <div
+                      v-for="prop in TRANSFORM_PROPERTIES"
+                      :key="prop"
+                      class="wb-transform-row"
+                      :class="{ 'is-active': transformActiveProp === prop }"
+                    >
+                      <button
+                        type="button"
+                        class="wb-kf-toggle"
+                        :class="{ 'is-on': transformHasFrames(prop), 'is-here': transformHasFrameAtPlayhead(prop) }"
+                        :disabled="!canEditNow || !playheadInTransformItem || (!transformHasFrameAtPlayhead(prop) && transformFramesAtLimit(prop))"
+                        :aria-label="transformHasFrameAtPlayhead(prop) ? '删除当前关键帧' : '在当前播放头添加关键帧'"
+                        :title="transformHasFrameAtPlayhead(prop) ? '删除当前关键帧' : '在当前播放头添加关键帧'"
+                        @click="toggleKeyframeAtPlayhead(prop)"
+                      >{{ transformHasFrames(prop) ? '◆' : '◇' }}</button>
+                      <button
+                        type="button"
+                        class="wb-transform-label"
+                        :disabled="!canEditNow"
+                        @click="selectTransformProperty(prop)"
+                      >{{ transformPropertyLabel(prop) }}</button>
+                      <input
+                        class="wb-range wb-transform-range"
+                        type="range"
+                        :min="transformSliderBounds(prop).min"
+                        :max="transformSliderBounds(prop).max"
+                        :step="transformPropertyStep(prop)"
+                        :value="transformDisplayValue(prop)"
+                        :disabled="!canEditNow"
+                        @input="onTransformRangeInput(prop, $event)"
+                      />
+                      <input
+                        class="wb-transform-number"
+                        type="number"
+                        :min="transformPropertyBounds(prop).min"
+                        :max="transformPropertyBounds(prop).max"
+                        :step="transformPropertyStep(prop)"
+                        :value="transformDisplayValue(prop)"
+                        :disabled="!canEditNow"
+                        @change="onTransformNumberChange(prop, $event)"
+                      />
+                    </div>
+                    <p v-if="transformFramesAtLimitAny" class="wb-sheet-note wb-transform-hint">每个属性最多 {{ maxTransformKeyframes }} 个关键帧。</p>
+                  </div>
+
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">
+                      关键帧 · {{ transformPropertyLabel(transformActiveProp) }}（{{ activeTransformFrames.length }} / {{ maxTransformKeyframes }}）
+                    </div>
+                    <div class="wb-chip-row wb-kf-prop-tabs">
+                      <button
+                        v-for="prop in TRANSFORM_PROPERTIES"
+                        :key="prop"
+                        type="button"
+                        class="wb-chip wb-kf-prop-chip"
+                        :class="{ 'is-active': transformActiveProp === prop }"
+                        :disabled="!canEditNow"
+                        @click="selectTransformProperty(prop)"
+                      >{{ transformPropertyLabel(prop) }}<span v-if="transformFrameCount(prop)"> · {{ transformFrameCount(prop) }}</span></button>
+                    </div>
+                    <div
+                      ref="kfTrackRef"
+                      class="wb-kf-track"
+                      :class="{ 'is-disabled': !canEditNow }"
+                      @click.self="onKeyframeTrackClick"
+                    >
+                      <div class="wb-kf-track-playhead" :style="{ left: transformTrackPosition(transformLocalMs) }"></div>
+                      <button
+                        v-for="(frame, index) in activeTransformFrames"
+                        :key="frame.at_ms"
+                        type="button"
+                        class="wb-kf-diamond"
+                        :class="{ 'is-selected': selectedKeyframeAt === frame.at_ms, 'is-dragging': kfDragIndex === index && kfDragMs !== null }"
+                        :style="{ left: transformTrackPosition(kfDragIndex === index && kfDragMs !== null ? kfDragMs : frame.at_ms) }"
+                        :disabled="!canEditNow"
+                        :aria-label="'关键帧 ' + frame.at_ms + ' ms'"
+                        @pointerdown="beginKeyframeDrag($event, index)"
+                        @click.stop="selectKeyframeAt(transformActiveProp, frame.at_ms)"
+                      >◆</button>
+                    </div>
+                    <p v-if="!activeTransformFrames.length" class="wb-kf-empty">该属性还没有关键帧；把播放头移到条目时长内，点上方菱形按钮或调整数值即可添加。</p>
+                    <template v-else>
+                      <div class="wb-kf-editor-row">
+                        <span class="wb-kf-editor-label">时间 ms</span>
+                        <input
+                          class="wb-transform-number wb-kf-number"
+                          type="number"
+                          min="0"
+                          :max="transformDurationMs"
+                          step="1"
+                          :value="selectedKeyframe ? selectedKeyframe.at_ms : ''"
+                          :disabled="!canEditNow || !selectedKeyframe"
+                          @change="onSelectedKeyframeAtChange"
+                        />
+                        <span class="wb-kf-editor-label">数值</span>
+                        <input
+                          class="wb-transform-number wb-kf-number"
+                          type="number"
+                          :min="transformPropertyBounds(transformActiveProp).min"
+                          :max="transformPropertyBounds(transformActiveProp).max"
+                          :step="transformPropertyStep(transformActiveProp)"
+                          :value="selectedKeyframe ? displayTransformValue(selectedKeyframe.value) : ''"
+                          :disabled="!canEditNow || !selectedKeyframe"
+                          @change="onSelectedKeyframeValueChange"
+                        />
+                        <button
+                          type="button"
+                          class="wb-mini-btn is-danger"
+                          :disabled="!canEditNow || !selectedKeyframe"
+                          @click="deleteSelectedKeyframe"
+                        >删除</button>
+                      </div>
+                      <p v-if="!selectedKeyframe" class="wb-kf-empty">点时间条上的菱形选中一个关键帧后，可修改时间、数值与缓动。</p>
+                    </template>
+                    <div class="wb-kf-easing-row">
+                      <span class="wb-kf-editor-label">缓动</span>
+                      <div class="wb-chip-row wb-kf-easing-chips">
+                        <button
+                          v-for="opt in transformEasingOptions"
+                          :key="opt.value"
+                          type="button"
+                          class="wb-chip"
+                          :class="{ 'is-active': transformEasing === opt.value }"
+                          :disabled="!canEditNow"
+                          @click="setTransformEasing(opt.value)"
+                        >{{ opt.label }}</button>
+                      </div>
+                    </div>
+                    <p class="wb-sheet-note wb-kf-easing-hint">{{ selectedKeyframe ? '缓动作用于当前选中关键帧' : '缓动用于新增关键帧' }}（插值使用左侧帧的缓动）</p>
+                  </div>
+
+                  <p v-if="actionError" class="wb-sheet-error">{{ actionError }}</p>
+                  <div class="wb-sheet-actions">
+                    <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="resetTransformDraft">重置</button>
+                    <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
+                    <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || opBusy" @click="applyTransform">应用</button>
                   </div>
                 </template>
               </template>
@@ -5175,6 +6138,230 @@ onBeforeUnmount(() => {
   border-color: #ffcf70;
   background: rgba(255, 207, 112, 0.18);
   color: #ffe2ae;
+}
+
+/* Transform & keyframes sheet */
+.wb-text-kf-badge {
+  flex: none;
+  margin-left: 5px;
+}
+
+.wb-transform-hint {
+  margin: 4px 0 0;
+  color: #f4c87d;
+}
+
+.wb-transform-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.wb-kf-toggle {
+  flex: none;
+  width: 28px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: #8f8a80;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.wb-kf-toggle.is-on {
+  color: #ffcf70;
+  border-color: rgba(255, 207, 112, 0.55);
+}
+
+.wb-kf-toggle.is-here {
+  background: rgba(255, 207, 112, 0.24);
+  color: #fff1cf;
+}
+
+.wb-kf-toggle:disabled {
+  opacity: 0.4;
+}
+
+.wb-transform-label {
+  flex: none;
+  width: 46px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #cfc8ba;
+  font-size: 11px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.wb-transform-row.is-active .wb-transform-label {
+  color: #ffe2ae;
+}
+
+.wb-transform-label:disabled {
+  opacity: 0.5;
+}
+
+.wb-transform-range {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wb-transform-number {
+  flex: none;
+  width: 62px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1ece1;
+  font-size: 11px;
+  box-sizing: border-box;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.wb-transform-number::-webkit-inner-spin-button,
+.wb-transform-number::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.wb-transform-number:disabled {
+  opacity: 0.45;
+}
+
+.wb-kf-prop-tabs {
+  margin-top: 4px;
+  gap: 5px;
+}
+
+.wb-kf-prop-chip {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.wb-kf-track {
+  position: relative;
+  height: 34px;
+  margin-top: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.wb-kf-track.is-disabled {
+  opacity: 0.6;
+}
+
+.wb-kf-track::before {
+  content: '';
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.wb-kf-track-playhead {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: #e8b05c;
+  opacity: 0.85;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.wb-kf-diamond {
+  position: absolute;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #c9a15a;
+  font-size: 15px;
+  line-height: 1;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+  z-index: 2;
+}
+
+.wb-kf-diamond.is-selected {
+  color: #fff1cf;
+  background: rgba(255, 207, 112, 0.2);
+}
+
+.wb-kf-diamond.is-dragging {
+  color: #ffffff;
+  background: rgba(255, 207, 112, 0.34);
+}
+
+.wb-kf-diamond:disabled {
+  opacity: 0.45;
+}
+
+.wb-kf-empty {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #9d988e;
+}
+
+.wb-kf-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.wb-kf-editor-label {
+  flex: none;
+  font-size: 11px;
+  color: #b7b2a8;
+}
+
+.wb-kf-number {
+  width: 64px;
+}
+
+.wb-kf-easing-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.wb-kf-easing-chips {
+  margin-top: 0;
+  gap: 5px;
+}
+
+.wb-kf-easing-chips .wb-chip {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.wb-kf-easing-hint {
+  margin: 6px 0 0;
 }
 
 /* Filter sheet */

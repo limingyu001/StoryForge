@@ -321,6 +321,17 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun previewGetState(): String = activity.previewController.getState()
+
+        @JavascriptInterface
+        fun setPreviewTransformGestures(enabled: Boolean) {
+            activity.previewController.setTransformGestures(enabled)
+        }
+    }
+
+    /** Dispatches a P11 preview transform gesture (detail JSON) to the workbench page. */
+    internal fun dispatchPreviewTransformEvent(detailJson: String) {
+        val script = "window.dispatchEvent(new CustomEvent('sf-preview-transform',{detail:$detailJson}));"
+        webView?.evaluateJavascript(script, null)
     }
 
     private fun retryServer() {
