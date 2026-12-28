@@ -15,6 +15,10 @@ import com.storyforge.lite.analysis.ModelNotConfiguredException
 import com.storyforge.lite.core.TextSafety
 import com.storyforge.lite.editing.boolVal
 import com.storyforge.lite.editing.intVal
+import com.storyforge.lite.editing.EditingException
+import com.storyforge.lite.editing.WorkbenchLockedException
+import com.storyforge.lite.editing.WorkbenchNotFoundException
+import com.storyforge.lite.media.WaveformResult
 import com.storyforge.lite.editing.objVal
 import com.storyforge.lite.editing.strVal
 import com.storyforge.lite.render.RenderConflictException
@@ -128,6 +132,7 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                     put("image_analysis_enabled", true)
                     put("analysis_enabled", true)
                     put("editing_enabled", true)
+                    put("workbench_enabled", true)
                     put("agent_enabled", true)
                     put("render_enabled", true)
                     put("preview_enabled", true)
@@ -259,14 +264,40 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                         return@get
                     }
                     val points = call.request.queryParameters["points"]?.toIntOrNull()?.coerceIn(1, 4000) ?: 120
-                    call.respondJson(buildJsonObject {
-                        put("media_id", mediaId)
-                        put("points", points)
-                        put("duration_ms", JsonNull)
-                        put("peaks", JsonArray(emptyList()))
-                        put("cached", false)
-                        put("warnings", buildJsonArray { add(JsonPrimitive("Android 轻量版暂不生成波形")) })
-                    })
+                    val file = container.paths.resolveProjectFile(projectId, media.filePath)?.takeIf { it.isFile }
+                    val cacheKey = media.contentSha256?.takeIf { it.isNotBlank() } ?: media.id
+                    val result = if (file != null) {
+                        withContext(Dispatchers.IO) { container.mediaCache.waveform(file, cacheKey, points) }
+                    } else null
+                    call.respondJson(waveformJson("media_id", mediaId, points, result))
+                }
+
+                get("/{projectId}/media/{mediaId}/thumbnail") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val mediaId = call.parameters["mediaId"].orEmpty()
+                    val timeMs = call.request.queryParameters["t_ms"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                    val heightPx = call.request.queryParameters["h"]?.toIntOrNull()?.coerceIn(48, 480) ?: 160
+                    val media = withContext(Dispatchers.IO) { container.projects.findMedia(projectId, mediaId) }
+                    if (media == null) {
+                        call.respondError(HttpStatusCode.NotFound, "MEDIA_NOT_FOUND", "素材不存在")
+                        return@get
+                    }
+                    val file = container.paths.resolveProjectFile(projectId, media.filePath)
+                    if (file == null || !file.isFile) {
+                        call.respondError(HttpStatusCode.NotFound, "MEDIA_FILE_MISSING", "素材文件不存在或无法访问")
+                        return@get
+                    }
+                    val cacheKey = media.contentSha256?.takeIf { it.isNotBlank() } ?: media.id
+                    val thumb = withContext(Dispatchers.IO) {
+                        container.mediaCache.thumbnail(file, cacheKey, media.fileType, timeMs, heightPx)
+                    }
+                    if (thumb == null || !thumb.isFile) {
+                        call.respondError(HttpStatusCode.NotFound, "THUMBNAIL_UNAVAILABLE", "无法生成缩略图")
+                        return@get
+                    }
+                    call.response.header(HttpHeaders.CacheControl, "private, max-age=3600")
+                    call.respondFile(thumb)
                 }
 
                 get("/{projectId}/proxy-status") {
@@ -458,6 +489,93 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                         return@get
                     }
                     call.respondJson(result.first)
+                }
+
+                // --- P5: editable workbench (shared EditingDocument 1.7 + draft/undo) ---
+                get("/{projectId}/workbench") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val draftId = call.request.queryParameters["draft_id"]?.takeIf { it.isNotBlank() }
+                    try {
+                        val state = withContext(Dispatchers.IO) { container.workbenchEditing.state(projectId, draftId) }
+                        call.respondJson(state)
+                    } catch (error: WorkbenchNotFoundException) {
+                        call.respondError(HttpStatusCode.NotFound, "PROJECT_NOT_FOUND", error.message ?: "项目不存在")
+                    } catch (error: EditingException) {
+                        call.respondError(HttpStatusCode.Conflict, error.code, error.message)
+                    }
+                }
+
+                post("/{projectId}/editing/ops") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val body = call.parseJsonBody() ?: JsonObject(emptyMap())
+                    val draftId = body.strVal("draft_id")?.takeIf { it.isNotBlank() }
+                    try {
+                        val state = withContext(Dispatchers.IO) { container.workbenchEditing.applyOp(projectId, draftId, body) }
+                        call.respondJson(state)
+                    } catch (error: WorkbenchLockedException) {
+                        call.respondError(HttpStatusCode.Conflict, "EDITING_LOCKED_AGENT_RUNNING", error.message ?: "AI 任务运行中，手动编辑已锁定")
+                    } catch (error: WorkbenchNotFoundException) {
+                        call.respondError(HttpStatusCode.NotFound, "PROJECT_NOT_FOUND", error.message ?: "项目不存在")
+                    } catch (error: EditingException) {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, error.code, error.message)
+                    } catch (error: IllegalArgumentException) {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "EDITING_VALIDATION_FAILED", error.message ?: "操作参数非法")
+                    }
+                }
+
+                get("/{projectId}/assets/{assetId}/thumbnail") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val assetId = call.parameters["assetId"].orEmpty()
+                    val timeMs = call.request.queryParameters["t_ms"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                    val heightPx = call.request.queryParameters["h"]?.toIntOrNull()?.coerceIn(48, 480) ?: 160
+                    val prepared = withContext(Dispatchers.IO) {
+                        val asset = container.workbenchEditing.resolveAsset(projectId, assetId) ?: return@withContext null
+                        val file = container.workbenchEditing.resolveAssetFile(projectId, asset) ?: return@withContext null
+                        Triple(asset, file, asset.strVal("type") ?: "video")
+                    }
+                    if (prepared == null) {
+                        call.respondError(HttpStatusCode.NotFound, "ASSET_NOT_FOUND", "素材不存在或文件缺失")
+                        return@get
+                    }
+                    val (asset, file, mediaType) = prepared
+                    val cacheKey = asset.objVal("source")?.strVal("sha256")?.takeIf { it.isNotBlank() }
+                        ?: asset.objVal("source")?.strVal("media_id")?.takeIf { it.isNotBlank() }
+                        ?: assetId
+                    val thumb = withContext(Dispatchers.IO) {
+                        container.mediaCache.thumbnail(file, cacheKey, mediaType, timeMs, heightPx)
+                    }
+                    if (thumb == null || !thumb.isFile) {
+                        call.respondError(HttpStatusCode.NotFound, "THUMBNAIL_UNAVAILABLE", "无法生成缩略图")
+                        return@get
+                    }
+                    call.response.header(HttpHeaders.CacheControl, "private, max-age=3600")
+                    call.respondFile(thumb)
+                }
+
+                get("/{projectId}/assets/{assetId}/waveform") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val assetId = call.parameters["assetId"].orEmpty()
+                    val points = call.request.queryParameters["points"]?.toIntOrNull()?.coerceIn(1, 4000) ?: 200
+                    val prepared = withContext(Dispatchers.IO) {
+                        val asset = container.workbenchEditing.resolveAsset(projectId, assetId) ?: return@withContext null
+                        val file = container.workbenchEditing.resolveAssetFile(projectId, asset) ?: return@withContext null
+                        val cacheKey = asset.objVal("source")?.strVal("sha256")?.takeIf { it.isNotBlank() }
+                            ?: asset.objVal("source")?.strVal("media_id")?.takeIf { it.isNotBlank() }
+                            ?: assetId
+                        file to cacheKey
+                    }
+                    if (prepared == null) {
+                        call.respondError(HttpStatusCode.NotFound, "ASSET_NOT_FOUND", "素材不存在或文件缺失")
+                        return@get
+                    }
+                    val result = withContext(Dispatchers.IO) {
+                        container.mediaCache.waveform(prepared.first, prepared.second, points)
+                    }
+                    call.respondJson(waveformJson("asset_id", assetId, points, result))
                 }
 
                 // --- P3: agent sessions / turns / drafts ---
@@ -655,11 +773,14 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                     }
                     val bgm = body.boolVal("bgm") ?: true
                     val subtitles = body.boolVal("subtitles") ?: true
+                    val draftId = body.strVal("draft_id")?.takeIf { it.isNotBlank() }
                     try {
-                        val job = withContext(Dispatchers.IO) { container.renderManager.startRender(project, bgm, subtitles) }
+                        val job = withContext(Dispatchers.IO) { container.renderManager.startRender(project, bgm, subtitles, draftId) }
                         call.respondJson(renderJobJson(job), HttpStatusCode.Accepted)
                     } catch (error: RenderConflictException) {
                         call.respondError(HttpStatusCode.Conflict, "RENDER_ACTIVE", error.message ?: "已有导出任务在进行")
+                    } catch (error: IllegalArgumentException) {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "RENDER_TIMELINE_INVALID", error.message ?: "时间线校验失败")
                     } catch (error: Exception) {
                         Log.e(TAG, "Start render failed", error)
                         call.respondError(HttpStatusCode.InternalServerError, "RENDER_START_FAILED", "启动导出失败，请重试")
@@ -1232,6 +1353,24 @@ private fun contentTypeForStatic(target: String): ContentType = when (target.sub
     else -> ContentType.Application.OctetStream
 }
 
+private fun waveformJson(idKey: String, idValue: String, points: Int, result: WaveformResult?): JsonObject = buildJsonObject {
+    put(idKey, idValue)
+    put("points", points)
+    if (result == null) {
+        put("duration_ms", JsonNull)
+        put("sample_rate", JsonNull)
+        put("peaks", JsonArray(emptyList()))
+        put("cached", false)
+        put("warnings", buildJsonArray { add(JsonPrimitive("无法生成波形：无音轨或解码失败")) })
+    } else {
+        put("duration_ms", result.durationMs)
+        put("sample_rate", result.sampleRate)
+        put("peaks", JsonArray(result.peaks.map { JsonPrimitive(it) }))
+        put("cached", result.cached)
+        put("warnings", JsonArray(emptyList()))
+    }
+}
+
 private fun directProxyJson(mediaId: String): JsonObject = buildJsonObject {
     put("media_id", mediaId)
     put("required", false)
@@ -1263,6 +1402,7 @@ private fun renderJobJson(job: RenderJob): JsonObject = buildJsonObject {
         put("bgm", job.bgmEnabled)
         put("subtitles", job.subtitlesEnabled)
     })
+    put("draft_id", job.draftId?.let { JsonPrimitive(it) } ?: JsonNull)
     put("output_path", job.outputPath?.let { JsonPrimitive(it) } ?: JsonNull)
     if (job.status == "succeeded" && job.outputPath != null) {
         put("file_url", JsonPrimitive("/api/projects/" + job.projectId + "/renders/" + job.id + "/file"))

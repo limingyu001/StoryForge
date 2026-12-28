@@ -18,6 +18,11 @@
 - P2 已实现，并通过本机自动化校验与真机核心验收（Android 14 无线调试 + 模拟云端：全链路分析、检索、复用、图片、索引失败重试、前台服务/切后台、强停中断对账与重试；见 `docs/android-lite/phase2-report.md` 第 6 节）。剩余补测项（真实 Key 云端、5 分钟后台、`am kill`、旋转、一键分析/start-all UI、Android 15+ mediaProcessing 路径）见 `docs/android-lite/phase2-acceptance.md`。
 - P3 已实现，并通过本机自动化校验与 Android 16 真机核心验收（模拟云端：故事板+字幕粗剪、保留/丢弃草稿、精确镜头表、指令删除片段、PC Pydantic 校验、强杀中断对账；见 `docs/android-lite/phase3-report.md` 第 7 节）。剩余补测项（真实 Key 导演/剪辑云端、取消按钮、长时后台、Android 14 回归）见 `docs/android-lite/phase3-acceptance.md`。
 - P4 已实现，并通过本机自动化校验与 Android 16 真机验收（模拟云端：CompositionPlayer 合成样例自检、原生预览、720p 导出与 ffprobe/抽帧校验、取消、强杀中断对账、前台服务、降级网页预览、R8 最终包全链路复测；见 `docs/android-lite/phase4-report.md` 第 6 节）。剩余补测项见 `docs/android-lite/phase4-acceptance.md`。
+- P5 已实现，并通过本机自动化校验与 Android 16 真机验收（模拟云端：编辑内核与 40 步撤销重做、草稿自动保存、TextureView 原生预览 scrub/播放跟随、缩略图与波形缓存、内置 BGM+音量/静音+倍速、裁剪/分割/排序/删除/字幕编辑、杀进程恢复、导出草稿快照与预览/导出对拍、PC Pydantic 校验、Agent 运行锁定；见 `docs/android-lite/phase5-report.md` 第 6 节）。剩余补测项见 `docs/android-lite/phase5-acceptance.md`。
+- P5 真机体验修复已完成并复测（2026-12-28）：时间线播放改为 rAF 外推 60fps 连续滚动（滚动更新 6.4→60 次/秒、最大间隔 216→16.8ms，预览保持 15fps 不掉帧）；全部底部面板改为 Teleport 全视口可滚动 bottom sheet（固定头部/关闭、内容区滚动、键盘适配）；裁剪把手改为拖哪边哪边动、另一边钉住（主轨左缩磁吸补齐、左扩仅填空隙、音频/文字不涟漪）；追加修复左把手裁剪后的字幕同步重叠（系统字幕重排+按固定用户字幕/彼此冲突裁剪，跨切点字幕不再丢失，不改校验器），新增 8 个回归单测（合计 38/38）；见 `docs/android-lite/phase5-experience-fixes.md` 第 9 节。PC 剪辑能力盘点与分阶段移植路线图见 `docs/android-lite/pc-editing-roadmap.md`。
+- P6（滤镜与调色 v1）已实现并通过本机自动化校验与 Android 16 真机验收（2026-12-28，设备 11ada726）：6 个颜色滤镜（基础调色/黑白/冷色调/暖调胶片/鲜明/暖调 LUT）+ 面板/开关/滑杆/移除/多滤镜叠加 + 预览与导出共用 Media3 渲染；全量单测 48/48 通过、含滤镜文档经 PC Pydantic 校验；真机完成 A/B/C/D 全部清单并修复了滤镜片段切换时字幕 Overlay 位图被回收导致的 `VIDEO_FRAME_PROCESSING_FAILED`（`render/SubtitleOverlay.kt`）；三组滤镜导出/预览与 PC 参考对拍平均绝对差 1.1–1.6/255、无系统性 linear/sRGB 偏色；见 `docs/android-lite/phase6-report.md` 第 5 节与 `docs/android-lite/phase6-acceptance.md`。
+- P7（文字/字幕样式 v1）已实现并通过本机自动化校验与 Android 16 真机验收（2026-12-28，设备 11ada726）：字号/字重、填充、描边、阴影、圆角背景、对齐/锚点、行高、安全区宽度与按安全区宽度自动换行 + 3 个内置模板（经典字幕/黑底字幕/金色标题）+ 应用/取消；全量单测 **55/55** 通过、`vue-tsc` 通过、PC Pydantic 校验通过；真机完成面板/模板/手调/校验拒绝/锁定/杀进程恢复/预览与导出对拍（4 个样式时间点，预览 vs 导出 mean_abs 2.2–2.5，导出 vs PC 参考背景框/换行/锚点/颜色结构一致）；验收中修复了 `update_text` 未转发 `text_style` 的问题；见 `docs/android-lite/phase7-report.md` 第 5 节与 `docs/android-lite/phase7-acceptance.md`。
+- P8（变速曲线）已实现并通过本机自动化校验与 Android 16 真机验收（2026-12-28，设备 11ada726）：4 预设（匀速/慢入快出/快入慢出/慢-快-慢）+ 2–8 点自定义曲线（位置/速度/缓动/增删点）+ 整体倍速 + 草稿时长即时更新 + 预览保留；曲线校验/积分时长/切分/字幕映射对齐 PC，Media3 自定义 `SpeedProvider` 驱动视频与音频；全量单测 **64/64**、`vue-tsc` 通过、PC Pydantic 校验通过；真机完成面板/预设/自定义/校验拒绝/扩展字段/撤销重做/匀速共存/锁定/杀进程恢复/预览与导出对拍（导出帧 vs PC 期望源帧 mean_abs 1.15–1.56，错误偏移 9–17；音频包络 corr 0.9967–0.9994、固定延迟约 20–25ms 无漂移）；见 `docs/android-lite/phase8-report.md` 第 5 节与 `docs/android-lite/phase8-acceptance.md`。
 
 ## P0 命令
 
@@ -78,6 +83,68 @@ powershell -ExecutionPolicy Bypass -File scripts/android/build_android.ps1 -Pyth
 - 体积优化：debug 构建启用 R8（minify + shrinkResources）+ `proguard-rules.pro`（JS 桥、ONNX Runtime/native 方法保留，Ktor 可选依赖 dontwarn），移除未使用的 `media3-ui`，BGM 由 WAV 改 OGG、样例视频由 20 秒缩为 3 秒；APK 由 67.24 MiB 降至 50.88 MiB（dex 8 → 1）。
 - P4 最终 APK：`android/dist/StoryForge-Android-Lite-debug.apk`，53,353,061 bytes / 50.88 MiB，SHA-256 `d5e5ef7d68b4ed14e1420da71d35d45d76775f20fa3b1bf5453ee9d17834a606`，versionName `0.4.0-p4` / versionCode 6（真机 Android 16 + 模拟云端全链路验证；R8 最终包复测原生桥/自检/分析/Agent/预览/导出/降级预览）。
 - 限制（输出规格/字样子集/无相册分享/任务历史不清理/降级预览静音/仅 Android 16 模拟云端验证等）见 `phase4-report.md` 第 8 节。
+
+
+## P5 可编辑剪辑工作台（已实现）
+
+- 复用链路：继续以 P3 `EditingDocument 1.7` / `WorkingTimeline` / 草稿与 Agent 为唯一文档模型，P4 `CompositionBuilder` / `RenderManager` 为唯一合成与导出链路，不另造数据模型。
+- 编辑内核：`TimelineEditor` 新增 `splitItem`（源点按倍速换算、继承未知字段/beat/provenance、系统字幕同步）、`trimClip`（左右源入出点 + ripple + 字幕同步）、`setSpeed`（0.25–4.0×，ripple + 字幕/音频包络重算）、`setAudio`（item 级扩展 `audio:{volume,muted}`；audio 轨同步原生 `audio_envelope` 两点 `gain_db=20log10(volume)`，静音 -60dB）、`duplicateItem`、`reorderMainTrack`（从 0 重排 + 系统字幕重映射/消重叠）；`updateItem` 修复 ripple 扩展误报并保留 `source` 未知键。所有操作 `validate()` 后原子保存草稿。
+- 撤销/重做：`EditHistory` 纯函数栈（默认 40 步），快照持久化到 `editing/drafts/<drf>.history.json`；Agent 写入或 keep/discard 清理历史。
+- 工作台服务：`EditingWorkbenchService` 项目级串行，`GET /api/projects/{pid}/workbench?draft_id=` 返回投影 + 方向/锁定/撤销态/活跃草稿/内置 BGM 资产；`POST /api/projects/{pid}/editing/ops` 支持 split / trim / speed / audio / delete / duplicate / reorder / update_text / add_text / add_media / add_music / undo / redo；首次手动操作自动建草稿并登记 session；Agent 回合活跃时 409 `EDITING_LOCKED_AGENT_RUNNING`；内置 BGM 物化为 `assets/bgm/builtin_bgm.ogg`（`kind=generated`、`media_id=null`），`syncDocument` 保留非上传资产。
+- 预览控制器：`WorkbenchPreviewController`（探针演进为正式版）用单 `CompositionPlayer` + `TextureView` 叠加（SurfaceView 在 WebView 上显示黑块，故改用 TextureView + `setVideoSurface(Surface, Size)`），支持 attach/updateRect/detach/play/pause/seek/scrubbing/rebuild，草稿优先正式兜底，重建保留播放态并上报错误。
+- 预览/导出对拍与修复：`CompositionBuilder` 新增 A1 音频轨序列（gap/静音、音量 `GainProcessor`、静音用 gap、音频倍速）、V1 视频 `ConstantSpeedProvider` 与音量/静音/removeAudio；主视频与音频序列补齐到共同总时长（尾部黑帧/静音），修复 BGM 长于视频时预览冻结末帧/导出视频流提前结束的不一致。`POST /renders` 支持 `draft_id`，`RenderManager` 在锁内快照并校验草稿/正式文档，任务持久化 `draftId`；旧 `bgm` 开关保留兼容（有音频轨时忽略并 warning）。
+- 缩略图/波形缓存：`MediaCacheManager` 缩略图 500ms 桶 + 高度 160–240 JPEG q80 存 `cache/thumbs/<key>/<height>_<bucketMs>.jpg`；波形 MediaExtractor/MediaCodec 流式解码固定 4000 桶 JSON 存 `cache/waveforms/<key>.json`，按请求 points 聚合；per-key 锁 + 全局 Semaphore(2) + 原子写 + `trimDiskCache(256MB)`；API `GET /api/projects/{pid}/assets/{assetId}/thumbnail|waveform`、`GET /api/projects/{pid}/media/{mediaId}/thumbnail`；前端 `WaveformCanvas.vue` 按源区间画峰值并做 24 资产 LRU。
+- 工作台 UI：`frontend/android/views/AndroidEditorView.vue` 重写为剪映式竖屏工作台（原生预览半屏 + 居中固定播放头 + V1 缩略图/文字/音频波形轨 + 标尺 + 双指缩放/± + 滚动 scrub + 自动滚动跟随 + 把手裁剪+吸附 + 长按排序 + 上下文工具栏 + 字幕/变速/音量/添加素材/添加音乐/导出/AI 对话面板 + Agent 锁定横幅），面板打开暂停并 detach 原生预览；路由参数变化 `watch(projectId)` 复用；导出期间锁定编辑。
+- 兼容性取舍：视频片段音量写 item 级扩展 `audio:{volume,muted}`，PC Pydantic `extra=allow` 会保留但忽略该字段；audio 轨片段额外同步原生 `audio_envelope`；fade 字段保留但暂未渲染。以上已写入 `phase5-report.md`。
+- 测试与校验：`WorkbenchEditingTest` 9 例 + `MediaCachePureTest` 4 例，合计 `:app:testDebugUnitTest` 30/30 通过；`vue-tsc --noEmit -p frontend/tsconfig.android.json` 通过；导出项目 `project.json` 经 PC `validate_editing_document.py` 校验 `ok:true, schema_version:1.7`。
+- P5 最终 APK：`android/dist/StoryForge-Android-Lite-debug.apk`，53,542,737 bytes / 51.06 MiB，SHA-256 `b7b176bd0f1aab0e7c469dfdcf0bae7f45c4dafccd4249280e714cf6408b17b2`，versionName `0.5.0-p5` / versionCode 7（真机 Xiaomi 23117RK66C / Android 16 + 模拟云端全链路验证；测试项目、配置与桥接已清理，用户项目 `project_ac040235aa4d` 未动）。
+- 限制（视频片段音量 PC 忽略、fade 未渲染、仅内置 BGM+已有音频资产、缩略图/波形缓存 256MB 上限、未做物理手势/横屏/长工程压力/真实 Key 全链路验证等）见 `phase5-report.md` 第 7 节，补测清单见 `phase5-acceptance.md`。
+
+## P5 真机体验修复与 PC 能力盘点（2026-12-28）
+
+- **播放时间线**：根因是原生位置缓存 150ms + JS 100ms 轮询导致的阶梯式 `scrollLeft` 跳变（非 Vue 重渲染/预览解码问题）。原生改为 80ms 采样并暴露 `positionAgeMs`；前端用 rAF 按锚点外推连续滚动，Vue 响应式仅 10Hz 更新。修复前后实测（同一真机测试工程 4.5s 播放窗口）：时间线滚动更新 6.4→**60.0 次/秒**，平均步长 7.74→**0.893px**，最大更新间隔 216.2→**16.8ms**；JS rAF 均 60.1fps；长任务 1 次/64ms→0；`gfxinfo` Janky 0.55%→0.20%；原生预览 15.0fps 不变（源 15fps）；播放中缩略图/波形请求 0；暂停位置差 38ms（<1 帧）。详见 `docs/android-lite/phase5-experience-fixes.md`。
+- **底部面板**：改为 `Teleport to body` 的全视口遮罩 + flex 列 bottom sheet（最大 82% / 680px），固定头部/关闭按钮/下拉把手，`.wb-sheet-body` 独立滚动（`overscroll-behavior:contain`），AI 输入区固定底部；监听 `visualViewport` 适配键盘（实测 875→567，输入区始终在键盘上方）；支持关闭按钮、遮罩点击、下拉 >72px 关闭。7 个面板全部真机冒烟通过。
+- **裁剪把手**：前端拖动预览改为「拖哪边哪边动、另一边钉住」；后端 `trimClip` 改为自定义实现：主轨左缩磁吸（片段回到原起点+后续整体左移、系统字幕同步）、主轨左扩仅允许进入空隙、非主轨（音频/文字）移动起点/入点不涟漪、右把手左端固定 ripple；图片按时间线时长处理。新接口字段 `edge`/`duration_ms`（向后兼容）。新增 8 个单测（`WorkbenchEditingTest` 17 例，合计 38/38）；真机验证了左把手预览/提交/边界夹紧、音频裁剪、真实触摸右把手与真实触摸面板滚动/键盘；草稿经 PC Pydantic 校验 `ok:true, schema_version:1.7`。
+- **追加修复（左把手裁剪后「条目内时间重叠」）**：根因为左裁剪磁吸重映射系统字幕后，跨切点字幕被误删、平移字幕与固定用户字幕/其他字幕相撞；`TimelineEditor` 改为统一 `transformSystemSubtitles`（只移动系统字幕、跨切点裁剪到边界、按固定字幕与已保留系统字幕裁剪冲突），未放宽校验。新增 5 个回归用例（主轨无重叠、字幕同步无重叠、总时长、左扩空隙、倍速取整、右裁剪用户字幕冲突）；真机复测左把手右拖缩短（B 6000–11500、S4 裁成 8904–11500、用户字幕 6152–8904 不变）、左把手左拖扩长（空隙内 B 5500–11500、字幕不变）、右把手缩短（B 5500–11000、S4 8904–11000）均无报错且预览 READY；草稿经 PC Pydantic 校验通过。
+- **P5 修复版 APK（历史，含字幕同步修复）**：53,561,109 bytes / 51.08 MiB，SHA-256 `50a415abe40b2071f5d3fb1bbcfc1309f8dc4dd18ef856ac148d7fc0d18f17dc`，versionName `0.5.0-p5` / versionCode 7。
+
+## P8 变速曲线（真机验收通过）
+
+- 新增 `editing/SpeedCurveSupport.kt`：PC `SpeedCurve` 数学（分段三次缓动求值、Simpson 16 步积分、`curveProgress` / 40 次二分反解、`sourcePositionMs` / `timelineLocalMs`）、PC 积分时长 `floor(source/(speed×area)+0.5)`（无曲线保留 P5 ceil）、2–32 点/首末 0-1/严格递增/点速度 0.1–10/easing 校验与归一化（保留未知字段）、按 PC 规则切分曲线、4 个预设目录、Media3 源时间分段生成。
+- 编辑链路：`EditingSupport.validate/projection/itemDurationMs` 曲线感知；`TimelineEditor.updateItem/setPlayback` 原子读写 `speed/speed_curve`（null 清除、非对象 `EDITING_OP_INVALID`）、`addClip` 可选曲线、`splitItem` 按曲线源点切分并切分曲线、`trimClip` 用有效倍速重算时长并保留曲线、`generateSubtitles` 用曲线反解映射台词；`EditingWorkbenchService` 的 `speed` op 支持仅 speed/仅 speed_curve/两者并新增 `speed_curve` 别名，`GET /workbench` 下发 `speed_curve_presets`；Agent add_item/update_item 透传曲线。
+- 渲染：`CompositionBuilder` 新增 `CurveSpeedProvider`（源时间分段常数逼近 PC 曲线，等速曲线退化常量），V1 视频（含内嵌音频）与 A1 音频轨共用；曲线片段时长/gap 用 PC 公式，视频片段设 `setFrameRate(30)` 上限；预览/导出继续共用同一 Composition。
+- 前端：新增 `frontend/android/speedCurve.ts`；工作台「变速」面板改为紧凑底部面板（保留原生预览、`max-height=min(42vh,380px)`）：匀速/曲线模式、整体倍速 0.25–4× 与快捷值、4 预设+重置、SVG 曲线图（双击加点/拖动圆点）、2–8 点自定义（位置 1–99%、速度 0.1–10×、缓动 4 选 1、添加/删除控制点）、平均/整体倍速与播放范围、草稿片段时长即时更新、应用/取消；片段徽标显示「曲线」；版本升级为 `0.8.0-p8` / versionCode 10，阶段标签 P8。
+- 测试：新增 `SpeedCurveSupportTest` 9 例，全量 **64/64 通过**；`vue-tsc` 通过；含曲线文档与真机最终草稿经 PC `validate_editing_document.py` 校验 `ok:true, schema_version:1.7`。
+- **真机验收（2026-12-28，设备 11ada726 / Android 16 / API 36）**：面板/预览保留、4 预设、自定义点编辑/增删/8 点上限、取消不写文档、应用预设（4348ms）与自定义曲线（3791ms）、12 类非法输入 422 拒绝且文档不变、`speed_curve` 别名与扩展字段保留、撤销重做、匀速 1.5× 共存（4000ms）与恢复、导出锁定禁用工具栏、杀进程恢复、预览播放均通过；导出 `rnd_65ac2f1cf58e`（1,390,092 B，1280×720 H.264 90 帧视频 4.347s / AAC 4.415s，warnings=[]）；预览 vs 导出 mean_abs 1.83–2.14；导出帧 vs PC `source_position_ms` 期望源帧 mean_abs 1.15–1.56（错误偏移 9–17，首末帧 1.15/1.46）；音频包络 vs PC 曲线重采样参考 corr 0.9967–0.9994、固定延迟约 20–25ms、无累积漂移。
+- **P8 最终验收 APK（已安装真机复测）**：`android/dist/StoryForge-Android-Lite-debug.apk`，53,708,993 bytes / 51.22 MiB，SHA-256 `37e1eea153da74ea0b1374a6550c4fa7acda5aa18fa1f523ee204f198dfc5c97`，versionName `0.8.0-p8` / versionCode 10（`verify_apk.py ok:true`）。
+- 清理：测试项目 `project_d34ead23de4d` 已删除，仅剩用户项目 `project_ac040235aa4d`；真实配置已恢复（sha `e587a50f…`）并删 `.bak`；mock 云端已停、adb forward/reverse 已移除、应用已强停、logcat/crash 已清；未 commit，`main` 未动。
+- 阶段限制：输出为 Media3 原生 VFR（本次 90 帧/4.347s；高倍速已设 30fps 上限），与 PC 固定 30fps 帧数不同但时间映射一致；音频由 Media3 Sonic 处理（不保调，固定约 20–25ms 延迟，AAC 音频流比视频长约 67ms）；UI 曲线点上限 8（后端 2–32）、点速度 0.1–10×；图片曲线仅影响时长；无曲线 ceil vs 曲线 round 可能差 1ms。
+
+## P7 文字/字幕样式 v1（真机验收通过）
+
+- 新增 `editing/TextStyleSupport.kt`：PC `TextVisualStyle` 子集默认值/深合并/有效样式解析（`text.style → style_id → default_text_style_id → 首个 text_styles → 角色默认`）/字段校验（颜色/透明度/字号/字重/描边/阴影/背景/位置锚点/对齐/行高/安全区/animation，保留未知 PC 扩展字段）；3 个内置模板 `classic_subtitle`（经典字幕）/ `boxed_caption`（黑底字幕）/ `gold_title`（金色标题）；纯函数缩放/换行/块边界/锚点定位（对齐 PC `text_render.py`/`layers.py`）。
+- 编辑链路：`EditingSupport.validate` 校验 `text.style`、`text_styles[]`、`style_id` 与 `default_text_style_id` 引用；投影返回补全后的有效样式；`TimelineEditor` 对 `text_style/style/position` 深合并并拒绝非对象，`addText` 指定 `style_id` 且无显式样式补丁时省略内联样式以启用共享样式；`EditingWorkbenchService.update_text` 原样转发样式字段（修复验收中发现的遗漏）；`GET /workbench` 下发 `text_style_presets`。
+- 渲染：`render/SubtitleOverlay.kt` 重写为 PC 规则——`sequence.format`→输出帧缩放、安全区宽度逐字符换行、圆角背景（opacity>0 且 padding>0）、描边膨胀阴影+模糊、描边/填充、行对齐、块锚点（左/中/右）；PC 文档按 `item.transform.x/y`+anchor 定位，旧 Android 文档回退 `style.position.x_pct/y_pct`；支持字重/斜体/字体回退；保留 P6 位图生命周期修复；预览/导出共用 `CompositionBuilder` 与同一解析/渲染。
+- 前端：选中文字/字幕工具栏新增「样式」按钮，打开「文字样式」面板（保留原生预览、`max-height=min(42vh,380px)`、位于预览下方）：3 个模板卡片 + 字号/粗细/填充色+透明度/描边色+宽+透明度/阴影色+透明度+模糊+水平/垂直偏移/背景色+透明度+内边距/对齐/锚点/行高/安全区宽；选择模板只改草稿，「应用」写入并刷新预览，「取消」丢弃；全部控件受 `canEditNow` 锁定约束；版本升级为 `0.7.0-p7` / versionCode 9。
+- 测试：新增 `TextStyleSupportTest` 7 例，全量 **55/55 通过**；`vue-tsc` 通过；PC 模板/共享样式文档与真机编辑后草稿经 `validate_editing_document.py` 返回 `ok:true, schema_version:1.7`。
+- **真机验收（2026-12-28，设备 11ada726 / Android 16 / API 36）**：面板布局/预览保留、3 模板选择与取消不改文档、应用模板、手调 9 项控件、7 类非法输入 422 拒绝且文档不变、导出锁定禁用「样式」、杀进程恢复、共享 `style_id` 解析均通过；导出带字幕 `rnd_e60e80ffd67f`（1,508,105 B，6.000s，90 帧 720p15，warnings=[]）与基线 `rnd_ea26c68b4738`；预览 vs 导出 mean_abs 2.21–2.50；与 PC `render_text_block` 参考对比：黑底背景框 bbox 误差 ≤1px、长字幕双方均 2 行、金色标题左锚点一致、白色/金色 mask 质心误差数像素（字体平台差异）。
+- **真机发现并修复的问题**：`EditingWorkbenchService.update_text` 未转发 `text_style/style/position/style_id/role`，导致面板应用无效且非法样式不被拒；修复为原样转发后重新 55/55 单测与干净构建，真机完整复测通过。
+- **P7 最终验收 APK（已安装真机复测）**：`android/dist/StoryForge-Android-Lite-debug.apk`，53,671,017 bytes / 51.18 MiB，SHA-256 `b0ab4041bd7d9db68a28e57b1972721cd2baf2fc29e6274f7d0d0a53064ab87f`，versionName `0.7.0-p7` / versionCode 9（`verify_apk.py ok:true`）。
+- 清理：测试项目 `project_eaec1bd5edc3` 已删除，仅剩用户项目 `project_ac040235aa4d`；真实配置已恢复（sha `e587a50f…`）并删 `.bak`；mock 云端已停、adb forward/reverse 已移除、应用已强停、logcat/crash 已清；未 commit，`main` 未动。
+- 阶段限制：字体文件/项目字体与艺术字留 P18；`text.style.animation` 仅校验保留不渲染；文字 transform 仅用于 PC 文档 x/y 定位（缩放/旋转/opacity/关键帧留 P11）；`max_chars_per_line` 保留/校验但按 PC 当前行为只按 `safe_area.width_pct` 折行。
+
+## P6 滤镜与调色 v1（真机验收通过）
+
+- 6 个内置颜色滤镜（`color_correct/mono/cool_tone/warm_film/vivid/warm_lut`）：Android 侧 `FilterCatalog` 对齐 PC manifest 参数与范围，`items[].effects[]` 读写与校验、`filter_add/filter_update/filter_remove` 操作接入草稿/撤销/Agent 锁定；渲染在 `ColorFilterPipeline`：矩阵类用 Media3 `RgbMatrix`（4x5→4x4 列主序，含身份混合/alpha 保留），`vivid` 与 `warm_lut` 烘焙为 17³ `SingleColorLut`，`warm.cube` 随包于 `assets/filters/warm.cube`，预览/导出共用 `CompositionBuilder`。
+- 工作台新增「滤镜」面板（启用开关/滑杆/移除/添加预设/多滤镜按序叠加，面板打开时保留原生预览并限制高度避免遮挡），片段条显示滤镜徽标；版本升级为 `0.6.0-p6` / versionCode 8。
+- 测试：新增 `FilterEditingTest` 5 例 + `ColorFilterPipelineTest` 5 例（PC 公式矩阵/样例像素、vivid、真实 warm.cube 解析与烘焙对拍、异常 cube 拒绝、默认值合并），全量 **48/48 通过**；`vue-tsc` 通过；含 6 个滤镜的文档经 PC Pydantic `validate_editing_document.py` 返回 `ok:true`。
+- **真机验收（2026-12-28，设备 11ada726 / Android 16 / API 36）**：按 `phase6-acceptance.md` 完成 A/B/C/D 全部项，结果见 `phase6-report.md` 第 5 节。要点：面板/6 预设添加/滑杆/开关/移除/越界与未知参数拒绝/多滤镜顺序/撤销重做/杀进程恢复全部通过；导出锁定与 Agent 锁定期间工具栏/面板禁用；三组滤镜（基础调色+黑白、冷色调+暖调胶片、鲜明+暖调 LUT）导出与 PC 参考对拍平均绝对差 1.11–1.63/255、bias ≤1.3，不存在系统性 linear/sRGB 色偏；导出后重编辑再导出快照包含新参数；`soft_blur/sharpen` 导出警告跳过且无资源缺失；PC 兼容文档（6 滤镜 + soft_blur/sharpen）导入无校验错、未知效果显示为不可调条目并保留；图片片段滤镜预览/导出正常（灰度导出 vs PC 参考 mean_abs 0.69）；多 LUT 冷启动首帧 278ms / ready 289ms，连续 9 次滑杆重建 ready 224–347ms、无报错；R8 包全链路通过。
+- **真机发现并修复的 Bug**：含滤镜片段切换（逐片段 effects 变化）后，Media3 重建 Overlay 着色器时会复用同一 `SubtitleBitmapOverlay` 实例并调用其 `release()`；原实现回收了缓存与 blank 位图，导致字幕空档帧（约 6.0s/9.5s）上传已回收位图，预览/导出报 `VIDEO_FRAME_PROCESSING_FAILED`（`bitmap is recycled`）。修复 `render/SubtitleOverlay.kt`：`release()` 不再回收位图，blank 惰性创建且取图自愈；复测配置预览/导出均成功。
+- **P6 最终验收 APK（已安装真机复测）**：`android/dist/StoryForge-Android-Lite-debug.apk`，53,634,693 bytes / 51.15 MiB，SHA-256 `fe76012ccff735c1009dac5bb7a99d2705138d75c79e92c60bdc13490dacccd1`，versionName `0.6.0-p6` / versionCode 8（`verify_apk.py ok:true`，APK 内含 `assets/filters/warm.cube` 137,655 B）。
+- 清理：测试项目 `project_9fd41f85cacc` / `project_629c79a7b29d` 已删除，仅剩用户项目 `project_ac040235aa4d`；真实配置已恢复（sha `e587a50f…`）并删 `.bak`；mock 云端已停、adb forward/reverse 已移除、应用已强停、logcat 已清；未 commit，`main` 未动。
+- 阶段限制：`soft_blur`/`sharpen` 跳过并 warning（后续 GLSL）；`opacity`/`audio_gain` 无 P6 UI；P6 仅 SDR 720p，HDR 未验证。
+- **PC 剪辑能力盘点与路线图**：`docs/android-lite/pc-editing-roadmap.md`（基于 `main` 只读调研）：全量能力表（契约字段落点 / Media3 支持 / 难度 / 工作量）、按「用户感知强×成本低」排序的 P6–P19 单轮阶段路线、PC 与契约均缺失能力的 1.8 可选字段扩展建议（蒙版/抠像/裁剪/背景/水印/ducking/封面/视频叠加语义/LUT 资产化）。
+- **待复测**：物理手指左把手与底部面板下拉关闭手势（P5 体验项）。
 
 
 ## P1 本地服务恢复（实现与验收重点）

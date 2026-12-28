@@ -10,6 +10,15 @@ class RenderAssets(private val context: Context, private val paths: StoryForgePa
 
     fun checkAsset(name: String): File = extract("p4check/$name", File(File(paths.dataDir, "p4check"), name))
 
+    private val assetTextCache = HashMap<String, String?>()
+
+    /** Reads a bundled filter LUT (.cube) from APK assets/filters; cached for the process. */
+    fun filterLutText(name: String): String? = assetTextCache.getOrPut(name) {
+        runCatching {
+            context.assets.open("filters/$name").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrNull()
+    }
+
     private fun extract(assetPath: String, target: File): File {
         if (target.isFile && target.length() > 0L) return target
         target.parentFile?.mkdirs()

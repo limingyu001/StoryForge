@@ -48,6 +48,7 @@ object EditingIds {
     fun track(): String = random("trk_")
     fun item(): String = random("itm_")
     fun storyboard(): String = random("sbd_")
+    fun effect(): String = random("fx_")
     fun beat(): String = random("bt_")
     fun style(): String = random("sty_")
     fun draft(): String = random("drf_")
@@ -94,6 +95,45 @@ object EditingDocuments {
     fun assetIdForMedia(mediaId: String): String = "ast_" + AnalysisJson.sha256Hex("asset:$mediaId").take(12)
     fun sequenceIdForProject(projectId: String): String = "seq_" + AnalysisJson.sha256Hex("sequence:$projectId").take(12)
     fun defaultTrackId(projectId: String, key: String): String = "trk_" + AnalysisJson.sha256Hex("track:$key:$projectId").take(12)
+
+    const val BUILTIN_BGM_NAME = "内置 BGM"
+    const val BUILTIN_BGM_RELATIVE_PATH = "assets/bgm/builtin_bgm.ogg"
+    const val BUILTIN_BGM_DURATION_MS = 12_000
+
+    fun builtinBgmAssetId(): String = "ast_" + AnalysisJson.sha256Hex("builtin_bgm:v1").take(12)
+
+    /** Returns (volume 0..1, muted). Reads Android item-level audio extension first, then audio_envelope. */
+    fun audioState(item: JsonObject): Pair<Double, Boolean> {
+        val audio = item.objVal("audio")
+        if (audio != null) {
+            val volume = (audio.doubleVal("volume") ?: 1.0).coerceIn(0.0, 1.0)
+            val muted = audio.boolVal("muted") ?: false
+            return volume to muted
+        }
+        val env = item.arrVal("audio_envelope")
+        if (env != null && env.isNotEmpty()) {
+            val db = (env.lastOrNull() as? JsonObject)?.doubleVal("gain_db") ?: 0.0
+            val volume = if (db <= -60.0) 0.0 else Math.pow(10.0, db / 20.0).coerceIn(0.0, 1.0)
+            return volume to false
+        }
+        return 1.0 to false
+    }
+
+    /** Two-point envelope so PC validation accepts static gain on audio-track clips. */
+    fun audioEnvelopeJson(durationMs: Int, effectiveVolume: Double): JsonArray {
+        val gainDb = if (effectiveVolume <= 0.0001) -60.0 else (20.0 * Math.log10(effectiveVolume)).coerceIn(-60.0, 0.0)
+        val end = max(1, durationMs)
+        return JsonArray(listOf(
+            buildJsonObject {
+                put("at_ms", 0)
+                put("gain_db", gainDb)
+            },
+            buildJsonObject {
+                put("at_ms", end)
+                put("gain_db", gainDb)
+            },
+        ))
+    }
 
     fun resolutionFor(project: ProjectRecord): Pair<Int, Int> =
         if (project.orientation == "portrait") 1080 to 1920 else 1920 to 1080
@@ -236,9 +276,9 @@ object EditingDocuments {
                 put("run_id", info.analysisRunId?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("duration_ms", info.durationMs?.let { JsonPrimitive(it) } ?: JsonNull)
             })
-            put("tags", JsonArray(emptyList()))
-            put("marked_ranges", JsonArray(emptyList()))
-            put("notes", JsonArray(emptyList()))
+            put("tags", existing?.arrVal("tags") ?: JsonArray(emptyList()))
+            put("marked_ranges", existing?.arrVal("marked_ranges") ?: JsonArray(emptyList()))
+            put("notes", existing?.arrVal("notes") ?: JsonArray(emptyList()))
             put("created_at", createdAt)
             put("updated_at", existing?.strVal("updated_at") ?: now)
         }
@@ -281,28 +321,38 @@ object EditingDocuments {
         val assetLib = updated.objVal("assets") ?: buildJsonObject { }
         val existingItems = assetLib.arrVal("items") ?: JsonArray(emptyList())
         val existingByMedia = HashMap<String, JsonObject>()
+        val preserved = ArrayList<JsonObject>()
         for (element in existingItems) {
             val item = element as? JsonObject ?: continue
-            val mediaId = item.objVal("source")?.strVal("media_id") ?: continue
+            val mediaId = item.objVal("source")?.strVal("media_id")
+            if (mediaId == null) {
+                preserved.add(item)
+                continue
+            }
             existingByMedia[mediaId] = item
         }
         val newItems = ArrayList<JsonObject>()
         var assetsChanged = false
         for (info in assets) {
             val existing = existingByMedia[info.mediaId]
-            val next = assetJson(info, existing, now)
+            var core = assetJson(info, existing, now)
+            if (existing != null) {
+                val mergedSource = existing.objVal("source")?.withKeys(core.objVal("source") ?: JsonObject(emptyMap()))
+                if (mergedSource != null && core.objVal("source") != null) {
+                    core = core.withKey("source", mergedSource)
+                }
+            }
+            val next = if (existing != null) existing.withKeys(core) else core
             if (existing == null || next.toString() != existing.toString()) assetsChanged = true
             newItems.add(next)
         }
+        for (item in preserved) newItems.add(item)
         if (newItems.size != existingItems.size) assetsChanged = true
         if (assetsChanged) {
             val revision = max(1, assetLib.intVal("revision") ?: 1) + 1
             updated = updated.withKey(
                 "assets",
-                buildJsonObject {
-                    put("revision", revision)
-                    put("items", JsonArray(newItems))
-                },
+                assetLib.withKeys(mapOf("revision" to JsonPrimitive(revision), "items" to JsonArray(newItems))),
             )
             changed = true
         }
@@ -338,7 +388,7 @@ object EditingDocuments {
                 val inMs = source.intVal("in_ms") ?: 0
                 val outMs = source.intVal("out_ms") ?: 0
                 val speed = (item.doubleVal("speed") ?: 1.0).takeIf { it > 0.0 } ?: 1.0
-                max(0, ceil((outMs - inMs).toDouble() / speed).toInt())
+                SpeedCurveSupport.durationMs(inMs, outMs, speed, item["speed_curve"])
             }
             else -> max(0, item.intVal("duration_ms") ?: 0)
         }
@@ -393,6 +443,7 @@ object EditingDocuments {
         val assetNames = HashMap<String, String>()
         val assetTypes = HashMap<String, String>()
         val assetDurations = HashMap<String, Int?>()
+        val assetMediaIds = HashMap<String, String?>()
         (doc.objVal("assets")?.arrVal("items") ?: JsonArray(emptyList())).forEach { element ->
             val asset = element as? JsonObject ?: return@forEach
             val id = asset.strVal("id") ?: return@forEach
@@ -404,6 +455,7 @@ object EditingDocuments {
             assetNames[id] = name
             assetTypes[id] = type
             assetDurations[id] = analysisDuration ?: probeDuration
+            assetMediaIds[id] = asset.objVal("source")?.strVal("media_id")
             assets.add(buildJsonObject {
                 put("asset_id", id)
                 put("media_id", asset.objVal("source")?.strVal("media_id")?.let { JsonPrimitive(it) } ?: JsonNull)
@@ -435,6 +487,7 @@ object EditingDocuments {
                     put("id", item.strVal("id") ?: "")
                     put("kind", kind)
                     put("track_id", trackId)
+                    put("track_type", trackType)
                     put("timeline_start_ms", itemStart)
                     put("duration_ms", itemDuration)
                     put("end_ms", itemStart + itemDuration)
@@ -442,20 +495,52 @@ object EditingDocuments {
                     item.strVal("beat_id")?.let { put("beat_id", it) }
                     item.objVal("provenance")?.let { put("provenance", it) }
                     item.strVal("name")?.let { put("name", it) }
+                    val projectedEffects = (item.arrVal("effects") ?: JsonArray(emptyList())).mapNotNull { effectElement ->
+                        val effect = effectElement as? JsonObject ?: return@mapNotNull null
+                        buildJsonObject {
+                            put("id", effect.strVal("id") ?: "")
+                            put("type", effect.strVal("type") ?: "")
+                            put("enabled", effect.boolVal("enabled") ?: true)
+                            put("params", buildJsonObject {
+                                effect.objVal("params")?.forEach { (name, valueElement) ->
+                                    val value = when (valueElement) {
+                                        is JsonObject -> valueElement["value"] ?: JsonNull
+                                        else -> valueElement
+                                    }
+                                    put(name, value)
+                                }
+                            })
+                        }
+                    }
+                    put("effects", JsonArray(projectedEffects))
                     if (kind == "clip") {
                         val source = item.objVal("source")
                         val assetId = source?.strVal("asset_id") ?: ""
                         put("asset_id", assetId)
                         put("asset_name", assetNames[assetId] ?: "")
                         put("asset_type", assetTypes[assetId] ?: "video")
+                        put("asset_duration_ms", assetDurations[assetId]?.let { JsonPrimitive(it) } ?: JsonNull)
+                        put("media_id", assetMediaIds[assetId]?.let { JsonPrimitive(it) } ?: JsonNull)
                         put("source_in_ms", source?.intVal("in_ms") ?: 0)
                         put("source_out_ms", source?.intVal("out_ms") ?: 0)
                         put("speed", item.doubleVal("speed") ?: 1.0)
+                        val projectedCurve = (item["speed_curve"] as? JsonObject)?.let { SpeedCurveSupport.normalizeCurve(it) }
+                        put("speed_curve", projectedCurve ?: JsonNull)
+                        put("fade_in_ms", item.intVal("fade_in_ms") ?: 0)
+                        put("fade_out_ms", item.intVal("fade_out_ms") ?: 0)
+                        val (volume, muted) = audioState(item)
+                        put("volume", volume)
+                        put("muted", muted)
                     } else if (kind == "text") {
                         val text = item.objVal("text")
+                        val role = text?.strVal("role") ?: "subtitle"
                         put("content", text?.strVal("content") ?: "")
-                        put("role", text?.strVal("role") ?: "subtitle")
-                        text?.objVal("style")?.let { put("style", it) }
+                        put("role", role)
+                        put(
+                            "style",
+                            TextStyleSupport.normalizeStyle(TextStyleSupport.resolveEffectiveStyle(doc, text), role),
+                        )
+                        text?.strVal("style_id")?.let { put("style_id", it) }
                     }
                 }
                 if (kind == "clip") {
@@ -702,6 +787,38 @@ object EditingDocuments {
             if (type !in ASSET_TYPES) issues.add("asset type 非法：$id -> $type")
             assetMap[id] = asset
         }
+        val styleIds = HashSet<String>()
+        val styleElements = doc["text_styles"]
+        if (styleElements != null && styleElements !is JsonArray && styleElements !is JsonNull) {
+            issues.add("text_styles 必须是数组")
+        }
+        if (styleElements is JsonArray) {
+            for (element in styleElements) {
+                val style = element as? JsonObject
+                if (style == null) {
+                    issues.add("text_styles 含非对象项")
+                    continue
+                }
+                val styleId = style.strVal("id") ?: ""
+                if (!TextStyleSupport.STYLE_ID_PATTERN.matches(styleId)) issues.add("text style id 非法：$styleId")
+                if (!styleIds.add(styleId)) issues.add("text style id 重复：$styleId")
+                if (style.strVal("name").isNullOrBlank()) issues.add("text style 缺少 name：$styleId")
+                issues.addAll(TextStyleSupport.validateStyle(style, "text_styles[$styleId]"))
+            }
+        }
+        doc.objVal("settings")?.let { settings ->
+            when (val element = settings["default_text_style_id"]) {
+                null, is JsonNull -> Unit
+                is JsonPrimitive -> {
+                    if (!element.isString) {
+                        issues.add("settings.default_text_style_id 必须是字符串或 null")
+                    } else if (element.content !in styleIds) {
+                        issues.add("settings.default_text_style_id 指向不存在的样式")
+                    }
+                }
+                else -> issues.add("settings.default_text_style_id 必须是字符串或 null")
+            }
+        }
         val sequence = firstSequence(doc)
         if (sequence == null) {
             issues.add("缺少 sequence")
@@ -711,6 +828,7 @@ object EditingDocuments {
             if ((sequence.intVal("revision") ?: 0) < 1) issues.add("sequence.revision 必须 ≥ 1")
             val trackIds = HashSet<String>()
             val itemIds = HashSet<String>()
+            val effectIds = HashSet<String>()
             val tracks = sequence.arrVal("tracks") ?: JsonArray(emptyList())
             for (trackElement in tracks) {
                 val track = trackElement as? JsonObject ?: continue
@@ -733,6 +851,22 @@ object EditingDocuments {
                     if (start == null || start < 0) issues.add("item 缺少合法 timeline_start_ms：$itemId")
                     val duration = itemDurationMs(item)
                     if (duration <= 0) issues.add("item 时长必须 > 0：$itemId")
+                    val effectsElement = item["effects"]
+                    if (effectsElement != null) {
+                        if (effectsElement !is JsonArray) {
+                            issues.add("effects 必须是数组：$itemId")
+                        } else {
+                            val target = FilterCatalog.targetKind(type, kind)
+                            for (effectElement in effectsElement) {
+                                val effect = effectElement as? JsonObject
+                                if (effect == null) {
+                                    issues.add("effects 含非对象项：$itemId")
+                                    continue
+                                }
+                                issues.addAll(FilterCatalog.validateEffect(effect, target, effectIds))
+                            }
+                        }
+                    }
                     if (kind == "clip") {
                         val source = item.objVal("source")
                         val assetId = source?.strVal("asset_id") ?: ""
@@ -755,12 +889,64 @@ object EditingDocuments {
                         }
                         val speed = item.doubleVal("speed") ?: 1.0
                         if (speed < 0.25 || speed > 4.0) issues.add("clip speed 超出范围：$itemId -> $speed")
+                        when (val curveElement = item["speed_curve"]) {
+                            null, is JsonNull -> Unit
+                            is JsonObject -> issues.addAll(
+                                SpeedCurveSupport.validateCurve(curveElement, "clip[$itemId].speed_curve"),
+                            )
+                            else -> issues.add("clip speed_curve 必须为对象或 null：$itemId")
+                        }
+                        item.objVal("audio")?.let { audio ->
+                            audio.doubleVal("volume")?.let { vol ->
+                                if (vol < 0.0 || vol > 1.0) issues.add("clip 音量需在 0–1：$itemId")
+                            }
+                            if (audio["muted"] != null && audio.boolVal("muted") == null) {
+                                issues.add("clip muted 必须为布尔值：$itemId")
+                            }
+                        }
+                        if (type == "audio") {
+                            val fadeIn = item.intVal("fade_in_ms") ?: 0
+                            val fadeOut = item.intVal("fade_out_ms") ?: 0
+                            if (fadeIn < 0 || fadeOut < 0) issues.add("音频淡入淡出不能为负：$itemId")
+                            if (fadeIn + fadeOut > duration) issues.add("音频淡入淡出之和超过片段时长：$itemId")
+                            item.arrVal("audio_envelope")?.let { env ->
+                                if (env.size !in 2..64) issues.add("音频包络点数需为 2–64：$itemId")
+                                if (env.size > 64 || (env.isNotEmpty() && env.size < 2)) {
+                                    // already reported
+                                }
+                                for (pointElement in env) {
+                                    val point = pointElement as? JsonObject ?: run {
+                                        issues.add("音频包络点必须为对象：$itemId"); null
+                                    } ?: continue
+                                    val at = point.intVal("at_ms")
+                                    val gain = point.doubleVal("gain_db")
+                                    if (at == null || at < 0 || at > duration) issues.add("音频包络 at_ms 超出片段时长：$itemId")
+                                    if (gain == null || gain > 0.0 || gain < -60.0) issues.add("音频包络 gain_db 超出范围：$itemId")
+                                }
+                            }
+                        }
                     } else if (kind == "text") {
                         val text = item.objVal("text")
                         if (text?.strVal("content").isNullOrBlank()) issues.add("text 内容为空：$itemId")
                         val role = text?.strVal("role") ?: "subtitle"
                         if (role !in TEXT_ROLES) issues.add("text role 非法：$itemId -> $role")
                         if (type != "subtitle" && type != "overlay") issues.add("text 只能位于字幕/叠加轨：$itemId")
+                        when (val styleElement = text?.get("style")) {
+                            null, is JsonNull -> Unit
+                            is JsonObject -> issues.addAll(
+                                TextStyleSupport.validateStyle(styleElement, "text[$itemId].style"),
+                            )
+                            else -> issues.add("text style 必须为对象：$itemId")
+                        }
+                        val styleIdElement = text?.get("style_id")
+                        if (styleIdElement != null && styleIdElement !is JsonNull) {
+                            val sid = (styleIdElement as? JsonPrimitive)?.takeIf { it.isString }?.content
+                            if (sid == null) {
+                                issues.add("text style_id 必须是字符串：$itemId")
+                            } else if (sid !in styleIds) {
+                                issues.add("text style_id 指向不存在的样式：$itemId -> $sid")
+                            }
+                        }
                     }
                     if (item.boolVal("enabled") != false && start != null && duration > 0) {
                         val newStart = start

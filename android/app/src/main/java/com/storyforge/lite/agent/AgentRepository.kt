@@ -300,6 +300,25 @@ class AgentRepository(private val database: AppDatabase) {
     }
 
     @Synchronized
+    fun hasActiveJobForProject(projectId: String): Boolean {
+        database.readableDatabase.rawQuery(
+            "SELECT 1 FROM director_jobs WHERE project_id = ? AND status IN ('queued', 'running') LIMIT 1",
+            arrayOf(projectId),
+        ).use { cursor ->
+            return cursor.moveToFirst()
+        }
+    }
+
+    @Synchronized
+    fun clearSessionDraftRef(projectId: String, draftId: String) {
+        database.writableDatabase.execSQL(
+            "UPDATE director_sessions SET active_draft_id = NULL, current_turn_id = NULL, updated_at = ? " +
+                "WHERE project_id = ? AND active_draft_id = ?",
+            arrayOf(TimeUtil.nowIso(), projectId, draftId),
+        )
+    }
+
+    @Synchronized
     fun findJobByDraftId(projectId: String, draftId: String): AgentTurnRecord? {
         database.readableDatabase.rawQuery(
             "SELECT id, project_id, session_id, status, stage, draft_id, input_hash, input_json, result_json, " +

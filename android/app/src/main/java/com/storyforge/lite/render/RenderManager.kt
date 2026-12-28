@@ -16,6 +16,8 @@ import com.storyforge.lite.data.ProjectRecord
 import com.storyforge.lite.data.ProjectRepository
 import com.storyforge.lite.data.StoryForgePaths
 import com.storyforge.lite.editing.EditingDocumentStore
+import com.storyforge.lite.editing.EditingDocuments
+import kotlinx.serialization.json.JsonObject
 import java.util.Locale
 
 class RenderConflictException(message: String) : Exception(message)
@@ -89,10 +91,23 @@ class RenderManager(
         return store.get(projectId, renderId)
     }
 
-    fun startRender(project: ProjectRecord, bgmEnabled: Boolean, subtitlesEnabled: Boolean): RenderJob {
+    fun startRender(
+        project: ProjectRecord,
+        bgmEnabled: Boolean,
+        subtitlesEnabled: Boolean,
+        draftId: String? = null,
+    ): RenderJob {
         ensureStarted()
         synchronized(lock) {
             if (activeJobId != null) throw RenderConflictException("已有导出任务在进行，请等待完成或取消")
+            val normalizedDraftId = draftId?.trim()?.takeIf { it.isNotEmpty() }
+            val docSnapshot = if (normalizedDraftId != null) {
+                editingDocuments.loadDraft(project.id, normalizedDraftId)
+            } else {
+                editingDocuments.loadSynced(project.id)
+            } ?: throw IllegalArgumentException(if (normalizedDraftId != null) "草稿不存在或已失效" else "项目缺少时间线文件")
+            val issues = EditingDocuments.validate(docSnapshot)
+            if (issues.isNotEmpty()) throw IllegalArgumentException(issues.joinToString("；").take(400))
             val now = TimeUtil.nowIso()
             val job = RenderJob(
                 id = store.newJobId(),
@@ -117,12 +132,13 @@ class RenderManager(
                 createdAt = now,
                 startedAt = null,
                 finishedAt = null,
+                draftId = normalizedDraftId,
             )
             store.save(job)
             activeJobId = job.id
             activeProjectId = project.id
             cancelRequested = false
-            handler?.post { executeRender(project.id, job.id, bgmEnabled, subtitlesEnabled) }
+            handler?.post { executeRender(project.id, job.id, bgmEnabled, subtitlesEnabled, docSnapshot) }
             return job
         }
     }
@@ -158,7 +174,13 @@ class RenderManager(
         return store.get(projectId, renderId) ?: job
     }
 
-    private fun executeRender(projectId: String, jobId: String, bgmEnabled: Boolean, subtitlesEnabled: Boolean) {
+    private fun executeRender(
+        projectId: String,
+        jobId: String,
+        bgmEnabled: Boolean,
+        subtitlesEnabled: Boolean,
+        docSnapshot: JsonObject,
+    ) {
         val base = store.get(projectId, jobId)
         if (base == null) {
             cleanupActive(jobId)
@@ -183,11 +205,7 @@ class RenderManager(
             failLocal(projectId, job, "PROJECT_NOT_FOUND", "项目不存在")
             return
         }
-        val doc = editingDocuments.loadSynced(projectId)
-        if (doc == null) {
-            failLocal(projectId, job, "EDITING_DOCUMENT_MISSING", "项目缺少时间线文件")
-            return
-        }
+        val doc = docSnapshot
         val outputFile = paths.resolveProjectFile(projectId, outputRelative)
         if (outputFile == null) {
             failLocal(projectId, job, "RENDER_OUTPUT_INVALID", "无法解析导出路径")

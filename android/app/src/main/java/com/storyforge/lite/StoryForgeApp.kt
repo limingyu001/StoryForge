@@ -12,6 +12,8 @@ import com.storyforge.lite.agent.AgentRepository
 import com.storyforge.lite.analysis.RetrievalService
 import com.storyforge.lite.core.TimeUtil
 import com.storyforge.lite.editing.EditingDocumentStore
+import com.storyforge.lite.editing.EditingWorkbenchService
+import com.storyforge.lite.media.MediaCacheManager
 import com.storyforge.lite.data.AnalysisRepository
 import com.storyforge.lite.data.AppDatabase
 import com.storyforge.lite.data.JobReconciler
@@ -72,6 +74,14 @@ class AppContainer(context: Context) {
         analysisRepository = analysisRepository,
     )
     val renderAssets = com.storyforge.lite.render.RenderAssets(appContext, paths)
+    val mediaCache = MediaCacheManager(appContext, paths)
+    val workbenchEditing = EditingWorkbenchService(
+        paths = paths,
+        projects = projects,
+        docs = editingDocuments,
+        agents = agentRepository,
+        renderAssets = renderAssets,
+    )
     val renderJobStore = com.storyforge.lite.render.RenderJobStore(paths)
     val renderManager = com.storyforge.lite.render.RenderManager(
         context = appContext,

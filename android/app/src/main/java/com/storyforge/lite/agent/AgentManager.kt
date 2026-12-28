@@ -948,6 +948,7 @@ class AgentManager(
                                         speed = params.doubleVal("speed"),
                                         beatId = params.strVal("beat_id"),
                                         name = params.strVal("name"),
+                                        speedCurve = params["speed_curve"],
                                     ),
                                 ),
                             )
@@ -1098,6 +1099,7 @@ class AgentManager(
         val issues = EditingDocuments.validate(draft)
         if (issues.isNotEmpty()) throw AgentValidationException("草稿未通过校验：" + issues.take(3).joinToString("；"))
         val kept = docs.keepDraft(projectId, draftId) ?: throw AgentValidationException("保留草稿失败")
+        repository.clearSessionDraftRef(projectId, draftId)
         val job = repository.findJobByDraftId(projectId, draftId)
         val artifactId = AgentRead.parseObject(job?.resultJson).strVal("artifact_id")
         if (artifactId != null) repository.updateArtifact(artifactId, status = "applied", applied = true)
@@ -1126,6 +1128,7 @@ class AgentManager(
     fun discardDraft(projectId: String, draftId: String): JsonObject {
         ensureStarted()
         val deleted = docs.deleteDraft(projectId, draftId)
+        repository.clearSessionDraftRef(projectId, draftId)
         val job = repository.findJobByDraftId(projectId, draftId)
         if (!deleted && job == null) throw AgentNotFoundException("草稿不存在或已失效")
         val artifactId = AgentRead.parseObject(job?.resultJson).strVal("artifact_id")

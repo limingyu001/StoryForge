@@ -5,6 +5,10 @@ import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.DefaultGainProvider
+import androidx.media3.common.audio.GainProcessor
+import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
@@ -14,6 +18,8 @@ import androidx.media3.transformer.Effects
 import com.storyforge.lite.data.ProjectRecord
 import com.storyforge.lite.data.StoryForgePaths
 import com.storyforge.lite.editing.EditingDocuments
+import com.storyforge.lite.editing.SpeedCurveSupport
+import com.storyforge.lite.editing.TextStyleSupport
 import com.storyforge.lite.editing.arrVal
 import com.storyforge.lite.editing.boolVal
 import com.storyforge.lite.editing.doubleVal
@@ -34,17 +40,80 @@ data class BuiltComposition(
     val warnings: List<String>,
     val clipCount: Int,
     val subtitleCount: Int,
+    val audioClipCount: Int = 0,
 )
 
 /**
- * Projects an EditingDocument (V1 clips + subtitle/overlay text + optional built-in BGM) into a Media3
- * Composition. The same Composition feeds both CompositionPlayer (preview) and Transformer (export).
+ * Projects an EditingDocument (1.7) into a Media3 Composition shared by CompositionPlayer preview
+ * and Transformer export: V1 video/image clips (trim/speed/gain), A1 audio clips (trim/speed/gain,
+ * including the bundled BGM asset), subtitle/overlay text, and the legacy P4 looped BGM switch.
  */
+@OptIn(UnstableApi::class)
 object CompositionBuilder {
     fun targetSize(project: ProjectRecord): Pair<Int, Int> = when (project.orientation) {
         "portrait" -> 720 to 1280
         "square" -> 720 to 720
         else -> 1280 to 720
+    }
+
+    private class ConstantSpeedProvider(private val speed: Float) : SpeedProvider {
+        override fun getSpeed(timeUs: Long): Float = speed
+        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+    }
+
+    /** Piecewise-constant SpeedProvider approximating a PC speed curve over source time. */
+    private class CurveSpeedProvider(segments: List<SpeedCurveSupport.PlaybackSegment>) : SpeedProvider {
+        private val startsUs = LongArray(segments.size) { segments[it].startUs }
+        private val speeds = FloatArray(segments.size) { segments[it].speed.toFloat().coerceAtLeast(1e-4f) }
+
+        override fun getSpeed(timeUs: Long): Float {
+            if (startsUs.isEmpty()) return 1f
+            val t = timeUs.coerceAtLeast(0L)
+            var low = 0
+            var high = startsUs.size - 1
+            while (low < high) {
+                val middle = (low + high + 1) / 2
+                if (startsUs[middle] <= t) low = middle else high = middle - 1
+            }
+            return speeds[low]
+        }
+
+        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long {
+            if (startsUs.isEmpty()) return C.TIME_UNSET
+            val t = timeUs.coerceAtLeast(0L)
+            var low = 0
+            var high = startsUs.size
+            while (low < high) {
+                val middle = (low + high) / 2
+                if (startsUs[middle] <= t) low = middle + 1 else high = middle
+            }
+            return if (low < startsUs.size) startsUs[low] else C.TIME_UNSET
+        }
+    }
+
+    private fun hasSpeedCurve(clip: JsonObject): Boolean = clip["speed_curve"] is JsonObject
+
+    private fun speedProviderFor(clip: JsonObject, speed: Double, sourceDurationMs: Int): SpeedProvider? {
+        if (hasSpeedCurve(clip)) {
+            val segments = SpeedCurveSupport.playbackSegments(clip["speed_curve"], speed, sourceDurationMs)
+            if (segments.isNotEmpty()) {
+                val uniform = segments.all { abs(it.speed - segments.first().speed) < 1e-9 }
+                if (uniform) {
+                    val constant = segments.first().speed
+                    return if (abs(constant - 1.0) > 1e-6) ConstantSpeedProvider(constant.toFloat()) else null
+                }
+                return CurveSpeedProvider(segments)
+            }
+            val effective = SpeedCurveSupport.effectiveSpeed(speed, clip["speed_curve"])
+            return if (abs(effective - 1.0) > 1e-6) ConstantSpeedProvider(effective.toFloat()) else null
+        }
+        return if (abs(speed - 1.0) > 1e-6) ConstantSpeedProvider(speed.toFloat()) else null
+    }
+
+    private fun gainProcessors(volume: Double): List<AudioProcessor> {
+        if (volume >= 0.999) return emptyList()
+        val factor = volume.coerceIn(0.0, 1.0).toFloat()
+        return listOf(GainProcessor(DefaultGainProvider.Builder(factor).build()))
     }
 
     fun buildProjectComposition(
@@ -67,6 +136,15 @@ object CompositionBuilder {
             .sortedBy { it.intVal("timeline_start_ms") ?: 0 }
         if (clips.isEmpty()) {
             throw IllegalArgumentException("时间线为空，请先用 AI 生成或保留时间线后再预览/导出")
+        }
+        var warmLutLoaded = false
+        var warmLut: ColorFilterPipeline.CubeLut? = null
+        val warmLutProvider: () -> ColorFilterPipeline.CubeLut? = {
+            if (!warmLutLoaded) {
+                warmLutLoaded = true
+                warmLut = assets.filterLutText(ColorFilterPipeline.WARM_LUT_ASSET)?.let { ColorFilterPipeline.parseCube(it) }
+            }
+            warmLut
         }
         val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO))
         var cursorMs = 0
@@ -93,34 +171,36 @@ object CompositionBuilder {
             val startMs = max(0, clip.intVal("timeline_start_ms") ?: 0)
             val inMs = max(0, source.intVal("in_ms") ?: 0)
             val outMs = source.intVal("out_ms") ?: inMs
-            val durationMs = max(1, outMs - inMs)
-            val speed = clip.doubleVal("speed") ?: 1.0
-            if (abs(speed - 1.0) > 1e-6) {
-                warnings.add("暂不支持倍速导出，已按 1× 处理：${asset.strVal("name") ?: assetId}")
-            }
+            val sourceDurationMs = max(1, outMs - inMs)
+            val speed = (clip.doubleVal("speed") ?: 1.0).takeIf { it > 0.0 } ?: 1.0
+            val itemDurationMs = max(1, SpeedCurveSupport.durationMs(inMs, outMs, speed, clip["speed_curve"]))
             if (startMs > cursorMs) {
                 seqBuilder.addGap((startMs - cursorMs).toLong() * 1000L)
                 cursorMs = startMs
             } else if (startMs < cursorMs) {
                 warnings.add("片段存在重叠，已顺延处理：${asset.strVal("name") ?: assetId}")
             }
+            val filterEffects = ColorFilterPipeline.buildEffects(clip, warmLutProvider, warnings)
             val edited = if (assetType == "image") {
                 val item = MediaItem.Builder()
                     .setUri(Uri.fromFile(file))
-                    .setImageDurationMs(durationMs.toLong())
+                    .setImageDurationMs(itemDurationMs.toLong())
                     .build()
-                EditedMediaItem.Builder(item)
-                    .setDurationUs(durationMs.toLong() * 1000L)
+                val builder = EditedMediaItem.Builder(item)
+                    .setDurationUs(itemDurationMs.toLong() * 1000L)
                     .setRemoveAudio(true)
                     .setFrameRate(30)
-                    .build()
+                if (filterEffects.isNotEmpty()) {
+                    builder.setEffects(Effects(emptyList<AudioProcessor>(), filterEffects))
+                }
+                builder.build()
             } else {
                 val item = MediaItem.Builder()
                     .setUri(Uri.fromFile(file))
                     .setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(inMs.toLong())
-                            .setEndPositionMs((inMs + durationMs).toLong())
+                            .setEndPositionMs((inMs + sourceDurationMs).toLong())
                             .build(),
                     )
                     .build()
@@ -131,44 +211,157 @@ object CompositionBuilder {
                         ?: asset.objVal("analysis")?.intVal("duration_ms")
                         ?: outMs,
                 )
-                EditedMediaItem.Builder(item)
+                val builder = EditedMediaItem.Builder(item)
                     .setDurationUs(fullSourceMs.toLong() * 1000L)
-                    .build()
+                speedProviderFor(clip, speed, sourceDurationMs)?.let { builder.setSpeed(it) }
+                if (hasSpeedCurve(clip)) builder.setFrameRate(30)
+                val (volume, muted) = EditingDocuments.audioState(clip)
+                val effective = if (muted) 0.0 else volume
+                val audioProcessors = ArrayList<AudioProcessor>()
+                if (effective <= 0.0001) {
+                    builder.setRemoveAudio(true)
+                } else if (effective < 0.999) {
+                    audioProcessors.addAll(gainProcessors(effective))
+                }
+                if (audioProcessors.isNotEmpty() || filterEffects.isNotEmpty()) {
+                    builder.setEffects(Effects(audioProcessors, filterEffects))
+                }
+                builder.build()
             }
             seqBuilder.addItem(edited)
-            cursorMs = max(cursorMs, startMs) + durationMs
+            cursorMs = max(cursorMs, startMs) + itemDurationMs
             clipCount += 1
         }
         if (clipCount == 0) {
             throw IllegalArgumentException("时间线没有可用的视频/图片片段（素材可能缺失或尚未同步）")
         }
         val sequences = ArrayList<EditedMediaItemSequence>()
-        sequences.add(seqBuilder.build())
-        if (bgmEnabled) {
+        var audioSequence: EditedMediaItemSequence? = null
+        var audioEndMs = 0
+        var legacyBgmSequence: EditedMediaItemSequence? = null
+
+        // A1 audio track clips (e.g. bundled BGM asset) become a single audio-only sequence.
+        val audioTrack = EditingDocuments.firstSequence(doc)?.arrVal("tracks")
+            ?.mapNotNull { it as? JsonObject }
+            ?.firstOrNull { it.strVal("type") == "audio" }
+        val audioClips = (audioTrack?.arrVal("items") ?: JsonArray(emptyList()))
+            .mapNotNull { it as? JsonObject }
+            .filter { it.strVal("kind") == "clip" && it.boolVal("enabled") != false }
+            .sortedBy { it.intVal("timeline_start_ms") ?: 0 }
+        var audioClipCount = 0
+        if (audioClips.isNotEmpty()) {
+            val audioSeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+            var audioCursorMs = 0
+            for (clip in audioClips) {
+                val source = clip.objVal("source") ?: continue
+                val assetId = source.strVal("asset_id") ?: continue
+                val asset = assetById[assetId]
+                if (asset == null) {
+                    warnings.add("跳过音频：素材 $assetId 不在工程中")
+                    continue
+                }
+                if ((asset.strVal("type") ?: "") != "audio") {
+                    warnings.add("跳过非音频素材：${asset.strVal("name") ?: assetId}")
+                    continue
+                }
+                val relativePath = asset.objVal("source")?.strVal("relative_path")
+                val file: File? = relativePath?.let { paths.resolveProjectFile(project.id, it) }?.takeIf { it.isFile }
+                if (file == null) {
+                    warnings.add("跳过音频：素材文件缺失 ${asset.strVal("name") ?: assetId}")
+                    continue
+                }
+                val startMs = max(0, clip.intVal("timeline_start_ms") ?: 0)
+                val inMs = max(0, source.intVal("in_ms") ?: 0)
+                val outMs = source.intVal("out_ms") ?: inMs
+                val sourceDurationMs = max(1, outMs - inMs)
+                val speed = (clip.doubleVal("speed") ?: 1.0).takeIf { it > 0.0 } ?: 1.0
+                val itemDurationMs = max(1, SpeedCurveSupport.durationMs(inMs, outMs, speed, clip["speed_curve"]))
+                if (startMs > audioCursorMs) {
+                    audioSeqBuilder.addGap((startMs - audioCursorMs).toLong() * 1000L)
+                    audioCursorMs = startMs
+                } else if (startMs < audioCursorMs) {
+                    warnings.add("音频片段存在重叠，已顺延处理：${asset.strVal("name") ?: assetId}")
+                }
+                val (volume, muted) = EditingDocuments.audioState(clip)
+                val effective = if (muted) 0.0 else volume
+                if (effective <= 0.0001) {
+                    audioSeqBuilder.addGap(itemDurationMs.toLong() * 1000L)
+                    audioCursorMs = max(audioCursorMs, startMs) + itemDurationMs
+                    audioClipCount += 1
+                    continue
+                }
+                val item = MediaItem.Builder()
+                    .setUri(Uri.fromFile(file))
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(inMs.toLong())
+                            .setEndPositionMs((inMs + sourceDurationMs).toLong())
+                            .build(),
+                    )
+                    .build()
+                val fullSourceMs = max(
+                    outMs,
+                    asset.objVal("source")?.objVal("probe")?.intVal("duration_ms")
+                        ?: asset.objVal("analysis")?.intVal("duration_ms")
+                        ?: outMs,
+                )
+                val builder = EditedMediaItem.Builder(item)
+                    .setDurationUs(fullSourceMs.toLong() * 1000L)
+                    .setRemoveVideo(true)
+                speedProviderFor(clip, speed, sourceDurationMs)?.let { builder.setSpeed(it) }
+                val processors = gainProcessors(effective)
+                if (processors.isNotEmpty()) {
+                    builder.setEffects(Effects(processors, emptyList()))
+                }
+                audioSeqBuilder.addItem(builder.build())
+                audioCursorMs = max(audioCursorMs, startMs) + itemDurationMs
+                audioClipCount += 1
+            }
+            if (audioClipCount > 0) {
+                val total = max(cursorMs, audioCursorMs)
+                if (total > audioCursorMs) audioSeqBuilder.addGap((total - audioCursorMs).toLong() * 1000L)
+                audioSequence = audioSeqBuilder.build()
+                audioEndMs = total
+            }
+            if (bgmEnabled) {
+                warnings.add("音频轨已存在，已忽略旧版内置 BGM 开关")
+            }
+        } else if (bgmEnabled) {
             val bgmFile = assets.builtinBgmFile()
             val bgmItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(bgmFile)))
                 .setRemoveVideo(true)
                 .setDurationUs(BGM_DURATION_US)
                 .build()
-            sequences.add(
-                EditedMediaItemSequence.withAudioFrom(listOf(bgmItem))
-                    .buildUpon()
-                    .setIsLooping(true)
-                    .build(),
-            )
+            legacyBgmSequence = EditedMediaItemSequence.withAudioFrom(listOf(bgmItem))
+                .buildUpon()
+                .setIsLooping(true)
+                .build()
         }
+        // Keep both sequences equal in length so preview and export never freeze on a stale last frame.
+        val totalEndMs = max(cursorMs, audioEndMs)
+        if (totalEndMs > cursorMs) {
+            seqBuilder.addGap((totalEndMs - cursorMs).toLong() * 1000L)
+        }
+        sequences.add(seqBuilder.build())
+        audioSequence?.let { sequences.add(it) }
+        legacyBgmSequence?.let { sequences.add(it) }
         val overlayEntries = collectTextEntries(doc)
         val videoEffects = ArrayList<Effect>()
         videoEffects.add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT))
         var subtitleCount = 0
         if (subtitlesEnabled && overlayEntries.isNotEmpty()) {
-            videoEffects.add(OverlayEffect(listOf(SubtitleBitmapOverlay(overlayEntries, width, height))))
+            val format = EditingDocuments.firstSequence(doc)?.objVal("format")
+            val formatWidth = format?.intVal("width") ?: 1920
+            val formatHeight = format?.intVal("height") ?: 1080
+            videoEffects.add(
+                OverlayEffect(listOf(SubtitleBitmapOverlay(overlayEntries, width, height, formatWidth, formatHeight))),
+            )
             subtitleCount = overlayEntries.size
         }
         val composition = Composition.Builder(sequences)
             .setEffects(Effects(emptyList<AudioProcessor>(), videoEffects))
             .build()
-        return BuiltComposition(composition, width, height, warnings, clipCount, subtitleCount)
+        return BuiltComposition(composition, width, height, warnings, clipCount, subtitleCount, audioClipCount)
     }
 
     private fun collectTextEntries(doc: JsonObject): List<OverlayTextEntry> {
@@ -188,13 +381,27 @@ object CompositionBuilder {
                 if (content.isEmpty()) continue
                 val start = max(0, item.intVal("timeline_start_ms") ?: 0)
                 val duration = max(1, item.intVal("duration_ms") ?: 1000)
-                val style = text.objVal("style")
-                val position = style?.objVal("position")
                 val role = text.strVal("role") ?: "subtitle"
+                val style = TextStyleSupport.normalizeStyle(TextStyleSupport.resolveEffectiveStyle(doc, text), role)
+                val position = style.objVal("position")
                 val xPct = position?.doubleVal("x_pct") ?: 50.0
                 val defaultY = if (role == "title") 15.0 else if (role == "subtitle") 82.0 else 50.0
                 val yPct = position?.doubleVal("y_pct") ?: defaultY
-                result.add(OverlayTextEntry(start, start + duration, content, role, style, xPct, yPct))
+                val transform = item.objVal("transform")
+                result.add(
+                    OverlayTextEntry(
+                        startMs = start,
+                        endMs = start + duration,
+                        content = content,
+                        role = role,
+                        style = style,
+                        xPct = xPct,
+                        yPct = yPct,
+                        transformX = transform?.doubleVal("x"),
+                        transformY = transform?.doubleVal("y"),
+                        hasTransform = transform != null,
+                    ),
+                )
             }
         }
         result.sortBy { it.startMs }

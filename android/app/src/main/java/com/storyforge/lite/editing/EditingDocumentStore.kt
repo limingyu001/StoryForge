@@ -123,7 +123,44 @@ class EditingDocumentStore(
     }
 
     fun deleteDraft(projectId: String, draftId: String): Boolean = synchronized(lock) {
-        draftFile(projectId, draftId)?.delete() ?: false
+        val removed = draftFile(projectId, draftId)?.delete() ?: false
+        historyFile(projectId, draftId)?.delete()
+        removed
+    }
+
+    private fun historyFile(projectId: String, draftId: String): File? {
+        val draft = draftFile(projectId, draftId) ?: return null
+        return File(draft.parentFile, "$draftId.history.json")
+    }
+
+    /** Loads persisted manual undo/redo snapshots for a draft. */
+    fun loadHistory(projectId: String, draftId: String): Pair<List<JsonObject>, List<JsonObject>> = synchronized(lock) {
+        val file = historyFile(projectId, draftId) ?: return emptyList<JsonObject>() to emptyList<JsonObject>()
+        if (!file.isFile) return emptyList<JsonObject>() to emptyList<JsonObject>()
+        runCatching {
+            val obj = json.parseToJsonElement(file.readText(Charsets.UTF_8)) as? JsonObject
+                ?: return emptyList<JsonObject>() to emptyList<JsonObject>()
+            val undo = (obj["undo"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+            val redo = (obj["redo"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+            undo to redo
+        }.getOrElse { emptyList<JsonObject>() to emptyList<JsonObject>() }
+    }
+
+    fun saveHistory(projectId: String, draftId: String, undo: List<JsonObject>, redo: List<JsonObject>) = synchronized(lock) {
+        val file = historyFile(projectId, draftId) ?: return
+        val payload = JsonObject(
+            mapOf(
+                "undo" to JsonArray(undo),
+                "redo" to JsonArray(redo),
+            ),
+        )
+        file.parentFile?.mkdirs()
+        val text = json.encodeToString(JsonObject.serializer(), payload)
+        AnalysisJson.writeAtomically(file, text.toByteArray(Charsets.UTF_8))
+    }
+
+    fun deleteHistory(projectId: String, draftId: String) = synchronized(lock) {
+        historyFile(projectId, draftId)?.delete()
     }
 
     /** Promotes a draft to the committed project.json, snapshotting the previous revision first. */
@@ -151,6 +188,7 @@ class EditingDocumentStore(
         val kept = draft.withKey("meta", keptMeta)
         writeFile(mainFile, kept)
         file.delete()
+        historyFile(projectId, draftId)?.delete()
         kept
     }
 
@@ -165,9 +203,11 @@ class EditingDocumentStore(
     fun cleanupOrphanDrafts(projectId: String, activeDraftId: String?) {
         synchronized(lock) {
             val dir = draftsDir(projectId)
-            val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: return
+            val files = dir.listFiles { file ->
+                file.isFile && (Regex("^drf_[a-f0-9]{12}\\.json$").matches(file.name) || Regex("^drf_[a-f0-9]{12}\\.history\\.json$").matches(file.name))
+            } ?: return
             for (file in files) {
-                val id = file.name.removeSuffix(".json")
+                val id = file.name.removeSuffix(".json").removeSuffix(".history")
                 if (activeDraftId == null || id != activeDraftId) {
                     runCatching { file.delete() }
                 }

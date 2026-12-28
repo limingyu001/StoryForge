@@ -34,6 +34,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
+import com.storyforge.lite.render.WorkbenchPreviewController
 import com.storyforge.lite.server.LocalServerManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -51,6 +52,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var errorText: TextView
     private var webView: WebView? = null
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private lateinit var previewController: WorkbenchPreviewController
 
     @Volatile
     private var activeBootstrapUrl: String? = null
@@ -88,6 +90,8 @@ class MainActivity : ComponentActivity() {
             view.updatePadding(left = bars.left, top = bars.top, right = bars.right, bottom = bars.bottom)
             insets
         }
+
+        previewController = WorkbenchPreviewController(this, root, (application as StoryForgeApp).container)
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -130,7 +134,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        if (::previewController.isInitialized) previewController.onStop()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        if (::previewController.isInitialized) previewController.destroy()
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
         val current = webView
@@ -262,6 +272,55 @@ class MainActivity : ComponentActivity() {
                 runCatching { activity.startActivity(com.storyforge.lite.render.PreviewActivity.checkIntent(activity)) }
             }
         }
+
+        // --- P5 embedded workbench preview probe bridge -------------------------------------
+
+        @JavascriptInterface
+        fun attachPreview(projectId: String, draftId: String, startPositionMs: Long, left: Double, top: Double, width: Double, height: Double) {
+            if (projectId.isBlank() || projectId.length > 64) return
+            if (!left.isFinite() || !top.isFinite() || !width.isFinite() || !height.isFinite()) return
+            activity.previewController.attachPreview(projectId, draftId, startPositionMs, left, top, width, height)
+        }
+
+        @JavascriptInterface
+        fun updatePreviewRect(left: Double, top: Double, width: Double, height: Double) {
+            if (!left.isFinite() || !top.isFinite() || !width.isFinite() || !height.isFinite()) return
+            activity.previewController.updatePreviewRect(left, top, width, height)
+        }
+
+        @JavascriptInterface
+        fun detachPreview() {
+            activity.previewController.detachPreview()
+        }
+
+        @JavascriptInterface
+        fun previewPlay() {
+            activity.previewController.play()
+        }
+
+        @JavascriptInterface
+        fun previewPause() {
+            activity.previewController.pause()
+        }
+
+        @JavascriptInterface
+        fun previewSeek(positionMs: Long) {
+            activity.previewController.seekTo(positionMs)
+        }
+
+        @JavascriptInterface
+        fun previewSetScrubbing(enabled: Boolean) {
+            activity.previewController.setScrubbing(enabled)
+        }
+
+        @JavascriptInterface
+        fun previewRebuild(projectId: String, draftId: String, startPositionMs: Long) {
+            if (projectId.isBlank() || projectId.length > 64) return
+            activity.previewController.rebuild(projectId, draftId, startPositionMs)
+        }
+
+        @JavascriptInterface
+        fun previewGetState(): String = activity.previewController.getState()
     }
 
     private fun retryServer() {
@@ -285,6 +344,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun recreateWebViewAfterRendererGone() {
+        if (::previewController.isInitialized) previewController.detachPreview()
         val old = webView
         webView = null
         if (old != null) {

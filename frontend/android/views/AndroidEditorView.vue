@@ -1,61 +1,144 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { apiClient, extractErrorMessage } from '@/api/client'
 import { useProjectStore } from '@/stores/projects'
 
 import { getMobileSettings, type MobileModelSettings } from '../api'
+import WaveformCanvas from '../components/WaveformCanvas.vue'
+import {
+  BASE_SPEED_MAX,
+  BASE_SPEED_MIN,
+  SPEED_EASING_LABELS,
+  SPEED_MAX_POINTS_UI,
+  SPEED_MIN,
+  SPEED_MAX_UI,
+  SPEED_PRESETS,
+  addCurvePoint,
+  clampBaseSpeed,
+  clampPointSpeed,
+  cloneCurve,
+  curveArea,
+  curveDurationMs,
+  defaultSpeedCurve,
+  realtimeSpeedHint,
+  removeCurvePoint,
+  speedAt,
+  type SpeedCurve,
+  type SpeedEasing,
+  type SpeedPoint,
+  type SpeedPreset,
+} from '../speedCurve'
 
-interface TimelineItem {
+interface FilterParamSpec {
+  name: string
+  label: string
+  min: number
+  max: number
+  default: number
+}
+
+interface FilterCatalogEntry {
+  type: string
+  label: string
+  description?: string
+  params: FilterParamSpec[]
+}
+
+interface TextStylePreset {
+  id: string
+  name: string
+  description?: string
+  style?: Record<string, any>
+}
+
+interface TextStyleDraft {
+  font_family: string
+  font_size: number
+  font_weight: number
+  font_italic: boolean
+  fill_color: string
+  fill_opacity_pct: number
+  stroke_color: string
+  stroke_width: number
+  stroke_opacity_pct: number
+  shadow_color: string
+  shadow_opacity_pct: number
+  shadow_blur: number
+  shadow_offset_x: number
+  shadow_offset_y: number
+  bg_color: string
+  bg_opacity_pct: number
+  bg_padding: number
+  alignment: 'left' | 'center' | 'right'
+  anchor: 'left' | 'center' | 'right'
+  line_height: number
+  max_chars_per_line: number
+  safe_width_pct: number
+  safe_height_pct: number
+  x_pct: number
+  y_pct: number
+}
+
+interface WorkbenchEffect {
+  id: string
+  type: string
+  enabled: boolean
+  params?: Record<string, number>
+}
+
+interface WorkbenchItem {
   id: string
   kind: string
   track_id: string
+  track_type?: string
   timeline_start_ms: number
   duration_ms: number
   end_ms: number
   enabled: boolean
   beat_id?: string
   name?: string
+  provenance?: { created_by?: string; updated_by?: string | null }
   asset_id?: string
   asset_name?: string
   asset_type?: string
+  asset_duration_ms?: number | null
+  media_id?: string | null
   source_in_ms?: number
   source_out_ms?: number
   speed?: number
+  speed_curve?: SpeedCurve | null
+  fade_in_ms?: number
+  fade_out_ms?: number
+  volume?: number
+  muted?: boolean
   content?: string
   role?: string
   style?: Record<string, any>
-  provenance?: { created_by?: string; updated_by?: string | null }
+  effects?: WorkbenchEffect[]
 }
 
-interface TimelineTrack {
+interface WorkbenchTrack {
   id: string
   type: string
   name: string
   index: number
+  state?: { muted?: boolean; locked?: boolean; hidden?: boolean; solo?: boolean }
   item_count: number
-  items: TimelineItem[]
+  items: WorkbenchItem[]
 }
 
-interface StoryboardBeat {
-  id: string
-  order: number
-  purpose: string
-  duration_range_ms?: number[]
-  landed_clips?: number
-}
-
-interface TimelineStoryboard {
-  id: string
-  revision: number
+interface WorkbenchAsset {
+  asset_id: string
+  media_id?: string | null
   name: string
-  target_duration_ms: number
-  brief?: string
-  beats?: StoryboardBeat[]
+  type: string
+  duration_ms?: number | null
+  analysis_status?: string
 }
 
-interface EditingProjection {
+interface WorkbenchState {
   project_id: string
   name: string
   revision: number
@@ -63,16 +146,30 @@ interface EditingProjection {
   is_draft: boolean
   draft_id: string | null
   duration_ms: number
+  orientation: string
+  agent_busy: boolean
+  locked: boolean
+  lock_reason?: string | null
+  can_undo: boolean
+  can_redo: boolean
+  undo_count: number
+  redo_count: number
+  active_draft_id?: string | null
+  builtin_bgm_asset_id: string
+  filter_catalog?: FilterCatalogEntry[]
+  text_style_presets?: TextStylePreset[]
+  speed_curve_presets?: SpeedPreset[]
   sequence: {
     id: string
     name: string
     revision: number
     duration_ms: number
     locked: boolean
-    storyboard: TimelineStoryboard | null
-    tracks: TimelineTrack[]
+    tracks: WorkbenchTrack[]
+    storyboard?: any
+    format?: any
   } | null
-  assets: { asset_id: string; media_id?: string | null; name: string; type: string; duration_ms: number | null; analysis_status: string }[]
+  assets: WorkbenchAsset[]
   counts: { video_clips: number; audio_clips: number; text_items: number; items: number }
 }
 
@@ -81,7 +178,6 @@ interface AgentMessage {
   role: string
   text: string
   structured?: Record<string, any>
-  artifact_ids?: string[]
   created_at: string
 }
 
@@ -101,7 +197,6 @@ interface AgentEvent {
   from_state?: string
   to_state?: string
   payload?: Record<string, any>
-  at?: string
 }
 
 interface RenderJob {
@@ -110,57 +205,118 @@ interface RenderJob {
   status: string
   progress: number
   message: string
-  options?: { bgm?: boolean; subtitles?: boolean }
-  output_path?: string | null
+  draft_id?: string | null
   file_url?: string | null
   file_size_bytes?: number | null
   duration_ms?: number | null
   width?: number | null
   height?: number | null
-  video_mime_type?: string | null
-  audio_mime_type?: string | null
   video_encoder?: string | null
   audio_encoder?: string | null
   error?: string | null
   error_code?: string | null
   warnings?: string[]
   created_at: string
-  started_at?: string | null
   finished_at?: string | null
 }
 
-interface CompatCheckResponse {
-  available: boolean
-  result: {
-    ok: boolean
-    device?: string
-    sdk?: number
-    release?: string
-    width?: number
-    height?: number
-    error?: string | null
-    at?: string
-  } | null
+interface TrimState {
+  itemId: string
+  edge: 'left' | 'right'
+  kind: 'clip' | 'text'
+  trackType: string
+  startX: number
+  origIn: number
+  origOut: number
+  origStart: number
+  origDuration: number
+  origEnd: number
+  speed: number
+  assetDuration: number
+  mainVideo: boolean
+  isImage: boolean
+  prevLimitMs: number
+  nextLimitMs: number | null
+  previewStartMs: number
+  previewDurationMs: number
+  newValue: number
 }
+
+interface ReorderState {
+  itemId: string
+  pointerId: number
+  startX: number
+  startY: number
+  active: boolean
+  beforeOrder: string[]
+  targetIndex: number
+}
+
+interface PinchState {
+  dist: number
+  pxPerSec: number
+  focalTimeMs: number
+  focalX: number
+}
+
+type SheetName = 'ai' | 'export' | 'media' | 'music' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | null
 
 const route = useRoute()
 const router = useRouter()
 const store = useProjectStore()
-
 const projectId = computed(() => String(route.params.projectId || ''))
 const project = computed(() =>
   store.currentProject && store.currentProject.id === projectId.value ? store.currentProject : null,
 )
+const nativeBridge = () => (window as any).SFNative
 
+const wb = ref<WorkbenchState | null>(null)
 const loading = ref(true)
 const loadError = ref('')
 const actionError = ref('')
 const notice = ref('')
 const settings = ref<MobileModelSettings | null>(null)
+const selectedId = ref<string | null>(null)
+const opBusy = ref(false)
+const draftBusy = ref(false)
+const activeSheet = ref<SheetName>(null)
+const sheetRef = ref<HTMLElement | null>(null)
+const sheetBodyRef = ref<HTMLElement | null>(null)
+const sheetViewportHeight = ref(typeof window !== 'undefined' ? window.innerHeight : 800)
+const sheetViewportTop = ref(0)
+const sheetDragOffset = ref(0)
 
-const projection = ref<EditingProjection | null>(null)
-const draftId = ref<string | null>(null)
-const sessionActiveDraft = ref<string | null>(null)
+const previewHostRef = ref<HTMLDivElement | null>(null)
+const viewportRef = ref<HTMLDivElement | null>(null)
+const scrollRef = ref<HTMLDivElement | null>(null)
+const currentMs = ref(0)
+const playing = ref(false)
+const previewAttached = ref(false)
+const previewError = ref('')
+const pxPerSec = ref(52)
+const scrollLeft = ref(0)
+const viewportWidth = ref(360)
+const snapGuideMs = ref<number | null>(null)
+const trimState = ref<TrimState | null>(null)
+const reorderingId = ref<string | null>(null)
+const reorderTargetIndex = ref<number | null>(null)
+
+const textEdit = ref({ itemId: '', content: '', startSec: 0, endSec: 3 })
+const speedDraft = ref(1)
+const speedMode = ref<'uniform' | 'curve'>('uniform')
+const speedCurveDraft = ref<SpeedCurve | null>(null)
+const speedPointIndex = ref(0)
+let speedDragIndex: number | null = null
+const volumeDraft = ref(100)
+const mutedDraft = ref(false)
+const editingItemId = ref('')
+const filterDraft = ref<Record<string, Record<string, number>>>({})
+const textStyleEdit = ref<{ itemId: string; presetId: string | null; draft: TextStyleDraft }>({
+  itemId: '',
+  presetId: null,
+  draft: defaultTextStyleDraft(),
+})
+
 const sessionId = ref('')
 const messages = ref<AgentMessage[]>([])
 const inputText = ref('')
@@ -168,23 +324,41 @@ const sending = ref(false)
 const turn = ref<AgentTurn | null>(null)
 const steps = ref<AgentEvent[]>([])
 const lastSeq = ref(0)
-const draftBusy = ref(false)
-const bgmEnabled = ref(true)
+
 const renderJob = ref<RenderJob | null>(null)
 const renderError = ref('')
 const renderBusy = ref(false)
-const compatCheck = ref<CompatCheckResponse | null>(null)
-const fallbackOpen = ref(false)
-const fallbackPlaying = ref(false)
-const fallbackClipIndex = ref(0)
-const fallbackGlobalMs = ref(0)
-const fallbackVideo = ref<HTMLVideoElement | null>(null)
-const fallbackAudio = ref<HTMLAudioElement | null>(null)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let polling = false
 let renderPollTimer: ReturnType<typeof setInterval> | null = null
 let renderPolling = false
+let previewPlayTimer: ReturnType<typeof setInterval> | null = null
+let previewWatchTimer: ReturnType<typeof setInterval> | null = null
+let playbackRaf: number | null = null
+let playAnchorPosMs = 0
+let playAnchorPerfMs = 0
+let lastPlaybackUiSyncMs = 0
+const PLAYBACK_SYNC_MS = 100
+const PLAYBACK_UI_SYNC_MS = 100
+let rebuildTimer: ReturnType<typeof setTimeout> | null = null
+let scrubTimer: ReturnType<typeof setTimeout> | null = null
+let endScrubTimer: ReturnType<typeof setTimeout> | null = null
+let scrollRaf: number | null = null
+let scrollRafValue = 0
+let programmaticScroll = false
+let programmaticTimer: ReturnType<typeof setTimeout> | null = null
+let pendingSeekMs: number | null = null
+let seekRaf: number | null = null
+let longPressTimer: ReturnType<typeof setTimeout> | null = null
+let resizeTimer: ReturnType<typeof setTimeout> | null = null
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
+let suppressClickUntil = 0
+let reorderState: ReorderState | null = null
+let pinchState: PinchState | null = null
+let resizeObserver: ResizeObserver | null = null
+let sheetDragStartY = 0
+let sheetDragPointerId: number | null = null
 
 const suggestions = [
   '按分析结果剪一个 15 秒左右的成片，并加上字幕',
@@ -192,22 +366,67 @@ const suggestions = [
   '删掉第一个片段',
 ]
 
-const missingAgentPurposes = computed(() => {
-  if (!settings.value) return []
-  return settings.value.purposes.filter((p) => ['director', 'editor'].includes(p.purpose) && !p.configured).map((p) => p.label)
+const tracks = computed<WorkbenchTrack[]>(() => wb.value?.sequence?.tracks ?? [])
+const trackRank = (type: string) => (type === 'video' ? 0 : type === 'audio' ? 2 : 1)
+const orderedTracks = computed(() =>
+  [...tracks.value].sort((a, b) => trackRank(a.type) - trackRank(b.type) || a.index - b.index),
+)
+const videoTrack = computed(() => tracks.value.find((t) => t.type === 'video') ?? null)
+const textTracks = computed(() => tracks.value.filter((t) => t.type === 'subtitle' || t.type === 'overlay'))
+const videoItems = computed(() => videoTrack.value?.items ?? [])
+const textItems = computed(() => textTracks.value.flatMap((t) => t.items))
+const allItems = computed(() => tracks.value.flatMap((t) => t.items))
+const selectedItem = computed(() => allItems.value.find((i) => i.id === selectedId.value) ?? null)
+const mediaAssets = computed(() => (wb.value?.assets ?? []).filter((a) => a.type === 'video' || a.type === 'image'))
+const audioAssets = computed(() => (wb.value?.assets ?? []).filter((a) => a.type === 'audio'))
+const hasVideoClips = computed(() => videoItems.value.some((i) => i.kind === 'clip' && i.enabled))
+const durationMs = computed(() => Math.max(0, wb.value?.duration_ms ?? 0))
+const timelineMs = computed(() => Math.max(1000, durationMs.value))
+const pxPerMs = computed(() => pxPerSec.value / 1000)
+const sidePad = computed(() => viewportWidth.value / 2)
+const contentWidthPx = computed(() => viewportWidth.value + timelineMs.value * pxPerMs.value)
+const visibleStartMs = computed(() => Math.max(0, (scrollLeft.value - sidePad.value) / pxPerMs.value))
+const visibleEndMs = computed(() => Math.min(timelineMs.value, (scrollLeft.value + viewportWidth.value - sidePad.value) / pxPerMs.value))
+const TICK_STEPS = [100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000]
+const tickStepMs = computed(() => TICK_STEPS.find((s) => s * pxPerMs.value >= 58) ?? 600000)
+const ticks = computed(() => {
+  const step = tickStepMs.value
+  const result: { ms: number; left: number; label: string }[] = []
+  const start = Math.max(0, Math.floor(visibleStartMs.value / step) * step)
+  const end = Math.min(timelineMs.value, visibleEndMs.value)
+  for (let t = start; t <= end + step && result.length < 90; t += step) {
+    if (t > timelineMs.value + step) break
+    result.push({ ms: t, left: sidePad.value + t * pxPerMs.value, label: rulerLabel(t, step) })
+  }
+  return result
+})
+const snapGuideLeftPx = computed<number | null>(() => {
+  if (snapGuideMs.value === null) return null
+  const x = sidePad.value + snapGuideMs.value * pxPerMs.value - scrollLeft.value
+  return x >= 0 && x <= viewportWidth.value ? x : null
 })
 
 const turnActive = computed(() => !!turn.value && ['queued', 'running'].includes(turn.value.status))
-const busy = computed(() => sending.value || turnActive.value)
-
-const tracksWithItems = computed(() =>
-  (projection.value?.sequence?.tracks ?? []).filter((track) => (track.items?.length ?? 0) > 0),
-)
-const videoTrack = computed(() => projection.value?.sequence?.tracks?.find((t) => t.type === 'video') ?? null)
-const subtitleTrack = computed(() => projection.value?.sequence?.tracks?.find((t) => t.type === 'subtitle') ?? null)
-const timelineDuration = computed(() => Math.max(1, projection.value?.duration_ms ?? 0))
-const hasTimeline = computed(() => (projection.value?.counts?.items ?? 0) > 0)
 const renderActive = computed(() => !!renderJob.value && ['queued', 'running'].includes(renderJob.value.status))
+const editLocked = computed(() => !!(wb.value?.locked || wb.value?.agent_busy || turnActive.value || renderActive.value))
+const canEditNow = computed(() => !editLocked.value && !opBusy.value && !!wb.value)
+const lockMessage = computed(() => {
+  if (wb.value?.locked || wb.value?.agent_busy) return wb.value?.lock_reason || 'AI 导演/剪辑正在执行，手动编辑已锁定'
+  if (turnActive.value) return 'AI 导演/剪辑正在执行，手动编辑已锁定'
+  if (renderActive.value) return '正在导出，编辑已暂时锁定'
+  return ''
+})
+const canSplitSelected = computed(() => {
+  const item = selectedItem.value
+  if (!item || item.kind !== 'clip') return false
+  const t = Math.round(currentMs.value)
+  return t > item.timeline_start_ms + 25 && t < item.timeline_start_ms + item.duration_ms - 25
+})
+const renderFileUrl = computed(() => {
+  const job = renderJob.value
+  if (!job || job.status !== 'succeeded' || !job.file_url) return ''
+  return `${job.file_url}?v=${encodeURIComponent(job.finished_at || job.render_id)}`
+})
 const renderStatusLabel = computed(() => {
   const status = renderJob.value?.status || ''
   if (status === 'queued') return '排队中'
@@ -217,31 +436,57 @@ const renderStatusLabel = computed(() => {
   if (status === 'cancelled') return '已取消'
   return status
 })
-const renderFileUrl = computed(() => {
-  const job = renderJob.value
-  if (!job || job.status !== 'succeeded' || !job.file_url) return ''
-  return `${job.file_url}?v=${encodeURIComponent(job.finished_at || job.render_id)}`
+const sheetTitle = computed(() => {
+  switch (activeSheet.value) {
+    case 'ai':
+      return 'AI 导演 / 剪辑'
+    case 'export':
+      return '导出 720p'
+    case 'media':
+      return '添加素材到主轨'
+    case 'music':
+      return '添加音乐 / BGM'
+    case 'text':
+      return '编辑文字'
+    case 'text-style':
+      return '文字样式'
+    case 'speed':
+      return '变速'
+    case 'volume':
+      return '音量 / 静音'
+    case 'filter':
+      return '滤镜与调色'
+    default:
+      return ''
+  }
 })
-const mediaIdByAsset = computed<Record<string, string>>(() => {
-  const map: Record<string, string> = {}
-  projection.value?.assets?.forEach((asset) => {
-    if (asset.media_id) map[asset.asset_id] = asset.media_id
-  })
-  return map
+const filterCatalog = computed<FilterCatalogEntry[]>(() => wb.value?.filter_catalog ?? [])
+const textStylePresets = computed<TextStylePreset[]>(() => wb.value?.text_style_presets ?? [])
+function filterSpecOf(type: string): FilterCatalogEntry | null {
+  return filterCatalog.value.find((spec) => spec.type === type) ?? null
+}
+const selectedFilterEffects = computed<WorkbenchEffect[]>(() => {
+  const item = selectedItem.value
+  if (!item || item.kind !== 'clip' || item.track_type !== 'video') return []
+  return Array.isArray(item.effects) ? item.effects : []
 })
-const fallbackClips = computed(() =>
-  (videoTrack.value?.items ?? []).filter(
-    (item) => item.kind === 'clip' && item.enabled && item.asset_id && item.asset_type !== 'image',
-  ),
-)
-const fallbackSubtitle = computed(() => {
-  if (!fallbackOpen.value) return null
-  const items = subtitleTrack.value?.items ?? []
-  const ms = fallbackGlobalMs.value
-  return items.find((item) => ms >= item.timeline_start_ms && ms < item.timeline_start_ms + item.duration_ms) || null
+const addableFilters = computed<FilterCatalogEntry[]>(() => {
+  const existing = new Set(selectedFilterEffects.value.map((effect) => effect.type))
+  return filterCatalog.value.filter((spec) => !existing.has(spec.type))
 })
-const storyboard = computed(() => projection.value?.sequence?.storyboard ?? null)
-const activeDraftId = computed(() => draftId.value || sessionActiveDraft.value || '')
+const sheetMaskStyle = computed(() => ({
+  top: Math.max(0, sheetViewportTop.value) + 'px',
+  height: Math.max(0, sheetViewportHeight.value) + 'px',
+}))
+const sheetStyle = computed(() => {
+  const vh = Math.max(1, sheetViewportHeight.value)
+  const isCompact = activeSheet.value === 'filter' || activeSheet.value === 'text-style' || activeSheet.value === 'speed'
+  return {
+    // Filter/style/speed sheets stay below the preview host so the live native preview remains visible above them.
+    maxHeight: Math.round(isCompact ? Math.min(vh * 0.42, 380) : Math.min(vh * 0.82, 680)) + 'px',
+    transform: sheetDragOffset.value > 0 ? 'translateY(' + sheetDragOffset.value + 'px)' : undefined,
+  }
+})
 
 function formatClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000))
@@ -250,98 +495,29 @@ function formatClock(ms: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
 }
 
-function formatSeconds(ms: number): string {
-  return `${(ms / 1000).toFixed(1)} 秒`
+function rulerLabel(ms: number, step: number): string {
+  if (step < 1000) return `${(ms / 1000).toFixed(1)}s`
+  return formatClock(ms)
 }
 
-function itemPosition(item: TimelineItem) {
-  const total = timelineDuration.value
-  return {
-    left: `${Math.min(99, (item.timeline_start_ms / total) * 100)}%`,
-    width: `${Math.max(1.5, Math.min(100, (item.duration_ms / total) * 100))}%`,
+function formatBytes(bytes: number): string {
+  if (!bytes) return '0 B'
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024).toFixed(0)} KB`
+}
+
+function clampTime(ms: number): number {
+  return Math.max(0, Math.min(Math.max(0, durationMs.value), ms))
+}
+
+function errText(error: unknown): string {
+  const anyError = error as any
+  const detail = anyError?.response?.data?.detail
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string') {
+    return detail.code ? `${detail.message}` : detail.message
   }
-}
-
-function trackTypeLabel(type: string): string {
-  if (type === 'video') return '视频轨'
-  if (type === 'audio') return '音频轨'
-  if (type === 'subtitle') return '字幕轨'
-  return '叠加轨'
-}
-
-function roleLabel(role: string): string {
-  return role === 'user' ? '你' : '导演'
-}
-
-function turnStatusText(current: AgentTurn | null): string {
-  if (!current) return ''
-  if (current.status === 'queued') return '排队中…'
-  if (current.status === 'running') {
-    return current.stage === 'editor' ? '剪辑执行中…' : '导演思考中…'
-  }
-  if (current.status === 'completed') return '已完成'
-  if (current.status === 'failed') return '失败'
-  if (current.status === 'cancelled') return '已取消'
-  return current.status
-}
-
-function kindLabel(kind: string): string {
-  if (kind === 'storyboard') return '故事板'
-  if (kind === 'shot_list') return '镜头表'
-  if (kind === 'instruction') return '修改指令'
-  return kind || '产物'
-}
-
-function stageLabel(stage: unknown): string {
-  if (stage === 'first_cut') return '粗剪'
-  if (stage === 'instruction') return '局部修改'
-  if (stage === 'director') return '导演'
-  if (stage === 'editor') return '剪辑'
-  return String(stage || '')
-}
-
-function eventText(ev: AgentEvent): string {
-  const p = ev.payload || {}
-  switch (ev.event) {
-    case 'turn.started':
-      return '开始处理你的消息'
-    case 'director.step':
-      return `导演第 ${p.step ?? '?'} 步：${p.action === 'tool' ? `调用 ${p.tool || '工具'}` : p.action === 'emit' ? `产出 ${p.tool || '产物'}` : p.action || '决策'}${p.reason ? `（${p.reason}）` : ''}`
-    case 'director.tool':
-      return `导演调用 ${p.tool || '工具'} · ${p.ok ? '成功' : '失败'}`
-    case 'director.emit_invalid':
-      return `导演产物未通过校验：${p.message || p.code || ''}`
-    case 'artifact.created':
-      return `导演产出${kindLabel(String(p.kind || ''))}：${p.human_summary || ''}`
-    case 'draft.storyboard_attached':
-      return `故事板已写入草稿（${p.beats ?? 0} 个段落）`
-    case 'editor.stage.started':
-      return `剪辑开始：${stageLabel(p.stage)}`
-    case 'editor.step':
-      return `剪辑第 ${p.step ?? '?'} 步：${p.action === 'tool' ? `调用 ${p.tool || '工具'}` : p.action || '决策'}${p.reason ? `（${p.reason}）` : ''}`
-    case 'editor.tool':
-      return `剪辑调用 ${p.tool || '工具'} · ${p.ok ? '成功' : '失败'}`
-    case 'editor.tool_error':
-      return `剪辑工具报错：${p.message || p.code || ''}`
-    case 'draft.updated':
-      return `草稿已更新（第 ${p.revision ?? '?'} 版）`
-    case 'editor.stage.report':
-      return `剪辑阶段报告：${p.summary || '已完成'}`
-    case 'subtitles.generated':
-      return `按分析台词生成字幕 ${p.created ?? 0} 条（跳过 ${p.skipped ?? 0} 条）`
-    case 'draft.ready':
-      return `草稿就绪：${p.summary || ''}`
-    case 'turn.completed':
-      return '任务完成'
-    case 'turn.failed':
-      return `任务失败：${p.error_message || p.error_code || ''}`
-    case 'turn.cancel_requested':
-      return '已请求取消'
-    case 'turn.cancelled':
-      return '任务已取消'
-    default:
-      return ev.event
-  }
+  if (typeof detail === 'string' && detail.trim()) return detail
+  return extractErrorMessage(error)
 }
 
 async function apiGet<T>(url: string): Promise<T> {
@@ -354,11 +530,1701 @@ async function apiPost<T>(url: string, body?: unknown): Promise<T> {
   return data
 }
 
-function stopPolling() {
-  if (pollTimer !== null) {
-    clearInterval(pollTimer)
-    pollTimer = null
+function showNotice(message: string) {
+  notice.value = message
+  if (noticeTimer) clearTimeout(noticeTimer)
+  noticeTimer = setTimeout(() => {
+    notice.value = ''
+  }, 2800)
+}
+
+// --- workbench state ----------------------------------------------------------------------
+
+function applyWorkbench(next: WorkbenchState) {
+  wb.value = next
+  if (selectedId.value && !next.sequence?.tracks?.some((t) => t.items.some((i) => i.id === selectedId.value))) {
+    selectedId.value = null
   }
+  if (activeSheet.value === 'filter') syncFilterDraft()
+  const max = Math.max(0, next.duration_ms)
+  if (currentMs.value > max) currentMs.value = max
+  void nextTick(() => {
+    measureViewport()
+    if (!playing.value) alignScrollTo(currentMs.value)
+    if (previewAttached.value) previewUpdateRect()
+  })
+  schedulePreviewRebuild()
+}
+
+async function loadWorkbench(): Promise<boolean> {
+  if (!projectId.value) return false
+  try {
+    const state = await apiGet<WorkbenchState>(`/projects/${encodeURIComponent(projectId.value)}/workbench`)
+    applyWorkbench(state)
+    loadError.value = ''
+    return true
+  } catch (error) {
+    loadError.value = errText(error)
+    return false
+  }
+}
+
+async function applyOp(op: string, extra: Record<string, any> = {}): Promise<boolean> {
+  if (!wb.value || opBusy.value) return false
+  if (op !== 'undo' && op !== 'redo' && editLocked.value) {
+    actionError.value = lockMessage.value || '当前已锁定，无法编辑'
+    return false
+  }
+  if ((op === 'undo' || op === 'redo') && editLocked.value) {
+    actionError.value = lockMessage.value || '当前已锁定，无法编辑'
+    return false
+  }
+  opBusy.value = true
+  actionError.value = ''
+  try {
+    pausePlayback()
+    const body: Record<string, any> = { op, ...extra }
+    if (wb.value.draft_id) body.draft_id = wb.value.draft_id
+    const next = await apiPost<WorkbenchState>(`/projects/${encodeURIComponent(projectId.value)}/editing/ops`, body)
+    applyWorkbench(next)
+    return true
+  } catch (error) {
+    actionError.value = errText(error)
+    void loadWorkbench()
+    return false
+  } finally {
+    opBusy.value = false
+  }
+}
+
+// --- preview native bridge ---------------------------------------------------------------
+
+function parsePreviewState(): any | null {
+  try {
+    const raw = nativeBridge()?.previewGetState?.()
+    if (!raw) return null
+    return JSON.parse(String(raw))
+  } catch {
+    return null
+  }
+}
+
+function handlePreviewProblem(message: string) {
+  previewError.value = message || '预览失败'
+  stopPreviewTimers()
+  playing.value = false
+  if (previewAttached.value) {
+    nativeBridge()?.detachPreview?.()
+    previewAttached.value = false
+  }
+}
+
+function readPreviewState() {
+  const st = parsePreviewState()
+  if (st && st.error) handlePreviewProblem(String(st.error))
+  return st
+}
+
+function stopPlaybackRaf() {
+  if (playbackRaf !== null) {
+    cancelAnimationFrame(playbackRaf)
+    playbackRaf = null
+  }
+}
+
+function playbackLivePosition(now = performance.now()): number {
+  if (!playing.value) return currentMs.value
+  return clampTime(playAnchorPosMs + Math.max(0, now - playAnchorPerfMs))
+}
+
+function syncPlaybackClock(st: any, now: number) {
+  if (!st || typeof st.positionMs !== 'number') return
+  const rawPos = Number(st.positionMs) || 0
+  const age = st.isPlaying ? Math.max(0, Number(st.positionAgeMs) || 0) : 0
+  playAnchorPosMs = clampTime(rawPos + age)
+  playAnchorPerfMs = now
+}
+
+// Drives the centered timeline continuously from the last native clock anchor. The native side
+// only publishes its position every ~80ms, so the rAF loop extrapolates between samples and
+// re-anchors on every poll; Vue reactive state is refreshed at 10Hz so the 60fps scroll never
+// re-renders the whole workbench.
+function startPlaybackRaf() {
+  if (playbackRaf !== null) return
+  const tick = (now: number) => {
+    playbackRaf = null
+    if (!playing.value) return
+    const pos = playbackLivePosition(now)
+    const el = scrollRef.value
+    if (el) {
+      const target = Math.max(0, Math.min(maxScroll(), pos * pxPerMs.value))
+      if (Math.abs(el.scrollLeft - target) > 0.01) el.scrollLeft = target
+    }
+    if (now - lastPlaybackUiSyncMs >= PLAYBACK_UI_SYNC_MS) {
+      lastPlaybackUiSyncMs = now
+      currentMs.value = pos
+      if (el) scrollLeft.value = el.scrollLeft
+    }
+    playbackRaf = requestAnimationFrame(tick)
+  }
+  playbackRaf = requestAnimationFrame(tick)
+}
+
+function startPreviewPolling() {
+  stopPreviewTimers()
+  const now = performance.now()
+  syncPlaybackClock(readPreviewState(), now)
+  lastPlaybackUiSyncMs = now
+  startPlaybackRaf()
+  previewPlayTimer = setInterval(() => {
+    if (!playing.value) return
+    const sampleNow = performance.now()
+    const st = readPreviewState()
+    if (!st) return
+    if (st.stateName === 'ENDED' || (st.durationMs > 0 && st.positionMs >= st.durationMs - 40 && !st.isPlaying)) {
+      playing.value = false
+      stopPreviewTimers()
+      const endPos = Number(st.durationMs) > 0 ? Number(st.durationMs) : currentMs.value
+      setPlayhead(clampTime(endPos))
+      startPreviewWatch()
+      return
+    }
+    syncPlaybackClock(st, sampleNow)
+  }, PLAYBACK_SYNC_MS)
+}
+
+function startPreviewWatch() {
+  if (previewWatchTimer) clearInterval(previewWatchTimer)
+  previewWatchTimer = setInterval(() => {
+    if (!previewAttached.value || playing.value) return
+    const st = readPreviewState()
+    if (st && st.durationMs > 0 && durationMs.value === 0) {
+      // state only; playhead driven by user/timeline
+    }
+  }, 500)
+}
+
+function stopPreviewTimers() {
+  if (previewPlayTimer) clearInterval(previewPlayTimer)
+  previewPlayTimer = null
+  if (previewWatchTimer) clearInterval(previewWatchTimer)
+  previewWatchTimer = null
+  stopPlaybackRaf()
+}
+
+function measureViewport() {
+  const el = scrollRef.value
+  if (!el) return
+  const w = el.clientWidth
+  if (w > 0 && Math.abs(w - viewportWidth.value) > 0.5) {
+    const oldCenterMs = currentMs.value
+    viewportWidth.value = w
+    void nextTick(() => alignScrollTo(oldCenterMs))
+  }
+}
+
+function measurePreviewRect(): { left: number; top: number; width: number; height: number } | null {
+  const el = previewHostRef.value
+  if (!el) return null
+  const r = el.getBoundingClientRect()
+  if (r.width < 20 || r.height < 20) return null
+  return { left: r.left, top: r.top, width: r.width, height: r.height }
+}
+
+function stopPreviewTimersAndDetach() {
+  stopPreviewTimers()
+  playing.value = false
+  try {
+    nativeBridge()?.detachPreview?.()
+  } catch {
+    // ignore
+  }
+  previewAttached.value = false
+}
+
+function sheetBlocksPreview(): boolean {
+  return !!activeSheet.value && activeSheet.value !== 'filter' && activeSheet.value !== 'text-style' && activeSheet.value !== 'speed'
+}
+
+function attachPreviewNow() {
+  if (sheetBlocksPreview() || !wb.value) return
+  const bridge = nativeBridge()
+  if (!bridge || typeof bridge.attachPreview !== 'function') {
+    previewError.value = '当前环境不支持原生预览'
+    return
+  }
+  const rect = measurePreviewRect()
+  if (!rect) return
+  previewError.value = ''
+  try {
+    bridge.attachPreview(projectId.value, wb.value.draft_id || '', Math.round(currentMs.value), rect.left, rect.top, rect.width, rect.height)
+    previewAttached.value = true
+    startPreviewWatch()
+    setTimeout(() => {
+      if (previewAttached.value && !activeSheet.value) readPreviewState()
+    }, 700)
+  } catch (error) {
+    previewError.value = '启动预览失败'
+  }
+}
+
+function syncPreviewAttachment(force = false) {
+  if (!wb.value) return
+  if (sheetBlocksPreview()) {
+    if (previewAttached.value) stopPreviewTimersAndDetach()
+    return
+  }
+  if (force && previewAttached.value) stopPreviewTimersAndDetach()
+  if (!previewAttached.value) {
+    void nextTick(() => attachPreviewNow())
+  } else {
+    schedulePreviewRebuild(0)
+  }
+}
+
+function schedulePreviewRebuild(delay = 220) {
+  if (rebuildTimer) clearTimeout(rebuildTimer)
+  rebuildTimer = setTimeout(() => {
+    rebuildTimer = null
+    if (!previewAttached.value || !wb.value || sheetBlocksPreview()) return
+    try {
+      nativeBridge()?.previewRebuild?.(projectId.value, wb.value.draft_id || '', Math.round(currentMs.value))
+    } catch {
+      // native will report error through state
+    }
+  }, delay)
+}
+
+function retryPreview() {
+  previewError.value = ''
+  if (activeSheet.value) {
+    closeSheet()
+    return
+  }
+  stopPreviewTimersAndDetach()
+  void nextTick(() => attachPreviewNow())
+}
+
+function previewUpdateRect() {
+  if (!previewAttached.value) return
+  const rect = measurePreviewRect()
+  if (!rect) return
+  try {
+    nativeBridge()?.updatePreviewRect?.(rect.left, rect.top, rect.width, rect.height)
+  } catch {
+    // ignore
+  }
+}
+
+// --- playback / scroll -------------------------------------------------------------------
+
+function maxScroll(): number {
+  const el = scrollRef.value
+  if (!el) return 0
+  return Math.max(0, el.scrollWidth - el.clientWidth)
+}
+
+function alignScrollTo(ms: number) {
+  const el = scrollRef.value
+  if (!el) return
+  const target = Math.max(0, Math.min(maxScroll(), ms * pxPerMs.value))
+  programmaticScroll = true
+  if (Math.abs(el.scrollLeft - target) > 0.5) el.scrollLeft = target
+  scrollLeft.value = el.scrollLeft
+  if (programmaticTimer) clearTimeout(programmaticTimer)
+  programmaticTimer = setTimeout(() => {
+    programmaticScroll = false
+  }, 90)
+}
+
+function setPlayhead(ms: number, scroll = true) {
+  currentMs.value = clampTime(ms)
+  if (scroll) alignScrollTo(currentMs.value)
+}
+
+function startPlaying() {
+  if (!hasVideoClips.value || !previewAttached.value) return
+  try {
+    const now = performance.now()
+    playAnchorPosMs = currentMs.value
+    playAnchorPerfMs = now
+    lastPlaybackUiSyncMs = now
+    nativeBridge()?.previewPlay?.()
+    playing.value = true
+    startPreviewPolling()
+  } catch {
+    previewError.value = '播放失败'
+  }
+}
+
+function pausePlayback(seekBack = true) {
+  const wasPlaying = playing.value
+  const stopAt = wasPlaying ? playbackLivePosition(performance.now()) : currentMs.value
+  try {
+    nativeBridge()?.previewPause?.()
+  } catch {
+    // ignore
+  }
+  playing.value = false
+  stopPreviewTimers()
+  if (previewAttached.value) startPreviewWatch()
+  if (wasPlaying && seekBack) {
+    const st = parsePreviewState()
+    let target = stopAt
+    if (st && typeof st.positionMs === 'number' && !st.error) {
+      const live = Number(st.positionMs) + (st.isPlaying ? Number(st.positionAgeMs || 0) : 0)
+      if (Number.isFinite(live) && Math.abs(live - stopAt) < 300) target = live
+    }
+    setPlayhead(clampTime(target))
+  }
+}
+
+function togglePlay() {
+  if (!hasVideoClips.value) return
+  if (playing.value) {
+    pausePlayback()
+    return
+  }
+  if (!previewAttached.value) {
+    previewError.value = ''
+    attachPreviewNow()
+    setTimeout(() => {
+      if (previewAttached.value) startPlaying()
+    }, 650)
+    return
+  }
+  startPlaying()
+}
+
+function pauseIfPlayingForGesture() {
+  if (playing.value) {
+    pausePlayback(false)
+  }
+}
+
+function scheduleScrub(ms: number) {
+  pendingSeekMs = ms
+  if (seekRaf !== null) return
+  seekRaf = requestAnimationFrame(() => {
+    seekRaf = null
+    const target = pendingSeekMs
+    pendingSeekMs = null
+    if (target === null || !previewAttached.value) return
+    try {
+      nativeBridge()?.previewSeek?.(Math.round(target))
+    } catch {
+      // ignore
+    }
+  })
+}
+
+function endScrubSoon() {
+  if (endScrubTimer) clearTimeout(endScrubTimer)
+  endScrubTimer = setTimeout(() => {
+    endScrubTimer = null
+    if (!previewAttached.value || playing.value || trimState.value) return
+    try {
+      nativeBridge()?.previewSeek?.(Math.round(currentMs.value))
+      nativeBridge()?.previewSetScrubbing?.(false)
+    } catch {
+      // ignore
+    }
+  }, 180)
+}
+
+function onScroll() {
+  const el = scrollRef.value
+  if (!el) return
+  // During playback the rAF loop owns scrollLeft and refreshes reactive state at 10Hz; ignoring
+  // scroll events here avoids a full Vue re-render on every animation frame.
+  if (playing.value) return
+  scrollRafValue = el.scrollLeft
+  if (scrollRaf !== null) return
+  scrollRaf = requestAnimationFrame(() => {
+    scrollRaf = null
+    scrollLeft.value = scrollRafValue
+    if (programmaticScroll || playing.value) return
+    const t = clampTime(scrollRafValue / pxPerMs.value)
+    if (Math.abs(t - currentMs.value) < 1) return
+    currentMs.value = t
+    scheduleScrub(t)
+    endScrubSoon()
+  })
+}
+
+function touchDistance(touches: TouchList): number {
+  if (touches.length < 2) return 0
+  const a = touches[0]
+  const b = touches[1]
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+}
+
+function onScrollTouchStart(ev: TouchEvent) {
+  pauseIfPlayingForGesture()
+  if (ev.touches.length === 2) {
+    const el = scrollRef.value
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const midX = (ev.touches[0].clientX + ev.touches[1].clientX) / 2 - rect.left
+    const contentX = el.scrollLeft + midX
+    const focalTime = (contentX - sidePad.value) / pxPerMs.value
+    pinchState = {
+      dist: Math.max(1, touchDistance(ev.touches)),
+      pxPerSec: pxPerSec.value,
+      focalTimeMs: clampTime(focalTime),
+      focalX: midX,
+    }
+  }
+}
+
+function onScrollTouchMove(ev: TouchEvent) {
+  if (reorderState?.active) {
+    ev.preventDefault()
+    return
+  }
+  if (pinchState && ev.touches.length === 2) {
+    ev.preventDefault()
+    const dist = touchDistance(ev.touches)
+    const scale = dist / Math.max(1, pinchState.dist)
+    const next = Math.max(8, Math.min(360, pinchState.pxPerSec * scale))
+    if (Math.abs(next - pxPerSec.value) > 0.2) {
+      const focal = pinchState.focalTimeMs
+      const focalX = pinchState.focalX
+      pxPerSec.value = next
+      void nextTick(() => {
+        const el = scrollRef.value
+        if (!el) return
+        const target = Math.max(0, Math.min(maxScroll(), sidePad.value + focal * pxPerMs.value - focalX))
+        programmaticScroll = true
+        el.scrollLeft = target
+        scrollLeft.value = el.scrollLeft
+        if (programmaticTimer) clearTimeout(programmaticTimer)
+        programmaticTimer = setTimeout(() => {
+          programmaticScroll = false
+        }, 90)
+      })
+    }
+  }
+}
+
+function onScrollTouchEnd(ev: TouchEvent) {
+  if (ev.touches.length < 2) pinchState = null
+  if (ev.touches.length === 0) {
+    endScrubSoon()
+  }
+}
+
+function zoomBy(factor: number) {
+  const next = Math.max(8, Math.min(360, pxPerSec.value * factor))
+  if (Math.abs(next - pxPerSec.value) < 0.01) return
+  pxPerSec.value = next
+  void nextTick(() => alignScrollTo(currentMs.value))
+}
+
+watch(pxPerSec, () => {
+  snapGuideMs.value = null
+  void nextTick(() => alignScrollTo(currentMs.value))
+})
+
+// --- thumbnails / layout helpers ---------------------------------------------------------
+
+function thumbUrl(assetId: string | undefined, timeMs: number): string {
+  if (!assetId) return ''
+  return `/api/projects/${encodeURIComponent(projectId.value)}/assets/${encodeURIComponent(assetId)}/thumbnail?t_ms=${Math.round(timeMs)}&h=160`
+}
+
+function clipThumbUrls(item: WorkbenchItem): string[] {
+  if (!item.asset_id) return []
+  if (item.asset_type === 'image') return [thumbUrl(item.asset_id, 0)]
+  const widthPx = item.duration_ms * pxPerMs.value
+  const count = Math.max(1, Math.min(8, Math.ceil(widthPx / 72)))
+  const inMs = item.source_in_ms ?? 0
+  const outMs = item.source_out_ms ?? item.duration_ms
+  const urls: string[] = []
+  for (let i = 0; i < count; i++) {
+    const ratio = (i + 0.5) / count
+    urls.push(thumbUrl(item.asset_id, Math.round(inMs + (outMs - inMs) * ratio)))
+  }
+  return urls
+}
+
+function effectiveDuration(item: WorkbenchItem): number {
+  const trim = trimState.value
+  if (trim && trim.itemId === item.id) return trim.previewDurationMs
+  return item.duration_ms
+}
+
+function itemStartForDisplay(item: WorkbenchItem): number {
+  const trim = trimState.value
+  if (trim && trim.itemId === item.id) return trim.previewStartMs
+  return item.timeline_start_ms
+}
+
+function itemLeftPx(item: WorkbenchItem): number {
+  return sidePad.value + itemStartForDisplay(item) * pxPerMs.value
+}
+
+function itemWidthPx(item: WorkbenchItem): number {
+  return Math.max(4, effectiveDuration(item) * pxPerMs.value)
+}
+
+function itemStyle(item: WorkbenchItem) {
+  return {
+    left: `${itemLeftPx(item)}px`,
+    width: `${itemWidthPx(item)}px`,
+  }
+}
+
+function trackShortLabel(track: WorkbenchTrack): string {
+  if (track.name) return track.name.slice(0, 4)
+  if (track.type === 'video') return 'V1'
+  if (track.type === 'audio') return 'A1'
+  if (track.type === 'subtitle') return 'S1'
+  return 'O1'
+}
+
+// --- selection / operations --------------------------------------------------------------
+
+function onItemClick(item: WorkbenchItem) {
+  if (Date.now() < suppressClickUntil) return
+  selectedId.value = item.id
+}
+
+function clearSelection() {
+  selectedId.value = null
+}
+
+function activeItem(): WorkbenchItem | null {
+  return selectedItem.value
+}
+
+async function doSplit() {
+  const item = activeItem()
+  if (!item || item.kind !== 'clip' || !canSplitSelected.value) return
+  await applyOp('split', { item_id: item.id, at_ms: Math.round(currentMs.value) })
+}
+
+async function doDelete() {
+  const item = activeItem()
+  if (!item) return
+  const ok = await applyOp('delete', { item_id: item.id, mode: 'ripple' })
+  if (ok) selectedId.value = null
+}
+
+async function doDuplicate() {
+  const item = activeItem()
+  if (!item) return
+  const before = new Set(allItems.value.map((i) => i.id))
+  const ok = await applyOp('duplicate', { item_id: item.id })
+  if (ok) {
+    const added = allItems.value.find((i) => !before.has(i.id))
+    if (added) selectedId.value = added.id
+  }
+}
+
+const speedEditingItem = computed(() => {
+  const id = editingItemId.value
+  if (!id) return null
+  return allItems.value.find((i) => i.id === id) ?? null
+})
+const speedSourceDurationMs = computed(() => {
+  const item = speedEditingItem.value
+  if (!item) return 0
+  const outMs = item.source_out_ms ?? item.duration_ms ?? 0
+  const inMs = item.source_in_ms ?? 0
+  return Math.max(0, outMs - inMs)
+})
+const speedDraftValue = computed(() => {
+  const value = Number(speedDraft.value)
+  return Number.isFinite(value) ? clampBaseSpeed(value) : 1
+})
+const speedActiveCurve = computed<SpeedCurve | null>(() =>
+  speedMode.value === 'curve' ? speedCurveDraft.value : null,
+)
+const speedDraftDurationMs = computed(() =>
+  curveDurationMs(speedSourceDurationMs.value, speedDraftValue.value, speedActiveCurve.value),
+)
+const speedCurveAverage = computed(() =>
+  speedCurveDraft.value ? curveArea(speedCurveDraft.value) : 1,
+)
+const speedCurvePoints = computed<SpeedPoint[]>(() => speedCurveDraft.value?.points ?? [])
+const speedSelectedPoint = computed<SpeedPoint | null>(
+  () => speedCurvePoints.value[speedPointIndex.value] ?? null,
+)
+const speedSelectedPointIsEdge = computed(
+  () => speedPointIndex.value <= 0 || speedPointIndex.value >= speedCurvePoints.value.length - 1,
+)
+const speedSelectedPointIsLast = computed(
+  () => speedPointIndex.value === speedCurvePoints.value.length - 1,
+)
+const speedRealtimeHint = computed(() => realtimeSpeedHint(speedDraftValue.value, speedActiveCurve.value))
+const speedEasingOptions = Object.entries(SPEED_EASING_LABELS) as [SpeedEasing, string][]
+
+const SPEED_CHART_WIDTH = 300
+const SPEED_CHART_HEIGHT = 140
+const SPEED_CHART_PAD_X = 18
+const SPEED_CHART_PAD_Y = 16
+const SPEED_CHART_MAX = 10
+
+function speedChartX(at: number): number {
+  return SPEED_CHART_PAD_X + at * (SPEED_CHART_WIDTH - SPEED_CHART_PAD_X * 2)
+}
+function speedChartY(speed: number): number {
+  const clamped = Math.min(SPEED_CHART_MAX, Math.max(SPEED_MIN, speed))
+  const ratio = Math.log(clamped / SPEED_MIN) / Math.log(SPEED_CHART_MAX / SPEED_MIN)
+  return SPEED_CHART_PAD_Y + (1 - ratio) * (SPEED_CHART_HEIGHT - SPEED_CHART_PAD_Y * 2)
+}
+function speedAtFromChartX(x: number): number {
+  return Math.min(1, Math.max(0, (x - SPEED_CHART_PAD_X) / (SPEED_CHART_WIDTH - SPEED_CHART_PAD_X * 2)))
+}
+function speedFromChartY(y: number): number {
+  const ratio = 1 - (y - SPEED_CHART_PAD_Y) / (SPEED_CHART_HEIGHT - SPEED_CHART_PAD_Y * 2)
+  return clampPointSpeed(SPEED_MIN * (SPEED_CHART_MAX / SPEED_MIN) ** ratio)
+}
+const speedRateLabels = computed(() =>
+  [8, 4, 2, 1, 0.5, 0.25, 0.1].map((speed) => ({ speed, y: speedChartY(speed) })),
+)
+const speedChartPath = computed(() => {
+  if (!speedCurveDraft.value) return ''
+  const samples: string[] = []
+  for (let index = 0; index <= 80; index += 1) {
+    const at = index / 80
+    const x = speedChartX(at)
+    const y = speedChartY(speedAt(speedCurveDraft.value, at))
+    samples.push(`${index === 0 ? 'M' : 'L'}${x.toFixed(2)},${y.toFixed(2)}`)
+  }
+  return samples.join(' ')
+})
+
+function openSpeed(item: WorkbenchItem | null) {
+  if (!item) return
+  editingItemId.value = item.id
+  speedDraft.value = clampBaseSpeed(item.speed ?? 1)
+  const curve = cloneCurve(item.speed_curve ?? null)
+  speedCurveDraft.value = curve
+  speedMode.value = curve ? 'curve' : 'uniform'
+  speedPointIndex.value = 0
+  speedDragIndex = null
+  openSheet('speed')
+}
+
+function setSpeedMode(mode: 'uniform' | 'curve') {
+  if (!canEditNow.value) return
+  if (mode === 'curve' && !speedCurveDraft.value) speedCurveDraft.value = defaultSpeedCurve()
+  speedMode.value = mode
+  if (mode === 'curve') {
+    const count = speedCurveDraft.value?.points.length ?? 0
+    if (speedPointIndex.value >= count) speedPointIndex.value = Math.max(0, count - 1)
+  }
+}
+
+function setSpeedPreset(preset: SpeedPreset) {
+  if (!canEditNow.value) return
+  speedCurveDraft.value = cloneCurve(preset.curve) || defaultSpeedCurve()
+  speedMode.value = 'curve'
+  speedPointIndex.value = 0
+}
+
+function resetSpeedCurve() {
+  if (!canEditNow.value) return
+  speedCurveDraft.value = defaultSpeedCurve()
+  speedMode.value = 'curve'
+  speedPointIndex.value = 0
+}
+
+function isSpeedPresetActive(preset: SpeedPreset): boolean {
+  const current = speedCurveDraft.value
+  if (!current || current.points.length !== preset.curve.points.length) return false
+  return current.points.every((point, index) => {
+    const other = preset.curve.points[index]
+    return (
+      Math.abs(point.at - other.at) < 1e-4 &&
+      Math.abs(point.speed - other.speed) < 1e-3 &&
+      point.easing === other.easing
+    )
+  })
+}
+
+function updateSpeedCurvePoint(index: number, patch: Partial<SpeedPoint>) {
+  const curve = speedCurveDraft.value
+  if (!curve || index < 0 || index >= curve.points.length) return
+  speedCurveDraft.value = {
+    ...curve,
+    points: curve.points.map((point, pointIndex) =>
+      pointIndex === index ? { ...point, ...patch } : { ...point },
+    ),
+  }
+}
+
+function setSelectedPointSpeed(value: number) {
+  if (!Number.isFinite(value)) return
+  updateSpeedCurvePoint(speedPointIndex.value, { speed: clampPointSpeed(value) })
+}
+
+function setSelectedPointAtPct(value: number) {
+  const curve = speedCurveDraft.value
+  const index = speedPointIndex.value
+  if (!curve || !Number.isFinite(value) || index <= 0 || index >= curve.points.length - 1) return
+  const previous = curve.points[index - 1]?.at ?? 0
+  const next = curve.points[index + 1]?.at ?? 1
+  const at = Math.min(next - 0.01, Math.max(previous + 0.01, Math.min(0.98, Math.max(0.02, value / 100))))
+  updateSpeedCurvePoint(index, { at: Number(at.toFixed(4)) })
+}
+
+function setSelectedPointEasing(easing: SpeedEasing) {
+  if (speedSelectedPointIsLast.value) return
+  updateSpeedCurvePoint(speedPointIndex.value, { easing })
+}
+
+function addSpeedPointAt(at: number, speedOverride?: number) {
+  if (!canEditNow.value) return
+  const curve = cloneCurve(speedCurveDraft.value) || defaultSpeedCurve()
+  if (curve.points.length >= SPEED_MAX_POINTS_UI) return
+  const clampedAt = Math.min(0.98, Math.max(0.02, at))
+  const next = addCurvePoint(curve, clampedAt)
+  const points = next.points.map((point) => ({ ...point })).sort((a, b) => a.at - b.at)
+  let index = points.findIndex((point) => Math.abs(point.at - clampedAt) < 0.015)
+  if (index < 0) {
+    index = points.reduce(
+      (best, point, pointIndex) =>
+        Math.abs(point.at - clampedAt) < Math.abs(points[best].at - clampedAt) ? pointIndex : best,
+      0,
+    )
+  }
+  if (speedOverride !== undefined) points[index] = { ...points[index], speed: clampPointSpeed(speedOverride) }
+  speedCurveDraft.value = { ...next, points }
+  speedMode.value = 'curve'
+  speedPointIndex.value = index
+}
+
+function addSpeedPoint() {
+  const curve = cloneCurve(speedCurveDraft.value) || defaultSpeedCurve()
+  if (curve.points.length >= SPEED_MAX_POINTS_UI) return
+  const sorted = [...curve.points].sort((a, b) => a.at - b.at)
+  let bestAt = 0.5
+  let bestGap = -1
+  for (let index = 0; index < sorted.length - 1; index += 1) {
+    const gap = sorted[index + 1].at - sorted[index].at
+    if (gap > bestGap) {
+      bestGap = gap
+      bestAt = (sorted[index].at + sorted[index + 1].at) / 2
+    }
+  }
+  if (bestGap < 0.02) return
+  addSpeedPointAt(bestAt)
+}
+
+function removeSpeedPoint() {
+  const curve = cloneCurve(speedCurveDraft.value)
+  if (!curve) return
+  const next = removeCurvePoint(curve, speedPointIndex.value)
+  if (next === curve) return
+  speedCurveDraft.value = next
+  speedPointIndex.value = Math.max(0, Math.min(speedPointIndex.value - 1, next.points.length - 1))
+}
+
+function beginSpeedPointDrag(index: number, event: PointerEvent) {
+  if (!canEditNow.value) return
+  event.stopPropagation()
+  event.preventDefault()
+  speedPointIndex.value = index
+  speedDragIndex = index
+  const svg = (event.currentTarget as SVGElement).ownerSVGElement
+  try {
+    svg?.setPointerCapture?.(event.pointerId)
+  } catch {
+    // ignore
+  }
+}
+
+function onSpeedChartPointerMove(event: PointerEvent) {
+  if (speedDragIndex === null || !speedCurveDraft.value || !canEditNow.value) return
+  const svg = event.currentTarget as SVGSVGElement | null
+  if (!svg) return
+  const bounds = svg.getBoundingClientRect()
+  if (bounds.width <= 0 || bounds.height <= 0) return
+  const x = ((event.clientX - bounds.left) / bounds.width) * SPEED_CHART_WIDTH
+  const y = ((event.clientY - bounds.top) / bounds.height) * SPEED_CHART_HEIGHT
+  const index = speedDragIndex
+  const curve = speedCurveDraft.value
+  const point = curve.points[index]
+  if (!point) return
+  let at = speedAtFromChartX(x)
+  if (index === 0) at = 0
+  else if (index === curve.points.length - 1) at = 1
+  else {
+    const previous = curve.points[index - 1]?.at ?? 0
+    const next = curve.points[index + 1]?.at ?? 1
+    at = Math.min(next - 0.01, Math.max(previous + 0.01, at))
+  }
+  updateSpeedCurvePoint(index, {
+    at: Number(at.toFixed(4)),
+    speed: clampPointSpeed(speedFromChartY(y)),
+  })
+}
+
+function endSpeedPointDrag() {
+  speedDragIndex = null
+}
+
+function onSpeedChartDoubleClick(event: MouseEvent) {
+  if (!canEditNow.value) return
+  const svg = event.currentTarget as SVGSVGElement | null
+  if (!svg) return
+  const bounds = svg.getBoundingClientRect()
+  if (bounds.width <= 0 || bounds.height <= 0) return
+  const x = ((event.clientX - bounds.left) / bounds.width) * SPEED_CHART_WIDTH
+  const y = ((event.clientY - bounds.top) / bounds.height) * SPEED_CHART_HEIGHT
+  addSpeedPointAt(speedAtFromChartX(x), speedFromChartY(y))
+}
+
+function openVolume(item: WorkbenchItem | null) {
+  if (!item) return
+  editingItemId.value = item.id
+  volumeDraft.value = Math.round((item.volume ?? 1) * 100)
+  mutedDraft.value = !!item.muted
+  openSheet('volume')
+}
+
+async function applySpeed() {
+  const id = editingItemId.value
+  if (!id) return
+  const speed = clampBaseSpeed(Number(speedDraft.value) || 1)
+  let curvePayload: SpeedCurve | null = null
+  if (speedMode.value === 'curve') {
+    const baseCurve = cloneCurve(speedCurveDraft.value) || defaultSpeedCurve()
+    const points = baseCurve.points
+      .map((point) => ({
+        ...point,
+        at: Number.isFinite(Number(point.at)) ? Number(point.at) : 0,
+        speed: Number.isFinite(Number(point.speed))
+          ? Math.min(10, Math.max(0.1, Number(point.speed)))
+          : 1,
+        easing: point.easing || 'linear',
+      }))
+      .sort((a, b) => a.at - b.at)
+    if (points.length < 2) {
+      actionError.value = '速度曲线至少需要两个控制点'
+      return
+    }
+    points[0] = { ...points[0], at: 0 }
+    points[points.length - 1] = { ...points[points.length - 1], at: 1 }
+    for (let index = 1; index < points.length; index += 1) {
+      if (points[index].at <= points[index - 1].at) {
+        points[index] = {
+          ...points[index],
+          at: Math.min(1, Number((points[index - 1].at + 0.01).toFixed(4))),
+        }
+      }
+    }
+    if (points[points.length - 1].at !== 1) {
+      points[points.length - 1] = { ...points[points.length - 1], at: 1 }
+    }
+    curvePayload = { ...baseCurve, points }
+  }
+  const ok = await applyOp('speed', { item_id: id, speed, speed_curve: curvePayload })
+  if (ok) {
+    closeSheet()
+    showNotice(curvePayload ? '已应用变速曲线' : '已应用变速')
+  }
+}
+
+async function applyVolume() {
+  const id = editingItemId.value
+  if (!id) return
+  const volume = Math.max(0, Math.min(100, Math.round(Number(volumeDraft.value) || 0))) / 100
+  const ok = await applyOp('audio', { item_id: id, volume, muted: mutedDraft.value })
+  if (ok) closeSheet()
+}
+
+// --- filters -----------------------------------------------------------------------------
+
+function syncFilterDraft(item: WorkbenchItem | null = selectedItem.value) {
+  const next: Record<string, Record<string, number>> = {}
+  const effects = item?.effects ?? []
+  for (const effect of effects) {
+    if (!effect || typeof effect.type !== 'string') continue
+    const spec = filterSpecOf(effect.type)
+    if (!spec) continue
+    const values: Record<string, number> = {}
+    for (const param of spec.params) {
+      const current = effect.params?.[param.name]
+      values[param.name] = typeof current === 'number' && Number.isFinite(current) ? current : param.default
+    }
+    next[effect.id] = values
+  }
+  filterDraft.value = next
+}
+
+function filterParamValue(effect: WorkbenchEffect, param: FilterParamSpec): number {
+  const draft = filterDraft.value[effect.id]?.[param.name]
+  if (typeof draft === 'number' && Number.isFinite(draft)) return draft
+  const current = effect.params?.[param.name]
+  if (typeof current === 'number' && Number.isFinite(current)) return current
+  return param.default
+}
+
+function filterLabel(type: string): string {
+  return filterSpecOf(type)?.label || type
+}
+
+function filterParamsOf(type: string): FilterParamSpec[] {
+  return filterSpecOf(type)?.params ?? []
+}
+
+function filterStep(param: FilterParamSpec): number {
+  return param.name === 'temperature' ? 1 : 0.05
+}
+
+function formatFilterValue(value: number): string {
+  if (Math.abs(value) >= 10) return String(Math.round(value))
+  return (Math.round(value * 100) / 100).toFixed(2)
+}
+
+function setFilterDraft(effectId: string, name: string, value: number) {
+  const previous = filterDraft.value[effectId] || {}
+  filterDraft.value = { ...filterDraft.value, [effectId]: { ...previous, [name]: value } }
+}
+
+function readRangeNumber(event: Event): number {
+  const target = event.target as HTMLInputElement | null
+  return Number(target?.value ?? 0)
+}
+
+function onFilterInput(effect: WorkbenchEffect, param: FilterParamSpec, event: Event) {
+  setFilterDraft(effect.id, param.name, readRangeNumber(event))
+}
+
+async function onFilterChange(effect: WorkbenchEffect, param: FilterParamSpec, event: Event) {
+  const item = selectedItem.value
+  if (!item || item.kind !== 'clip') return
+  const value = Math.max(param.min, Math.min(param.max, readRangeNumber(event)))
+  setFilterDraft(effect.id, param.name, value)
+  await applyOp('filter_update', { item_id: item.id, effect_id: effect.id, params: { [param.name]: value } })
+}
+
+function onFilterToggle(effect: WorkbenchEffect, event: Event) {
+  const target = event.target as HTMLInputElement | null
+  void toggleFilter(effect, !!target?.checked)
+}
+
+function openFilterSheet(item: WorkbenchItem | null) {
+  if (!item || item.kind !== 'clip' || item.track_type !== 'video') return
+  editingItemId.value = item.id
+  syncFilterDraft(item)
+  openSheet('filter')
+}
+
+async function addFilter(type: string) {
+  const item = selectedItem.value
+  if (!item || item.kind !== 'clip') return
+  const ok = await applyOp('filter_add', { item_id: item.id, type })
+  if (ok && activeSheet.value === 'filter') syncFilterDraft()
+}
+
+async function toggleFilter(effect: WorkbenchEffect, enabled: boolean) {
+  const item = selectedItem.value
+  if (!item || item.kind !== 'clip') return
+  await applyOp('filter_update', { item_id: item.id, effect_id: effect.id, enabled })
+}
+
+async function removeFilter(effect: WorkbenchEffect) {
+  const item = selectedItem.value
+  if (!item || item.kind !== 'clip') return
+  await applyOp('filter_remove', { item_id: item.id, effect_id: effect.id })
+  if (activeSheet.value === 'filter') syncFilterDraft()
+}
+
+const textAlignOptions = [
+  { value: 'left', label: '左对齐' },
+  { value: 'center', label: '居中' },
+  { value: 'right', label: '右对齐' },
+] as const
+const textAnchorOptions = [
+  { value: 'left', label: '左' },
+  { value: 'center', label: '中' },
+  { value: 'right', label: '右' },
+] as const
+const textWeightOptions = [
+  { value: 300, label: '细' },
+  { value: 400, label: '常规' },
+  { value: 600, label: '半粗' },
+  { value: 700, label: '粗' },
+  { value: 800, label: '特粗' },
+] as const
+
+function safeEditorColor(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback
+}
+
+function clampStyleNumber(value: unknown, fallback: number, min: number, max: number): number {
+  const parsed = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.max(min, Math.min(max, parsed))
+}
+
+function mergeStyleDeep(base: Record<string, any>, patch: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = { ...(base || {}) }
+  for (const [key, value] of Object.entries(patch || {})) {
+    const existing = out[key]
+    if (
+      value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      existing &&
+      typeof existing === 'object' &&
+      !Array.isArray(existing)
+    ) {
+      out[key] = mergeStyleDeep(existing, value)
+    } else {
+      out[key] = value
+    }
+  }
+  return out
+}
+
+function defaultTextStyleDraft(): TextStyleDraft {
+  return draftFromStyle({}, 'subtitle')
+}
+
+function draftFromStyle(style: Record<string, any> | undefined, role: string): TextStyleDraft {
+  const s = style || {}
+  const font = s.font || {}
+  const fill = s.fill || {}
+  const stroke = s.stroke || {}
+  const shadow = s.shadow || {}
+  const background = s.background || {}
+  const position = s.position || {}
+  const safeArea = s.safe_area || {}
+  const alignment = ['left', 'center', 'right'].includes(String(s.alignment)) ? String(s.alignment) : 'center'
+  const anchor = ['left', 'center', 'right'].includes(String(position.anchor)) ? String(position.anchor) : 'center'
+  const defaultY = role === 'title' ? 15 : role === 'subtitle' ? 82 : 50
+  return {
+    font_family: typeof font.family === 'string' && font.family.trim() ? font.family : 'Noto Sans SC',
+    font_size: clampStyleNumber(font.size_px, 54, 1, 400),
+    font_weight: Math.round(clampStyleNumber(font.weight, 600, 100, 900)),
+    font_italic: !!font.italic,
+    fill_color: safeEditorColor(fill.color, '#FFFFFF'),
+    fill_opacity_pct: Math.round(clampStyleNumber(fill.opacity, 1, 0, 1) * 100),
+    stroke_color: safeEditorColor(stroke.color, '#000000'),
+    stroke_width: Math.round(clampStyleNumber(stroke.width_px, 4, 0, 40)),
+    stroke_opacity_pct: Math.round(clampStyleNumber(stroke.opacity, 0.9, 0, 1) * 100),
+    shadow_color: safeEditorColor(shadow.color, '#000000'),
+    shadow_opacity_pct: Math.round(clampStyleNumber(shadow.opacity, 0, 0, 1) * 100),
+    shadow_blur: clampStyleNumber(shadow.blur_px, 6, 0, 64),
+    shadow_offset_x: clampStyleNumber(shadow.offset_x_px, 0, -64, 64),
+    shadow_offset_y: clampStyleNumber(shadow.offset_y_px, 2, -64, 64),
+    bg_color: safeEditorColor(background.color, '#000000'),
+    bg_opacity_pct: Math.round(clampStyleNumber(background.opacity, 0, 0, 1) * 100),
+    bg_padding: Math.round(clampStyleNumber(background.padding_px, 0, 0, 80)),
+    alignment: alignment as 'left' | 'center' | 'right',
+    anchor: anchor as 'left' | 'center' | 'right',
+    line_height: clampStyleNumber(s.line_height, 1.25, 0.8, 2.5),
+    max_chars_per_line: Math.round(clampStyleNumber(s.max_chars_per_line, 18, 1, 100)),
+    safe_width_pct: clampStyleNumber(safeArea.width_pct, 90, 50, 100),
+    safe_height_pct: clampStyleNumber(safeArea.height_pct, 90, 10, 100),
+    x_pct: clampStyleNumber(position.x_pct, 50, 0, 100),
+    y_pct: clampStyleNumber(position.y_pct, defaultY, 0, 100),
+  }
+}
+
+function draftToStylePatch(draft: TextStyleDraft): Record<string, any> {
+  return {
+    font: {
+      family: draft.font_family || 'Noto Sans SC',
+      size_px: Math.round(clampStyleNumber(draft.font_size, 54, 8, 400)),
+      weight: Math.round(clampStyleNumber(draft.font_weight, 600, 100, 900)),
+      italic: !!draft.font_italic,
+    },
+    fill: {
+      color: safeEditorColor(draft.fill_color, '#FFFFFF'),
+      opacity: clampStyleNumber(draft.fill_opacity_pct, 100, 0, 100) / 100,
+    },
+    stroke: {
+      color: safeEditorColor(draft.stroke_color, '#000000'),
+      width_px: Math.round(clampStyleNumber(draft.stroke_width, 4, 0, 40)),
+      opacity: clampStyleNumber(draft.stroke_opacity_pct, 90, 0, 100) / 100,
+    },
+    shadow: {
+      color: safeEditorColor(draft.shadow_color, '#000000'),
+      opacity: clampStyleNumber(draft.shadow_opacity_pct, 0, 0, 100) / 100,
+      blur_px: clampStyleNumber(draft.shadow_blur, 6, 0, 64),
+      offset_x_px: clampStyleNumber(draft.shadow_offset_x, 0, -64, 64),
+      offset_y_px: clampStyleNumber(draft.shadow_offset_y, 2, -64, 64),
+    },
+    background: {
+      color: safeEditorColor(draft.bg_color, '#000000'),
+      opacity: clampStyleNumber(draft.bg_opacity_pct, 0, 0, 100) / 100,
+      padding_px: Math.round(clampStyleNumber(draft.bg_padding, 0, 0, 80)),
+    },
+    position: {
+      anchor: draft.anchor,
+      x_pct: clampStyleNumber(draft.x_pct, 50, 0, 100),
+      y_pct: clampStyleNumber(draft.y_pct, 82, 0, 100),
+    },
+    alignment: draft.alignment,
+    line_height: clampStyleNumber(draft.line_height, 1.25, 0.8, 2.5),
+    max_chars_per_line: Math.round(clampStyleNumber(draft.max_chars_per_line, 18, 1, 100)),
+    safe_area: {
+      width_pct: clampStyleNumber(draft.safe_width_pct, 90, 50, 100),
+      height_pct: clampStyleNumber(draft.safe_height_pct, 90, 10, 100),
+    },
+  }
+}
+
+function openTextStyle(item: WorkbenchItem | null) {
+  if (!item || item.kind !== 'text') return
+  editingItemId.value = item.id
+  textStyleEdit.value = {
+    itemId: item.id,
+    presetId: null,
+    draft: draftFromStyle(item.style, item.role || 'subtitle'),
+  }
+  openSheet('text-style')
+}
+
+function selectTextStylePreset(spec: TextStylePreset) {
+  const item = selectedItem.value
+  if (!item || item.kind !== 'text') return
+  const merged = mergeStyleDeep(item.style || {}, spec.style || {})
+  textStyleEdit.value = {
+    itemId: item.id,
+    presetId: spec.id,
+    draft: draftFromStyle(merged, item.role || 'subtitle'),
+  }
+}
+
+async function applyTextStyle() {
+  const item = selectedItem.value
+  if (!item || item.kind !== 'text' || textStyleEdit.value.itemId !== item.id) return
+  const patch = draftToStylePatch(textStyleEdit.value.draft)
+  const ok = await applyOp('update_text', { item_id: item.id, text_style: patch })
+  if (!ok) return
+  const updated = selectedItem.value
+  if (updated && updated.id === item.id) {
+    textStyleEdit.value.draft = draftFromStyle(updated.style, updated.role || 'subtitle')
+  }
+  showNotice('已应用文字样式')
+}
+
+function openTextEdit(item: WorkbenchItem | null) {
+  if (!item) return
+  editingItemId.value = item.id
+  textEdit.value = {
+    itemId: item.id,
+    content: item.content || '',
+    startSec: Number((item.timeline_start_ms / 1000).toFixed(2)),
+    endSec: Number(((item.timeline_start_ms + item.duration_ms) / 1000).toFixed(2)),
+  }
+  openSheet('text')
+}
+
+async function saveTextEdit() {
+  const id = textEdit.value.itemId
+  if (!id) return
+  const content = textEdit.value.content.trim()
+  if (!content) {
+    actionError.value = '文字内容不能为空'
+    return
+  }
+  const startMs = Math.max(0, Math.round(Number(textEdit.value.startSec) * 1000))
+  const endMs = Math.round(Number(textEdit.value.endSec) * 1000)
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    actionError.value = '结束时间必须大于开始时间'
+    return
+  }
+  const ok = await applyOp('update_text', { item_id: id, content, start_ms: startMs, duration_ms: endMs - startMs })
+  if (ok) closeSheet()
+}
+
+function findFreeTextStart(preferred: number): number {
+  const dur = 2500
+  let start = Math.max(0, Math.round(preferred))
+  const items = textItems.value
+  for (let guard = 0; guard < 40; guard++) {
+    const hit = items.find(
+      (it) => it.kind === 'text' && start < it.timeline_start_ms + it.duration_ms && start + dur > it.timeline_start_ms,
+    )
+    if (!hit) return start
+    start = hit.timeline_start_ms + hit.duration_ms
+  }
+  return start
+}
+
+async function addTextQuick() {
+  if (!canEditNow.value) return
+  const before = new Set(allItems.value.map((i) => i.id))
+  const start = findFreeTextStart(currentMs.value)
+  const ok = await applyOp('add_text', { content: '点击编辑文字', start_ms: start, duration_ms: 2500 })
+  if (ok) {
+    const added = allItems.value.find((i) => !before.has(i.id))
+    if (added) {
+      selectedId.value = added.id
+      void nextTick(() => openTextEdit(added))
+    }
+  }
+}
+
+// --- trim handles ------------------------------------------------------------------------
+
+function neighborEdgeCandidates(excludeId: string): number[] {
+  const list: number[] = [currentMs.value]
+  for (const track of tracks.value) {
+    for (const it of track.items) {
+      if (it.id === excludeId) continue
+      list.push(it.timeline_start_ms, it.timeline_start_ms + it.duration_ms)
+    }
+  }
+  return list
+}
+
+function snapTime(value: number, excludeId: string): number {
+  const threshold = 10 / pxPerMs.value
+  let best: number | null = null
+  let bestDiff = threshold
+  for (const candidate of neighborEdgeCandidates(excludeId)) {
+    const diff = Math.abs(candidate - value)
+    if (diff <= bestDiff) {
+      best = candidate
+      bestDiff = diff
+    }
+  }
+  snapGuideMs.value = best
+  return best === null ? value : best
+}
+
+function clampRange(value: number, low: number, high: number): number {
+  if (high < low) return low
+  return Math.max(low, Math.min(high, value))
+}
+
+function startTrim(ev: PointerEvent, item: WorkbenchItem, edge: 'left' | 'right') {
+  if (!canEditNow.value) return
+  ev.stopPropagation()
+  ev.preventDefault()
+  pausePlayback()
+  selectedId.value = item.id
+  const kind: 'clip' | 'text' = item.kind === 'text' ? 'text' : 'clip'
+  const track =
+    tracks.value.find((t) => t.id === item.track_id) ||
+    tracks.value.find((t) => t.items.some((i) => i.id === item.id)) ||
+    null
+  const origStart = item.timeline_start_ms
+  const origDuration = item.duration_ms
+  const origEnd = origStart + origDuration
+  const baseSpeed = (item.speed ?? 1) > 0 ? (item.speed ?? 1) : 1
+  const speed = baseSpeed * (item.speed_curve ? curveArea(item.speed_curve) : 1)
+  const isClip = kind === 'clip'
+  const isImage = isClip && item.asset_type === 'image'
+  const siblings = (track?.items ?? []).filter((i) => i.id !== item.id && i.kind === item.kind && i.enabled !== false)
+  const prevEnds = siblings.filter((i) => i.timeline_start_ms < origStart).map((i) => i.timeline_start_ms + i.duration_ms)
+  const nextStarts = siblings.filter((i) => i.timeline_start_ms >= origEnd).map((i) => i.timeline_start_ms)
+  const prevLimitMs = Math.max(0, ...(prevEnds.length ? prevEnds : [0]))
+  const nextLimitMs = nextStarts.length ? Math.min(...nextStarts) : null
+  const mainVideo = !!track && track.type === 'video' && videoTrack.value?.id === track.id
+  let origIn = item.source_in_ms ?? 0
+  let origOut = item.source_out_ms ?? origDuration
+  let assetDuration: number
+  if (isImage) {
+    // Image clips only change timeline duration; source out mirrors that duration.
+    origIn = 0
+    origOut = Math.max(origDuration, 100)
+    const assetDur = Number(item.asset_duration_ms)
+    assetDuration = Math.max(origDuration, assetDur > 0 ? assetDur : origDuration)
+  } else if (isClip) {
+    origOut = Math.max(origIn + 100, item.source_out_ms ?? origDuration)
+    assetDuration = item.asset_duration_ms ?? Math.max(origOut, origIn + 100)
+  } else {
+    assetDuration = Math.max(origDuration, 1000)
+  }
+  trimState.value = {
+    itemId: item.id,
+    edge,
+    kind,
+    trackType: item.track_type || track?.type || '',
+    startX: ev.clientX,
+    origIn,
+    origOut,
+    origStart,
+    origDuration,
+    origEnd,
+    speed,
+    assetDuration,
+    mainVideo,
+    isImage,
+    prevLimitMs,
+    nextLimitMs,
+    previewStartMs: origStart,
+    previewDurationMs: origDuration,
+    newValue: edge === 'left' ? (isImage ? origDuration : origIn) : isImage ? origDuration : origOut,
+  }
+  window.addEventListener('pointermove', onTrimMove, { passive: false })
+  window.addEventListener('pointerup', onTrimEnd)
+  window.addEventListener('pointercancel', onTrimEnd)
+}
+
+function onTrimMove(ev: PointerEvent) {
+  const t = trimState.value
+  if (!t) return
+  ev.preventDefault()
+  const rawDeltaMs = (ev.clientX - t.startX) / pxPerMs.value
+
+  if (t.kind === 'text') {
+    if (t.edge === 'left') {
+      let newStart = clampRange(t.origStart + rawDeltaMs, t.prevLimitMs, t.origEnd - 100)
+      newStart = clampRange(snapTime(Math.round(newStart), t.itemId), t.prevLimitMs, t.origEnd - 100)
+      trimState.value = { ...t, previewStartMs: newStart, previewDurationMs: t.origEnd - newStart, newValue: newStart }
+    } else {
+      const maxEnd = t.nextLimitMs !== null ? Math.min(t.nextLimitMs, t.origStart + 3600000) : t.origStart + 3600000
+      let newEnd = clampRange(t.origEnd + rawDeltaMs, t.origStart + 100, maxEnd)
+      newEnd = clampRange(snapTime(Math.round(newEnd), t.itemId), t.origStart + 100, maxEnd)
+      trimState.value = { ...t, previewStartMs: t.origStart, previewDurationMs: newEnd - t.origStart, newValue: newEnd }
+    }
+    return
+  }
+
+  if (t.isImage) {
+    if (t.edge === 'left') {
+      // Right edge pinned; dragging left may only extend into the gap before this clip.
+      const lower = Math.max(t.prevLimitMs, t.origEnd - Math.max(100, t.assetDuration))
+      const upper = t.origEnd - 100
+      let newStart = clampRange(t.origStart + rawDeltaMs, lower, upper)
+      newStart = clampRange(snapTime(Math.round(newStart), t.itemId), lower, upper)
+      const newDur = Math.max(100, Math.round(t.origEnd - newStart))
+      trimState.value = { ...t, previewStartMs: t.origEnd - newDur, previewDurationMs: newDur, newValue: newDur }
+    } else {
+      const upperEnd = t.origStart + Math.max(100, t.assetDuration)
+      const maxEnd = t.nextLimitMs !== null && !t.mainVideo ? Math.min(upperEnd, t.nextLimitMs) : upperEnd
+      let newEnd = clampRange(t.origEnd + rawDeltaMs, t.origStart + 100, maxEnd)
+      newEnd = clampRange(snapTime(Math.round(newEnd), t.itemId), t.origStart + 100, maxEnd)
+      const newDur = Math.max(100, Math.round(newEnd - t.origStart))
+      trimState.value = { ...t, previewStartMs: t.origStart, previewDurationMs: newDur, newValue: newDur }
+    }
+    return
+  }
+
+  if (t.edge === 'right') {
+    // Left edge pinned; the clip end follows the pointer (main-track clips ripple what follows).
+    const maxOut = Math.max(t.origIn + 100, t.assetDuration)
+    const maxEndTimeline = t.origStart + Math.ceil((maxOut - t.origIn) / t.speed)
+    let maxEnd = maxEndTimeline
+    if (t.nextLimitMs !== null && !t.mainVideo) maxEnd = Math.min(maxEnd, t.nextLimitMs)
+    const minEnd = t.origStart + Math.max(1, Math.ceil(100 / t.speed))
+    let newEnd = clampRange(t.origEnd + rawDeltaMs, minEnd, Math.max(minEnd, maxEnd))
+    newEnd = clampRange(snapTime(Math.round(newEnd), t.itemId), minEnd, Math.max(minEnd, maxEnd))
+    const newDur = Math.max(1, Math.round(newEnd - t.origStart))
+    let newOut = Math.round(t.origIn + newDur * t.speed)
+    newOut = clampRange(newOut, t.origIn + 1, maxOut)
+    const actualDur = Math.max(1, Math.ceil((newOut - t.origIn) / t.speed))
+    trimState.value = { ...t, previewStartMs: t.origStart, previewDurationMs: actualDur, newValue: newOut }
+  } else {
+    // Right edge pinned; the clip start follows the pointer and source in moves with it.
+    const fullDur = Math.max(1, Math.ceil(t.origOut / t.speed))
+    const minRemain = Math.min(100, Math.max(1, t.origOut - 1))
+    const minDur = Math.max(1, Math.ceil(minRemain / t.speed))
+    const lower = Math.max(t.prevLimitMs, t.origEnd - fullDur)
+    const upper = t.origEnd - minDur
+    let newStart = clampRange(t.origStart + rawDeltaMs, lower, Math.max(lower, upper))
+    newStart = clampRange(snapTime(Math.round(newStart), t.itemId), lower, Math.max(lower, upper))
+    const deltaStart = newStart - t.origStart
+    let newIn = Math.round(t.origIn + deltaStart * t.speed)
+    newIn = clampRange(newIn, 0, Math.max(0, t.origOut - 1))
+    const newDur = Math.max(1, Math.ceil((t.origOut - newIn) / t.speed))
+    trimState.value = { ...t, previewStartMs: t.origEnd - newDur, previewDurationMs: newDur, newValue: newIn }
+  }
+}
+
+function onTrimEnd(ev: PointerEvent) {
+  window.removeEventListener('pointermove', onTrimMove)
+  window.removeEventListener('pointerup', onTrimEnd)
+  window.removeEventListener('pointercancel', onTrimEnd)
+  const t = trimState.value
+  trimState.value = null
+  snapGuideMs.value = null
+  if (!t) return
+  const moved = Math.abs(ev.clientX - t.startX) >= 2
+  if (!moved) return
+  if (t.kind === 'text') {
+    if (t.edge === 'left') {
+      if (Math.round(t.newValue) === t.origStart) return
+      void applyOp('update_text', {
+        item_id: t.itemId,
+        start_ms: Math.round(t.newValue),
+        duration_ms: Math.max(80, Math.round(t.previewDurationMs)),
+      })
+    } else {
+      if (Math.round(t.newValue) === t.origEnd) return
+      void applyOp('update_text', {
+        item_id: t.itemId,
+        start_ms: t.origStart,
+        duration_ms: Math.max(80, Math.round(t.newValue - t.origStart)),
+      })
+    }
+    return
+  }
+  if (t.isImage) {
+    if (Math.round(t.newValue) === t.origDuration) return
+    void applyOp('trim', {
+      item_id: t.itemId,
+      edge: t.edge,
+      duration_ms: Math.max(100, Math.round(t.newValue)),
+    })
+    return
+  }
+  if (t.edge === 'right') {
+    if (Math.round(t.newValue) === t.origOut) return
+    void applyOp('trim', { item_id: t.itemId, out_ms: Math.round(t.newValue), edge: 'right' })
+  } else {
+    if (Math.round(t.newValue) === t.origIn) return
+    void applyOp('trim', { item_id: t.itemId, in_ms: Math.round(t.newValue), edge: 'left' })
+  }
+}
+
+// --- long-press reorder ------------------------------------------------------------------
+
+function onClipPointerDown(ev: PointerEvent, item: WorkbenchItem, track: WorkbenchTrack) {
+  if (!canEditNow.value || track.type !== 'video' || item.kind !== 'clip') return
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return
+  if (trimState.value) return
+  const order = videoItems.value.map((i) => i.id)
+  const idx = order.indexOf(item.id)
+  if (idx < 0) return
+  reorderState = {
+    itemId: item.id,
+    pointerId: ev.pointerId,
+    startX: ev.clientX,
+    startY: ev.clientY,
+    active: false,
+    beforeOrder: order,
+    targetIndex: idx,
+  }
+  if (longPressTimer) clearTimeout(longPressTimer)
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null
+    if (reorderState && !reorderState.active) {
+      reorderState.active = true
+      reorderingId.value = reorderState.itemId
+      reorderTargetIndex.value = reorderState.targetIndex
+      selectedId.value = reorderState.itemId
+      try {
+        scrollRef.value?.setPointerCapture?.(reorderState.pointerId)
+      } catch {
+        // ignore
+      }
+    }
+  }, 420)
+}
+
+function cancelReorder() {
+  if (longPressTimer) clearTimeout(longPressTimer)
+  longPressTimer = null
+  reorderState = null
+  reorderingId.value = null
+  reorderTargetIndex.value = null
+}
+
+function onGlobalPointerMove(ev: PointerEvent) {
+  if (trimState.value) return
+  if (!reorderState) return
+  if (!reorderState.active) {
+    if (Math.hypot(ev.clientX - reorderState.startX, ev.clientY - reorderState.startY) > 8) cancelReorder()
+    return
+  }
+  ev.preventDefault()
+  const pointerTime = clientXToTime(ev.clientX)
+  const items = videoItems.value
+  let idx = 0
+  for (const id of reorderState.beforeOrder) {
+    const it = items.find((x) => x.id === id)
+    if (!it) continue
+    const center = it.timeline_start_ms + it.duration_ms / 2
+    if (pointerTime > center) idx += 1
+  }
+  idx = Math.max(0, Math.min(reorderState.beforeOrder.length - 1, idx))
+  reorderState.targetIndex = idx
+  reorderTargetIndex.value = idx
+}
+
+function onGlobalPointerUp() {
+  if (!reorderState) return
+  const st = reorderState
+  const wasActive = st.active
+  const targetIndex = st.targetIndex
+  const beforeOrder = st.beforeOrder
+  const itemId = st.itemId
+  cancelReorder()
+  if (!wasActive) return
+  suppressClickUntil = Date.now() + 350
+  const order = beforeOrder.filter((id) => id !== itemId)
+  order.splice(Math.max(0, Math.min(order.length, targetIndex)), 0, itemId)
+  if (order.join('|') !== beforeOrder.join('|')) {
+    void applyOp('reorder', { ordered_ids: order })
+  }
+}
+
+function clientXToTime(clientX: number): number {
+  const el = scrollRef.value
+  if (!el) return currentMs.value
+  const rect = el.getBoundingClientRect()
+  const x = clientX - rect.left
+  return clampTime((el.scrollLeft + x - sidePad.value) / pxPerMs.value)
+}
+
+// --- sheets / media ----------------------------------------------------------------------
+
+function updateSheetViewport() {
+  const vv = (window as any).visualViewport
+  if (vv && Number(vv.height) > 0) {
+    sheetViewportHeight.value = Math.round(Number(vv.height))
+    sheetViewportTop.value = Math.max(0, Math.round(Number(vv.offsetTop) || 0))
+  } else {
+    sheetViewportHeight.value = Math.max(0, window.innerHeight)
+    sheetViewportTop.value = 0
+  }
+}
+
+function handleSheetViewportChange() {
+  updateSheetViewport()
+}
+
+function handleSheetFocusIn() {
+  if (!activeSheet.value) return
+  window.setTimeout(() => {
+    updateSheetViewport()
+    const active = document.activeElement as HTMLElement | null
+    if (active && sheetRef.value?.contains(active)) {
+      active.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, 260)
+}
+
+function startSheetDrag(ev: PointerEvent) {
+  sheetDragStartY = ev.clientY
+  sheetDragPointerId = ev.pointerId
+  try {
+    ;(ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId)
+  } catch {
+    // ignore
+  }
+}
+
+function onSheetDrag(ev: PointerEvent) {
+  if (sheetDragPointerId !== ev.pointerId) return
+  const delta = ev.clientY - sheetDragStartY
+  sheetDragOffset.value = delta > 0 ? delta : 0
+}
+
+function endSheetDrag(ev: PointerEvent) {
+  if (sheetDragPointerId !== ev.pointerId) return
+  sheetDragPointerId = null
+  const shouldClose = sheetDragOffset.value > 72
+  sheetDragOffset.value = 0
+  if (shouldClose) closeSheet()
+}
+
+function openSheet(name: Exclude<SheetName, null>) {
+  updateSheetViewport()
+  sheetDragOffset.value = 0
+  sheetDragPointerId = null
+  activeSheet.value = name
+  syncPreviewAttachment()
+  if (name === 'ai') {
+    void refreshMessages()
+      .then(() => {
+        void nextTick(() => {
+          const body = sheetBodyRef.value
+          if (body) body.scrollTop = body.scrollHeight
+        })
+      })
+      .catch(() => undefined)
+  }
+  if (name === 'export') {
+    void loadRenders()
+  }
+}
+
+function closeSheet() {
+  sheetDragOffset.value = 0
+  sheetDragPointerId = null
+  activeSheet.value = null
+  actionError.value = ''
+  if (previewAttached.value) refreshPreviewRectSoon()
+  syncPreviewAttachment()
+}
+
+function refreshPreviewRectSoon() {
+  void nextTick(() => {
+    if (previewAttached.value) previewUpdateRect()
+    scheduleResizeSync()
+  })
+}
+
+watch(
+  [() => wb.value?.is_draft, () => wb.value?.draft_id, () => editLocked.value, actionError, notice],
+  () => refreshPreviewRectSoon(),
+)
+
+function openAiSheet() {
+  openSheet('ai')
+}
+
+function openExportSheet() {
+  if (!hasVideoClips.value) return
+  openSheet('export')
+}
+
+function openMediaSheet() {
+  if (!canEditNow.value) return
+  openSheet('media')
+}
+
+function openMusicSheet() {
+  if (!canEditNow.value) return
+  openSheet('music')
+}
+
+async function addMediaAsset(asset: WorkbenchAsset) {
+  if (!canEditNow.value) return
+  const before = new Set(allItems.value.map((i) => i.id))
+  const ok = await applyOp('add_media', { asset_id: asset.asset_id, start_ms: Math.round(currentMs.value) })
+  if (ok) {
+    const added = allItems.value.find((i) => !before.has(i.id))
+    if (added) selectedId.value = added.id
+    closeSheet()
+  }
+}
+
+async function addMusicBuiltin() {
+  if (!canEditNow.value) return
+  const before = new Set(allItems.value.map((i) => i.id))
+  const ok = await applyOp('add_music', { kind: 'builtin_bgm', start_ms: Math.round(currentMs.value) })
+  if (ok) {
+    const added = allItems.value.find((i) => !before.has(i.id))
+    if (added) selectedId.value = added.id
+    closeSheet()
+  }
+}
+
+async function addMusicAsset(asset: WorkbenchAsset) {
+  if (!canEditNow.value) return
+  const before = new Set(allItems.value.map((i) => i.id))
+  const ok = await applyOp('add_music', { kind: 'asset', asset_id: asset.asset_id, start_ms: Math.round(currentMs.value) })
+  if (ok) {
+    const added = allItems.value.find((i) => !before.has(i.id))
+    if (added) selectedId.value = added.id
+    closeSheet()
+  }
+}
+
+// --- AI director -------------------------------------------------------------------------
+
+function isTerminal(status: string): boolean {
+  return ['completed', 'failed', 'cancelled'].includes(status)
+}
+
+function stopPolling() {
+  if (pollTimer) clearInterval(pollTimer)
+  pollTimer = null
 }
 
 function startPolling() {
@@ -366,10 +2232,6 @@ function startPolling() {
   pollTimer = setInterval(() => {
     void pollOnce()
   }, 1200)
-}
-
-function isTerminal(status: string): boolean {
-  return ['completed', 'failed', 'cancelled'].includes(status)
 }
 
 async function pollOnce() {
@@ -389,26 +2251,18 @@ async function pollOnce() {
     if (isTerminal(job.status)) {
       stopPolling()
       if (job.status === 'failed') actionError.value = job.error_message || 'AI 任务失败'
-      if (job.status === 'cancelled') notice.value = '已取消本次 AI 任务'
-      await refreshFromServer()
+      if (job.status === 'cancelled') showNotice('已取消本次 AI 任务')
+      await refreshMessages().catch(() => undefined)
+      await loadWorkbench()
     }
   } catch {
-    // transient local-server hiccup: keep polling
+    // keep polling on transient errors
   } finally {
     polling = false
   }
 }
 
-async function loadProjection(targetDraft: string | null) {
-  const url = targetDraft
-    ? `/projects/${projectId.value}/editing/project?draft_id=${encodeURIComponent(targetDraft)}`
-    : `/projects/${projectId.value}/editing/project`
-  const data = await apiGet<EditingProjection>(url)
-  projection.value = data
-  draftId.value = data.is_draft ? data.draft_id : null
-}
-
-async function refreshFromServer() {
+async function refreshMessages() {
   if (!sessionId.value) return
   const data = await apiGet<{
     session_id: string
@@ -417,19 +2271,16 @@ async function refreshFromServer() {
     messages: AgentMessage[]
   }>(`/projects/${projectId.value}/agent/sessions/${sessionId.value}/messages`)
   messages.value = data.messages
-  sessionActiveDraft.value = data.active_draft_id
-  await loadProjection(data.active_draft_id || null)
 }
 
-async function init() {
-  loading.value = true
-  loadError.value = ''
+async function initAgentSession() {
+  if (!projectId.value) return
   try {
     const session = await apiPost<{ session_id: string; active_draft_id: string | null; current_turn_id: string | null }>(
       `/projects/${projectId.value}/agent/sessions`,
     )
     sessionId.value = session.session_id
-    await refreshFromServer()
+    await refreshMessages()
     const data = await apiGet<{ current_turn_id: string | null }>(
       `/projects/${projectId.value}/agent/sessions/${session.session_id}/messages`,
     )
@@ -449,21 +2300,23 @@ async function init() {
         startPolling()
       }
     }
-  } catch (error) {
-    loadError.value = extractErrorMessage(error)
-  } finally {
-    loading.value = false
+  } catch {
+    // AI chat unavailable does not block manual editing
   }
 }
 
-async function send() {
+async function sendAi() {
   const text = inputText.value.trim()
-  if (!text || busy.value || !sessionId.value) return
+  if (!text || sending.value || turnActive.value || !sessionId.value) return
+  if (wb.value?.is_draft) {
+    const ok = window.confirm('发送给 AI 会以正式时间线重新出草稿并替换当前草稿（含手动修改），继续吗？')
+    if (!ok) return
+  }
   actionError.value = ''
-  notice.value = ''
   sending.value = true
   const clientMessageId = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
   try {
+    pausePlayback()
     const res = await apiPost<{ turn_id: string; session_id: string; status: string; duplicate: boolean }>(
       `/projects/${projectId.value}/agent/sessions/${sessionId.value}/messages`,
       { text, client_message_id: clientMessageId },
@@ -478,7 +2331,8 @@ async function send() {
     ]
     startPolling()
   } catch (error) {
-    actionError.value = extractErrorMessage(error)
+    actionError.value = errText(error)
+    void loadWorkbench()
   } finally {
     sending.value = false
   }
@@ -488,69 +2342,100 @@ async function cancelTurn() {
   const current = turn.value
   if (!current || !turnActive.value) return
   try {
-    const job = await apiPost<AgentTurn>(`/projects/${projectId.value}/agent/turns/${current.turn_id}/cancel`)
-    turn.value = job
-    notice.value = '已请求取消，等待任务停止…'
+    turn.value = await apiPost<AgentTurn>(`/projects/${projectId.value}/agent/turns/${current.turn_id}/cancel`)
+    showNotice('已请求取消，等待任务停止…')
   } catch (error) {
-    actionError.value = extractErrorMessage(error)
+    actionError.value = errText(error)
+  }
+}
+
+function roleLabel(role: string): string {
+  return role === 'user' ? '你' : '导演'
+}
+
+function turnStatusText(current: AgentTurn | null): string {
+  if (!current) return ''
+  if (current.status === 'queued') return '排队中…'
+  if (current.status === 'running') return current.stage === 'editor' ? '剪辑执行中…' : '导演思考中…'
+  if (current.status === 'completed') return '已完成'
+  if (current.status === 'failed') return '失败'
+  if (current.status === 'cancelled') return '已取消'
+  return current.status
+}
+
+function eventText(ev: AgentEvent): string {
+  const p = ev.payload || {}
+  switch (ev.event) {
+    case 'turn.started':
+      return '开始处理你的消息'
+    case 'director.step':
+      return `导演第 ${p.step ?? '?'} 步：${p.action === 'tool' ? `调用 ${p.tool || '工具'}` : p.action === 'emit' ? `产出 ${p.tool || '产物'}` : p.action || '决策'}`
+    case 'director.tool':
+      return `导演调用 ${p.tool || '工具'} · ${p.ok ? '成功' : '失败'}`
+    case 'draft.updated':
+      return `草稿已更新（第 ${p.revision ?? '?'} 版）`
+    case 'subtitles.generated':
+      return `生成字幕 ${p.created ?? 0} 条`
+    case 'draft.ready':
+      return `草稿就绪：${p.summary || ''}`
+    case 'turn.completed':
+      return '任务完成'
+    case 'turn.failed':
+      return `任务失败：${p.error_message || p.error_code || ''}`
+    case 'turn.cancelled':
+      return '任务已取消'
+    default:
+      return ev.event
   }
 }
 
 async function keepDraft() {
-  const id = activeDraftId.value
-  if (!id || draftBusy.value) return
+  const did = wb.value?.draft_id || wb.value?.active_draft_id
+  if (!did || draftBusy.value) return
   draftBusy.value = true
   actionError.value = ''
-  notice.value = ''
   try {
-    await apiPost<{ kept: boolean; revision: number }>(`/projects/${projectId.value}/agent/drafts/${id}/keep`)
-    notice.value = '已保留草稿并写入时间线'
-    sessionActiveDraft.value = null
-    await refreshFromServer()
+    pausePlayback()
+    await apiPost(`/projects/${projectId.value}/agent/drafts/${did}/keep`)
+    showNotice('已保留并写入正式时间线')
+    selectedId.value = null
+    await loadWorkbench()
+    if (sessionId.value) await refreshMessages().catch(() => undefined)
   } catch (error) {
-    actionError.value = extractErrorMessage(error)
+    actionError.value = errText(error)
   } finally {
     draftBusy.value = false
   }
 }
 
 async function discardDraft() {
-  const id = activeDraftId.value
-  if (!id || draftBusy.value) return
+  const did = wb.value?.draft_id || wb.value?.active_draft_id
+  if (!did || draftBusy.value) return
   draftBusy.value = true
   actionError.value = ''
-  notice.value = ''
   try {
-    await apiPost<{ discarded: boolean }>(`/projects/${projectId.value}/agent/drafts/${id}/discard`)
-    notice.value = '已丢弃 AI 草稿，时间线保持原样'
-    sessionActiveDraft.value = null
-    await refreshFromServer()
+    pausePlayback()
+    await apiPost(`/projects/${projectId.value}/agent/drafts/${did}/discard`)
+    showNotice('已丢弃草稿，恢复正式时间线')
+    selectedId.value = null
+    await loadWorkbench()
+    if (sessionId.value) await refreshMessages().catch(() => undefined)
   } catch (error) {
-    actionError.value = extractErrorMessage(error)
+    actionError.value = errText(error)
   } finally {
     draftBusy.value = false
   }
 }
 
-function useSuggestion(text: string) {
-  inputText.value = text
-}
-
-function formatBytes(bytes: number): string {
-  if (!bytes) return '0 B'
-  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-  return `${(bytes / 1024).toFixed(0)} KB`
-}
+// --- export ------------------------------------------------------------------------------
 
 function stopRenderPolling() {
-  if (renderPollTimer !== null) {
-    clearInterval(renderPollTimer)
-    renderPollTimer = null
-  }
+  if (renderPollTimer) clearInterval(renderPollTimer)
+  renderPollTimer = null
 }
 
 function startRenderPolling() {
-  if (renderPollTimer !== null) return
+  if (renderPollTimer) return
   renderPollTimer = setInterval(() => {
     void pollRenderOnce()
   }, 1000)
@@ -566,13 +2451,13 @@ async function pollRenderOnce() {
     if (!['queued', 'running'].includes(job.status)) {
       stopRenderPolling()
       if (job.status === 'failed') renderError.value = job.error || '导出失败'
-      if (job.status === 'cancelled') notice.value = '已取消导出'
+      if (job.status === 'cancelled') showNotice('已取消导出')
       if (job.status === 'succeeded') {
-        notice.value = `导出完成：${job.width || ''}×${job.height || ''} · ${formatBytes(job.file_size_bytes || 0)}`
+        showNotice(`导出完成：${job.width || ''}×${job.height || ''} · ${formatBytes(job.file_size_bytes || 0)}`)
       }
     }
   } catch {
-    // transient local-server hiccup: keep polling
+    // keep polling on transient errors
   } finally {
     renderPolling = false
   }
@@ -583,27 +2468,30 @@ async function loadRenders() {
     const jobs = await apiGet<RenderJob[]>(`/projects/${projectId.value}/renders`)
     if (jobs.length) {
       const latest = jobs[0]
-      if (!renderJob.value || renderJob.value.render_id !== latest.render_id || renderActive.value) {
-        renderJob.value = latest
-      }
-      if (renderActive.value) startRenderPolling()
+      if (!renderJob.value || renderJob.value.render_id !== latest.render_id) renderJob.value = latest
+      if (['queued', 'running'].includes(latest.status)) startRenderPolling()
     }
   } catch {
-    // ignore initial list failure
+    // ignore
   }
 }
 
 async function startExport() {
-  if (renderBusy.value || renderActive.value) return
+  const state = wb.value
+  if (!state || renderBusy.value || renderActive.value || !hasVideoClips.value) return
+  if (editLocked.value && !renderActive.value) return
   renderBusy.value = true
   renderError.value = ''
-  notice.value = ''
+  actionError.value = ''
   try {
-    const job = await apiPost<RenderJob>(`/projects/${projectId.value}/renders`, { bgm: bgmEnabled.value, subtitles: true })
+    pausePlayback()
+    const body: Record<string, any> = { bgm: false, subtitles: true }
+    if (state.draft_id) body.draft_id = state.draft_id
+    const job = await apiPost<RenderJob>(`/projects/${projectId.value}/renders`, body)
     renderJob.value = job
     startRenderPolling()
   } catch (error) {
-    renderError.value = extractErrorMessage(error)
+    renderError.value = errText(error)
   } finally {
     renderBusy.value = false
   }
@@ -615,1036 +2503,2562 @@ async function cancelExport() {
   try {
     renderJob.value = await apiPost<RenderJob>(`/projects/${projectId.value}/renders/${current.render_id}/cancel`)
   } catch (error) {
-    renderError.value = extractErrorMessage(error)
+    renderError.value = errText(error)
   }
 }
 
-async function loadCompatCheck() {
-  try {
-    compatCheck.value = await apiGet<CompatCheckResponse>('/mobile/p4check')
-  } catch {
-    compatCheck.value = null
-  }
-}
-
-function openNativePreview() {
-  const bridge = (window as any).SFNative
-  if (bridge && typeof bridge.openPreview === 'function') {
-    bridge.openPreview(projectId.value, bgmEnabled.value)
-    notice.value = '已打开原生预览播放器（CompositionPlayer）'
-  } else {
-    fallbackOpen.value = true
-    notice.value = '当前环境不支持原生预览，已切换网页预览'
-  }
-}
-
-function openSelfCheck() {
-  const bridge = (window as any).SFNative
-  if (bridge && typeof bridge.openSelfCheck === 'function') {
-    bridge.openSelfCheck()
-    notice.value = '已打开 P4 播放兼容性自检'
-  } else {
-    actionError.value = '当前环境不支持原生自检'
-  }
-}
-
-function toggleFallback() {
-  if (fallbackOpen.value) {
-    stopFallbackPlayback(true)
-    fallbackOpen.value = false
-  } else {
-    fallbackOpen.value = true
-  }
-}
-
-async function startFallbackPlayback() {
-  const clips = fallbackClips.value
-  const video = fallbackVideo.value
-  if (!clips.length || !video) return
-  if (fallbackPlaying.value) {
-    video.pause()
-    fallbackAudio.value?.pause()
-    fallbackPlaying.value = false
-    return
-  }
-  fallbackPlaying.value = true
-  if (fallbackClipIndex.value >= clips.length) fallbackClipIndex.value = 0
-  loadFallbackClip(fallbackClipIndex.value, true)
-  const audio = fallbackAudio.value
-  if (audio && bgmEnabled.value) {
-    audio.volume = 1
-    void audio.play().catch(() => undefined)
-  }
-}
-
-function loadFallbackClip(index: number, autoplay: boolean) {
-  const clips = fallbackClips.value
-  const video = fallbackVideo.value
-  if (!video || index < 0 || index >= clips.length) return
-  const clip = clips[index]
-  const mediaId = mediaIdByAsset.value[clip.asset_id || '']
-  if (!mediaId) return
-  fallbackClipIndex.value = index
-  fallbackGlobalMs.value = clip.timeline_start_ms
-  const url = `/api/projects/${projectId.value}/media/${mediaId}/content`
-  const startSec = (clip.source_in_ms || 0) / 1000
-  const begin = () => {
-    try {
-      video.currentTime = startSec
-    } catch {
-      // ignore seek race
-    }
-    if (autoplay) void video.play().catch(() => undefined)
-  }
-  video.onloadedmetadata = begin
-  if (video.src.endsWith(url)) {
-    if (video.readyState >= 1) begin()
-  } else {
-    video.src = url
-    video.load()
-  }
-}
-
-function onFallbackTimeUpdate() {
-  const clips = fallbackClips.value
-  const clip = clips[fallbackClipIndex.value]
-  const video = fallbackVideo.value
-  if (!clip || !video) return
-  const sourceStart = (clip.source_in_ms || 0) / 1000
-  const sourceEnd = (clip.source_out_ms || 0) / 1000
-  fallbackGlobalMs.value = clip.timeline_start_ms + Math.max(0, (video.currentTime - sourceStart) * 1000)
-  if (video.currentTime >= sourceEnd - 0.03) {
-    if (fallbackClipIndex.value + 1 < clips.length) {
-      loadFallbackClip(fallbackClipIndex.value + 1, true)
-    } else {
-      stopFallbackPlayback(true)
-    }
-  }
-}
-
-function stopFallbackPlayback(ended = false) {
-  fallbackPlaying.value = false
-  const video = fallbackVideo.value
-  if (video) video.pause()
-  fallbackAudio.value?.pause()
-  if (ended) {
-    fallbackClipIndex.value = 0
-    fallbackGlobalMs.value = 0
-  }
-}
-
-function restartFallback() {
-  stopFallbackPlayback(true)
-  if (fallbackVideo.value) fallbackVideo.value.currentTime = 0
-  void startFallbackPlayback()
-}
-
-function fallbackSubtitleStyle(item: TimelineItem) {
-  const pos = (item.style as any)?.position || {}
-  const x = typeof pos.x_pct === 'number' ? pos.x_pct : 50
-  const y = typeof pos.y_pct === 'number' ? pos.y_pct : 82
-  return { left: `${x}%`, top: `${y}%` }
-}
+// --- lifecycle ---------------------------------------------------------------------------
 
 function goBack() {
   void router.push({ name: 'project-detail', params: { projectId: projectId.value } })
 }
 
-function handleResume() {
-  if (turnActive.value) void pollOnce()
-  else if (sessionId.value) void refreshFromServer().catch(() => undefined)
-  void loadCompatCheck()
-  if (renderActive.value) void pollRenderOnce()
+function scheduleResizeSync() {
+  if (resizeTimer) clearTimeout(resizeTimer)
+  resizeTimer = setTimeout(() => {
+    resizeTimer = null
+    measureViewport()
+    if (previewAttached.value) previewUpdateRect()
+  }, 120)
 }
+
+function handleResume() {
+  measureViewport()
+  if (previewAttached.value) previewUpdateRect()
+  if (playing.value) {
+    const st = parsePreviewState()
+    if (st && !st.isPlaying) {
+      playing.value = false
+      stopPreviewTimers()
+      if (typeof st.positionMs === 'number') setPlayhead(Number(st.positionMs) || 0)
+      startPreviewWatch()
+    } else if (st) {
+      syncPlaybackClock(st, performance.now())
+    }
+  }
+  if (turnActive.value) void pollOnce()
+  else void refreshMessages().catch(() => undefined)
+  void loadWorkbench()
+}
+
+watch(projectId, (next, prev) => {
+  if (!next || next === prev) return
+  selectedId.value = null
+  wb.value = null
+  loadError.value = ''
+  currentMs.value = 0
+  stopPreviewTimersAndDetach()
+  void (async () => {
+    loading.value = true
+    await loadWorkbench()
+    loading.value = false
+    await nextTick()
+    measureViewport()
+    alignScrollTo(0)
+    syncPreviewAttachment(true)
+    void initAgentSession()
+    void loadRenders()
+  })()
+})
 
 onMounted(() => {
   window.addEventListener('storyforge:resume', handleResume)
+  window.addEventListener('pointermove', onGlobalPointerMove, { passive: false })
+  window.addEventListener('pointerup', onGlobalPointerUp)
+  window.addEventListener('pointercancel', onGlobalPointerUp)
+  window.addEventListener('resize', scheduleResizeSync)
+  window.addEventListener('orientationchange', scheduleResizeSync)
+  window.addEventListener('resize', handleSheetViewportChange)
+  window.addEventListener('focusin', handleSheetFocusIn)
+  ;(window as any).visualViewport?.addEventListener?.('resize', handleSheetViewportChange)
+  ;(window as any).visualViewport?.addEventListener?.('scroll', handleSheetViewportChange)
   if (projectId.value) void store.loadProject(projectId.value)
   void getMobileSettings()
     .then((value) => {
       settings.value = value
     })
     .catch(() => undefined)
-  void init()
-  void loadRenders()
-  void loadCompatCheck()
+  void (async () => {
+    loading.value = true
+    await loadWorkbench()
+    loading.value = false
+    await nextTick()
+    measureViewport()
+    alignScrollTo(currentMs.value)
+    const scrollEl = scrollRef.value
+    if (scrollEl) {
+      scrollEl.addEventListener('touchstart', onScrollTouchStart, { passive: true })
+      scrollEl.addEventListener('touchmove', onScrollTouchMove, { passive: false })
+      scrollEl.addEventListener('touchend', onScrollTouchEnd, { passive: true })
+      scrollEl.addEventListener('touchcancel', onScrollTouchEnd, { passive: true })
+    }
+    if (previewHostRef.value && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => scheduleResizeSync())
+      resizeObserver.observe(previewHostRef.value)
+    }
+    syncPreviewAttachment(true)
+    void initAgentSession()
+    void loadRenders()
+  })()
 })
 
 onBeforeUnmount(() => {
   stopPolling()
   stopRenderPolling()
-  stopFallbackPlayback(true)
+  stopPreviewTimers()
+  if (rebuildTimer) clearTimeout(rebuildTimer)
+  if (scrubTimer) clearTimeout(scrubTimer)
+  if (endScrubTimer) clearTimeout(endScrubTimer)
+  if (scrollRaf !== null) cancelAnimationFrame(scrollRaf)
+  if (seekRaf !== null) cancelAnimationFrame(seekRaf)
+  if (longPressTimer) clearTimeout(longPressTimer)
+  if (resizeTimer) clearTimeout(resizeTimer)
+  if (noticeTimer) clearTimeout(noticeTimer)
+  if (programmaticTimer) clearTimeout(programmaticTimer)
+  cancelReorder()
   window.removeEventListener('storyforge:resume', handleResume)
+  window.removeEventListener('pointermove', onGlobalPointerMove)
+  window.removeEventListener('pointerup', onGlobalPointerUp)
+  window.removeEventListener('pointercancel', onGlobalPointerUp)
+  window.removeEventListener('resize', scheduleResizeSync)
+  window.removeEventListener('orientationchange', scheduleResizeSync)
+  window.removeEventListener('resize', handleSheetViewportChange)
+  window.removeEventListener('focusin', handleSheetFocusIn)
+  ;(window as any).visualViewport?.removeEventListener?.('resize', handleSheetViewportChange)
+  ;(window as any).visualViewport?.removeEventListener?.('scroll', handleSheetViewportChange)
+  window.removeEventListener('pointermove', onTrimMove)
+  window.removeEventListener('pointerup', onTrimEnd)
+  window.removeEventListener('pointercancel', onTrimEnd)
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  const scrollEl = scrollRef.value
+  if (scrollEl) {
+    scrollEl.removeEventListener('touchstart', onScrollTouchStart)
+    scrollEl.removeEventListener('touchmove', onScrollTouchMove)
+    scrollEl.removeEventListener('touchend', onScrollTouchEnd)
+    scrollEl.removeEventListener('touchcancel', onScrollTouchEnd)
+  }
+  stopPreviewTimersAndDetach()
 })
 </script>
 
 <template>
-  <div class="android-page editor-page">
-    <div class="android-page-head">
-      <button type="button" class="android-back" @click="goBack">← 素材</button>
-      <div>
-        <h1 class="android-title">{{ project?.name || projection?.name || 'AI 剪辑' }}</h1>
-        <p class="android-subtitle">AI 导演 / 剪辑 · 草稿时间线（EditingDocument 1.7）</p>
+  <div class="android-page editor-page workbench">
+    <header class="wb-topbar">
+      <button type="button" class="wb-icon-btn" aria-label="返回" @click="goBack">←</button>
+      <div class="wb-top-title">
+        <span class="wb-title-text">{{ project?.name || wb?.name || 'AI 剪辑' }}</span>
+        <span class="wb-draft-badge" :class="{ 'is-draft': wb?.is_draft }">{{ wb?.is_draft ? '草稿' : '正式' }}</span>
+      </div>
+      <div class="wb-top-actions">
+        <button type="button" class="wb-top-btn" :class="{ 'is-running': turnActive }" @click="openAiSheet">
+          {{ turnActive ? 'AI 执行中…' : 'AI 剪辑' }}
+        </button>
+        <button type="button" class="wb-top-btn is-accent" :disabled="!hasVideoClips" @click="openExportSheet">导出</button>
+      </div>
+    </header>
+
+    <div v-if="editLocked" class="wb-lock-banner">
+      <span class="wb-lock-dot"></span>
+      <span>{{ lockMessage }}</span>
+    </div>
+
+    <div v-if="wb?.is_draft && wb.draft_id" class="wb-draft-bar">
+      <span>当前为草稿（已自动保存，未写入正式时间线）</span>
+      <div class="wb-draft-actions">
+        <button type="button" class="wb-mini-btn is-accent" :disabled="draftBusy || turnActive" @click="keepDraft">保留到时间线</button>
+        <button type="button" class="wb-mini-btn" :disabled="draftBusy || turnActive" @click="discardDraft">丢弃</button>
       </div>
     </div>
 
-    <div v-if="missingAgentPurposes.length" class="android-banner">
-      <span>还缺少模型配置：{{ missingAgentPurposes.join('、') }}。未配置时发送消息会失败并给出提示。</span>
-      <RouterLink to="/settings">去设置</RouterLink>
-    </div>
-    <div v-else-if="settings" class="android-banner is-success">
-      <span>导演与剪辑模型均已配置。</span>
-      <RouterLink to="/settings">模型设置</RouterLink>
+    <div v-if="actionError || notice" class="wb-message" :class="{ 'is-error': !!actionError }">
+      <span>{{ actionError || notice }}</span>
+      <button type="button" class="wb-message-close" @click="actionError = ''; notice = ''">×</button>
     </div>
 
-    <p v-if="actionError" class="android-error">{{ actionError }}</p>
-    <p v-if="notice" class="android-success">{{ notice }}</p>
-
-    <div v-if="loading && !projection" class="android-card loading-card">
+    <div v-if="loading && !wb" class="wb-loading">
       <div class="android-spinner"></div>
       <span>正在读取时间线…</span>
     </div>
-    <p v-else-if="loadError" class="android-error">{{ loadError }}</p>
+    <div v-else-if="loadError && !wb" class="wb-loading">
+      <span class="wb-load-error">{{ loadError }}</span>
+      <button type="button" class="wb-mini-btn" @click="loadWorkbench">重试</button>
+    </div>
 
-    <template v-else>
-      <section class="android-card">
-        <div class="section-head">
-          <div>
-            <h2 class="android-card-title">时间线</h2>
-            <p class="android-card-desc">
-              草稿由 AI 生成，确认后再写入正式时间线；正式时间线保存在项目目录的 editing/project.json，可直接在 PC 端打开。
-            </p>
+    <template v-else-if="wb">
+      <section class="wb-preview-stage">
+        <div ref="previewHostRef" class="wb-preview-host">
+          <div v-if="previewError" class="wb-preview-error">
+            <p>{{ previewError }}</p>
+            <button type="button" class="wb-mini-btn is-accent" @click="retryPreview">重试预览</button>
           </div>
-          <span v-if="projection?.is_draft" class="status-chip is-draft">AI 草稿</span>
-          <span v-else class="status-chip">正式时间线</span>
-        </div>
-
-        <div v-if="projection" class="timeline-meta">
-          <span>总时长 {{ formatSeconds(projection.duration_ms) }}</span>
-          <span>视频片段 {{ projection.counts.video_clips }}</span>
-          <span>字幕 {{ projection.counts.text_items }}</span>
-          <span>第 {{ projection.revision }} 版</span>
-        </div>
-
-        <div v-if="projection?.is_draft && activeDraftId" class="draft-panel">
-          <div class="draft-copy">
-            <strong>这是 AI 草稿（尚未写入时间线）</strong>
-            <span>保留后覆盖正式时间线并自动保存上一版快照；丢弃则正式时间线不变。</span>
+          <div v-else-if="!previewAttached" class="wb-preview-placeholder">
+            <span>{{ activeSheet && activeSheet !== 'filter' ? '预览已暂停（关闭面板后恢复）' : '正在准备预览…' }}</span>
           </div>
-          <div class="draft-actions">
-            <button type="button" class="android-btn android-btn--accent" :disabled="draftBusy" @click="keepDraft">保留到时间线</button>
-            <button type="button" class="android-btn" :disabled="draftBusy" @click="discardDraft">丢弃</button>
-          </div>
+          <div v-else class="wb-preview-fallback-bg"></div>
         </div>
+        <div class="wb-transport">
+          <button type="button" class="wb-play-btn" :disabled="!hasVideoClips" @click="togglePlay">
+            {{ playing ? '暂停' : '播放' }}
+          </button>
+          <span class="wb-time">{{ formatClock(currentMs) }} / {{ formatClock(durationMs) }}</span>
+          <span class="wb-transport-hint">{{ playing ? '播放中 · 时间线自动跟随' : '拖动时间线预览画面' }}</span>
+        </div>
+      </section>
 
-        <div v-if="!hasTimeline" class="android-empty empty-block">
-          <p class="android-empty-title">还没有时间线</p>
-          <p class="android-empty-desc">
-            先从「素材分析」完成素材分析，再在下方告诉导演你想怎么剪，例如「按分析结果剪一个 15 秒左右的成片，并加上字幕」。
-          </p>
-          <div class="android-actions">
-            <RouterLink class="android-btn" :to="{ name: 'project-analysis', params: { projectId: projectId } }">去素材分析</RouterLink>
+      <section class="wb-timeline-area">
+        <div class="wb-timeline-head">
+          <span class="wb-timeline-title">时间线</span>
+          <span class="wb-timeline-hint">双指缩放 · 长按片段拖动排序</span>
+          <div class="wb-zoom">
+            <button type="button" class="wb-zoom-btn" aria-label="缩小" @click="zoomBy(0.8)">−</button>
+            <span class="wb-zoom-val">{{ Math.round(pxPerSec) }}px/s</span>
+            <button type="button" class="wb-zoom-btn" aria-label="放大" @click="zoomBy(1.25)">＋</button>
           </div>
         </div>
 
+        <div
+          ref="viewportRef"
+          class="wb-timeline-viewport"
+          @contextmenu.prevent
+        >
+          <div ref="scrollRef" class="wb-timeline-scroll" @scroll="onScroll">
+            <div class="wb-timeline-content" :style="{ width: contentWidthPx + 'px' }">
+              <div class="wb-ruler-row">
+                <div
+                  v-for="tick in ticks"
+                  :key="tick.ms"
+                  class="wb-tick"
+                  :style="{ left: tick.left + 'px' }"
+                >
+                  <span class="wb-tick-label">{{ tick.label }}</span>
+                </div>
+              </div>
+
+              <div v-for="track in orderedTracks" :key="track.id" class="wb-track-row" :class="'is-' + track.type">
+                <div class="wb-track-label" :title="track.name">{{ trackShortLabel(track) }}</div>
+                <div class="wb-track-lane" :class="{ 'is-reordering': !!reorderingId }">
+                  <template v-for="item in track.items" :key="item.id">
+                    <div
+                      v-if="item.kind === 'clip' && track.type === 'video'"
+                      class="wb-clip wb-video-clip"
+                      :class="{
+                        'is-selected': selectedId === item.id,
+                        'is-dim': !item.enabled,
+                        'is-reordering': reorderingId === item.id,
+                        'is-trimming': trimState?.itemId === item.id,
+                      }"
+                      :style="itemStyle(item)"
+                      @click.stop="onItemClick(item)"
+                      @pointerdown="onClipPointerDown($event, item, track)"
+                    >
+                      <div class="wb-thumbs">
+                        <div
+                          v-for="(url, idx) in clipThumbUrls(item)"
+                          :key="idx"
+                          class="wb-thumb"
+                          :style="{ backgroundImage: `url(${url})` }"
+                        ></div>
+                      </div>
+                      <div class="wb-clip-shade"></div>
+                      <div class="wb-clip-meta">
+                        <span class="wb-clip-name">{{ item.asset_name || item.name || '片段' }}</span>
+                        <span v-if="(item.effects?.length ?? 0) > 0" class="wb-badge">滤镜{{ (item.effects?.length ?? 0) > 1 ? (item.effects?.length ?? 0) : '' }}</span>
+                        <span v-if="item.speed_curve" class="wb-badge">曲线{{ (item.speed ?? 1) !== 1 ? ' ' + item.speed + '×' : '' }}</span>
+                        <span v-else-if="(item.speed ?? 1) !== 1" class="wb-badge">{{ item.speed }}×</span>
+                        <span v-if="item.muted" class="wb-badge">静音</span>
+                        <span v-else-if="(item.volume ?? 1) < 0.999" class="wb-badge">{{ Math.round((item.volume ?? 1) * 100) }}%</span>
+                      </div>
+                      <template v-if="selectedId === item.id && canEditNow">
+                        <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
+                        <div class="wb-trim-handle is-right" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'right')"></div>
+                      </template>
+                    </div>
+
+                    <div
+                      v-else-if="item.kind === 'text'"
+                      class="wb-text-item"
+                      :class="{ 'is-selected': selectedId === item.id, 'is-title': item.role === 'title' }"
+                      :style="itemStyle(item)"
+                      @click.stop="onItemClick(item)"
+                    >
+                      <span class="wb-text-content">{{ item.content || '文字' }}</span>
+                      <template v-if="selectedId === item.id && canEditNow">
+                        <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
+                        <div class="wb-trim-handle is-right" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'right')"></div>
+                      </template>
+                    </div>
+
+                    <div
+                      v-else-if="item.kind === 'clip' && track.type === 'audio'"
+                      class="wb-audio-clip"
+                      :class="{
+                        'is-selected': selectedId === item.id,
+                        'is-dim': item.muted || (item.volume ?? 1) <= 0.001,
+                        'is-trimming': trimState?.itemId === item.id,
+                      }"
+                      :style="itemStyle(item)"
+                      @click.stop="onItemClick(item)"
+                    >
+                      <div class="wb-wave-wrap">
+                        <WaveformCanvas
+                          v-if="item.asset_id"
+                          :project-id="projectId"
+                          :asset-id="item.asset_id"
+                          :source-in-ms="item.source_in_ms ?? 0"
+                          :source-out-ms="item.source_out_ms ?? item.duration_ms"
+                          :asset-duration-ms="item.asset_duration_ms ?? 12000"
+                          :width-px="itemWidthPx(item)"
+                          :height-px="30"
+                        />
+                      </div>
+                      <div class="wb-clip-meta">
+                        <span class="wb-clip-name">{{ item.asset_name || '音频' }}</span>
+                        <span class="wb-badge">{{ item.muted ? '静音' : Math.round((item.volume ?? 1) * 100) + '%' }}</span>
+                      </div>
+                      <template v-if="selectedId === item.id && canEditNow">
+                        <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
+                        <div class="wb-trim-handle is-right" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'right')"></div>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="wb-playhead" aria-hidden="true"><span class="wb-playhead-cap"></span></div>
+          <div v-if="snapGuideLeftPx !== null" class="wb-snap-guide" :style="{ left: snapGuideLeftPx + 'px' }"></div>
+          <div v-if="!(wb.counts?.items ?? 0)" class="wb-empty-hint">时间线为空 · 点下方「添加素材」或让 AI 剪辑</div>
+        </div>
+      </section>
+
+      <footer class="wb-toolbar">
+        <template v-if="!selectedItem">
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openMediaSheet">添加素材</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="addTextQuick">添加文字</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openMusicSheet">添加音乐</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_undo" @click="applyOp('undo')">撤销{{ wb.undo_count ? `(${wb.undo_count})` : '' }}</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_redo" @click="applyOp('redo')">重做{{ wb.redo_count ? `(${wb.redo_count})` : '' }}</button>
+        </template>
+        <template v-else-if="selectedItem.kind === 'text'">
+          <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openTextEdit(selectedItem)">编辑文字</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTextStyle(selectedItem)">样式</button>
+          <button type="button" class="wb-tool-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除</button>
+          <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
+        </template>
         <template v-else>
-          <div v-if="storyboard" class="storyboard-block">
-            <p class="storyboard-head">
-              故事板「{{ storyboard.name }}」 · 目标 {{ formatSeconds(storyboard.target_duration_ms) }}
-            </p>
-            <div class="beat-chips">
-              <span v-for="beat in storyboard.beats || []" :key="beat.id" class="beat-chip" :class="{ 'is-landed': (beat.landed_clips || 0) > 0 }">
-                {{ beat.order }}. {{ beat.purpose }}
-                <template v-if="beat.duration_range_ms && beat.duration_range_ms.length >= 2">
-                  （{{ formatSeconds(beat.duration_range_ms[0]) }}–{{ formatSeconds(beat.duration_range_ms[1]) }}）
+          <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow || !canSplitSelected" @click="doSplit">分割</button>
+          <button type="button" class="wb-tool-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="doDuplicate">复制</button>
+          <button v-if="selectedItem.kind === 'clip' && selectedItem.track_type === 'video'" type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openFilterSheet(selectedItem)">滤镜{{ selectedFilterEffects.length ? '（' + selectedFilterEffects.length + '）' : '' }}</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openSpeed(selectedItem)">变速</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openVolume(selectedItem)">音量{{ selectedItem.muted ? '（静音）' : '' }}</button>
+          <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
+        </template>
+      </footer>
+    </template>
+
+    <!-- Bottom sheets (teleported over the app chrome; native preview is detached while open) -->
+    <Teleport to="body">
+      <div
+        v-if="activeSheet"
+        class="wb-sheet-mask"
+        :style="sheetMaskStyle"
+        @click.self="closeSheet"
+      >
+        <div
+          ref="sheetRef"
+          class="wb-sheet"
+          :class="['wb-sheet-' + activeSheet, { 'is-dragging': sheetDragOffset > 0 }]"
+          :style="sheetStyle"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            class="wb-sheet-grab"
+            aria-hidden="true"
+            @pointerdown.prevent="startSheetDrag"
+            @pointermove.prevent="onSheetDrag"
+            @pointerup="endSheetDrag"
+            @pointercancel="endSheetDrag"
+          >
+            <span></span>
+          </div>
+          <div class="wb-sheet-head">
+            <h3>{{ sheetTitle }}</h3>
+            <button type="button" class="wb-sheet-close" aria-label="关闭面板" @click="closeSheet">关闭</button>
+          </div>
+          <div ref="sheetBodyRef" class="wb-sheet-body">
+              <template v-if="activeSheet === 'ai'">
+<div v-if="wb?.is_draft && wb.draft_id" class="wb-sheet-draft">
+            <span>当前有未处理的草稿；发送新消息会以正式时间线重新出草稿。</span>
+            <div class="wb-draft-actions">
+              <button type="button" class="wb-mini-btn is-accent" :disabled="draftBusy || turnActive" @click="keepDraft">保留草稿</button>
+              <button type="button" class="wb-mini-btn" :disabled="draftBusy || turnActive" @click="discardDraft">丢弃</button>
+            </div>
+          </div>
+          <div v-if="messages.length" class="wb-chat-list">
+            <div v-for="msg in messages" :key="msg.id" class="wb-chat-row" :class="{ 'is-user': msg.role === 'user' }">
+              <span class="wb-chat-role">{{ roleLabel(msg.role) }}</span>
+              <div class="wb-chat-bubble">
+                <p class="wb-chat-text">{{ msg.text }}</p>
+                <ul v-if="msg.structured?.type === 'question' && Array.isArray(msg.structured?.question?.options)" class="wb-question-options">
+                  <li v-for="(opt, i) in msg.structured.question.options" :key="i">{{ opt }}</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+          <div v-else class="wb-chat-suggestions">
+            <p class="wb-sheet-note">可以直接点一句试试：</p>
+            <button v-for="(s, idx) in suggestions" :key="idx" type="button" class="wb-suggestion" @click="inputText = s">{{ s }}</button>
+          </div>
+          <div v-if="turn && (turnActive || steps.length)" class="wb-turn-panel">
+            <div class="wb-turn-head">
+              <span class="wb-turn-status">{{ turnActive ? '' : '' }}{{ turnStatusText(turn) }}</span>
+              <button v-if="turnActive" type="button" class="wb-mini-btn is-danger" @click="cancelTurn">取消</button>
+            </div>
+            <details v-if="steps.length" class="wb-steps" :open="turnActive">
+              <summary>执行过程（{{ steps.length }}）</summary>
+              <ol class="wb-step-list">
+                <li v-for="ev in steps" :key="ev.seq">{{ eventText(ev) }}</li>
+              </ol>
+            </details>
+          </div>
+              </template>
+
+              <template v-else-if="activeSheet === 'export'">
+<p class="wb-sheet-note">
+            导出当前工作台所见的时间线{{ wb?.is_draft ? '（草稿快照）' : '（正式时间线）' }}；H.264 + AAC，按项目方向输出 720p。
+          </p>
+          <div class="wb-sheet-actions">
+            <button type="button" class="wb-mini-btn is-accent" :disabled="renderBusy || renderActive || !hasVideoClips" @click="startExport">
+              {{ renderBusy ? '提交中…' : renderActive ? '导出中…' : '开始导出 720p' }}
+            </button>
+            <button v-if="renderActive" type="button" class="wb-mini-btn is-danger" @click="cancelExport">取消导出</button>
+          </div>
+          <p v-if="renderError" class="wb-sheet-error">{{ renderError }}</p>
+          <div v-if="renderJob" class="wb-render-status">
+            <div class="wb-render-head">
+              <span class="wb-render-badge" :class="'is-' + renderJob.status">{{ renderStatusLabel }}</span>
+              <span class="wb-render-msg">{{ renderJob.message || renderJob.error_code || '' }}</span>
+              <span v-if="renderJob.status === 'running'" class="wb-render-pct">{{ renderJob.progress }}%</span>
+            </div>
+            <div v-if="renderActive" class="wb-render-progress">
+              <div class="wb-render-bar" :style="{ width: Math.max(0, Math.min(100, renderJob.progress)) + '%' }"></div>
+            </div>
+            <div v-if="renderJob.status === 'succeeded'" class="wb-render-meta">
+              <span>{{ renderJob.width || '?' }}×{{ renderJob.height || '?' }}</span>
+              <span>{{ formatClock(renderJob.duration_ms || 0) }}</span>
+              <span>{{ formatBytes(renderJob.file_size_bytes || 0) }}</span>
+              <span v-if="renderJob.video_encoder">{{ renderJob.video_encoder }}</span>
+            </div>
+            <p v-if="renderJob.error" class="wb-sheet-error">{{ renderJob.error }}{{ renderJob.error_code ? '（' + renderJob.error_code + '）' : '' }}</p>
+            <ul v-if="(renderJob.warnings || []).length" class="wb-render-warnings">
+              <li v-for="(w, i) in renderJob.warnings" :key="i">{{ w }}</li>
+            </ul>
+            <video v-if="renderFileUrl" class="wb-render-video" :src="renderFileUrl" controls playsinline preload="metadata"></video>
+          </div>
+              </template>
+
+              <template v-else-if="activeSheet === 'media'">
+<p class="wb-sheet-note">从项目已导入素材中选择，将插入到播放头位置（{{ formatClock(currentMs) }}）。</p>
+          <div v-if="!mediaAssets.length" class="wb-sheet-empty">项目还没有可用素材，请先在「素材」页导入视频或图片。</div>
+          <div v-else class="wb-media-grid">
+            <button v-for="asset in mediaAssets" :key="asset.asset_id" type="button" class="wb-media-card" @click="addMediaAsset(asset)">
+              <div
+                class="wb-media-thumb"
+                :style="{ backgroundImage: `url(${thumbUrl(asset.asset_id, 0)})` }"
+              ></div>
+              <div class="wb-media-info">
+                <span class="wb-media-name">{{ asset.name }}</span>
+                <span class="wb-media-sub">{{ asset.type === 'image' ? '图片' : '视频' }} · {{ formatClock(asset.duration_ms || 0) }}</span>
+              </div>
+            </button>
+          </div>
+              </template>
+
+              <template v-else-if="activeSheet === 'music'">
+<p class="wb-sheet-note">内置 BGM 会加入音频轨，可在时间线上裁剪、调音量或静音。</p>
+          <div class="wb-music-list">
+            <button type="button" class="wb-music-card" @click="addMusicBuiltin">
+              <span class="wb-music-icon">♪</span>
+              <span class="wb-music-info">
+                <strong>内置 BGM（免版权）</strong>
+                <em>12 秒 · 自动贴合当前时间线长度</em>
+              </span>
+            </button>
+            <button v-for="asset in audioAssets" :key="asset.asset_id" type="button" class="wb-music-card" @click="addMusicAsset(asset)">
+              <span class="wb-music-icon">♪</span>
+              <span class="wb-music-info">
+                <strong>{{ asset.name }}</strong>
+                <em>{{ formatClock(asset.duration_ms || 0) }}</em>
+              </span>
+            </button>
+          </div>
+              </template>
+
+              <template v-else-if="activeSheet === 'text'">
+<label class="wb-field-label">内容</label>
+          <textarea v-model="textEdit.content" class="wb-textarea" rows="2" maxlength="500"></textarea>
+          <div class="wb-field-row">
+            <div>
+              <label class="wb-field-label">开始（秒）</label>
+              <input v-model.number="textEdit.startSec" class="wb-input" type="number" step="0.05" min="0" />
+            </div>
+            <div>
+              <label class="wb-field-label">结束（秒）</label>
+              <input v-model.number="textEdit.endSec" class="wb-input" type="number" step="0.05" min="0.1" />
+            </div>
+          </div>
+          <div class="wb-sheet-actions">
+            <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="saveTextEdit">保存字幕</button>
+            <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
+          </div>
+              </template>
+
+              <template v-else-if="activeSheet === 'text-style'">
+                <p v-if="!selectedItem || selectedItem.kind !== 'text'" class="wb-sheet-empty">请先在时间线选择一个文字/字幕条目。</p>
+                <template v-else>
+                  <p class="wb-sheet-note">
+                    已选：{{ selectedItem.content || '文字' }} · 调整后点「应用」，上方预览立即更新
+                  </p>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">样式模板</div>
+                    <div class="wb-style-presets">
+                      <button
+                        v-for="preset in textStylePresets"
+                        :key="preset.id"
+                        type="button"
+                        class="wb-style-preset"
+                        :class="{ 'is-active': textStyleEdit.presetId === preset.id }"
+                        :disabled="!canEditNow"
+                        @click="selectTextStylePreset(preset)"
+                      >
+                        <strong>{{ preset.name }}</strong>
+                        <span>{{ preset.description || '' }}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">字体与填充</div>
+                    <div class="wb-style-row">
+                      <span>字号</span>
+                      <input v-model.number="textStyleEdit.draft.font_size" class="wb-range" type="range" min="8" max="200" step="1" :disabled="!canEditNow" />
+                      <em>{{ textStyleEdit.draft.font_size }}px</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>粗细</span>
+                      <div class="wb-style-chips">
+                        <button
+                          v-for="opt in textWeightOptions"
+                          :key="opt.value"
+                          type="button"
+                          class="wb-chip"
+                          :class="{ 'is-active': textStyleEdit.draft.font_weight === opt.value }"
+                          :disabled="!canEditNow"
+                          @click="textStyleEdit.draft.font_weight = opt.value"
+                        >{{ opt.label }}</button>
+                      </div>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>填充色</span>
+                      <input v-model="textStyleEdit.draft.fill_color" class="wb-color-input" type="color" :disabled="!canEditNow" />
+                      <input v-model.number="textStyleEdit.draft.fill_opacity_pct" class="wb-range" type="range" min="0" max="100" step="1" :disabled="!canEditNow" />
+                      <em>{{ textStyleEdit.draft.fill_opacity_pct }}%</em>
+                    </div>
+                  </div>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">描边</div>
+                    <div class="wb-style-row">
+                      <span>描边色</span>
+                      <input v-model="textStyleEdit.draft.stroke_color" class="wb-color-input" type="color" :disabled="!canEditNow" />
+                      <input v-model.number="textStyleEdit.draft.stroke_width" class="wb-range" type="range" min="0" max="40" step="1" :disabled="!canEditNow" />
+                      <em>宽 {{ textStyleEdit.draft.stroke_width }}</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>描边透明</span>
+                      <input v-model.number="textStyleEdit.draft.stroke_opacity_pct" class="wb-range" type="range" min="0" max="100" step="1" :disabled="!canEditNow" />
+                      <em>{{ textStyleEdit.draft.stroke_opacity_pct }}%</em>
+                    </div>
+                  </div>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">阴影</div>
+                    <div class="wb-style-row">
+                      <span>阴影色</span>
+                      <input v-model="textStyleEdit.draft.shadow_color" class="wb-color-input" type="color" :disabled="!canEditNow" />
+                      <input v-model.number="textStyleEdit.draft.shadow_opacity_pct" class="wb-range" type="range" min="0" max="100" step="1" :disabled="!canEditNow" />
+                      <em>{{ textStyleEdit.draft.shadow_opacity_pct }}%</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>模糊</span>
+                      <input v-model.number="textStyleEdit.draft.shadow_blur" class="wb-range" type="range" min="0" max="64" step="1" :disabled="!canEditNow" />
+                      <em>{{ textStyleEdit.draft.shadow_blur }}</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>水平偏移</span>
+                      <input v-model.number="textStyleEdit.draft.shadow_offset_x" class="wb-range" type="range" min="-64" max="64" step="1" :disabled="!canEditNow" />
+                      <em>{{ textStyleEdit.draft.shadow_offset_x }}</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>垂直偏移</span>
+                      <input v-model.number="textStyleEdit.draft.shadow_offset_y" class="wb-range" type="range" min="-64" max="64" step="1" :disabled="!canEditNow" />
+                      <em>{{ textStyleEdit.draft.shadow_offset_y }}</em>
+                    </div>
+                  </div>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">背景</div>
+                    <div class="wb-style-row">
+                      <span>背景色</span>
+                      <input v-model="textStyleEdit.draft.bg_color" class="wb-color-input" type="color" :disabled="!canEditNow" />
+                      <input v-model.number="textStyleEdit.draft.bg_opacity_pct" class="wb-range" type="range" min="0" max="100" step="1" :disabled="!canEditNow" />
+                      <em>{{ textStyleEdit.draft.bg_opacity_pct }}%</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>内边距</span>
+                      <input v-model.number="textStyleEdit.draft.bg_padding" class="wb-range" type="range" min="0" max="80" step="1" :disabled="!canEditNow" />
+                      <em>{{ textStyleEdit.draft.bg_padding }}</em>
+                    </div>
+                  </div>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">排版</div>
+                    <div class="wb-style-row">
+                      <span>对齐</span>
+                      <div class="wb-style-chips">
+                        <button
+                          v-for="opt in textAlignOptions"
+                          :key="opt.value"
+                          type="button"
+                          class="wb-chip"
+                          :class="{ 'is-active': textStyleEdit.draft.alignment === opt.value }"
+                          :disabled="!canEditNow"
+                          @click="textStyleEdit.draft.alignment = opt.value"
+                        >{{ opt.label }}</button>
+                      </div>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>锚点</span>
+                      <div class="wb-style-chips">
+                        <button
+                          v-for="opt in textAnchorOptions"
+                          :key="opt.value"
+                          type="button"
+                          class="wb-chip"
+                          :class="{ 'is-active': textStyleEdit.draft.anchor === opt.value }"
+                          :disabled="!canEditNow"
+                          @click="textStyleEdit.draft.anchor = opt.value"
+                        >{{ opt.label }}</button>
+                      </div>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>行高</span>
+                      <input v-model.number="textStyleEdit.draft.line_height" class="wb-range" type="range" min="0.8" max="2.2" step="0.05" :disabled="!canEditNow" />
+                      <em>{{ Number(textStyleEdit.draft.line_height).toFixed(2) }}</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>安全区宽</span>
+                      <input v-model.number="textStyleEdit.draft.safe_width_pct" class="wb-range" type="range" min="50" max="100" step="1" :disabled="!canEditNow" />
+                      <em>{{ textStyleEdit.draft.safe_width_pct }}%</em>
+                    </div>
+                  </div>
+                  <p v-if="actionError" class="wb-sheet-error">{{ actionError }}</p>
+                  <div class="wb-sheet-actions">
+                    <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="applyTextStyle">应用</button>
+                    <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
+                  </div>
                 </template>
-                · {{ (beat.landed_clips || 0) > 0 ? `已落 ${beat.landed_clips} 段` : '未落地' }}
-              </span>
-            </div>
-          </div>
+              </template>
 
-          <div v-if="videoTrack && (videoTrack.items?.length ?? 0) > 0" class="timeline-bar-wrap">
-            <div class="timeline-bar">
-              <span
-                v-for="(item, index) in videoTrack.items"
-                :key="item.id"
-                class="bar-clip"
-                :class="{ 'is-disabled': !item.enabled }"
-                :style="itemPosition(item)"
-                :title="`${item.asset_name || item.asset_id} ${formatClock(item.timeline_start_ms)}–${formatClock(item.end_ms)}`"
-              >
-                {{ index + 1 }}
-              </span>
-            </div>
-            <div v-if="subtitleTrack && (subtitleTrack.items?.length ?? 0) > 0" class="timeline-bar subtitle-bar">
-              <span
-                v-for="item in subtitleTrack.items"
-                :key="item.id"
-                class="bar-text"
-                :style="itemPosition(item)"
-                :title="item.content"
-              ></span>
-            </div>
-          </div>
-
-          <div v-for="track in tracksWithItems" :key="track.id" class="track-block">
-            <p class="track-head">{{ track.name }} · {{ trackTypeLabel(track.type) }}（{{ track.items.length }}）</p>
-            <ul class="track-items">
-              <li v-for="item in track.items" :key="item.id" class="track-item">
-                <template v-if="item.kind === 'clip'">
-                  <span class="item-time">{{ formatClock(item.timeline_start_ms) }}–{{ formatClock(item.end_ms) }}</span>
-                  <span class="item-main">{{ item.asset_name || item.asset_id }}</span>
-                  <span class="item-sub">源 {{ formatClock(item.source_in_ms || 0) }}–{{ formatClock(item.source_out_ms || 0) }}</span>
-                  <span v-if="item.beat_id" class="item-chip">beat</span>
-                  <span v-if="(item.speed || 1) !== 1" class="item-chip">{{ item.speed }}×</span>
+              <template v-else-if="activeSheet === 'speed'">
+                <template v-if="!speedEditingItem || speedEditingItem.kind !== 'clip'">
+                  <p class="wb-sheet-empty">请先在时间线选择一个视频或音频片段。</p>
                 </template>
                 <template v-else>
-                  <span class="item-time">{{ formatClock(item.timeline_start_ms) }}–{{ formatClock(item.end_ms) }}</span>
-                  <span class="item-main">{{ item.content }}</span>
-                  <span v-if="item.role && item.role !== 'subtitle'" class="item-chip">{{ item.role }}</span>
+                  <p class="wb-sheet-note">
+                    已选：{{ speedEditingItem.asset_name || speedEditingItem.name || '片段' }} · 原素材 {{ formatClock(speedSourceDurationMs) }}
+                  </p>
+                  <div class="wb-speed-modes" role="tablist" aria-label="变速方式">
+                    <button
+                      type="button"
+                      class="wb-speed-mode"
+                      :class="{ 'is-active': speedMode === 'uniform' }"
+                      data-speed-mode="uniform"
+                      :disabled="!canEditNow"
+                      @click="setSpeedMode('uniform')"
+                    >匀速</button>
+                    <button
+                      type="button"
+                      class="wb-speed-mode"
+                      :class="{ 'is-active': speedMode === 'curve' }"
+                      data-speed-mode="curve"
+                      :disabled="!canEditNow"
+                      @click="setSpeedMode('curve')"
+                    >曲线</button>
+                  </div>
+                  <div class="wb-style-row">
+                    <span>{{ speedMode === 'curve' ? '整体倍速' : '倍速' }}</span>
+                    <input
+                      v-model.number="speedDraft"
+                      class="wb-range"
+                      type="range"
+                      :min="BASE_SPEED_MIN"
+                      :max="BASE_SPEED_MAX"
+                      step="0.05"
+                      data-speed-base
+                      :disabled="!canEditNow"
+                    />
+                    <em>{{ speedDraftValue.toFixed(2) }}×</em>
+                  </div>
+                  <div class="wb-chip-row">
+                    <button
+                      v-for="v in [0.5, 0.75, 1, 1.5, 2]"
+                      :key="v"
+                      type="button"
+                      class="wb-chip"
+                      :class="{ 'is-active': Math.abs(speedDraftValue - v) < 0.001 }"
+                      :disabled="!canEditNow"
+                      @click="speedDraft = v"
+                    >{{ v }}×</button>
+                  </div>
+                  <div class="wb-speed-duration" data-speed-duration>
+                    <span>片段时长 <em>{{ (speedDraftDurationMs / 1000).toFixed(2) }}s</em></span>
+                    <span v-if="speedMode === 'curve'">平均 {{ (speedDraftValue * speedCurveAverage).toFixed(2) }}× · {{ speedRealtimeHint }}</span>
+                    <span v-else>0.25×–4×，后续片段自动跟随</span>
+                  </div>
+                  <template v-if="speedMode === 'curve' && speedCurveDraft">
+                    <div class="wb-speed-presets">
+                      <button
+                        v-for="preset in SPEED_PRESETS"
+                        :key="preset.id"
+                        type="button"
+                        class="wb-chip"
+                        :class="{ 'is-active': isSpeedPresetActive(preset) }"
+                        :data-speed-preset="preset.id"
+                        :disabled="!canEditNow"
+                        @click="setSpeedPreset(preset)"
+                      >{{ preset.label }}</button>
+                      <button type="button" class="wb-chip" :disabled="!canEditNow" @click="resetSpeedCurve">重置</button>
+                    </div>
+                    <svg
+                      class="wb-speed-chart"
+                      viewBox="0 0 300 140"
+                      role="img"
+                      aria-label="速度曲线编辑"
+                      data-speed-chart
+                      @pointermove="onSpeedChartPointerMove"
+                      @pointerup="endSpeedPointDrag"
+                      @pointercancel="endSpeedPointDrag"
+                      @pointerleave="endSpeedPointDrag"
+                      @dblclick="onSpeedChartDoubleClick"
+                    >
+                      <rect x="1" y="1" width="298" height="138" rx="8" class="wb-speed-chart-bg" />
+                      <line
+                        v-for="label in speedRateLabels"
+                        :key="label.speed"
+                        :x1="SPEED_CHART_PAD_X"
+                        :x2="SPEED_CHART_WIDTH - SPEED_CHART_PAD_X"
+                        :y1="label.y"
+                        :y2="label.y"
+                        class="wb-speed-chart-grid"
+                      />
+                      <text
+                        v-for="label in speedRateLabels"
+                        :key="'label-' + label.speed"
+                        :x="2"
+                        :y="label.y + 3"
+                        class="wb-speed-chart-label"
+                      >{{ label.speed }}×</text>
+                      <path :d="speedChartPath" class="wb-speed-chart-curve" />
+                      <circle
+                        v-for="(point, index) in speedCurvePoints"
+                        :key="index + '-' + point.at"
+                        :cx="speedChartX(point.at)"
+                        :cy="speedChartY(point.speed)"
+                        :r="index === speedPointIndex ? 5.5 : 4"
+                        class="wb-speed-chart-point"
+                        :class="{ 'is-selected': index === speedPointIndex }"
+                        :data-speed-point-index="index"
+                        @pointerdown="beginSpeedPointDrag(index, $event)"
+                        @click.stop="speedPointIndex = index"
+                      />
+                    </svg>
+                    <p class="wb-speed-hint">双击图表加点、拖动圆点调整；最多 {{ SPEED_MAX_POINTS_UI }} 个控制点，曲线平均倍速决定片段总时长。</p>
+                    <div class="wb-speed-point-head">
+                      <span>控制点 {{ speedPointIndex + 1 }} / {{ speedCurvePoints.length }}</span>
+                      <div class="wb-speed-point-actions">
+                        <button
+                          type="button"
+                          class="wb-mini-btn"
+                          :disabled="!canEditNow || speedCurvePoints.length >= SPEED_MAX_POINTS_UI"
+                          @click="addSpeedPoint"
+                        >添加控制点</button>
+                        <button
+                          type="button"
+                          class="wb-mini-btn is-danger"
+                          :disabled="!canEditNow || speedSelectedPointIsEdge"
+                          @click="removeSpeedPoint"
+                        >删除控制点</button>
+                      </div>
+                    </div>
+                    <template v-if="speedSelectedPoint">
+                      <div class="wb-style-row">
+                        <span>位置</span>
+                        <input
+                          class="wb-range"
+                          type="range"
+                          min="1"
+                          max="99"
+                          step="1"
+                          :value="Math.round(speedSelectedPoint.at * 100)"
+                          :disabled="!canEditNow || speedSelectedPointIsEdge"
+                          @input="setSelectedPointAtPct(readRangeNumber($event))"
+                        />
+                        <em>{{ Math.round(speedSelectedPoint.at * 100) }}%</em>
+                      </div>
+                      <div class="wb-style-row">
+                        <span>速度</span>
+                        <input
+                          class="wb-range"
+                          type="range"
+                          :min="SPEED_MIN"
+                          :max="SPEED_MAX_UI"
+                          step="0.05"
+                          :value="speedSelectedPoint.speed"
+                          :disabled="!canEditNow"
+                          @input="setSelectedPointSpeed(readRangeNumber($event))"
+                        />
+                        <em>{{ Number(speedSelectedPoint.speed).toFixed(2) }}×</em>
+                      </div>
+                      <div class="wb-style-row">
+                        <span>缓动</span>
+                        <div class="wb-style-chips">
+                          <button
+                            v-for="[key, label] in speedEasingOptions"
+                            :key="key"
+                            type="button"
+                            class="wb-chip"
+                            :class="{ 'is-active': speedSelectedPoint.easing === key }"
+                            :disabled="!canEditNow || speedSelectedPointIsLast"
+                            @click="setSelectedPointEasing(key)"
+                          >{{ label }}</button>
+                        </div>
+                      </div>
+                    </template>
+                    <p class="wb-speed-summary">
+                      曲线平均 {{ speedCurveAverage.toFixed(2) }}× · 整体 {{ (speedDraftValue * speedCurveAverage).toFixed(2) }}× · {{ speedRealtimeHint }}
+                    </p>
+                  </template>
+                  <p v-if="actionError" class="wb-sheet-error">{{ actionError }}</p>
+                  <div class="wb-sheet-actions">
+                    <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="applySpeed">应用变速</button>
+                    <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
+                  </div>
                 </template>
-              </li>
-            </ul>
-          </div>
-        </template>
-      </section>
+              </template>
 
-      <section class="android-card">
-        <div class="section-head">
-          <div>
-            <h2 class="android-card-title">预览与导出（720p）</h2>
-            <p class="android-card-desc">
-              用原生 Media3 CompositionPlayer 预览当前时间线，并导出 720p MP4（H.264 + AAC）。有正式时间线或已保留的草稿后可用。
-            </p>
-          </div>
-        </div>
-
-        <div class="render-toolbar">
-          <label class="render-option">
-            <input v-model="bgmEnabled" type="checkbox" />
-            <span>内置 BGM（自制免版权，循环铺底）</span>
-          </label>
-          <div class="render-actions">
-            <button type="button" class="android-btn android-btn--primary" :disabled="!hasTimeline" @click="openNativePreview">原生预览</button>
-            <button type="button" class="android-btn" @click="toggleFallback">{{ fallbackOpen ? '关闭网页预览' : '网页预览（降级）' }}</button>
-            <button type="button" class="android-btn" :disabled="!hasTimeline || renderActive || renderBusy" @click="startExport">
-              {{ renderBusy ? '提交中…' : renderActive ? '导出中…' : '导出 720p' }}
+              <template v-else-if="activeSheet === 'volume'">
+<p class="wb-sheet-note">音量 {{ volumeDraft }}%{{ mutedDraft ? ' · 已静音' : '' }}</p>
+          <input v-model.number="volumeDraft" class="wb-range" type="range" min="0" max="100" step="1" :disabled="mutedDraft" />
+          <div class="wb-sheet-actions">
+            <button type="button" class="wb-mini-btn" :class="{ 'is-danger': mutedDraft }" @click="mutedDraft = !mutedDraft">
+              {{ mutedDraft ? '取消静音' : '静音' }}
             </button>
-            <button v-if="renderActive" type="button" class="android-btn android-btn--danger" @click="cancelExport">取消导出</button>
+            <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="applyVolume">应用音量</button>
+            <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
           </div>
-        </div>
+              </template>
 
-        <p v-if="!hasTimeline" class="fallback-note">时间线为空，先让 AI 剪出草稿并「保留到时间线」。</p>
-
-        <div v-if="renderJob" class="render-status">
-          <div class="render-status-head">
-            <span class="render-badge" :class="'is-' + renderJob.status">{{ renderStatusLabel }}</span>
-            <span class="render-message">{{ renderJob.message || renderJob.error_code || '' }}</span>
-            <span v-if="renderJob.status === 'running'" class="render-pct">{{ renderJob.progress }}%</span>
+              <template v-else-if="activeSheet === 'filter'">
+                <p v-if="!selectedItem || selectedItem.kind !== 'clip' || selectedItem.track_type !== 'video'" class="wb-sheet-empty">请先在时间线选择一个视频片段。</p>
+                <template v-else>
+                  <p class="wb-sheet-note">
+                    已选：{{ selectedItem.asset_name || selectedItem.name || '片段' }} · 滤镜按列表顺序叠加（{{ selectedFilterEffects.length }} 个）
+                  </p>
+                  <div v-if="selectedFilterEffects.length" class="wb-filter-active-list">
+                    <div v-for="effect in selectedFilterEffects" :key="effect.id" class="wb-filter-card">
+                      <div class="wb-filter-card-head">
+                        <div class="wb-filter-title">
+                          <strong>{{ filterLabel(effect.type) }}</strong>
+                          <span v-if="!filterSpecOf(effect.type)" class="wb-filter-unsupported">PC 滤镜，暂不支持在手机上调整</span>
+                        </div>
+                        <div class="wb-filter-card-actions">
+                          <label v-if="filterSpecOf(effect.type)" class="wb-switch">
+                            <input type="checkbox" :checked="effect.enabled !== false" :disabled="!canEditNow" @change="onFilterToggle(effect, $event)" />
+                            <span>{{ effect.enabled !== false ? '启用' : '关闭' }}</span>
+                          </label>
+                          <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow" @click="removeFilter(effect)">移除</button>
+                        </div>
+                      </div>
+                      <template v-if="filterSpecOf(effect.type)">
+                        <div v-for="param in filterParamsOf(effect.type)" :key="param.name" class="wb-filter-param">
+                          <div class="wb-filter-param-head">
+                            <span>{{ param.label }}</span>
+                            <span class="wb-filter-val">{{ formatFilterValue(filterParamValue(effect, param)) }}</span>
+                          </div>
+                          <input
+                            class="wb-range"
+                            type="range"
+                            :min="param.min"
+                            :max="param.max"
+                            :step="filterStep(param)"
+                            :value="filterParamValue(effect, param)"
+                            :disabled="!canEditNow || effect.enabled === false"
+                            @input="onFilterInput(effect, param, $event)"
+                            @change="onFilterChange(effect, param, $event)"
+                          />
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                  <p v-else class="wb-filter-empty">还没有滤镜，点下方预设即可添加；调整时上方预览保持实时更新。</p>
+                  <div v-if="addableFilters.length" class="wb-filter-add">
+                    <button v-for="spec in addableFilters" :key="spec.type" type="button" class="wb-filter-add-btn" :disabled="!canEditNow" @click="addFilter(spec.type)">
+                      <strong>{{ spec.label }}</strong>
+                      <span>{{ spec.description || '' }}</span>
+                    </button>
+                  </div>
+                  <p v-else-if="filterCatalog.length" class="wb-filter-empty">全部内置滤镜都已添加到该片段。</p>
+                </template>
+              </template>
           </div>
-          <div v-if="renderActive" class="render-progress">
-            <div class="render-progress-bar" :style="{ width: Math.max(0, Math.min(100, renderJob.progress)) + '%' }"></div>
-          </div>
-          <div v-if="renderJob.status === 'succeeded'" class="render-meta">
-            <span>{{ renderJob.width || '?' }}×{{ renderJob.height || '?' }}</span>
-            <span>{{ formatSeconds(renderJob.duration_ms || 0) }}</span>
-            <span>{{ formatBytes(renderJob.file_size_bytes || 0) }}</span>
-            <span>{{ (renderJob.video_mime_type || '').replace('video/', '') }} / {{ (renderJob.audio_mime_type || '').replace('audio/', '') }}</span>
-            <span v-if="renderJob.video_encoder">{{ renderJob.video_encoder }}</span>
-            <span v-if="renderJob.audio_encoder">{{ renderJob.audio_encoder }}</span>
-          </div>
-          <p v-if="renderJob.error" class="android-error">
-            {{ renderJob.error }}{{ renderJob.error_code ? '（' + renderJob.error_code + '）' : '' }}
-          </p>
-          <ul v-if="(renderJob.warnings || []).length" class="render-warnings">
-            <li v-for="(w, i) in renderJob.warnings" :key="i">{{ w }}</li>
-          </ul>
-          <video v-if="renderFileUrl" class="render-video" :src="renderFileUrl" controls playsinline preload="metadata"></video>
-        </div>
-        <p v-if="renderError" class="android-error">{{ renderError }}</p>
-
-        <div v-if="fallbackOpen" class="fallback-panel">
-          <p class="fallback-note">
-            网页预览为降级方案：按视频轨顺序在 WebView 里依次播放视频片段并叠加字幕与 BGM（忽略空隙与非视频素材），仅用于快速检查内容。
-          </p>
-          <div class="fallback-stage">
-            <video
-              ref="fallbackVideo"
-              class="fallback-video"
-              playsinline
-              muted
-              preload="metadata"
-              @timeupdate="onFallbackTimeUpdate"
-              @ended="onFallbackTimeUpdate"
-            ></video>
-            <div
-              v-if="fallbackSubtitle"
-              class="fallback-subtitle"
-              :style="fallbackSubtitleStyle(fallbackSubtitle)"
-            >
-              {{ fallbackSubtitle.content }}
-            </div>
-          </div>
-          <audio v-if="bgmEnabled" ref="fallbackAudio" src="/api/mobile/bgm/file" loop preload="auto"></audio>
-          <div class="fallback-controls">
-            <button
-              type="button"
-              class="android-btn android-btn--sm android-btn--primary"
-              :disabled="!fallbackClips.length"
-              @click="startFallbackPlayback"
-            >
-              {{ fallbackPlaying ? '暂停' : '播放' }}
-            </button>
-            <button type="button" class="android-btn android-btn--sm" :disabled="!fallbackClips.length" @click="restartFallback">
-              从头播放
-            </button>
-            <span class="android-note">
-              片段 {{ fallbackClips.length ? fallbackClipIndex + 1 : 0 }}/{{ fallbackClips.length }} ·
-              {{ formatClock(fallbackGlobalMs) }} / {{ formatClock(projection?.duration_ms || 0) }}
-            </span>
-          </div>
-        </div>
-      </section>
-
-      <section class="android-card">
-        <div class="section-head">
-          <div>
-            <h2 class="android-card-title">P4 播放兼容性自检</h2>
-            <p class="android-card-desc">
-              用 CompositionPlayer 播放合成样例（裁切拼接 + 图片 + BGM + 字幕），确认本机原生播放链路可用。
-            </p>
-          </div>
-          <button type="button" class="android-btn android-btn--sm" @click="openSelfCheck">运行自检</button>
-        </div>
-        <div class="compat-line">
-          <template v-if="compatCheck?.available && compatCheck.result">
-            <span class="render-badge" :class="compatCheck.result.ok ? 'is-succeeded' : 'is-failed'">
-              {{ compatCheck.result.ok ? '自检通过' : '自检失败' }}
-            </span>
-            <span>
-              {{ compatCheck.result.device || '未知设备' }} · SDK {{ compatCheck.result.sdk ?? '?' }} ·
-              {{ compatCheck.result.width || '?' }}×{{ compatCheck.result.height || '?' }}
-            </span>
-          </template>
-          <span v-else class="android-note">尚未运行自检（自检完成后会自动显示最近结果）。</span>
-        </div>
-        <p v-if="compatCheck?.result?.error" class="android-error">{{ compatCheck.result.error }}</p>
-        <p v-if="compatCheck?.result?.at" class="android-note">最近自检：{{ compatCheck.result.at }}</p>
-      </section>
-
-      <section class="android-card">
-        <div class="section-head">
-          <div>
-            <h2 class="android-card-title">AI 导演 / 剪辑</h2>
-            <p class="android-card-desc">
-              导演先理解你的意图并产出故事板、镜头表或修改指令；剪辑再把它落成草稿时间线。支持「重剪一个成片」「精确镜头表」「删掉/调整某个片段」等说法。
-            </p>
-          </div>
-        </div>
-
-        <div v-if="!messages.length" class="suggestions">
-          <p class="android-note">可以直接点一句试试：</p>
-          <button v-for="(item, index) in suggestions" :key="index" type="button" class="suggestion-chip" @click="useSuggestion(item)">
-            {{ item }}
-          </button>
-        </div>
-
-        <div v-if="messages.length" class="chat-list">
-          <div v-for="msg in messages" :key="msg.id" class="chat-row" :class="msg.role === 'user' ? 'is-user' : 'is-assistant'">
-            <span class="chat-role">{{ roleLabel(msg.role) }}</span>
-            <div class="chat-bubble">
-              <p class="chat-text">{{ msg.text }}</p>
-              <ul v-if="msg.structured?.type === 'question' && Array.isArray(msg.structured?.question?.options)" class="question-options">
-                <li v-for="(opt, i) in msg.structured.question.options" :key="i">{{ opt }}</li>
-              </ul>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="turn && (turnActive || steps.length)" class="turn-panel">
-          <div class="turn-head">
-            <div class="turn-status">
-              <span v-if="turnActive" class="android-spinner"></span>
-              <span>{{ turnStatusText(turn) }}</span>
-            </div>
-            <button v-if="turnActive" type="button" class="android-btn android-btn--sm android-btn--danger" @click="cancelTurn">取消</button>
-          </div>
-          <details v-if="steps.length" class="steps" :open="turnActive">
-            <summary>执行过程（{{ steps.length }}）</summary>
-            <ol class="step-list">
-              <li v-for="ev in steps" :key="ev.seq">{{ eventText(ev) }}</li>
-            </ol>
-          </details>
-        </div>
-
-        <div class="composer">
-          <textarea
-            v-model="inputText"
-            class="android-input composer-input"
-            rows="2"
-            maxlength="20000"
-            placeholder="告诉导演你想怎么剪，例如：按分析结果剪一个 15 秒左右的成片，并加上字幕"
-            :disabled="busy"
-            @keydown.enter.exact.prevent="send"
-          ></textarea>
-          <div class="composer-actions">
-            <span class="android-note">Enter 发送 · Shift+Enter 换行</span>
-            <button type="button" class="android-btn android-btn--primary" :disabled="busy || !inputText.trim()" @click="send">
+          <div v-if="activeSheet === 'ai'" class="wb-composer">
+            <textarea
+              v-model="inputText"
+              class="wb-textarea"
+              rows="2"
+              maxlength="20000"
+              placeholder="告诉导演你想怎么剪，例如：按分析结果剪一个 15 秒左右的成片，并加上字幕"
+              :disabled="!!turnActive"
+              @keydown.enter.exact.prevent="sendAi"
+            ></textarea>
+            <button type="button" class="wb-mini-btn is-accent" :disabled="!!turnActive || sending || !inputText.trim()" @click="sendAi">
               {{ sending ? '发送中…' : turnActive ? '执行中…' : '发送' }}
             </button>
           </div>
         </div>
-      </section>
-    </template>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
-.editor-page {
-  max-width: 900px;
-  margin: 0 auto;
-}
-
-.loading-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--android-muted);
-  font-size: 13px;
-}
-
-.section-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.status-chip {
-  flex: none;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  background: rgba(46, 122, 75, 0.12);
-  color: var(--android-success);
-}
-
-.status-chip.is-draft {
-  background: rgba(200, 138, 61, 0.16);
-  color: var(--android-accent);
-}
-
-.timeline-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-  font-size: 12px;
-  color: #5a5142;
-}
-
-.timeline-meta span {
-  padding: 4px 9px;
-  border-radius: 999px;
-  background: rgba(200, 138, 61, 0.12);
-}
-
-.draft-panel {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 12px;
-  padding: 12px;
-  border-radius: 14px;
-  border: 1px solid rgba(200, 138, 61, 0.45);
-  background: rgba(200, 138, 61, 0.08);
-}
-
-.draft-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
-  color: #5a5142;
-}
-
-.draft-copy strong {
-  font-size: 13px;
-  color: var(--android-ink);
-}
-
-.draft-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.empty-block {
-  margin-top: 14px;
-}
-
-.storyboard-block {
-  margin-top: 14px;
-}
-
-.storyboard-head {
-  margin: 0 0 8px;
-  font-size: 13px;
-  color: var(--android-ink);
-}
-
-.beat-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.beat-chip {
-  padding: 4px 9px;
-  border-radius: 999px;
-  font-size: 12px;
-  border: 1px solid var(--android-line);
-  color: var(--android-muted);
-}
-
-.beat-chip.is-landed {
-  border-color: rgba(46, 122, 75, 0.4);
-  color: var(--android-success);
-  background: rgba(46, 122, 75, 0.08);
-}
-
-.timeline-bar-wrap {
-  margin-top: 14px;
-}
-
-.timeline-bar {
-  position: relative;
-  height: 26px;
-  border-radius: 8px;
-  background: rgba(37, 31, 22, 0.06);
-  overflow: hidden;
-}
-
-.bar-clip {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  color: #fff;
-  background: linear-gradient(135deg, #c88a3d, #a86f29);
-  border-right: 2px solid var(--android-card);
+.workbench {
   box-sizing: border-box;
-}
-
-.bar-clip.is-disabled {
-  opacity: 0.45;
-}
-
-.subtitle-bar {
-  height: 14px;
-  margin-top: 4px;
-  background: rgba(37, 31, 22, 0.04);
-}
-
-.bar-text {
-  position: absolute;
-  top: 3px;
-  bottom: 3px;
-  border-radius: 3px;
-  background: rgba(46, 122, 75, 0.75);
-}
-
-.track-block {
-  margin-top: 14px;
-}
-
-.track-head {
-  margin: 0 0 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--android-muted);
-}
-
-.track-items {
-  list-style: none;
-  margin: 0;
+  height: 100%;
+  min-height: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  background: #111113;
+  color: #f1ece1;
+  position: relative;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.wb-topbar {
+  flex: none;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  background: #1a1a1e;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.wb-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #f1ece1;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.wb-top-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
   gap: 6px;
 }
 
-.track-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--android-line);
-  background: #fffdf9;
-  font-size: 13px;
+.wb-title-text {
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.item-time {
+.wb-draft-badge {
   flex: none;
-  font-variant-numeric: tabular-nums;
-  color: var(--android-muted);
-}
-
-.item-main {
-  flex: 1 1 140px;
-  min-width: 0;
-  word-break: break-word;
-}
-
-.item-sub {
-  flex: none;
-  font-size: 12px;
-  color: var(--android-muted);
-}
-
-.item-chip {
-  flex: none;
+  font-size: 10px;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 11px;
-  background: rgba(200, 138, 61, 0.14);
-  color: var(--android-accent);
+  background: rgba(46, 122, 75, 0.28);
+  color: #8fe0ad;
 }
 
-.suggestions {
-  margin-top: 12px;
+.wb-draft-badge.is-draft {
+  background: rgba(232, 176, 92, 0.24);
+  color: #f4c87d;
+}
+
+.wb-top-actions {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
+.wb-top-btn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1ece1;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wb-top-btn.is-accent {
+  background: #e8b05c;
+  border-color: #e8b05c;
+  color: #1b1712;
+}
+
+.wb-top-btn.is-running {
+  border-color: #e8b05c;
+  color: #f4c87d;
+}
+
+.wb-top-btn:disabled {
+  opacity: 0.4;
+}
+
+.wb-lock-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: rgba(180, 60, 50, 0.35);
+  color: #ffd7d2;
+  font-size: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.wb-lock-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff7b6f;
+  box-shadow: 0 0 8px rgba(255, 123, 111, 0.8);
+}
+
+.wb-draft-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: rgba(232, 176, 92, 0.14);
+  color: #f4d6a4;
+  font-size: 11px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.wb-draft-actions {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
+.wb-mini-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1ece1;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wb-mini-btn.is-accent {
+  background: #e8b05c;
+  border-color: #e8b05c;
+  color: #1b1712;
+}
+
+.wb-mini-btn.is-danger {
+  border-color: rgba(255, 120, 110, 0.5);
+  color: #ffb3ab;
+}
+
+.wb-mini-btn:disabled {
+  opacity: 0.4;
+}
+
+.wb-message {
+  position: absolute;
+  top: 50px;
+  left: 10px;
+  right: 10px;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(32, 86, 55, 0.95);
+  color: #e7ffe9;
+  font-size: 12px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.wb-message.is-error {
+  background: rgba(126, 42, 35, 0.96);
+  color: #ffe1dd;
+}
+
+.wb-message-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.wb-loading {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  align-items: flex-start;
-}
-
-.suggestion-chip {
-  text-align: left;
-  padding: 8px 12px;
-  border-radius: 12px;
-  border: 1px dashed var(--android-line);
-  background: transparent;
-  color: var(--android-ink);
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #b8b4aa;
   font-size: 13px;
 }
 
-.chat-list {
-  margin-top: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.chat-row {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-}
-
-.chat-row.is-user {
-  flex-direction: row-reverse;
-}
-
-.chat-role {
-  flex: none;
-  width: 34px;
-  padding-top: 6px;
-  font-size: 12px;
-  color: var(--android-muted);
+.wb-load-error {
+  color: #ffb3ab;
+  padding: 0 20px;
   text-align: center;
 }
 
-.chat-bubble {
-  max-width: 82%;
-  padding: 9px 12px;
-  border-radius: 14px;
-  background: #f1ece1;
+.wb-preview-stage {
+  flex: 0 0 40%;
+  min-height: 168px;
+  display: flex;
+  flex-direction: column;
+  background: #0b0b0c;
+  padding: 8px 10px 6px;
+  box-sizing: border-box;
+}
+
+.wb-preview-host {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wb-preview-fallback-bg {
+  width: 100%;
+  height: 100%;
+  background: #000;
+}
+
+.wb-preview-placeholder,
+.wb-preview-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px;
+  text-align: center;
+  color: #b8b4aa;
+  font-size: 12px;
+}
+
+.wb-preview-error p {
+  margin: 0;
+  color: #ffb3ab;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.wb-transport {
+  flex: none;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+.wb-play-btn {
+  height: 32px;
+  min-width: 62px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 0;
+  background: #e8b05c;
+  color: #1b1712;
   font-size: 13px;
+  font-weight: 700;
+}
+
+.wb-play-btn:disabled {
+  opacity: 0.4;
+}
+
+.wb-time {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: #f1ece1;
+}
+
+.wb-transport-hint {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  font-size: 11px;
+  color: #8f8a80;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-timeline-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #17171a;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.wb-timeline-head {
+  flex: none;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.wb-timeline-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: #ded9cf;
+}
+
+.wb-timeline-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  color: #7e7a72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-zoom {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wb-zoom-btn {
+  width: 26px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1ece1;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.wb-zoom-val {
+  font-size: 10px;
+  color: #8f8a80;
+  min-width: 42px;
+  text-align: center;
+}
+
+.wb-timeline-viewport {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  touch-action: pan-x;
+}
+
+.wb-timeline-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.wb-timeline-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.wb-timeline-content {
+  position: relative;
+  height: 100%;
+  min-height: 100%;
+}
+
+.wb-ruler-row {
+  position: relative;
+  height: 22px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.wb-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+}
+
+.wb-tick-label {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  font-size: 9px;
+  color: #8c877d;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-track-row {
+  position: relative;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  box-sizing: border-box;
+}
+
+.wb-track-row.is-video {
+  height: 68px;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.wb-track-row.is-subtitle,
+.wb-track-row.is-overlay {
+  height: 38px;
+}
+
+.wb-track-row.is-audio {
+  height: 56px;
+}
+
+.wb-track-label {
+  position: sticky;
+  left: 0;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 100%;
+  font-size: 9px;
+  font-weight: 700;
+  color: #9b968c;
+  background: rgba(23, 23, 26, 0.94);
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.wb-track-lane {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+}
+
+.wb-video-clip,
+.wb-text-item,
+.wb-audio-clip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  box-sizing: border-box;
+  border-radius: 7px;
+  border: 2px solid transparent;
+  overflow: hidden;
+  background: #2a2a30;
+}
+
+.wb-video-clip {
+  background: #26262c;
+}
+
+.wb-clip.is-selected,
+.wb-video-clip.is-selected,
+.wb-text-item.is-selected,
+.wb-audio-clip.is-selected {
+  border-color: #ffcf70;
+  box-shadow: 0 0 0 1px rgba(255, 207, 112, 0.35);
+  z-index: 4;
+}
+
+.wb-video-clip.is-dim,
+.wb-audio-clip.is-dim {
+  opacity: 0.45;
+}
+
+.wb-video-clip.is-reordering {
+  transform: scale(1.03);
+  opacity: 0.85;
+  z-index: 6;
+}
+
+.wb-thumbs {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  pointer-events: none;
+}
+
+.wb-thumb {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background-size: cover;
+  background-position: center;
+  background-color: #1d1d21;
+}
+
+.wb-clip-shade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 22px;
+  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.72));
+  pointer-events: none;
+}
+
+.wb-clip-meta {
+  position: absolute;
+  left: 5px;
+  right: 4px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.wb-clip-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 9px;
+  color: #f5f1e8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.wb-badge {
+  flex: none;
+  font-size: 8px;
+  line-height: 1.3;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #ffdca3;
+}
+
+.wb-text-item {
+  top: 5px;
+  bottom: 5px;
+  background: linear-gradient(180deg, #3d5f86, #2f4a6a);
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+}
+
+.wb-text-item.is-title {
+  background: linear-gradient(180deg, #7a5a2a, #5c421e);
+}
+
+.wb-text-content {
+  font-size: 10px;
+  color: #f5f1e8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.wb-audio-clip {
+  top: 4px;
+  bottom: 4px;
+  background: linear-gradient(180deg, #2f5a45, #234433);
+}
+
+.wb-wave-wrap {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  top: 2px;
+  height: 30px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.wb-trim-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  z-index: 7;
+  background: rgba(255, 207, 112, 0.92);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.wb-trim-handle::after {
+  content: '';
+  width: 2px;
+  height: 16px;
+  border-radius: 2px;
+  background: rgba(27, 23, 18, 0.75);
+}
+
+.wb-trim-handle.is-left {
+  left: 0;
+  border-radius: 5px 0 0 5px;
+}
+
+.wb-trim-handle.is-right {
+  right: 0;
+  border-radius: 0 5px 5px 0;
+}
+
+.wb-playhead {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #ffcf70;
+  z-index: 20;
+  pointer-events: none;
+  box-shadow: 0 0 8px rgba(255, 207, 112, 0.55);
+}
+
+.wb-playhead-cap {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  border-radius: 3px 3px 8px 8px;
+  background: #ffcf70;
+}
+
+.wb-snap-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(108, 200, 255, 0.9);
+  z-index: 19;
+  pointer-events: none;
+}
+
+.wb-empty-hint {
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  transform: translate(-50%, -50%);
+  font-size: 11px;
+  color: #969187;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.wb-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 54px;
+  padding: 6px 10px;
+  overflow-x: auto;
+  background: #1b1b1f;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  box-sizing: border-box;
+  scrollbar-width: none;
+}
+
+.wb-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.wb-tool-btn {
+  flex: none;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1ece1;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wb-tool-btn.is-primary {
+  background: #e8b05c;
+  border-color: #e8b05c;
+  color: #1b1712;
+}
+
+.wb-tool-btn.is-danger {
+  border-color: rgba(255, 120, 110, 0.45);
+  color: #ffb3ab;
+}
+
+.wb-tool-btn:disabled {
+  opacity: 0.35;
+}
+
+/* Text style sheet */
+.wb-style-section {
+  margin-top: 10px;
+  padding: 8px 10px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.wb-style-section-title {
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: #cfc8ba;
+}
+
+.wb-style-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.wb-style-preset {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: #f5f1e8;
+  text-align: left;
+}
+
+.wb-style-preset strong {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.wb-style-preset span {
+  font-size: 9px;
+  line-height: 1.35;
+  color: #a9a397;
+}
+
+.wb-style-preset.is-active {
+  border-color: #ffcf70;
+  background: rgba(255, 207, 112, 0.14);
+}
+
+.wb-style-preset:disabled,
+.wb-style-row input:disabled,
+.wb-style-chips button:disabled {
+  opacity: 0.45;
+}
+
+.wb-style-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.wb-style-row > span {
+  flex: none;
+  width: 56px;
+  font-size: 11px;
+  color: #b7b2a8;
+}
+
+.wb-style-row .wb-range {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wb-style-row > em {
+  flex: none;
+  min-width: 42px;
+  text-align: right;
+  font-style: normal;
+  font-size: 11px;
+  color: #f4d6a4;
+}
+
+.wb-color-input {
+  flex: none;
+  width: 32px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 7px;
+  background: transparent;
+}
+
+.wb-style-chips {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.wb-style-chips .wb-chip.is-active {
+  border-color: #ffcf70;
+  background: rgba(255, 207, 112, 0.18);
+  color: #ffe2ae;
+}
+
+/* Filter sheet */
+.wb-filter-active-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-filter-card {
+  padding: 8px 10px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #232328;
+}
+
+.wb-filter-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-filter-title {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-filter-title strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.wb-filter-unsupported {
+  font-size: 10px;
+  line-height: 1.35;
+  color: #c9a15a;
+}
+
+.wb-filter-card-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #cfcac0;
+}
+
+.wb-switch input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #e8b05c;
+}
+
+.wb-filter-param {
+  margin-top: 8px;
+}
+
+.wb-filter-param-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+  font-size: 11px;
+  color: #c7c2b8;
+}
+
+.wb-filter-val {
+  flex: none;
+  color: #f4d6a4;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-filter-empty {
+  margin: 12px 0 6px;
+  text-align: center;
+  font-size: 12px;
+  color: #9d988e;
+}
+
+.wb-filter-add {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.wb-filter-add-btn {
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #f1ece1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  text-align: left;
+}
+
+.wb-filter-add-btn strong {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.wb-filter-add-btn span {
+  font-size: 10px;
+  line-height: 1.4;
+  color: #a8a399;
+}
+
+.wb-filter-add-btn:disabled {
+  opacity: 0.4;
+}
+
+/* Bottom sheets (teleported to body so the app tab bar can never cover them) */
+.wb-sheet-mask {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 100%;
+  z-index: 200;
+  background: rgba(0, 0, 0, 0.62);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  box-sizing: border-box;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.wb-sheet {
+  width: 100%;
+  max-width: 640px;
+  max-height: 82vh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: 0;
+  border-radius: 18px 18px 0 0;
+  background: #1d1d21;
+  color: #f1ece1;
+  box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.5);
+  transition: transform 0.18s ease;
+  will-change: transform;
+}
+
+.wb-sheet.is-dragging {
+  transition: none;
+}
+
+.wb-sheet-grab {
+  flex: none;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  cursor: grab;
+}
+
+.wb-sheet-grab span {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.wb-sheet-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 14px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.wb-sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 2px 14px 16px;
+}
+
+.wb-sheet-body::-webkit-scrollbar {
+  width: 3px;
+}
+
+.wb-sheet-body::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.wb-sheet-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.wb-sheet-close {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1ece1;
+  font-size: 12px;
+}
+
+.wb-sheet-note {
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #b7b2a8;
+}
+
+.wb-sheet-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #ffb3ab;
+  line-height: 1.45;
+}
+
+.wb-sheet-empty {
+  padding: 18px 0;
+  text-align: center;
+  font-size: 12px;
+  color: #9d988e;
+}
+
+.wb-sheet-actions {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wb-sheet-draft {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(232, 176, 92, 0.14);
+  color: #f4d6a4;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* AI sheet */
+.wb-chat-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-chat-row {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.wb-chat-row.is-user {
+  flex-direction: row-reverse;
+}
+
+.wb-chat-role {
+  flex: none;
+  width: 28px;
+  padding-top: 5px;
+  font-size: 10px;
+  color: #8f8a80;
+  text-align: center;
+}
+
+.wb-chat-bubble {
+  max-width: 82%;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: #2a2a30;
+  font-size: 12px;
   line-height: 1.5;
 }
 
-.chat-row.is-user .chat-bubble {
-  background: rgba(200, 138, 61, 0.18);
+.wb-chat-row.is-user .wb-chat-bubble {
+  background: rgba(232, 176, 92, 0.22);
 }
 
-.chat-text {
+.wb-chat-text {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-.question-options {
+.wb-question-options {
   margin: 6px 0 0;
   padding-left: 18px;
-  color: var(--android-muted);
+  font-size: 11px;
+  color: #b7b2a8;
+}
+
+.wb-chat-suggestions {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  align-items: flex-start;
+}
+
+.wb-suggestion {
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  background: transparent;
+  color: #e7e2d8;
   font-size: 12px;
 }
 
-.turn-panel {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--android-line);
-  background: #fffdf9;
+.wb-turn-panel {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #232328;
 }
 
-.turn-head {
+.wb-turn-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-}
-
-.turn-status {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  font-size: 13px;
-  color: var(--android-ink);
 }
 
-.steps {
-  margin-top: 8px;
+.wb-turn-status {
   font-size: 12px;
-  color: var(--android-muted);
+  color: #e7e2d8;
 }
 
-.steps summary {
+.wb-steps {
+  margin-top: 6px;
+  font-size: 11px;
+  color: #9d988e;
+}
+
+.wb-steps summary {
   cursor: pointer;
 }
 
-.step-list {
-  margin: 6px 0 0;
-  padding-left: 20px;
+.wb-step-list {
+  margin: 5px 0 0;
+  padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
-.composer {
-  margin-top: 14px;
+.wb-composer {
+  flex: none;
+  margin-top: 0;
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: #1d1d21;
 }
 
-.composer-input {
+.wb-textarea,
+.wb-input {
   width: 100%;
-  min-height: 64px;
-  resize: vertical;
   box-sizing: border-box;
-  font-size: 14px;
-  line-height: 1.5;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #141416;
+  color: #f1ece1;
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 10px;
 }
 
-.composer-actions {
+.wb-textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.wb-composer .wb-textarea {
+  flex: 1;
+  min-height: 46px;
+}
+
+.wb-field-label {
+  display: block;
+  margin: 10px 0 4px;
+  font-size: 11px;
+  color: #b7b2a8;
+}
+
+.wb-field-row {
+  display: flex;
+  gap: 10px;
+}
+
+.wb-field-row > div {
+  flex: 1;
+}
+
+.wb-range {
+  width: 100%;
+  accent-color: #e8b05c;
+}
+
+.wb-chip-row {
+  margin-top: 10px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wb-chip {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1ece1;
+  font-size: 12px;
+}
+
+/* Media / music / export */
+.wb-media-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.wb-media-card {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 8px;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #f1ece1;
+  text-align: left;
 }
 
-@media (max-width: 520px) {
-  .composer-actions .android-note {
-    display: none;
-  }
-
-  .composer-actions {
-    justify-content: flex-end;
-  }
+.wb-media-thumb {
+  flex: none;
+  width: 52px;
+  height: 38px;
+  border-radius: 6px;
+  background-size: cover;
+  background-position: center;
+  background-color: #111;
 }
 
-.render-toolbar {
-  margin-top: 12px;
+.wb-media-info {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 2px;
 }
 
-.render-option {
+.wb-media-name {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-media-sub {
+  font-size: 9px;
+  color: #9d988e;
+}
+
+.wb-music-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-music-card {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--android-ink);
-}
-
-.render-option input {
-  width: 16px;
-  height: 16px;
-}
-
-.render-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.render-status {
-  margin-top: 12px;
+  gap: 10px;
   padding: 10px 12px;
   border-radius: 12px;
-  border: 1px solid var(--android-line);
-  background: #fffdf9;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #f1ece1;
+  text-align: left;
 }
 
-.render-status-head {
+.wb-music-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgba(232, 176, 92, 0.2);
+  color: #e8b05c;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+}
+
+.wb-music-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-music-info strong {
+  font-size: 12px;
+}
+
+.wb-music-info em {
+  font-style: normal;
+  font-size: 10px;
+  color: #9d988e;
+}
+
+.wb-render-status {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #232328;
+}
+
+.wb-render-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 12px;
 }
 
-.render-message {
+.wb-render-badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(232, 176, 92, 0.2);
+  color: #f4c87d;
+  font-size: 11px;
+}
+
+.wb-render-badge.is-running,
+.wb-render-badge.is-succeeded {
+  background: rgba(46, 122, 75, 0.3);
+  color: #8fe0ad;
+}
+
+.wb-render-badge.is-failed {
+  background: rgba(180, 60, 50, 0.3);
+  color: #ffb3ab;
+}
+
+.wb-render-msg {
   flex: 1;
   min-width: 0;
-  color: var(--android-muted);
+  color: #b7b2a8;
   overflow-wrap: anywhere;
 }
 
-.render-pct {
+.wb-render-pct {
   flex: none;
-  font-size: 12px;
-  color: var(--android-muted);
+  font-size: 11px;
+  color: #b7b2a8;
 }
 
-.render-badge {
-  flex: none;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 12px;
-  background: rgba(200, 138, 61, 0.14);
-  color: var(--android-accent);
-}
-
-.render-badge.is-running,
-.render-badge.is-succeeded {
-  background: rgba(46, 122, 75, 0.12);
-  color: var(--android-success);
-}
-
-.render-badge.is-failed {
-  background: rgba(180, 60, 50, 0.12);
-  color: #b43c32;
-}
-
-.render-badge.is-cancelled {
-  background: rgba(90, 81, 66, 0.12);
-  color: var(--android-muted);
-}
-
-.render-progress {
+.wb-render-progress {
   margin-top: 8px;
   height: 6px;
   border-radius: 999px;
-  background: rgba(200, 138, 61, 0.15);
+  background: rgba(232, 176, 92, 0.16);
   overflow: hidden;
 }
 
-.render-progress-bar {
+.wb-render-bar {
   height: 100%;
   border-radius: 999px;
-  background: var(--android-accent);
+  background: #e8b05c;
   transition: width 0.3s ease;
 }
 
-.render-meta {
+.wb-render-meta {
   margin-top: 8px;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 12px;
-  color: #5a5142;
+  font-size: 11px;
+  color: #cfc9be;
 }
 
-.render-meta span {
-  padding: 3px 8px;
+.wb-render-meta span {
+  padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(200, 138, 61, 0.1);
+  background: rgba(255, 255, 255, 0.07);
 }
 
-.render-warnings {
+.wb-render-warnings {
   margin: 8px 0 0;
-  padding-left: 18px;
-  font-size: 12px;
-  color: var(--android-muted);
+  padding-left: 16px;
+  font-size: 11px;
+  color: #b7b2a8;
 }
 
-.render-video {
+.wb-render-video {
   display: block;
   width: 100%;
-  max-height: 420px;
+  max-height: 300px;
   margin-top: 10px;
   border-radius: 10px;
   background: #000;
 }
 
-.fallback-panel {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px dashed var(--android-line);
-  background: #fffdf9;
+/* Speed curve */
+.wb-speed-modes {
+  margin-top: 8px;
+  display: flex;
+  gap: 6px;
 }
 
-.fallback-note {
-  margin: 8px 0 0;
+.wb-speed-mode {
+  flex: 1;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cfc9be;
   font-size: 12px;
-  line-height: 1.5;
-  color: var(--android-muted);
 }
 
-.fallback-stage {
-  position: relative;
-  margin-top: 10px;
-  border-radius: 10px;
-  overflow: hidden;
-  background: #000;
-  aspect-ratio: 16 / 9;
+.wb-speed-mode.is-active {
+  border-color: #e8b05c;
+  color: #f4c87d;
+  background: rgba(232, 176, 92, 0.14);
 }
 
-.fallback-video {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
+.wb-speed-duration {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: #b7b2a8;
 }
 
-.fallback-subtitle {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  max-width: 86%;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  font-size: 16px;
+.wb-speed-duration em {
+  font-style: normal;
+  color: #f4c87d;
   font-weight: 600;
-  line-height: 1.35;
-  text-align: center;
-  pointer-events: none;
 }
 
-.fallback-controls {
+.wb-speed-presets {
   margin-top: 10px;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
-.compat-line {
-  margin-top: 10px;
+.wb-chip.is-active {
+  border-color: #e8b05c;
+  color: #f4c87d;
+  background: rgba(232, 176, 92, 0.14);
+}
+
+.wb-chip:disabled,
+.wb-speed-mode:disabled {
+  opacity: 0.5;
+}
+
+.wb-speed-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 170px;
+  margin-top: 8px;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.wb-speed-chart-bg {
+  fill: rgba(255, 255, 255, 0.04);
+  stroke: rgba(255, 255, 255, 0.12);
+}
+
+.wb-speed-chart-grid {
+  stroke: rgba(255, 255, 255, 0.1);
+  stroke-dasharray: 2 3;
+}
+
+.wb-speed-chart-label {
+  fill: #9d988e;
+  font-family: ui-monospace, monospace;
+  font-size: 8px;
+}
+
+.wb-speed-chart-curve {
+  fill: none;
+  stroke: #e8b05c;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wb-speed-chart-point {
+  fill: #1d1d21;
+  stroke: #f4c87d;
+  stroke-width: 2;
+  cursor: grab;
+}
+
+.wb-speed-chart-point.is-selected {
+  fill: #e8b05c;
+  stroke: #fff3d6;
+}
+
+.wb-speed-hint {
+  margin: 6px 0 0;
+  font-size: 10px;
+  line-height: 1.45;
+  color: #9d988e;
+}
+
+.wb-speed-point-head {
+  margin-top: 8px;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  font-size: 13px;
-  color: var(--android-ink);
+  font-size: 11px;
+  color: #cfc9be;
+}
+
+.wb-speed-point-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.wb-speed-point-actions .wb-mini-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+.wb-speed-summary {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: #e7e2d8;
+}
+
+@media (orientation: landscape) {
+  .workbench {
+    max-width: none;
+  }
+
+  .wb-preview-stage {
+    flex: 0 0 48%;
+    padding-left: 14%;
+    padding-right: 14%;
+  }
+
+  .wb-track-row.is-video {
+    height: 76px;
+  }
 }
 </style>

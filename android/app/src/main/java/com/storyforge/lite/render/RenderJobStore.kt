@@ -41,6 +41,7 @@ data class RenderJob(
     val createdAt: String,
     val startedAt: String?,
     val finishedAt: String?,
+    val draftId: String? = null,
 )
 
 class RenderJobStore(private val paths: StoryForgePaths) {
@@ -83,6 +84,7 @@ class RenderJobStore(private val paths: StoryForgePaths) {
         put("created_at", job.createdAt)
         put("started_at", job.startedAt?.let { JsonPrimitive(it) } ?: JsonNull)
         put("finished_at", job.finishedAt?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("draft_id", job.draftId?.let { JsonPrimitive(it) } ?: JsonNull)
     }
 
     private fun fromJson(obj: JsonObject): RenderJob? {
@@ -113,6 +115,7 @@ class RenderJobStore(private val paths: StoryForgePaths) {
             createdAt = obj.strVal("created_at") ?: "",
             startedAt = obj.strVal("started_at"),
             finishedAt = obj.strVal("finished_at"),
+            draftId = obj.strVal("draft_id"),
         )
     }
 
