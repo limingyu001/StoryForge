@@ -1,0 +1,1833 @@
+{
+  "indexes": [
+    {
+      "name": "ix_analysis_chunks_media_id",
+      "sql": "CREATE INDEX ix_analysis_chunks_media_id ON analysis_chunks (media_id)",
+      "table": "analysis_chunks"
+    },
+    {
+      "name": "ix_analysis_chunks_project_id",
+      "sql": "CREATE INDEX ix_analysis_chunks_project_id ON analysis_chunks (project_id)",
+      "table": "analysis_chunks"
+    },
+    {
+      "name": "ix_analysis_chunks_run_id",
+      "sql": "CREATE INDEX ix_analysis_chunks_run_id ON analysis_chunks (run_id)",
+      "table": "analysis_chunks"
+    },
+    {
+      "name": "ix_analysis_documents_run_id",
+      "sql": "CREATE INDEX ix_analysis_documents_run_id ON analysis_documents (run_id)",
+      "table": "analysis_documents"
+    },
+    {
+      "name": "ix_analysis_runs_engine_status",
+      "sql": "CREATE INDEX ix_analysis_runs_engine_status ON analysis_runs (engine_status)",
+      "table": "analysis_runs"
+    },
+    {
+      "name": "ix_analysis_runs_is_active",
+      "sql": "CREATE INDEX ix_analysis_runs_is_active ON analysis_runs (is_active)",
+      "table": "analysis_runs"
+    },
+    {
+      "name": "ix_analysis_runs_media_id",
+      "sql": "CREATE INDEX ix_analysis_runs_media_id ON analysis_runs (media_id)",
+      "table": "analysis_runs"
+    },
+    {
+      "name": "ix_analysis_runs_pipeline_signature",
+      "sql": "CREATE INDEX ix_analysis_runs_pipeline_signature ON analysis_runs (pipeline_signature)",
+      "table": "analysis_runs"
+    },
+    {
+      "name": "ix_analysis_runs_project_id",
+      "sql": "CREATE INDEX ix_analysis_runs_project_id ON analysis_runs (project_id)",
+      "table": "analysis_runs"
+    },
+    {
+      "name": "ix_chunks_media_kind",
+      "sql": "CREATE INDEX ix_chunks_media_kind ON analysis_chunks(media_id, kind)",
+      "table": "analysis_chunks"
+    },
+    {
+      "name": "ix_chunks_project_active",
+      "sql": "CREATE INDEX ix_chunks_project_active ON analysis_chunks(project_id, is_active)",
+      "table": "analysis_chunks"
+    },
+    {
+      "name": "ix_director_artifacts_kind",
+      "sql": "CREATE INDEX ix_director_artifacts_kind ON director_artifacts (kind)",
+      "table": "director_artifacts"
+    },
+    {
+      "name": "ix_director_artifacts_project_id",
+      "sql": "CREATE INDEX ix_director_artifacts_project_id ON director_artifacts (project_id)",
+      "table": "director_artifacts"
+    },
+    {
+      "name": "ix_director_artifacts_session_id",
+      "sql": "CREATE INDEX ix_director_artifacts_session_id ON director_artifacts (session_id)",
+      "table": "director_artifacts"
+    },
+    {
+      "name": "ix_director_artifacts_status",
+      "sql": "CREATE INDEX ix_director_artifacts_status ON director_artifacts (status)",
+      "table": "director_artifacts"
+    },
+    {
+      "name": "ix_director_events_job_id",
+      "sql": "CREATE INDEX ix_director_events_job_id ON director_events (job_id)",
+      "table": "director_events"
+    },
+    {
+      "name": "ix_director_jobs_project_id",
+      "sql": "CREATE INDEX ix_director_jobs_project_id ON director_jobs (project_id)",
+      "table": "director_jobs"
+    },
+    {
+      "name": "ix_director_jobs_session_id",
+      "sql": "CREATE INDEX ix_director_jobs_session_id ON director_jobs (session_id)",
+      "table": "director_jobs"
+    },
+    {
+      "name": "ix_director_jobs_status",
+      "sql": "CREATE INDEX ix_director_jobs_status ON director_jobs (status)",
+      "table": "director_jobs"
+    },
+    {
+      "name": "ix_director_messages_client",
+      "sql": "CREATE INDEX ix_director_messages_client ON director_messages(session_id, client_message_id)",
+      "table": "director_messages"
+    },
+    {
+      "name": "ix_director_messages_client_message_id",
+      "sql": "CREATE INDEX ix_director_messages_client_message_id ON director_messages (client_message_id)",
+      "table": "director_messages"
+    },
+    {
+      "name": "ix_director_messages_session_id",
+      "sql": "CREATE INDEX ix_director_messages_session_id ON director_messages (session_id)",
+      "table": "director_messages"
+    },
+    {
+      "name": "ix_director_sessions_project_id",
+      "sql": "CREATE INDEX ix_director_sessions_project_id ON director_sessions (project_id)",
+      "table": "director_sessions"
+    },
+    {
+      "name": "ix_director_sessions_status",
+      "sql": "CREATE INDEX ix_director_sessions_status ON director_sessions (status)",
+      "table": "director_sessions"
+    },
+    {
+      "name": "ix_library_asset_usage_library_asset_id",
+      "sql": "CREATE INDEX ix_library_asset_usage_library_asset_id ON library_asset_usage (library_asset_id)",
+      "table": "library_asset_usage"
+    },
+    {
+      "name": "ix_library_asset_usage_project_id",
+      "sql": "CREATE INDEX ix_library_asset_usage_project_id ON library_asset_usage (project_id)",
+      "table": "library_asset_usage"
+    },
+    {
+      "name": "ix_library_asset_vectors_config_signature",
+      "sql": "CREATE INDEX ix_library_asset_vectors_config_signature ON library_asset_vectors (config_signature)",
+      "table": "library_asset_vectors"
+    },
+    {
+      "name": "ix_library_assets_type",
+      "sql": "CREATE INDEX ix_library_assets_type ON library_assets (type)",
+      "table": "library_assets"
+    },
+    {
+      "name": "ix_media_files_content_sha256",
+      "sql": "CREATE INDEX ix_media_files_content_sha256 ON media_files (content_sha256)",
+      "table": "media_files"
+    },
+    {
+      "name": "ix_media_files_project_id",
+      "sql": "CREATE INDEX ix_media_files_project_id ON media_files (project_id)",
+      "table": "media_files"
+    },
+    {
+      "name": "ix_projects_status",
+      "sql": "CREATE INDEX ix_projects_status ON projects (status)",
+      "table": "projects"
+    },
+    {
+      "name": "uq_active_run_per_media",
+      "sql": "CREATE UNIQUE INDEX uq_active_run_per_media ON analysis_runs(media_id) WHERE is_active",
+      "table": "analysis_runs"
+    },
+    {
+      "name": "uq_director_events_job_seq",
+      "sql": "CREATE UNIQUE INDEX uq_director_events_job_seq ON director_events(job_id, seq)",
+      "table": "director_events"
+    }
+  ],
+  "schema_version": 1,
+  "sources": {
+    "backend/app/agent/models.py": "5f0f2cf48493fc3d46ff7ea22f59134399807465da52ae83fa0d9f678975f6eb",
+    "backend/app/db/init_db.py": "dd4e9396f5d470634435c17f0f9159642e71d9bdcaf213f46066b4fac54e3093",
+    "backend/app/db/session.py": "ead5823e75ae6a3d023ee7fc6d77248a17f54dee74a10fd52870ba5425003457",
+    "backend/app/models/__init__.py": "9342163c87c5b847006444cf4efd06f4ade973a0ac4d174bd57125affd6f2843",
+    "backend/app/models/analysis.py": "3b9516c1810f39faa3da7676f84f8d6a37f72f6c26a8d9faafb73dc2dbb5ae88",
+    "backend/app/models/asset_library.py": "5931818cf2054cfe8127ca4699c90be6f698bb57d537ebc83604f9261d9aea66",
+    "backend/app/models/media_file.py": "6c7bbcfdbb9700213808a151aea276083fc77fbec5e03616d255d9a8e730592b",
+    "backend/app/models/project.py": "cc5ef9f915f6a262f436302bb69d76a8cd15f0a5f0cdb2eee0a52b61264e2dd6"
+  },
+  "sqlite_user_version": 1,
+  "table_count": 16,
+  "tables": [
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "run_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "project_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "media_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "chunk_key",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(120)"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "kind",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(20)"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "ref",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(200)"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "entity_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 8,
+          "dflt_value": null,
+          "name": "scene_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "start_ms",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 10,
+          "dflt_value": null,
+          "name": "end_ms",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 11,
+          "dflt_value": null,
+          "name": "text",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 12,
+          "dflt_value": null,
+          "name": "text_sha256",
+          "notnull": 1,
+          "pk": 0,
+          "type": "CHAR(64)"
+        },
+        {
+          "cid": 13,
+          "dflt_value": "'{}'",
+          "name": "metadata",
+          "notnull": 1,
+          "pk": 0,
+          "type": "JSON"
+        },
+        {
+          "cid": 14,
+          "dflt_value": null,
+          "name": "embedding",
+          "notnull": 0,
+          "pk": 0,
+          "type": "BLOB"
+        },
+        {
+          "cid": 15,
+          "dflt_value": null,
+          "name": "embedding_model",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(80)"
+        },
+        {
+          "cid": 16,
+          "dflt_value": null,
+          "name": "embedding_dim",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 17,
+          "dflt_value": null,
+          "name": "is_active",
+          "notnull": 1,
+          "pk": 0,
+          "type": "BOOLEAN"
+        },
+        {
+          "cid": 18,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "from": "run_id",
+          "id": 0,
+          "match": "NONE",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "seq": 0,
+          "table": "analysis_runs",
+          "to": "id"
+        }
+      ],
+      "name": "analysis_chunks",
+      "sql": "CREATE TABLE analysis_chunks (\n\tid INTEGER NOT NULL, \n\trun_id VARCHAR(40) NOT NULL, \n\tproject_id VARCHAR(40) NOT NULL, \n\tmedia_id VARCHAR(40) NOT NULL, \n\tchunk_key VARCHAR(120) NOT NULL, \n\tkind VARCHAR(20) NOT NULL, \n\tref VARCHAR(200) NOT NULL, \n\tentity_id VARCHAR(40), \n\tscene_id VARCHAR(40), \n\tstart_ms INTEGER, \n\tend_ms INTEGER, \n\ttext TEXT NOT NULL, \n\ttext_sha256 CHAR(64) NOT NULL, \n\tmetadata JSON DEFAULT '{}' NOT NULL, \n\tembedding BLOB, \n\tembedding_model VARCHAR(80), \n\tembedding_dim INTEGER, \n\tis_active BOOLEAN NOT NULL, \n\tcreated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT uq_chunk_run_key UNIQUE (run_id, chunk_key), \n\tFOREIGN KEY(run_id) REFERENCES analysis_runs (id) ON DELETE CASCADE\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "run_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "kind",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(16)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "schema_version",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(16)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "file_path",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(500)"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "sha256",
+          "notnull": 0,
+          "pk": 0,
+          "type": "CHAR(64)"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "payload",
+          "notnull": 1,
+          "pk": 0,
+          "type": "JSON"
+        },
+        {
+          "cid": 7,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "from": "run_id",
+          "id": 0,
+          "match": "NONE",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "seq": 0,
+          "table": "analysis_runs",
+          "to": "id"
+        }
+      ],
+      "name": "analysis_documents",
+      "sql": "CREATE TABLE analysis_documents (\n\tid INTEGER NOT NULL, \n\trun_id VARCHAR(40) NOT NULL, \n\tkind VARCHAR(16) NOT NULL, \n\tschema_version VARCHAR(16), \n\tfile_path VARCHAR(500), \n\tsha256 CHAR(64), \n\tpayload JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT uq_document_run_kind UNIQUE (run_id, kind), \n\tFOREIGN KEY(run_id) REFERENCES analysis_runs (id) ON DELETE CASCADE\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "project_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "media_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "engine_status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(20)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "index_status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(20)"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "stage",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "progress",
+          "notnull": 1,
+          "pk": 0,
+          "type": "SMALLINT"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "message",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 8,
+          "dflt_value": null,
+          "name": "work_dir",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(500)"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "detail_path",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(500)"
+        },
+        {
+          "cid": 10,
+          "dflt_value": null,
+          "name": "index_path",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(500)"
+        },
+        {
+          "cid": 11,
+          "dflt_value": null,
+          "name": "detail_sha256",
+          "notnull": 0,
+          "pk": 0,
+          "type": "CHAR(64)"
+        },
+        {
+          "cid": 12,
+          "dflt_value": null,
+          "name": "index_sha256",
+          "notnull": 0,
+          "pk": 0,
+          "type": "CHAR(64)"
+        },
+        {
+          "cid": 13,
+          "dflt_value": null,
+          "name": "duration_ms",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 14,
+          "dflt_value": null,
+          "name": "has_audio",
+          "notnull": 0,
+          "pk": 0,
+          "type": "BOOLEAN"
+        },
+        {
+          "cid": 15,
+          "dflt_value": "'[]'",
+          "name": "warnings",
+          "notnull": 1,
+          "pk": 0,
+          "type": "JSON"
+        },
+        {
+          "cid": 16,
+          "dflt_value": null,
+          "name": "error",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 17,
+          "dflt_value": null,
+          "name": "is_active",
+          "notnull": 1,
+          "pk": 0,
+          "type": "BOOLEAN"
+        },
+        {
+          "cid": 18,
+          "dflt_value": null,
+          "name": "pipeline_signature",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(64)"
+        },
+        {
+          "cid": 19,
+          "dflt_value": null,
+          "name": "reused_from_run_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 20,
+          "dflt_value": "true",
+          "name": "reuse_allowed",
+          "notnull": 1,
+          "pk": 0,
+          "type": "BOOLEAN"
+        },
+        {
+          "cid": 21,
+          "dflt_value": null,
+          "name": "started_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 22,
+          "dflt_value": null,
+          "name": "finished_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 23,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 24,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "from": "media_id",
+          "id": 0,
+          "match": "NONE",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "seq": 0,
+          "table": "media_files",
+          "to": "id"
+        },
+        {
+          "from": "project_id",
+          "id": 1,
+          "match": "NONE",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "seq": 0,
+          "table": "projects",
+          "to": "id"
+        }
+      ],
+      "name": "analysis_runs",
+      "sql": "CREATE TABLE analysis_runs (\n\tid VARCHAR(40) NOT NULL, \n\tproject_id VARCHAR(40) NOT NULL, \n\tmedia_id VARCHAR(40) NOT NULL, \n\tengine_status VARCHAR(20) NOT NULL, \n\tindex_status VARCHAR(20) NOT NULL, \n\tstage VARCHAR(40), \n\tprogress SMALLINT NOT NULL, \n\tmessage TEXT, \n\twork_dir VARCHAR(500), \n\tdetail_path VARCHAR(500), \n\tindex_path VARCHAR(500), \n\tdetail_sha256 CHAR(64), \n\tindex_sha256 CHAR(64), \n\tduration_ms INTEGER, \n\thas_audio BOOLEAN, \n\twarnings JSON DEFAULT '[]' NOT NULL, \n\terror TEXT, \n\tis_active BOOLEAN NOT NULL, \n\tpipeline_signature VARCHAR(64), \n\treused_from_run_id VARCHAR(40), \n\treuse_allowed BOOLEAN DEFAULT true NOT NULL, \n\tstarted_at DATETIME, \n\tfinished_at DATETIME, \n\tcreated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tupdated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(project_id) REFERENCES projects (id) ON DELETE CASCADE, \n\tFOREIGN KEY(media_id) REFERENCES media_files (id) ON DELETE CASCADE\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "session_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "project_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "kind",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(32)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(24)"
+        },
+        {
+          "cid": 5,
+          "dflt_value": "'0'",
+          "name": "base_plan_revision",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 6,
+          "dflt_value": "'0'",
+          "name": "base_editing_revision",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "base_sequence_revision",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 8,
+          "dflt_value": "'{}'",
+          "name": "payload_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "report_json",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 10,
+          "dflt_value": "''",
+          "name": "human_summary",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(512)"
+        },
+        {
+          "cid": 11,
+          "dflt_value": null,
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 12,
+          "dflt_value": null,
+          "name": "updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 13,
+          "dflt_value": null,
+          "name": "applied_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "director_artifacts",
+      "sql": "CREATE TABLE director_artifacts (\n\tid VARCHAR(40) NOT NULL, \n\tsession_id VARCHAR(40) NOT NULL, \n\tproject_id VARCHAR(40) NOT NULL, \n\tkind VARCHAR(32) NOT NULL, \n\tstatus VARCHAR(24) NOT NULL, \n\tbase_plan_revision INTEGER DEFAULT '0' NOT NULL, \n\tbase_editing_revision INTEGER DEFAULT '0' NOT NULL, \n\tbase_sequence_revision INTEGER, \n\tpayload_json TEXT DEFAULT '{}' NOT NULL, \n\treport_json TEXT, \n\thuman_summary VARCHAR(512) DEFAULT '' NOT NULL, \n\tcreated_at DATETIME NOT NULL, \n\tupdated_at DATETIME NOT NULL, \n\tapplied_at DATETIME, \n\tPRIMARY KEY (id)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "job_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(64)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "seq",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 3,
+          "dflt_value": "''",
+          "name": "from_state",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(32)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": "''",
+          "name": "to_state",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(32)"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "event",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(64)"
+        },
+        {
+          "cid": 6,
+          "dflt_value": "'{}'",
+          "name": "payload_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "director_events",
+      "sql": "CREATE TABLE director_events (\n\tid INTEGER NOT NULL, \n\tjob_id VARCHAR(64) NOT NULL, \n\tseq INTEGER NOT NULL, \n\tfrom_state VARCHAR(32) DEFAULT '' NOT NULL, \n\tto_state VARCHAR(32) DEFAULT '' NOT NULL, \n\tevent VARCHAR(64) NOT NULL, \n\tpayload_json TEXT DEFAULT '{}' NOT NULL, \n\tat DATETIME NOT NULL, \n\tPRIMARY KEY (id)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "project_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "session_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(24)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "stage",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(32)"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "draft_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(64)"
+        },
+        {
+          "cid": 6,
+          "dflt_value": "''",
+          "name": "input_hash",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(64)"
+        },
+        {
+          "cid": 7,
+          "dflt_value": "'{}'",
+          "name": "input_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 8,
+          "dflt_value": "'{}'",
+          "name": "brief_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "plan_json",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 10,
+          "dflt_value": null,
+          "name": "result_json",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 11,
+          "dflt_value": "'0'",
+          "name": "degraded",
+          "notnull": 1,
+          "pk": 0,
+          "type": "BOOLEAN"
+        },
+        {
+          "cid": 12,
+          "dflt_value": null,
+          "name": "error_code",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(64)"
+        },
+        {
+          "cid": 13,
+          "dflt_value": null,
+          "name": "error_message",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 14,
+          "dflt_value": "'0'",
+          "name": "attempts",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 15,
+          "dflt_value": "'0'",
+          "name": "repair_count",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 16,
+          "dflt_value": "'0'",
+          "name": "revision_count",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 17,
+          "dflt_value": "'0'",
+          "name": "cancel_requested",
+          "notnull": 1,
+          "pk": 0,
+          "type": "BOOLEAN"
+        },
+        {
+          "cid": 18,
+          "dflt_value": "'0'",
+          "name": "cost_usd",
+          "notnull": 1,
+          "pk": 0,
+          "type": "FLOAT"
+        },
+        {
+          "cid": 19,
+          "dflt_value": "'0'",
+          "name": "tokens_in",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 20,
+          "dflt_value": "'0'",
+          "name": "tokens_out",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 21,
+          "dflt_value": "''",
+          "name": "model",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(80)"
+        },
+        {
+          "cid": 22,
+          "dflt_value": "''",
+          "name": "prompt_version",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(32)"
+        },
+        {
+          "cid": 23,
+          "dflt_value": null,
+          "name": "started_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 24,
+          "dflt_value": null,
+          "name": "finished_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 25,
+          "dflt_value": null,
+          "name": "updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "director_jobs",
+      "sql": "CREATE TABLE director_jobs (\n\tid VARCHAR(40) NOT NULL, \n\tproject_id VARCHAR(40) NOT NULL, \n\tsession_id VARCHAR(40), \n\tstatus VARCHAR(24) NOT NULL, \n\tstage VARCHAR(32), \n\tdraft_id VARCHAR(64), \n\tinput_hash VARCHAR(64) DEFAULT '' NOT NULL, \n\tinput_json TEXT DEFAULT '{}' NOT NULL, \n\tbrief_json TEXT DEFAULT '{}' NOT NULL, \n\tplan_json TEXT, \n\tresult_json TEXT, \n\tdegraded BOOLEAN DEFAULT '0' NOT NULL, \n\terror_code VARCHAR(64), \n\terror_message TEXT, \n\tattempts INTEGER DEFAULT '0' NOT NULL, \n\trepair_count INTEGER DEFAULT '0' NOT NULL, \n\trevision_count INTEGER DEFAULT '0' NOT NULL, \n\tcancel_requested BOOLEAN DEFAULT '0' NOT NULL, \n\tcost_usd FLOAT DEFAULT '0' NOT NULL, \n\ttokens_in INTEGER DEFAULT '0' NOT NULL, \n\ttokens_out INTEGER DEFAULT '0' NOT NULL, \n\tmodel VARCHAR(80) DEFAULT '' NOT NULL, \n\tprompt_version VARCHAR(32) DEFAULT '' NOT NULL, \n\tstarted_at DATETIME NOT NULL, \n\tfinished_at DATETIME, \n\tupdated_at DATETIME NOT NULL, \n\tPRIMARY KEY (id)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "session_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "role",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(16)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "text",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 4,
+          "dflt_value": "'{}'",
+          "name": "structured_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 5,
+          "dflt_value": "'[]'",
+          "name": "artifact_ids_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "client_message_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(64)"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "director_messages",
+      "sql": "CREATE TABLE director_messages (\n\tid VARCHAR(40) NOT NULL, \n\tsession_id VARCHAR(40) NOT NULL, \n\trole VARCHAR(16) NOT NULL, \n\ttext TEXT NOT NULL, \n\tstructured_json TEXT DEFAULT '{}' NOT NULL, \n\tartifact_ids_json TEXT DEFAULT '[]' NOT NULL, \n\tclient_message_id VARCHAR(64), \n\tcreated_at DATETIME NOT NULL, \n\tPRIMARY KEY (id)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "project_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "plan_job_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(64)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(32)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": "'0'",
+          "name": "active_plan_revision",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 5,
+          "dflt_value": "'{}'",
+          "name": "session_state_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "active_draft_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(64)"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "current_turn_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(64)"
+        },
+        {
+          "cid": 8,
+          "dflt_value": null,
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "director_sessions",
+      "sql": "CREATE TABLE director_sessions (\n\tid VARCHAR(40) NOT NULL, \n\tproject_id VARCHAR(40) NOT NULL, \n\tplan_job_id VARCHAR(64), \n\tstatus VARCHAR(32) NOT NULL, \n\tactive_plan_revision INTEGER DEFAULT '0' NOT NULL, \n\tsession_state_json TEXT DEFAULT '{}' NOT NULL, \n\tactive_draft_id VARCHAR(64), \n\tcurrent_turn_id VARCHAR(64), \n\tcreated_at DATETIME NOT NULL, \n\tupdated_at DATETIME NOT NULL, \n\tPRIMARY KEY (id)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "text_sha256",
+          "notnull": 1,
+          "pk": 1,
+          "type": "CHAR(64)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "model",
+          "notnull": 1,
+          "pk": 2,
+          "type": "VARCHAR(80)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "dim",
+          "notnull": 1,
+          "pk": 3,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "embedding",
+          "notnull": 1,
+          "pk": 0,
+          "type": "BLOB"
+        },
+        {
+          "cid": 4,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "embedding_cache",
+      "sql": "CREATE TABLE embedding_cache (\n\ttext_sha256 CHAR(64) NOT NULL, \n\tmodel VARCHAR(80) NOT NULL, \n\tdim INTEGER NOT NULL, \n\tembedding BLOB NOT NULL, \n\tcreated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tPRIMARY KEY (text_sha256, model, dim)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "library_asset_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(80)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "project_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "asset_type",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "used_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 5,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "library_asset_usage",
+      "sql": "CREATE TABLE library_asset_usage (\n\tid INTEGER NOT NULL, \n\tlibrary_asset_id VARCHAR(80) NOT NULL, \n\tproject_id VARCHAR(40) NOT NULL, \n\tasset_type VARCHAR(40), \n\tused_at DATETIME NOT NULL, \n\tcreated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT uq_library_usage_asset_project UNIQUE (library_asset_id, project_id)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "asset_id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "VARCHAR(80)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "config_signature",
+          "notnull": 1,
+          "pk": 0,
+          "type": "CHAR(64)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "model",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(120)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "dim",
+          "notnull": 1,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "text_hash",
+          "notnull": 1,
+          "pk": 0,
+          "type": "CHAR(64)"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "embedding",
+          "notnull": 1,
+          "pk": 0,
+          "type": "BLOB"
+        },
+        {
+          "cid": 6,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "from": "asset_id",
+          "id": 0,
+          "match": "NONE",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "seq": 0,
+          "table": "library_assets",
+          "to": "id"
+        }
+      ],
+      "name": "library_asset_vectors",
+      "sql": "CREATE TABLE library_asset_vectors (\n\tasset_id VARCHAR(80) NOT NULL, \n\tconfig_signature CHAR(64) NOT NULL, \n\tmodel VARCHAR(120) NOT NULL, \n\tdim INTEGER NOT NULL, \n\ttext_hash CHAR(64) NOT NULL, \n\tembedding BLOB NOT NULL, \n\tcreated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tPRIMARY KEY (asset_id), \n\tFOREIGN KEY(asset_id) REFERENCES library_assets (id) ON DELETE CASCADE\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "VARCHAR(80)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "type",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "kind",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(20)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "name",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(255)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "description",
+          "notnull": 0,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "tags_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "format",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(20)"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "mime_type",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(120)"
+        },
+        {
+          "cid": 8,
+          "dflt_value": null,
+          "name": "size",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 9,
+          "dflt_value": null,
+          "name": "duration_ms",
+          "notnull": 0,
+          "pk": 0,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 10,
+          "dflt_value": null,
+          "name": "manifest_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(120)"
+        },
+        {
+          "cid": 11,
+          "dflt_value": null,
+          "name": "manifest_category",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(80)"
+        },
+        {
+          "cid": 12,
+          "dflt_value": null,
+          "name": "extra_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 13,
+          "dflt_value": null,
+          "name": "structured_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 14,
+          "dflt_value": null,
+          "name": "search_text",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 15,
+          "dflt_value": null,
+          "name": "content_hash",
+          "notnull": 1,
+          "pk": 0,
+          "type": "CHAR(64)"
+        },
+        {
+          "cid": 16,
+          "dflt_value": null,
+          "name": "raw_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 17,
+          "dflt_value": null,
+          "name": "synced_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 18,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 19,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "library_assets",
+      "sql": "CREATE TABLE library_assets (\n\tid VARCHAR(80) NOT NULL, \n\ttype VARCHAR(40) NOT NULL, \n\tkind VARCHAR(20) NOT NULL, \n\tname VARCHAR(255) NOT NULL, \n\tdescription TEXT, \n\ttags_json TEXT NOT NULL, \n\tformat VARCHAR(20), \n\tmime_type VARCHAR(120), \n\tsize INTEGER, \n\tduration_ms INTEGER, \n\tmanifest_id VARCHAR(120), \n\tmanifest_category VARCHAR(80), \n\textra_json TEXT NOT NULL, \n\tstructured_json TEXT NOT NULL, \n\tsearch_text TEXT NOT NULL, \n\tcontent_hash CHAR(64) NOT NULL, \n\traw_json TEXT NOT NULL, \n\tsynced_at DATETIME, \n\tcreated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tupdated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tPRIMARY KEY (id)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "INTEGER"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "base_url",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(255)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "synced_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "generated_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(80)"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "library_sync_meta",
+      "sql": "CREATE TABLE library_sync_meta (\n\tid INTEGER NOT NULL, \n\tbase_url VARCHAR(255) NOT NULL, \n\tsynced_at DATETIME, \n\tgenerated_at VARCHAR(80), \n\tPRIMARY KEY (id)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "type",
+          "notnull": 1,
+          "pk": 1,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "display_name",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(120)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "supported_kinds_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "allowed_formats_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "preview_type",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "manifest_kind",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "manifest_schema_id",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(120)"
+        },
+        {
+          "cid": 7,
+          "dflt_value": null,
+          "name": "raw_json",
+          "notnull": 1,
+          "pk": 0,
+          "type": "TEXT"
+        },
+        {
+          "cid": 8,
+          "dflt_value": null,
+          "name": "last_synced_at",
+          "notnull": 0,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "library_types",
+      "sql": "CREATE TABLE library_types (\n\ttype VARCHAR(40) NOT NULL, \n\tdisplay_name VARCHAR(120) NOT NULL, \n\tsupported_kinds_json TEXT NOT NULL, \n\tallowed_formats_json TEXT NOT NULL, \n\tpreview_type VARCHAR(40), \n\tmanifest_kind VARCHAR(40), \n\tmanifest_schema_id VARCHAR(120), \n\traw_json TEXT NOT NULL, \n\tlast_synced_at DATETIME, \n\tPRIMARY KEY (type)\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "project_id",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "file_name",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(255)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": null,
+          "name": "file_path",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(500)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "file_type",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(32)"
+        },
+        {
+          "cid": 5,
+          "dflt_value": null,
+          "name": "file_size",
+          "notnull": 1,
+          "pk": 0,
+          "type": "BIGINT"
+        },
+        {
+          "cid": 6,
+          "dflt_value": null,
+          "name": "content_sha256",
+          "notnull": 0,
+          "pk": 0,
+          "type": "CHAR(64)"
+        },
+        {
+          "cid": 7,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "from": "project_id",
+          "id": 0,
+          "match": "NONE",
+          "on_delete": "CASCADE",
+          "on_update": "NO ACTION",
+          "seq": 0,
+          "table": "projects",
+          "to": "id"
+        }
+      ],
+      "name": "media_files",
+      "sql": "CREATE TABLE media_files (\n\tid VARCHAR(40) NOT NULL, \n\tproject_id VARCHAR(40) NOT NULL, \n\tfile_name VARCHAR(255) NOT NULL, \n\tfile_path VARCHAR(500) NOT NULL, \n\tfile_type VARCHAR(32) NOT NULL, \n\tfile_size BIGINT NOT NULL, \n\tcontent_sha256 CHAR(64), \n\tcreated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(project_id) REFERENCES projects (id) ON DELETE CASCADE\n)"
+    },
+    {
+      "columns": [
+        {
+          "cid": 0,
+          "dflt_value": null,
+          "name": "id",
+          "notnull": 1,
+          "pk": 1,
+          "type": "VARCHAR(40)"
+        },
+        {
+          "cid": 1,
+          "dflt_value": null,
+          "name": "name",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(120)"
+        },
+        {
+          "cid": 2,
+          "dflt_value": null,
+          "name": "status",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(32)"
+        },
+        {
+          "cid": 3,
+          "dflt_value": "'landscape'",
+          "name": "orientation",
+          "notnull": 1,
+          "pk": 0,
+          "type": "VARCHAR(16)"
+        },
+        {
+          "cid": 4,
+          "dflt_value": null,
+          "name": "agent_mode",
+          "notnull": 0,
+          "pk": 0,
+          "type": "VARCHAR(16)"
+        },
+        {
+          "cid": 5,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "created_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        },
+        {
+          "cid": 6,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "name": "updated_at",
+          "notnull": 1,
+          "pk": 0,
+          "type": "DATETIME"
+        }
+      ],
+      "foreign_keys": [],
+      "name": "projects",
+      "sql": "CREATE TABLE projects (\n\tid VARCHAR(40) NOT NULL, \n\tname VARCHAR(120) NOT NULL, \n\tstatus VARCHAR(32) NOT NULL, \n\torientation VARCHAR(16) DEFAULT 'landscape' NOT NULL, \n\tagent_mode VARCHAR(16), \n\tcreated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tupdated_at DATETIME DEFAULT (CURRENT_TIMESTAMP) NOT NULL, \n\tPRIMARY KEY (id)\n)"
+    }
+  ]
+}

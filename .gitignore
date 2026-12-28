@@ -91,3 +91,12 @@ materials/
 .workbuddy/
 materials.zip
 backend/.env.example
+
+# --- Android lite (P0+) ---
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+/android/**/build/
+/android/dist/
+/android/app/src/main/assets/web/
+frontend/dist-android/

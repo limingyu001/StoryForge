@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
+    "build:android": "vite build --config vite.android.config.ts",
     "type-check": "vue-tsc --noEmit",
     "test": "vitest run"
   },

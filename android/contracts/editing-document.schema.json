@@ -1,0 +1,3124 @@
+{
+  "document_type": "storyforge.editing_project",
+  "json_schema": {
+    "$defs": {
+      "ArtTextContent": {
+        "additionalProperties": true,
+        "properties": {
+          "slots": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Slots",
+            "type": "object"
+          },
+          "template_asset_id": {
+            "pattern": "^ast_[a-f0-9]{12}$",
+            "title": "Template Asset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template_asset_id"
+        ],
+        "title": "ArtTextContent",
+        "type": "object"
+      },
+      "AssetAnalysis": {
+        "additionalProperties": true,
+        "properties": {
+          "duration_ms": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Duration Ms"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "pattern": "^run_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
+          },
+          "status": {
+            "default": "missing",
+            "enum": [
+              "missing",
+              "queued",
+              "running",
+              "ready",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "AssetAnalysis",
+        "type": "object"
+      },
+      "AssetLibrary": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/EditingAsset"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "revision": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "title": "AssetLibrary",
+        "type": "object"
+      },
+      "AssetProbe": {
+        "additionalProperties": true,
+        "properties": {
+          "audio_channels": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audio Channels"
+          },
+          "audio_sample_rate": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audio Sample Rate"
+          },
+          "color_space": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Color Space"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Duration Ms"
+          },
+          "fps": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fps"
+          },
+          "has_audio": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Has Audio"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Height"
+          },
+          "rotation": {
+            "default": 0,
+            "title": "Rotation",
+            "type": "integer"
+          },
+          "vfr": {
+            "default": false,
+            "title": "Vfr",
+            "type": "boolean"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Width"
+          }
+        },
+        "title": "AssetProbe",
+        "type": "object"
+      },
+      "AssetSource": {
+        "additionalProperties": true,
+        "properties": {
+          "kind": {
+            "default": "uploaded",
+            "enum": [
+              "uploaded",
+              "generated",
+              "linked",
+              "library"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "library": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LibrarySource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "media_id": {
+            "anyOf": [
+              {
+                "pattern": "^media_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Media Id"
+          },
+          "probe": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AssetProbe"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "relative_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relative Path"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sha256"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Size Bytes"
+          }
+        },
+        "title": "AssetSource",
+        "type": "object"
+      },
+      "AudioEnvelopePoint": {
+        "additionalProperties": true,
+        "description": "One gain automation point on an audio clip.\n\n``at_ms`` is measured from the clip's timeline start (not from the source\nin-point), so trimming the right edge never moves earlier points.",
+        "properties": {
+          "at_ms": {
+            "minimum": 0,
+            "title": "At Ms",
+            "type": "integer"
+          },
+          "easing": {
+            "default": "linear",
+            "enum": [
+              "linear",
+              "ease_in",
+              "ease_out",
+              "ease_in_out"
+            ],
+            "title": "Easing",
+            "type": "string"
+          },
+          "gain_db": {
+            "maximum": 0.0,
+            "minimum": -60.0,
+            "title": "Gain Db",
+            "type": "number"
+          }
+        },
+        "required": [
+          "at_ms",
+          "gain_db"
+        ],
+        "title": "AudioEnvelopePoint",
+        "type": "object"
+      },
+      "Beat": {
+        "additionalProperties": true,
+        "description": "One narrative beat in a beat-mode storyboard.\n\nA beat describes intent, a hard duration range and content constraints; it\ndeliberately carries no source in/out points or timeline positions. The\neditor agent decides those when it lands the beat in the draft.",
+        "properties": {
+          "duration_range_ms": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Duration Range Ms",
+            "type": "array"
+          },
+          "duration_target_ms": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Duration Target Ms",
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^bt_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "locked_asset_ids": {
+            "items": {
+              "pattern": "^ast_[a-f0-9]{12}$",
+              "type": "string"
+            },
+            "title": "Locked Asset Ids",
+            "type": "array"
+          },
+          "must_avoid": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Must Avoid",
+            "type": "array"
+          },
+          "must_include": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Must Include",
+            "type": "array"
+          },
+          "narrative_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hook",
+                  "build",
+                  "turn",
+                  "payoff",
+                  "outro"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Narrative Role"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notes"
+          },
+          "order": {
+            "minimum": 1,
+            "title": "Order",
+            "type": "integer"
+          },
+          "preferred_asset_ids": {
+            "items": {
+              "pattern": "^ast_[a-f0-9]{12}$",
+              "type": "string"
+            },
+            "title": "Preferred Asset Ids",
+            "type": "array"
+          },
+          "purpose": {
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "order",
+          "purpose"
+        ],
+        "title": "Beat",
+        "type": "object"
+      },
+      "CandidateRef": {
+        "additionalProperties": true,
+        "properties": {
+          "asset_id": {
+            "pattern": "^ast_[a-f0-9]{12}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "in_ms": {
+            "minimum": 0,
+            "title": "In Ms",
+            "type": "integer"
+          },
+          "out_ms": {
+            "title": "Out Ms",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Score"
+          }
+        },
+        "required": [
+          "asset_id",
+          "in_ms",
+          "out_ms"
+        ],
+        "title": "CandidateRef",
+        "type": "object"
+      },
+      "ClipItem": {
+        "additionalProperties": true,
+        "properties": {
+          "audio_envelope": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/AudioEnvelopePoint"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audio Envelope"
+          },
+          "beat_id": {
+            "anyOf": [
+              {
+                "pattern": "^bt_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Beat Id"
+          },
+          "blend_mode": {
+            "default": "normal",
+            "enum": [
+              "normal",
+              "multiply",
+              "screen",
+              "overlay",
+              "darken",
+              "lighten",
+              "color-dodge",
+              "color-burn",
+              "hard-light",
+              "soft-light",
+              "difference",
+              "exclusion"
+            ],
+            "title": "Blend Mode",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "effects": {
+            "items": {
+              "$ref": "#/$defs/EffectInstance"
+            },
+            "title": "Effects",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "fade_in_ms": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Fade In Ms",
+            "type": "integer"
+          },
+          "fade_out_ms": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Fade Out Ms",
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^itm_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "clip",
+            "default": "clip",
+            "title": "Kind",
+            "type": "string"
+          },
+          "linked_group_id": {
+            "anyOf": [
+              {
+                "pattern": "^lnk_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Linked Group Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "provenance": {
+            "$ref": "#/$defs/Provenance"
+          },
+          "shot_id": {
+            "anyOf": [
+              {
+                "pattern": "^sht_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shot Id"
+          },
+          "source": {
+            "$ref": "#/$defs/ClipSource"
+          },
+          "speed": {
+            "default": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Speed",
+            "type": "number"
+          },
+          "speed_curve": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SpeedCurve"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "timeline_start_ms": {
+            "minimum": 0,
+            "title": "Timeline Start Ms",
+            "type": "integer"
+          },
+          "transform": {
+            "$ref": "#/$defs/ItemTransform"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "timeline_start_ms",
+          "source",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ClipItem",
+        "type": "object"
+      },
+      "ClipSource": {
+        "additionalProperties": true,
+        "properties": {
+          "asset_id": {
+            "pattern": "^ast_[a-f0-9]{12}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "in_ms": {
+            "minimum": 0,
+            "title": "In Ms",
+            "type": "integer"
+          },
+          "out_ms": {
+            "title": "Out Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "asset_id",
+          "in_ms",
+          "out_ms"
+        ],
+        "title": "ClipSource",
+        "type": "object"
+      },
+      "EditingAsset": {
+        "additionalProperties": true,
+        "properties": {
+          "analysis": {
+            "$ref": "#/$defs/AssetAnalysis"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "flag": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pick",
+                  "reject"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Flag"
+          },
+          "id": {
+            "pattern": "^ast_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "marked_ranges": {
+            "items": {
+              "type": "object"
+            },
+            "title": "Marked Ranges",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "notes": {
+            "items": {
+              "type": "object"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "rating": {
+            "anyOf": [
+              {
+                "maximum": 5,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rating"
+          },
+          "source": {
+            "$ref": "#/$defs/AssetSource"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "type": {
+            "default": "video",
+            "enum": [
+              "video",
+              "audio",
+              "image",
+              "art_text"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "source",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "EditingAsset",
+        "type": "object"
+      },
+      "EditingFont": {
+        "additionalProperties": true,
+        "description": "A project-local font file imported from the online font library.",
+        "properties": {
+          "attribution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attribution"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "family": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Family",
+            "type": "string"
+          },
+          "format": {
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Format",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^fnt_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "library": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LibrarySource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "license": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "License"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "relative_path": {
+            "title": "Relative Path",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0,
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "family",
+          "relative_path",
+          "format",
+          "size_bytes",
+          "sha256",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "EditingFont",
+        "type": "object"
+      },
+      "EditingMeta": {
+        "additionalProperties": true,
+        "properties": {
+          "app_version": {
+            "default": "0.1.0",
+            "title": "App Version",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "default": "system",
+            "title": "Created By",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "last_write": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LastWrite"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "default": "active",
+            "enum": [
+              "active",
+              "archived"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "EditingMeta",
+        "type": "object"
+      },
+      "EditingResolution": {
+        "additionalProperties": true,
+        "properties": {
+          "height": {
+            "minimum": 1,
+            "title": "Height",
+            "type": "integer"
+          },
+          "width": {
+            "minimum": 1,
+            "title": "Width",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "EditingResolution",
+        "type": "object"
+      },
+      "EditingSequence": {
+        "additionalProperties": true,
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "effects": {
+            "items": {
+              "$ref": "#/$defs/EffectInstance"
+            },
+            "title": "Effects",
+            "type": "array"
+          },
+          "format": {
+            "$ref": "#/$defs/SequenceFormat"
+          },
+          "id": {
+            "pattern": "^seq_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "linked_groups": {
+            "items": {
+              "$ref": "#/$defs/LinkedGroup"
+            },
+            "title": "Linked Groups",
+            "type": "array"
+          },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          },
+          "markers": {
+            "items": {
+              "$ref": "#/$defs/Marker"
+            },
+            "title": "Markers",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "storyboard_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StoryboardRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "tracks": {
+            "items": {
+              "$ref": "#/$defs/EditingTrack"
+            },
+            "title": "Tracks",
+            "type": "array"
+          },
+          "transitions": {
+            "items": {
+              "$ref": "#/$defs/Transition"
+            },
+            "title": "Transitions",
+            "type": "array"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "revision",
+          "format",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "EditingSequence",
+        "type": "object"
+      },
+      "EditingSettings": {
+        "additionalProperties": true,
+        "properties": {
+          "audio_sample_rate": {
+            "default": 48000,
+            "minimum": 1,
+            "title": "Audio Sample Rate",
+            "type": "integer"
+          },
+          "color_space": {
+            "default": "sdr_rec709",
+            "title": "Color Space",
+            "type": "string"
+          },
+          "default_fps": {
+            "default": 30,
+            "maximum": 240,
+            "minimum": 1,
+            "title": "Default Fps",
+            "type": "integer"
+          },
+          "default_resolution": {
+            "$ref": "#/$defs/EditingResolution"
+          },
+          "default_text_style_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Default Text Style Id"
+          },
+          "frame_snap": {
+            "default": true,
+            "title": "Frame Snap",
+            "type": "boolean"
+          },
+          "language": {
+            "default": "zh-CN",
+            "title": "Language",
+            "type": "string"
+          }
+        },
+        "title": "EditingSettings",
+        "type": "object"
+      },
+      "EditingTrack": {
+        "additionalProperties": true,
+        "properties": {
+          "effects": {
+            "items": {
+              "$ref": "#/$defs/EffectInstance"
+            },
+            "title": "Effects",
+            "type": "array"
+          },
+          "id": {
+            "pattern": "^trk_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "index": {
+            "minimum": 0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "clip": "#/$defs/ClipItem",
+                  "overlay": "#/$defs/OverlayItem",
+                  "text": "#/$defs/TextItem"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ClipItem"
+                },
+                {
+                  "$ref": "#/$defs/TextItem"
+                },
+                {
+                  "$ref": "#/$defs/OverlayItem"
+                }
+              ]
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/TrackState"
+          },
+          "type": {
+            "enum": [
+              "video",
+              "audio",
+              "subtitle",
+              "overlay"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "name",
+          "index"
+        ],
+        "title": "EditingTrack",
+        "type": "object"
+      },
+      "EffectInstance": {
+        "additionalProperties": true,
+        "properties": {
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^fx_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/$defs/EffectParam"
+            },
+            "title": "Params",
+            "type": "object"
+          },
+          "type": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type"
+        ],
+        "title": "EffectInstance",
+        "type": "object"
+      },
+      "EffectParam": {
+        "additionalProperties": true,
+        "properties": {
+          "extrapolation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Extrapolation"
+          },
+          "keyframes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keyframes"
+          },
+          "mode": {
+            "default": "static",
+            "enum": [
+              "static",
+              "keyframes"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "value": {
+            "default": null,
+            "title": "Value"
+          }
+        },
+        "title": "EffectParam",
+        "type": "object"
+      },
+      "ItemTransform": {
+        "additionalProperties": true,
+        "properties": {
+          "anchor": {
+            "default": "center",
+            "enum": [
+              "center",
+              "top_left",
+              "top_right",
+              "bottom_left",
+              "bottom_right"
+            ],
+            "title": "Anchor",
+            "type": "string"
+          },
+          "keyframes": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/$defs/TransformKeyframe"
+              },
+              "type": "array"
+            },
+            "propertyNames": {
+              "enum": [
+                "x",
+                "y",
+                "scale",
+                "rotation",
+                "opacity"
+              ]
+            },
+            "title": "Keyframes",
+            "type": "object"
+          },
+          "opacity": {
+            "default": 1.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Opacity",
+            "type": "number"
+          },
+          "rotation": {
+            "default": 0.0,
+            "maximum": 3600.0,
+            "minimum": -3600.0,
+            "title": "Rotation",
+            "type": "number"
+          },
+          "scale": {
+            "default": 1.0,
+            "maximum": 10.0,
+            "minimum": 0.01,
+            "title": "Scale",
+            "type": "number"
+          },
+          "x": {
+            "default": 0.0,
+            "maximum": 100000.0,
+            "minimum": -100000.0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "default": 0.0,
+            "maximum": 100000.0,
+            "minimum": -100000.0,
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "title": "ItemTransform",
+        "type": "object"
+      },
+      "LastWrite": {
+        "additionalProperties": true,
+        "properties": {
+          "actor": {
+            "default": "user",
+            "title": "Actor",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Idempotency Key"
+          },
+          "result": {
+            "title": "Result",
+            "type": "object"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "transaction_id": {
+            "pattern": "^txn_[a-f0-9]{12}$",
+            "title": "Transaction Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "transaction_id"
+        ],
+        "title": "LastWrite",
+        "type": "object"
+      },
+      "LibrarySource": {
+        "additionalProperties": true,
+        "description": "Provenance for an asset imported from the online asset library.\n\n``asset_id`` is the upstream library ID (e.g. ``bgm_xxx``). It is kept only\nso imports can be de-duplicated and traced; rendering always uses the\nproject-local copy.",
+        "properties": {
+          "asset_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "attribution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attribution"
+          },
+          "license": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "License"
+          },
+          "original_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Original Url"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sha256"
+          },
+          "type": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Version"
+          }
+        },
+        "required": [
+          "asset_id",
+          "type"
+        ],
+        "title": "LibrarySource",
+        "type": "object"
+      },
+      "LinkedGroup": {
+        "additionalProperties": true,
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^lnk_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "item_ids": {
+            "items": {
+              "pattern": "^itm_[a-f0-9]{12}$",
+              "type": "string"
+            },
+            "minItems": 2,
+            "title": "Item Ids",
+            "type": "array"
+          },
+          "type": {
+            "const": "av",
+            "default": "av",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "item_ids",
+          "created_at"
+        ],
+        "title": "LinkedGroup",
+        "type": "object"
+      },
+      "Marker": {
+        "additionalProperties": true,
+        "properties": {
+          "color": {
+            "default": "yellow",
+            "enum": [
+              "yellow",
+              "green",
+              "blue",
+              "red",
+              "purple"
+            ],
+            "title": "Color",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^mkr_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "pattern": "^itm_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Item Id"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Note"
+          },
+          "time_ms": {
+            "minimum": 0,
+            "title": "Time Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "time_ms",
+          "name",
+          "created_at"
+        ],
+        "title": "Marker",
+        "type": "object"
+      },
+      "OverlayItem": {
+        "additionalProperties": true,
+        "properties": {
+          "art_text": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ArtTextContent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "asset_id": {
+            "anyOf": [
+              {
+                "pattern": "^ast_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Asset Id"
+          },
+          "beat_id": {
+            "anyOf": [
+              {
+                "pattern": "^bt_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Beat Id"
+          },
+          "blend_mode": {
+            "default": "normal",
+            "enum": [
+              "normal",
+              "multiply",
+              "screen",
+              "overlay",
+              "darken",
+              "lighten",
+              "color-dodge",
+              "color-burn",
+              "hard-light",
+              "soft-light",
+              "difference",
+              "exclusion"
+            ],
+            "title": "Blend Mode",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "duration_ms": {
+            "exclusiveMinimum": 0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "effects": {
+            "items": {
+              "$ref": "#/$defs/EffectInstance"
+            },
+            "title": "Effects",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "fit": {
+            "default": "contain",
+            "enum": [
+              "contain",
+              "cover",
+              "original"
+            ],
+            "title": "Fit",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^itm_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "overlay",
+            "default": "overlay",
+            "title": "Kind",
+            "type": "string"
+          },
+          "linked_group_id": {
+            "anyOf": [
+              {
+                "pattern": "^lnk_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Linked Group Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "provenance": {
+            "$ref": "#/$defs/Provenance"
+          },
+          "shot_id": {
+            "anyOf": [
+              {
+                "pattern": "^sht_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shot Id"
+          },
+          "speed": {
+            "default": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Speed",
+            "type": "number"
+          },
+          "timeline_start_ms": {
+            "minimum": 0,
+            "title": "Timeline Start Ms",
+            "type": "integer"
+          },
+          "transform": {
+            "$ref": "#/$defs/ItemTransform"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "timeline_start_ms",
+          "duration_ms",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "OverlayItem",
+        "type": "object"
+      },
+      "Provenance": {
+        "additionalProperties": true,
+        "properties": {
+          "created_by": {
+            "default": "user",
+            "title": "Created By",
+            "type": "string"
+          },
+          "deviation_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deviation Reason"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rationale"
+          },
+          "updated_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Updated By"
+          }
+        },
+        "title": "Provenance",
+        "type": "object"
+      },
+      "SequenceFormat": {
+        "additionalProperties": true,
+        "properties": {
+          "color_space": {
+            "default": "sdr_rec709",
+            "title": "Color Space",
+            "type": "string"
+          },
+          "fps": {
+            "maximum": 240,
+            "minimum": 1,
+            "title": "Fps",
+            "type": "integer"
+          },
+          "height": {
+            "minimum": 1,
+            "title": "Height",
+            "type": "integer"
+          },
+          "sample_rate": {
+            "minimum": 1,
+            "title": "Sample Rate",
+            "type": "integer"
+          },
+          "width": {
+            "minimum": 1,
+            "title": "Width",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fps",
+          "width",
+          "height",
+          "sample_rate"
+        ],
+        "title": "SequenceFormat",
+        "type": "object"
+      },
+      "Shot": {
+        "additionalProperties": true,
+        "properties": {
+          "candidate_refs": {
+            "items": {
+              "$ref": "#/$defs/CandidateRef"
+            },
+            "title": "Candidate Refs",
+            "type": "array"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "duration_range_ms": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Duration Range Ms",
+            "type": "array"
+          },
+          "duration_target_ms": {
+            "exclusiveMinimum": 0,
+            "title": "Duration Target Ms",
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^sht_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "intent": {
+            "default": "",
+            "title": "Intent",
+            "type": "string"
+          },
+          "must_avoid": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Must Avoid",
+            "type": "array"
+          },
+          "must_include": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Must Include",
+            "type": "array"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notes"
+          },
+          "order": {
+            "minimum": 1,
+            "title": "Order",
+            "type": "integer"
+          },
+          "status": {
+            "default": "draft",
+            "enum": [
+              "draft",
+              "approved",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "order",
+          "duration_target_ms",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Shot",
+        "type": "object"
+      },
+      "SpeedCurve": {
+        "additionalProperties": true,
+        "properties": {
+          "points": {
+            "items": {
+              "$ref": "#/$defs/SpeedPoint"
+            },
+            "maxItems": 32,
+            "minItems": 2,
+            "title": "Points",
+            "type": "array"
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "title": "SpeedCurve",
+        "type": "object"
+      },
+      "SpeedPoint": {
+        "additionalProperties": true,
+        "description": "One control point on a clip-local speed curve.\n\n``at`` is normalized clip progress (0 = clip start, 1 = clip end), so the\ncurve survives trimming and splitting. ``speed`` is an absolute multiplier\non top of ``ClipItem.speed``: a clip whose curve averages 2× plays twice as\nfast overall, so the curve changes both pacing and the clip's timeline\nduration.",
+        "properties": {
+          "at": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "At",
+            "type": "number"
+          },
+          "easing": {
+            "default": "linear",
+            "enum": [
+              "linear",
+              "ease_in",
+              "ease_out",
+              "ease_in_out"
+            ],
+            "title": "Easing",
+            "type": "string"
+          },
+          "speed": {
+            "maximum": 10.0,
+            "minimum": 0.1,
+            "title": "Speed",
+            "type": "number"
+          }
+        },
+        "required": [
+          "at",
+          "speed"
+        ],
+        "title": "SpeedPoint",
+        "type": "object"
+      },
+      "Storyboard": {
+        "additionalProperties": true,
+        "properties": {
+          "approved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approved At"
+          },
+          "approved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approved By"
+          },
+          "beats": {
+            "items": {
+              "$ref": "#/$defs/Beat"
+            },
+            "title": "Beats",
+            "type": "array"
+          },
+          "brief": {
+            "default": "",
+            "title": "Brief",
+            "type": "string"
+          },
+          "constraints": {
+            "title": "Constraints",
+            "type": "object"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "duration_range_ms": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Duration Range Ms",
+            "type": "array"
+          },
+          "id": {
+            "pattern": "^sbd_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "mode": {
+            "default": "shots",
+            "enum": [
+              "beats",
+              "shots"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "platform": {
+            "default": "",
+            "title": "Platform",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "shots": {
+            "items": {
+              "$ref": "#/$defs/Shot"
+            },
+            "title": "Shots",
+            "type": "array"
+          },
+          "status": {
+            "default": "draft",
+            "enum": [
+              "draft",
+              "approved",
+              "rejected",
+              "archived"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_duration_ms": {
+            "minimum": 0,
+            "title": "Target Duration Ms",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "revision",
+          "target_duration_ms",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Storyboard",
+        "type": "object"
+      },
+      "StoryboardRef": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "pattern": "^sbd_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "title": "StoryboardRef",
+        "type": "object"
+      },
+      "TextAnimation": {
+        "additionalProperties": true,
+        "description": "Entrance/exit animation for one text style.\n\n``in_ms``/``out_ms`` are measured from the text item's timeline edges.\nPreview and export share the same evaluation formula; see\n``rendering/text_render.py`` and ``frontend/src/utils/textAnimation.ts``.",
+        "properties": {
+          "distance_px": {
+            "default": 40,
+            "maximum": 400,
+            "minimum": 0,
+            "title": "Distance Px",
+            "type": "integer"
+          },
+          "easing": {
+            "default": "ease_out",
+            "enum": [
+              "linear",
+              "ease_in",
+              "ease_out",
+              "ease_in_out"
+            ],
+            "title": "Easing",
+            "type": "string"
+          },
+          "in_ms": {
+            "default": 300,
+            "maximum": 10000,
+            "minimum": 0,
+            "title": "In Ms",
+            "type": "integer"
+          },
+          "out_ms": {
+            "default": 300,
+            "maximum": 10000,
+            "minimum": 0,
+            "title": "Out Ms",
+            "type": "integer"
+          },
+          "preset": {
+            "default": "none",
+            "enum": [
+              "none",
+              "fade",
+              "slide_up",
+              "slide_down",
+              "pop"
+            ],
+            "title": "Preset",
+            "type": "string"
+          }
+        },
+        "title": "TextAnimation",
+        "type": "object"
+      },
+      "TextItem": {
+        "additionalProperties": true,
+        "properties": {
+          "beat_id": {
+            "anyOf": [
+              {
+                "pattern": "^bt_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Beat Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "duration_ms": {
+            "exclusiveMinimum": 0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "effects": {
+            "items": {
+              "$ref": "#/$defs/EffectInstance"
+            },
+            "title": "Effects",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^itm_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "text",
+            "default": "text",
+            "title": "Kind",
+            "type": "string"
+          },
+          "linked_group_id": {
+            "anyOf": [
+              {
+                "pattern": "^lnk_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Linked Group Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "provenance": {
+            "$ref": "#/$defs/Provenance"
+          },
+          "shot_id": {
+            "anyOf": [
+              {
+                "pattern": "^sht_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shot Id"
+          },
+          "speed": {
+            "default": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Speed",
+            "type": "number"
+          },
+          "text": {
+            "$ref": "#/$defs/TextItemText"
+          },
+          "timeline_start_ms": {
+            "minimum": 0,
+            "title": "Timeline Start Ms",
+            "type": "integer"
+          },
+          "transform": {
+            "$ref": "#/$defs/ItemTransform"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "timeline_start_ms",
+          "duration_ms",
+          "text",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "TextItem",
+        "type": "object"
+      },
+      "TextItemText": {
+        "additionalProperties": true,
+        "properties": {
+          "content": {
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "language": {
+            "default": "zh-CN",
+            "title": "Language",
+            "type": "string"
+          },
+          "role": {
+            "default": "subtitle",
+            "enum": [
+              "subtitle",
+              "title",
+              "lower_third",
+              "caption",
+              "note"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextSourceRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "speaker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Speaker"
+          },
+          "style": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextVisualStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "style_id": {
+            "anyOf": [
+              {
+                "pattern": "^sty_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Style Id"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "TextItemText",
+        "type": "object"
+      },
+      "TextSourceRef": {
+        "additionalProperties": true,
+        "properties": {
+          "segment_id": {
+            "pattern": "^tseg_[a-f0-9]{12}$",
+            "title": "Segment Id",
+            "type": "string"
+          },
+          "transcript_id": {
+            "pattern": "^trs_[a-f0-9]{12}$",
+            "title": "Transcript Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transcript_id",
+          "segment_id"
+        ],
+        "title": "TextSourceRef",
+        "type": "object"
+      },
+      "TextStyle": {
+        "additionalProperties": true,
+        "properties": {
+          "alignment": {
+            "default": "center",
+            "title": "Alignment",
+            "type": "string"
+          },
+          "animation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextAnimation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "background": {
+            "$ref": "#/$defs/TextStyleBackground"
+          },
+          "fill": {
+            "$ref": "#/$defs/TextStyleFill"
+          },
+          "font": {
+            "$ref": "#/$defs/TextStyleFont"
+          },
+          "id": {
+            "pattern": "^sty_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "line_height": {
+            "default": 1.25,
+            "exclusiveMinimum": 0.0,
+            "title": "Line Height",
+            "type": "number"
+          },
+          "max_chars_per_line": {
+            "default": 18,
+            "minimum": 1,
+            "title": "Max Chars Per Line",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "position": {
+            "$ref": "#/$defs/TextStylePosition"
+          },
+          "safe_area": {
+            "$ref": "#/$defs/TextStyleSafeArea"
+          },
+          "shadow": {
+            "$ref": "#/$defs/TextStyleShadow"
+          },
+          "stroke": {
+            "$ref": "#/$defs/TextStyleStroke"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "TextStyle",
+        "type": "object"
+      },
+      "TextStyleBackground": {
+        "additionalProperties": true,
+        "properties": {
+          "color": {
+            "default": "#000000",
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "title": "Color",
+            "type": "string"
+          },
+          "opacity": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Opacity",
+            "type": "number"
+          },
+          "padding_px": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Padding Px",
+            "type": "integer"
+          }
+        },
+        "title": "TextStyleBackground",
+        "type": "object"
+      },
+      "TextStyleFill": {
+        "additionalProperties": true,
+        "properties": {
+          "color": {
+            "default": "#FFFFFF",
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "title": "Color",
+            "type": "string"
+          },
+          "opacity": {
+            "default": 1.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Opacity",
+            "type": "number"
+          }
+        },
+        "title": "TextStyleFill",
+        "type": "object"
+      },
+      "TextStyleFont": {
+        "additionalProperties": true,
+        "properties": {
+          "asset_id": {
+            "anyOf": [
+              {
+                "pattern": "^fnt_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Asset Id"
+          },
+          "family": {
+            "default": "Noto Sans SC",
+            "title": "Family",
+            "type": "string"
+          },
+          "italic": {
+            "default": false,
+            "title": "Italic",
+            "type": "boolean"
+          },
+          "size_px": {
+            "default": 54,
+            "minimum": 1,
+            "title": "Size Px",
+            "type": "integer"
+          },
+          "weight": {
+            "default": 600,
+            "maximum": 900,
+            "minimum": 100,
+            "title": "Weight",
+            "type": "integer"
+          }
+        },
+        "title": "TextStyleFont",
+        "type": "object"
+      },
+      "TextStylePosition": {
+        "additionalProperties": true,
+        "properties": {
+          "anchor": {
+            "default": "center",
+            "enum": [
+              "center",
+              "left",
+              "right"
+            ],
+            "title": "Anchor",
+            "type": "string"
+          },
+          "x_pct": {
+            "default": 50,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "X Pct",
+            "type": "number"
+          },
+          "y_pct": {
+            "default": 50,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Y Pct",
+            "type": "number"
+          }
+        },
+        "title": "TextStylePosition",
+        "type": "object"
+      },
+      "TextStyleSafeArea": {
+        "additionalProperties": true,
+        "properties": {
+          "height_pct": {
+            "default": 90,
+            "exclusiveMinimum": 0.0,
+            "maximum": 100.0,
+            "title": "Height Pct",
+            "type": "number"
+          },
+          "width_pct": {
+            "default": 90,
+            "exclusiveMinimum": 0.0,
+            "maximum": 100.0,
+            "title": "Width Pct",
+            "type": "number"
+          }
+        },
+        "title": "TextStyleSafeArea",
+        "type": "object"
+      },
+      "TextStyleShadow": {
+        "additionalProperties": true,
+        "properties": {
+          "blur_px": {
+            "default": 6.0,
+            "maximum": 64.0,
+            "minimum": 0.0,
+            "title": "Blur Px",
+            "type": "number"
+          },
+          "color": {
+            "default": "#000000",
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "title": "Color",
+            "type": "string"
+          },
+          "offset_x_px": {
+            "default": 0.0,
+            "maximum": 64.0,
+            "minimum": -64.0,
+            "title": "Offset X Px",
+            "type": "number"
+          },
+          "offset_y_px": {
+            "default": 2.0,
+            "maximum": 64.0,
+            "minimum": -64.0,
+            "title": "Offset Y Px",
+            "type": "number"
+          },
+          "opacity": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Opacity",
+            "type": "number"
+          }
+        },
+        "title": "TextStyleShadow",
+        "type": "object"
+      },
+      "TextStyleStroke": {
+        "additionalProperties": true,
+        "properties": {
+          "color": {
+            "default": "#000000",
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "title": "Color",
+            "type": "string"
+          },
+          "opacity": {
+            "default": 0.9,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Opacity",
+            "type": "number"
+          },
+          "width_px": {
+            "default": 4,
+            "minimum": 0,
+            "title": "Width Px",
+            "type": "integer"
+          }
+        },
+        "title": "TextStyleStroke",
+        "type": "object"
+      },
+      "TextVisualStyle": {
+        "additionalProperties": true,
+        "properties": {
+          "alignment": {
+            "default": "center",
+            "title": "Alignment",
+            "type": "string"
+          },
+          "animation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextAnimation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "background": {
+            "$ref": "#/$defs/TextStyleBackground"
+          },
+          "fill": {
+            "$ref": "#/$defs/TextStyleFill"
+          },
+          "font": {
+            "$ref": "#/$defs/TextStyleFont"
+          },
+          "line_height": {
+            "default": 1.25,
+            "exclusiveMinimum": 0.0,
+            "title": "Line Height",
+            "type": "number"
+          },
+          "max_chars_per_line": {
+            "default": 18,
+            "minimum": 1,
+            "title": "Max Chars Per Line",
+            "type": "integer"
+          },
+          "position": {
+            "$ref": "#/$defs/TextStylePosition"
+          },
+          "safe_area": {
+            "$ref": "#/$defs/TextStyleSafeArea"
+          },
+          "shadow": {
+            "$ref": "#/$defs/TextStyleShadow"
+          },
+          "stroke": {
+            "$ref": "#/$defs/TextStyleStroke"
+          }
+        },
+        "title": "TextVisualStyle",
+        "type": "object"
+      },
+      "TrackState": {
+        "additionalProperties": true,
+        "properties": {
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          },
+          "muted": {
+            "default": false,
+            "title": "Muted",
+            "type": "boolean"
+          },
+          "solo": {
+            "default": false,
+            "title": "Solo",
+            "type": "boolean"
+          }
+        },
+        "title": "TrackState",
+        "type": "object"
+      },
+      "Transcript": {
+        "additionalProperties": true,
+        "properties": {
+          "analysis_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^run_[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Analysis Run Id"
+          },
+          "asset_id": {
+            "pattern": "^ast_[a-f0-9]{12}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^trs_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "language": {
+            "default": "zh-CN",
+            "title": "Language",
+            "type": "string"
+          },
+          "revision": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/$defs/TranscriptSegment"
+            },
+            "title": "Segments",
+            "type": "array"
+          },
+          "source": {
+            "default": "analysis",
+            "enum": [
+              "analysis",
+              "asr"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "timebase": {
+            "$ref": "#/$defs/TranscriptTimebase"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "asset_id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Transcript",
+        "type": "object"
+      },
+      "TranscriptSegment": {
+        "additionalProperties": true,
+        "properties": {
+          "analysis_utterance_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Analysis Utterance Id"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Confidence"
+          },
+          "end_ms": {
+            "title": "End Ms",
+            "type": "integer"
+          },
+          "id": {
+            "pattern": "^tseg_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "speaker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Speaker"
+          },
+          "start_ms": {
+            "minimum": 0,
+            "title": "Start Ms",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "start_ms",
+          "end_ms",
+          "text"
+        ],
+        "title": "TranscriptSegment",
+        "type": "object"
+      },
+      "TranscriptTimebase": {
+        "additionalProperties": true,
+        "properties": {
+          "granularity": {
+            "const": "vad_segment",
+            "default": "vad_segment",
+            "title": "Granularity",
+            "type": "string"
+          },
+          "unit": {
+            "const": "ms",
+            "default": "ms",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "title": "TranscriptTimebase",
+        "type": "object"
+      },
+      "TransformKeyframe": {
+        "additionalProperties": true,
+        "properties": {
+          "at_ms": {
+            "minimum": 0,
+            "title": "At Ms",
+            "type": "integer"
+          },
+          "easing": {
+            "default": "linear",
+            "enum": [
+              "linear",
+              "ease_in",
+              "ease_out",
+              "ease_in_out"
+            ],
+            "title": "Easing",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "at_ms",
+          "value"
+        ],
+        "title": "TransformKeyframe",
+        "type": "object"
+      },
+      "Transition": {
+        "additionalProperties": true,
+        "properties": {
+          "alignment": {
+            "default": "center",
+            "enum": [
+              "center",
+              "start",
+              "end"
+            ],
+            "title": "Alignment",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "duration_ms": {
+            "exclusiveMinimum": 0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "from_item_id": {
+            "pattern": "^itm_[a-f0-9]{12}$",
+            "title": "From Item Id",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^trn_[a-f0-9]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "params": {
+            "title": "Params",
+            "type": "object"
+          },
+          "to_item_id": {
+            "pattern": "^itm_[a-f0-9]{12}$",
+            "title": "To Item Id",
+            "type": "string"
+          },
+          "track_id": {
+            "pattern": "^trk_[a-f0-9]{12}$",
+            "title": "Track Id",
+            "type": "string"
+          },
+          "type": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "track_id",
+          "from_item_id",
+          "to_item_id",
+          "type",
+          "duration_ms",
+          "created_at"
+        ],
+        "title": "Transition",
+        "type": "object"
+      }
+    },
+    "additionalProperties": true,
+    "properties": {
+      "assets": {
+        "$ref": "#/$defs/AssetLibrary"
+      },
+      "collections": {
+        "items": {
+          "type": "object"
+        },
+        "title": "Collections",
+        "type": "array"
+      },
+      "document_type": {
+        "const": "storyforge.editing_project",
+        "default": "storyforge.editing_project",
+        "title": "Document Type",
+        "type": "string"
+      },
+      "extensions": {
+        "title": "Extensions",
+        "type": "object"
+      },
+      "fonts": {
+        "items": {
+          "$ref": "#/$defs/EditingFont"
+        },
+        "title": "Fonts",
+        "type": "array"
+      },
+      "meta": {
+        "$ref": "#/$defs/EditingMeta"
+      },
+      "project_id": {
+        "pattern": "^project_[a-f0-9]{12}$",
+        "title": "Project Id",
+        "type": "string"
+      },
+      "schema_version": {
+        "default": "1.7",
+        "title": "Schema Version",
+        "type": "string"
+      },
+      "sequences": {
+        "items": {
+          "$ref": "#/$defs/EditingSequence"
+        },
+        "title": "Sequences",
+        "type": "array"
+      },
+      "settings": {
+        "$ref": "#/$defs/EditingSettings"
+      },
+      "storyboards": {
+        "items": {
+          "$ref": "#/$defs/Storyboard"
+        },
+        "title": "Storyboards",
+        "type": "array"
+      },
+      "text_styles": {
+        "items": {
+          "$ref": "#/$defs/TextStyle"
+        },
+        "title": "Text Styles",
+        "type": "array"
+      },
+      "transcripts": {
+        "items": {
+          "$ref": "#/$defs/Transcript"
+        },
+        "title": "Transcripts",
+        "type": "array"
+      }
+    },
+    "required": [
+      "project_id",
+      "meta"
+    ],
+    "title": "EditingDocument",
+    "type": "object"
+  },
+  "schema_version": "1.7",
+  "sources": {
+    "backend/app/editing/ids.py": "12ef07a4ece083b809ec61dfde3bc343c610f16786cac4a7dda3e930d742f3d0",
+    "backend/app/editing/migrations.py": "2925b482575811c2b084e6c57b6450fc30ddf695cef8de9fb81fb40c2b5de576",
+    "backend/app/editing/paths.py": "9fda1d75cecd015aaf44d157c7335a34ed1522bd337b5eeb599375a73e25cd00",
+    "backend/app/editing/schema.py": "699717145f0e8f287445c895d9ac84bca3032a15bda76da0307baf56726a3402"
+  }
+}
