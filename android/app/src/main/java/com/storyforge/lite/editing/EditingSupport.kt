@@ -471,6 +471,7 @@ object EditingDocuments {
         var videoClips = 0
         var audioClips = 0
         var textCount = 0
+        var overlayCount = 0
         var itemCount = 0
         val trackArray = seq?.arrVal("tracks") ?: JsonArray(emptyList())
         for (trackElement in trackArray) {
@@ -543,11 +544,23 @@ object EditingDocuments {
                             TextStyleSupport.normalizeStyle(TextStyleSupport.resolveEffectiveStyle(doc, text), role),
                         )
                         text?.strVal("style_id")?.let { put("style_id", it) }
+                    } else if (kind == "overlay") {
+                        val assetId = item.strVal("asset_id") ?: ""
+                        put("asset_id", assetId)
+                        put("asset_name", assetNames[assetId] ?: "")
+                        put("asset_type", assetTypes[assetId] ?: "image")
+                        put("fit", OverlaySupport.fitOf(item))
+                        put("blend_mode", OverlaySupport.blendOf(item))
+                        put("transform", OverlaySupport.projectedTransform(item.objVal("transform")))
                     }
                 }
                 if (kind == "clip") {
                     if (trackType == "audio") audioClips += 1 else videoClips += 1
-                } else if (kind == "text") textCount += 1
+                } else if (kind == "text") {
+                    textCount += 1
+                } else if (kind == "overlay") {
+                    overlayCount += 1
+                }
                 itemCount += 1
                 items.add(view)
             }
@@ -594,6 +607,7 @@ object EditingDocuments {
                 put("video_clips", videoClips)
                 put("audio_clips", audioClips)
                 put("text_items", textCount)
+                put("overlay_items", overlayCount)
                 put("items", itemCount)
             })
         }
@@ -675,6 +689,12 @@ object EditingDocuments {
                     } else if (kind == "text") {
                         put("content", item.objVal("text")?.strVal("content") ?: "")
                         put("role", item.objVal("text")?.strVal("role") ?: "subtitle")
+                    } else if (kind == "overlay") {
+                        val assetId = item.strVal("asset_id") ?: ""
+                        put("asset_id", assetId)
+                        put("asset_name", assetNames[assetId] ?: "")
+                        put("fit", OverlaySupport.fitOf(item))
+                        put("blend_mode", OverlaySupport.blendOf(item))
                     }
                     item.strVal("beat_id")?.let { put("beat_id", it) }
                 })
@@ -929,6 +949,8 @@ object EditingDocuments {
                                 issues.add("text style_id 指向不存在的样式：$itemId -> $sid")
                             }
                         }
+                    } else if (kind == "overlay") {
+                        issues.addAll(OverlaySupport.validateOverlayItem(item, type, assetMap))
                     }
                     if (item.boolVal("enabled") != false && start != null && duration > 0) {
                         val newStart = start

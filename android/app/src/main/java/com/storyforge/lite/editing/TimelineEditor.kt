@@ -272,6 +272,92 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
         return created!!
     }
 
+    /**
+     * P10 adds a static image sticker to an existing overlay track or creates O1. Only image assets
+     * are accepted here (GIF/video/art_text stay out of the v1 workbench).
+     */
+    fun addOverlay(
+        assetId: String,
+        timelineStartMs: Int? = null,
+        durationMs: Int? = null,
+        trackId: String? = null,
+        fit: String? = null,
+        blendMode: String? = null,
+        transform: JsonObject? = null,
+        name: String? = null,
+        createdBy: String = "agent",
+        enabled: Boolean = true,
+    ): JsonObject {
+        val asset = findAsset(assetId) ?: fail("EDITING_ASSET_NOT_FOUND", "素材不存在：$assetId")
+        val assetType = asset.strVal("type") ?: ""
+        if (assetType != "image") {
+            fail("EDITING_VALIDATION_FAILED", "贴纸仅支持图片素材：${asset.strVal("name") ?: assetId}")
+        }
+        if (OverlaySupport.assetIsGif(asset)) {
+            fail("EDITING_VALIDATION_FAILED", "暂不支持 GIF 贴纸：${asset.strVal("name") ?: assetId}")
+        }
+        val fitValue = fit ?: "contain"
+        if (fitValue !in OverlaySupport.FIT_MODES) fail("EDITING_VALIDATION_FAILED", "fit 非法：$fitValue")
+        val blendValue = blendMode ?: "normal"
+        if (blendValue !in OverlaySupport.BLEND_MODES) fail("EDITING_VALIDATION_FAILED", "blend_mode 非法：$blendValue")
+        val transformValue = if (transform == null) {
+            OverlaySupport.defaultTransform()
+        } else {
+            val issues = OverlaySupport.validateTransform(transform, "transform")
+            if (issues.isNotEmpty()) fail("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
+            OverlaySupport.projectedTransform(transform)
+        }
+        val duration = durationMs ?: OverlaySupport.DEFAULT_DURATION_MS
+        if (duration <= 0) fail("EDITING_VALIDATION_FAILED", "叠加时长必须大于 0")
+        val nowIso = TimeUtil.nowIso()
+        var created: JsonObject? = null
+        mutate { seq ->
+            val tracks = tracksOf(seq)
+            val track = if (trackId != null) {
+                val existing = tracks.firstOrNull { it.strVal("id") == trackId }
+                    ?: fail("EDITING_TRACK_NOT_FOUND", "轨道不存在：$trackId")
+                if (existing.strVal("type") != "overlay") {
+                    fail("EDITING_TRACK_TYPE_MISMATCH", "叠加只能放入叠加轨")
+                }
+                existing
+            } else {
+                tracks.firstOrNull { it.strVal("type") == "overlay" }
+                    ?: createTrackObject(tracks, "overlay", null, null, nowIso)
+            }
+            if (track.objVal("state")?.boolVal("locked") == true) {
+                fail("EDITING_TRACK_LOCKED", "轨道已锁定：${track.strVal("name")}")
+            }
+            val items = (track.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+            val start = timelineStartMs ?: (items.maxOfOrNull {
+                (it.intVal("timeline_start_ms") ?: 0) + EditingDocuments.itemDurationMs(it)
+            } ?: 0)
+            if (start < 0) fail("EDITING_VALIDATION_FAILED", "timeline_start_ms 不能为负")
+            ensureNoOverlap(track, start, start + duration)
+            val item = buildJsonObject {
+                put("id", EditingIds.item())
+                put("kind", "overlay")
+                put("asset_id", assetId)
+                put("timeline_start_ms", start)
+                put("duration_ms", duration)
+                put("enabled", enabled)
+                put("fit", fitValue)
+                put("blend_mode", blendValue)
+                put("transform", transformValue)
+                put("effects", JsonArray(emptyList()))
+                put("name", (name ?: asset.strVal("name") ?: "贴纸").take(200))
+                put("provenance", buildJsonObject { put("created_by", createdBy) })
+                put("created_at", nowIso)
+                put("updated_at", nowIso)
+            }
+            items.add(item)
+            items.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
+            tracks[tracks.indexOf(track)] = track.withKey("items", JsonArray(items))
+            created = item
+            withTracks(seq, tracks)
+        }
+        return created!!
+    }
+
     fun updateItem(itemId: String, payload: JsonObject, updatedBy: String = "agent"): JsonObject {
         val nowIso = TimeUtil.nowIso()
         var updated: JsonObject? = null
@@ -345,7 +431,61 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                             next.withKey("speed_curve", curveElement)
                         }
                     }
-                } else {
+                } else if (kind == "overlay") {
+                    val assetId = original.strVal("asset_id")
+                    val asset = assetId?.let { findAsset(it) }
+                        ?: fail("EDITING_ASSET_NOT_FOUND", "叠加素材不存在：${assetId ?: ""}")
+                    if (asset.strVal("type") != "image") fail("EDITING_VALIDATION_FAILED", "贴纸仅支持图片素材")
+                    val rawDuration = payload["duration_ms"]
+                    val newDuration = when {
+                        rawDuration != null && rawDuration !is JsonNull -> payload.intVal("duration_ms")
+                            ?: fail("EDITING_VALIDATION_FAILED", "duration_ms 必须为整数")
+                        else -> payload.intVal("end_ms")?.minus(newStart)?.takeIf { it > 0 } ?: oldDuration
+                    }
+                    if (newDuration <= 0) fail("EDITING_VALIDATION_FAILED", "叠加时长必须大于 0")
+                    var nextFit = original.strVal("fit") ?: "contain"
+                    if (payload.containsKey("fit")) {
+                        val fitElement = payload["fit"]
+                        val fitText = (fitElement as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        if (fitText == null || fitText !in OverlaySupport.FIT_MODES) {
+                            fail("EDITING_VALIDATION_FAILED", "fit 非法：${fitElement?.toString()?.take(40) ?: ""}")
+                        }
+                        nextFit = fitText
+                    }
+                    var nextBlend = original.strVal("blend_mode") ?: "normal"
+                    if (payload.containsKey("blend_mode")) {
+                        val blendElement = payload["blend_mode"]
+                        val blendText = (blendElement as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        if (blendText == null || blendText !in OverlaySupport.BLEND_MODES) {
+                            fail("EDITING_VALIDATION_FAILED", "blend_mode 非法：${blendElement?.toString()?.take(40) ?: ""}")
+                        }
+                        nextBlend = blendText
+                    }
+                    var nextTransform: JsonObject = original.objVal("transform") ?: OverlaySupport.defaultTransform()
+                    if (payload.containsKey("transform")) {
+                        when (val t = payload["transform"]) {
+                            is JsonObject -> {
+                                val merged = OverlaySupport.mergeTransform(original.objVal("transform"), t)
+                                val issues = OverlaySupport.validateTransform(merged, "transform")
+                                if (issues.isNotEmpty()) {
+                                    fail("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
+                                }
+                                nextTransform = merged
+                            }
+                            is JsonNull -> nextTransform = OverlaySupport.defaultTransform()
+                            else -> fail("EDITING_OP_INVALID", "transform 必须为对象或 null")
+                        }
+                    }
+                    next = next.withKeys(
+                        mapOf(
+                            "timeline_start_ms" to JsonPrimitive(newStart),
+                            "duration_ms" to JsonPrimitive(newDuration),
+                            "fit" to JsonPrimitive(nextFit),
+                            "blend_mode" to JsonPrimitive(nextBlend),
+                            "transform" to nextTransform,
+                        ),
+                    )
+                } else if (kind == "text") {
                     val text = original.objVal("text") ?: buildJsonObject { put("content", "") }
                     val role = payload.strVal("role") ?: text.strVal("role") ?: "subtitle"
                     if (role !in EditingDocuments.TEXT_ROLES) fail("EDITING_VALIDATION_FAILED", "role 非法：$role")
@@ -410,7 +550,7 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                 val provenance = next.objVal("provenance") ?: buildJsonObject { put("created_by", "agent") }
                 next = next.withKey(
                     "provenance",
-                    if (kind == "text" && updatedBy == "user") {
+                    if ((kind == "text" || kind == "overlay") && updatedBy == "user") {
                         provenance.withKeys(mapOf("created_by" to JsonPrimitive("user"), "updated_by" to JsonPrimitive("user")))
                     } else {
                         provenance.withText("updated_by", updatedBy)
@@ -613,7 +753,41 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                 }
                 val original = items[idx]
                 val kind = original.strVal("kind") ?: "clip"
-                if (kind != "clip") fail("EDITING_OPERATION_UNSUPPORTED", "只有片段支持裁剪")
+                if (kind == "overlay") {
+                    val oldStart = original.intVal("timeline_start_ms") ?: 0
+                    val oldDuration = EditingDocuments.itemDurationMs(original)
+                    val oldEnd = oldStart + oldDuration
+                    val wantsLeft = edge == "left" || (edge == null && sourceInMs != null && sourceOutMs == null)
+                    val requestedDuration = if (wantsLeft) {
+                        timelineDurationMs ?: sourceInMs?.let { oldDuration - max(0, it) }
+                            ?: fail("EDITING_OP_INVALID", "叠加左侧裁剪缺少 duration_ms 或 in_ms")
+                    } else {
+                        timelineDurationMs ?: sourceOutMs
+                            ?: fail("EDITING_OP_INVALID", "叠加右侧裁剪缺少 duration_ms 或 out_ms")
+                    }
+                    if (requestedDuration <= 0) fail("EDITING_SOURCE_RANGE", "叠加时长必须大于 0")
+                    val newStart = if (wantsLeft) oldEnd - requestedDuration else oldStart
+                    if (newStart < 0) fail("EDITING_VALIDATION_FAILED", "timeline_start_ms 不能为负")
+                    ensureNoOverlap(track, newStart, newStart + requestedDuration, ignoreItemId = itemId)
+                    var nextOverlay = original.withKeys(
+                        mapOf(
+                            "timeline_start_ms" to JsonPrimitive(newStart),
+                            "duration_ms" to JsonPrimitive(requestedDuration),
+                        ),
+                    )
+                    nextOverlay = nextOverlay.withKey(
+                        "provenance",
+                        provenanceForUser(nextOverlay.objVal("provenance"), updatedBy),
+                    )
+                    nextOverlay = nextOverlay.withText("updated_at", nowIso)
+                    items[idx] = nextOverlay
+                    items.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
+                    tracks[ti] = track.withKey("items", JsonArray(items))
+                    result = nextOverlay
+                    handled = true
+                    break
+                }
+                if (kind != "clip") fail("EDITING_OPERATION_UNSUPPORTED", "只有片段或叠加支持裁剪")
                 val source = original.objVal("source") ?: JsonObject(emptyMap())
                 val assetId = source.strVal("asset_id") ?: ""
                 val asset = findAsset(assetId) ?: fail("EDITING_ASSET_NOT_FOUND", "素材不存在：$assetId")
@@ -1370,6 +1544,8 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
             val targetType = targetTrack.strVal("type") ?: ""
             if (kind == "text") {
                 if (targetType != "subtitle" && targetType != "overlay") fail("EDITING_TRACK_TYPE_MISMATCH", "文字只能移动到字幕/叠加轨")
+            } else if (kind == "overlay") {
+                if (targetType != "overlay") fail("EDITING_TRACK_TYPE_MISMATCH", "叠加只能移动到叠加轨")
             } else {
                 val assetId = foundItem.objVal("source")?.strVal("asset_id") ?: ""
                 val assetType = findAsset(assetId)?.strVal("type") ?: "video"

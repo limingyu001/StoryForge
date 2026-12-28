@@ -17,6 +17,7 @@ import com.storyforge.lite.data.ProjectRecord
 import com.storyforge.lite.data.StoryForgePaths
 import com.storyforge.lite.editing.AudioSupport
 import com.storyforge.lite.editing.EditingDocuments
+import com.storyforge.lite.editing.OverlaySupport
 import com.storyforge.lite.editing.SpeedCurveSupport
 import com.storyforge.lite.editing.TextStyleSupport
 import com.storyforge.lite.editing.arrVal
@@ -40,6 +41,7 @@ data class BuiltComposition(
     val clipCount: Int,
     val subtitleCount: Int,
     val audioClipCount: Int = 0,
+    val overlayCount: Int = 0,
 )
 
 /**
@@ -376,11 +378,15 @@ object CompositionBuilder {
         val overlayEntries = collectTextEntries(doc)
         val videoEffects = ArrayList<Effect>()
         videoEffects.add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT))
+        val format = EditingDocuments.firstSequence(doc)?.objVal("format")
+        val formatWidth = format?.intVal("width") ?: 1920
+        val formatHeight = format?.intVal("height") ?: 1080
+        val overlayImages = collectOverlayImageEntries(doc, assetById, paths, project.id, warnings)
+        for (entry in overlayImages) {
+            videoEffects.add(ImageOverlayEffect(entry, formatWidth, formatHeight))
+        }
         var subtitleCount = 0
         if (subtitlesEnabled && overlayEntries.isNotEmpty()) {
-            val format = EditingDocuments.firstSequence(doc)?.objVal("format")
-            val formatWidth = format?.intVal("width") ?: 1920
-            val formatHeight = format?.intVal("height") ?: 1080
             videoEffects.add(
                 OverlayEffect(listOf(SubtitleBitmapOverlay(overlayEntries, width, height, formatWidth, formatHeight))),
             )
@@ -389,7 +395,96 @@ object CompositionBuilder {
         val composition = Composition.Builder(sequences)
             .setEffects(Effects(emptyList<AudioProcessor>(), videoEffects))
             .build()
-        return BuiltComposition(composition, width, height, warnings, clipCount, subtitleCount, audioClipCount)
+        return BuiltComposition(composition, width, height, warnings, clipCount, subtitleCount, audioClipCount, overlayImages.size)
+    }
+
+    /**
+     * Collects enabled static image stickers from visible overlay tracks in PC draw order
+     * (track index, then timeline_start_ms). Unsupported art_text/video/GIF/corrupt images and
+     * non-v1 blend modes are reported as warnings instead of failing preview/export.
+     */
+    private fun collectOverlayImageEntries(
+        doc: JsonObject,
+        assetById: Map<String, JsonObject>,
+        paths: StoryForgePaths,
+        projectId: String,
+        warnings: MutableList<String>,
+    ): List<OverlayImageEntry> {
+        val result = ArrayList<OverlayImageEntry>()
+        val sequence = EditingDocuments.firstSequence(doc) ?: return result
+        val tracks = (sequence.arrVal("tracks") ?: JsonArray(emptyList()))
+            .mapNotNull { it as? JsonObject }
+            .filter { it.strVal("type") == "overlay" && it.objVal("state")?.boolVal("hidden") != true }
+            .sortedBy { it.intVal("index") ?: 0 }
+        for (track in tracks) {
+            val items = (track.arrVal("items") ?: JsonArray(emptyList()))
+                .mapNotNull { it as? JsonObject }
+                .filter { (it.strVal("kind") ?: "overlay") == "overlay" && it.boolVal("enabled") != false }
+                .sortedBy { it.intVal("timeline_start_ms") ?: 0 }
+            for (item in items) {
+                val itemId = item.strVal("id") ?: ""
+                val label = item.strVal("name") ?: itemId.ifBlank { "叠加" }
+                val artText = item["art_text"]
+                if (artText != null && artText !is kotlinx.serialization.json.JsonNull) {
+                    warnings.add("暂不支持艺术字叠加，已跳过：$label")
+                    continue
+                }
+                val assetId = item.strVal("asset_id")
+                if (assetId.isNullOrBlank()) {
+                    warnings.add("跳过叠加：缺少素材 $label")
+                    continue
+                }
+                val asset = assetById[assetId]
+                if (asset == null) {
+                    warnings.add("跳过叠加：素材 $assetId 不在工程中")
+                    continue
+                }
+                val assetType = asset.strVal("type") ?: ""
+                if (assetType != "image") {
+                    warnings.add("暂不支持非图片叠加（$assetType）：${asset.strVal("name") ?: assetId}")
+                    continue
+                }
+                if (OverlaySupport.assetIsGif(asset)) {
+                    warnings.add("暂不支持 GIF 贴纸：${asset.strVal("name") ?: assetId}")
+                    continue
+                }
+                val relativePath = asset.objVal("source")?.strVal("relative_path")
+                val file = relativePath?.let { paths.resolveProjectFile(projectId, it) }?.takeIf { it.isFile }
+                if (file == null) {
+                    warnings.add("跳过叠加：素材文件缺失 ${asset.strVal("name") ?: assetId}")
+                    continue
+                }
+                if (ImageOverlayBitmapRenderer.isGifHeader(file)) {
+                    warnings.add("暂不支持 GIF 贴纸：${asset.strVal("name") ?: assetId}")
+                    continue
+                }
+                if (ImageOverlayBitmapRenderer.decodeBounds(file) == null) {
+                    warnings.add("跳过叠加：图片无法解码 ${asset.strVal("name") ?: assetId}")
+                    continue
+                }
+                val start = max(0, item.intVal("timeline_start_ms") ?: 0)
+                val duration = max(1, EditingDocuments.itemDurationMs(item))
+                var blend = OverlaySupport.blendOf(item)
+                if (!OverlaySupport.isRenderableBlend(blend)) {
+                    warnings.add("暂不支持混合模式 $blend（$label），已按 normal 处理")
+                    blend = "normal"
+                }
+                result.add(
+                    OverlayImageEntry(
+                        id = itemId,
+                        assetId = assetId,
+                        assetName = asset.strVal("name") ?: assetId,
+                        file = file,
+                        startMs = start,
+                        endMs = start + duration,
+                        fit = OverlaySupport.fitOf(item),
+                        blendMode = blend,
+                        transform = OverlaySupport.resolveTransform(item.objVal("transform")),
+                    ),
+                )
+            }
+        }
+        return result
     }
 
     private fun collectTextEntries(doc: JsonObject): List<OverlayTextEntry> {

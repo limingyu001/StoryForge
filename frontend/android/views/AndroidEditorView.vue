@@ -101,6 +101,16 @@ interface WorkbenchEffect {
   params?: Record<string, number>
 }
 
+interface OverlayTransformValue {
+  x?: number
+  y?: number
+  scale?: number
+  rotation?: number
+  opacity?: number
+  anchor?: string
+  [key: string]: any
+}
+
 interface WorkbenchItem {
   id: string
   kind: string
@@ -131,6 +141,9 @@ interface WorkbenchItem {
   content?: string
   role?: string
   style?: Record<string, any>
+  fit?: string
+  blend_mode?: string
+  transform?: OverlayTransformValue
   effects?: WorkbenchEffect[]
 }
 
@@ -174,6 +187,7 @@ interface WorkbenchState {
   filter_catalog?: FilterCatalogEntry[]
   text_style_presets?: TextStylePreset[]
   speed_curve_presets?: SpeedPreset[]
+  overlay_catalog?: OverlayCatalog
   sequence: {
     id: string
     name: string
@@ -185,7 +199,34 @@ interface WorkbenchState {
     format?: any
   } | null
   assets: WorkbenchAsset[]
-  counts: { video_clips: number; audio_clips: number; text_items: number; items: number }
+  counts: { video_clips: number; audio_clips: number; text_items: number; overlay_items?: number; items: number }
+}
+
+interface OverlayOption {
+  value: string
+  label: string
+}
+
+interface OverlayCatalog {
+  fit_modes?: OverlayOption[]
+  blend_modes?: OverlayOption[]
+  default_duration_ms?: number
+}
+
+interface OverlayDraft {
+  itemId: string
+  fit: string
+  blend_mode: string
+  start_ms: number
+  duration_ms: number
+  transform: {
+    x: number
+    y: number
+    scale: number
+    rotation: number
+    opacity: number
+    anchor: string
+  }
 }
 
 interface AgentMessage {
@@ -238,7 +279,7 @@ interface RenderJob {
 interface TrimState {
   itemId: string
   edge: 'left' | 'right'
-  kind: 'clip' | 'text'
+  kind: 'clip' | 'text' | 'overlay'
   trackType: string
   startX: number
   origIn: number
@@ -274,7 +315,7 @@ interface PinchState {
   focalX: number
 }
 
-type SheetName = 'ai' | 'export' | 'media' | 'music' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | null
+type SheetName = 'ai' | 'export' | 'media' | 'music' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | null
 
 const route = useRoute()
 const router = useRouter()
@@ -342,6 +383,14 @@ const textStyleEdit = ref<{ itemId: string; presetId: string | null; draft: Text
   presetId: null,
   draft: defaultTextStyleDraft(),
 })
+const overlayDraft = ref<OverlayDraft>({
+  itemId: '',
+  fit: 'contain',
+  blend_mode: 'normal',
+  start_ms: 0,
+  duration_ms: 3000,
+  transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, anchor: 'center' },
+})
 
 const sessionId = ref('')
 const messages = ref<AgentMessage[]>([])
@@ -405,6 +454,31 @@ const allItems = computed(() => tracks.value.flatMap((t) => t.items))
 const selectedItem = computed(() => allItems.value.find((i) => i.id === selectedId.value) ?? null)
 const mediaAssets = computed(() => (wb.value?.assets ?? []).filter((a) => a.type === 'video' || a.type === 'image'))
 const audioAssets = computed(() => (wb.value?.assets ?? []).filter((a) => a.type === 'audio'))
+const imageAssets = computed(() =>
+  (wb.value?.assets ?? []).filter(
+    (a) => a.type === 'image' && !/\.gif(\?|$)/i.test((a.name || '').trim()),
+  ),
+)
+const overlayFitOptions = computed<OverlayOption[]>(() =>
+  wb.value?.overlay_catalog?.fit_modes?.length
+    ? wb.value.overlay_catalog.fit_modes
+    : [
+        { value: 'contain', label: '完整放入' },
+        { value: 'cover', label: '填满裁切' },
+        { value: 'original', label: '原始大小' },
+      ],
+)
+const overlayBlendOptions = computed<OverlayOption[]>(() =>
+  wb.value?.overlay_catalog?.blend_modes?.length
+    ? wb.value.overlay_catalog.blend_modes
+    : [
+        { value: 'normal', label: '正常' },
+        { value: 'multiply', label: '正片叠底' },
+        { value: 'screen', label: '滤色' },
+        { value: 'overlay', label: '叠加' },
+      ],
+)
+const overlayDefaultDurationMs = computed(() => Number(wb.value?.overlay_catalog?.default_duration_ms) || 3000)
 const hasVideoClips = computed(() => videoItems.value.some((i) => i.kind === 'clip' && i.enabled))
 const durationMs = computed(() => Math.max(0, wb.value?.duration_ms ?? 0))
 const timelineMs = computed(() => Math.max(1000, durationMs.value))
@@ -482,6 +556,10 @@ const sheetTitle = computed(() => {
       return '音频增强'
     case 'filter':
       return '滤镜与调色'
+    case 'sticker':
+      return '添加贴纸'
+    case 'overlay':
+      return '编辑贴纸'
     default:
       return ''
   }
@@ -510,7 +588,9 @@ const sheetStyle = computed(() => {
     activeSheet.value === 'filter' ||
     activeSheet.value === 'text-style' ||
     activeSheet.value === 'speed' ||
-    activeSheet.value === 'volume'
+    activeSheet.value === 'volume' ||
+    activeSheet.value === 'sticker' ||
+    activeSheet.value === 'overlay'
   return {
     // Filter/style/speed sheets stay below the preview host so the live native preview remains visible above them.
     maxHeight: Math.round(isCompact ? Math.min(vh * 0.42, 380) : Math.min(vh * 0.82, 680)) + 'px',
@@ -778,7 +858,9 @@ function sheetBlocksPreview(): boolean {
     activeSheet.value !== 'filter' &&
     activeSheet.value !== 'text-style' &&
     activeSheet.value !== 'speed' &&
-    activeSheet.value !== 'volume'
+    activeSheet.value !== 'volume' &&
+    activeSheet.value !== 'sticker' &&
+    activeSheet.value !== 'overlay'
   )
 }
 
@@ -2071,6 +2153,135 @@ async function addTextQuick() {
   }
 }
 
+// --- overlays (P10 stickers) --------------------------------------------------------------
+
+const overlayEditingItem = computed<WorkbenchItem | null>(() => {
+  const id = editingItemId.value || selectedItem.value?.id || ''
+  if (!id) return null
+  return allItems.value.find((item) => item.id === id) ?? null
+})
+
+function overlayFitLabel(value?: string): string {
+  return overlayFitOptions.value.find((opt) => opt.value === (value || 'contain'))?.label || value || '完整放入'
+}
+
+function overlayBlendLabel(value?: string): string {
+  return overlayBlendOptions.value.find((opt) => opt.value === (value || 'normal'))?.label || value || '正常'
+}
+
+function openStickerSheet() {
+  if (!canEditNow.value) return
+  openSheet('sticker')
+}
+
+function findFreeOverlayStart(preferred: number, duration: number): number {
+  let start = Math.max(0, Math.round(preferred))
+  const items = tracks.value.filter((t) => t.type === 'overlay').flatMap((t) => t.items)
+  for (let guard = 0; guard < 40; guard += 1) {
+    const hit = items.find(
+      (it) => it.kind === 'overlay' && it.enabled !== false && start < it.timeline_start_ms + it.duration_ms && start + duration > it.timeline_start_ms,
+    )
+    if (!hit) return start
+    start = hit.timeline_start_ms + hit.duration_ms
+  }
+  return start
+}
+
+async function addStickerAsset(asset: WorkbenchAsset) {
+  if (!canEditNow.value) return
+  actionError.value = ''
+  const before = new Set(allItems.value.map((item) => item.id))
+  const duration = overlayDefaultDurationMs.value
+  const start = findFreeOverlayStart(currentMs.value, duration)
+  const ok = await applyOp('add_overlay', {
+    asset_id: asset.asset_id,
+    start_ms: start,
+    duration_ms: duration,
+    fit: 'contain',
+    blend_mode: 'normal',
+  })
+  if (!ok) return
+  const added = allItems.value.find((item) => !before.has(item.id) && item.kind === 'overlay')
+  if (added) selectedId.value = added.id
+  closeSheet()
+  showNotice('已添加贴纸')
+}
+
+function syncOverlayDraft(item: WorkbenchItem | null) {
+  if (!item || item.kind !== 'overlay') return
+  const t = item.transform || {}
+  const num = (value: unknown, fallback: number) => {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : fallback
+  }
+  overlayDraft.value = {
+    itemId: item.id,
+    fit: item.fit || 'contain',
+    blend_mode: item.blend_mode || 'normal',
+    start_ms: Math.max(0, Math.round(item.timeline_start_ms)),
+    duration_ms: Math.max(1, Math.round(item.duration_ms)),
+    transform: {
+      x: num(t.x, 0),
+      y: num(t.y, 0),
+      scale: Math.max(0.01, Math.min(10, num(t.scale, 1))),
+      rotation: num(t.rotation, 0),
+      opacity: Math.max(0, Math.min(1, num(t.opacity, 1))),
+      anchor: typeof t.anchor === 'string' ? t.anchor : 'center',
+    },
+  }
+}
+
+function openOverlaySheet(item: WorkbenchItem | null) {
+  if (!item || item.kind !== 'overlay') return
+  editingItemId.value = item.id
+  syncOverlayDraft(item)
+  openSheet('overlay')
+}
+
+async function applyOverlay() {
+  const item = overlayEditingItem.value
+  if (!item || item.kind !== 'overlay') return
+  actionError.value = ''
+  const startMs = Math.max(0, Math.round(Number(overlayDraft.value.start_ms) || 0))
+  const durationMs = Math.round(Number(overlayDraft.value.duration_ms) || 0)
+  if (durationMs < 100) {
+    actionError.value = '贴纸时长至少 100ms'
+    return
+  }
+  const fit = overlayFitOptions.value.some((opt) => opt.value === overlayDraft.value.fit)
+    ? overlayDraft.value.fit
+    : 'contain'
+  const blend = overlayBlendOptions.value.some((opt) => opt.value === overlayDraft.value.blend_mode)
+    ? overlayDraft.value.blend_mode
+    : 'normal'
+  const clamp = (value: unknown, fallback: number, min: number, max: number) => {
+    const parsed = Number(value)
+    if (!Number.isFinite(parsed)) return fallback
+    return Math.max(min, Math.min(max, parsed))
+  }
+  const t = overlayDraft.value.transform
+  const transform = {
+    anchor: typeof t.anchor === 'string' ? t.anchor : 'center',
+    x: clamp(t.x, 0, -100000, 100000),
+    y: clamp(t.y, 0, -100000, 100000),
+    scale: clamp(t.scale, 1, 0.01, 10),
+    rotation: clamp(t.rotation, 0, -3600, 3600),
+    opacity: clamp(t.opacity, 1, 0, 1),
+  }
+  const ok = await applyOp('update_overlay', {
+    item_id: item.id,
+    start_ms: startMs,
+    duration_ms: durationMs,
+    fit,
+    blend_mode: blend,
+    transform,
+  })
+  if (ok) {
+    closeSheet()
+    showNotice('已应用贴纸设置')
+  }
+}
+
 // --- trim handles ------------------------------------------------------------------------
 
 function neighborEdgeCandidates(excludeId: string): number[] {
@@ -2110,7 +2321,7 @@ function startTrim(ev: PointerEvent, item: WorkbenchItem, edge: 'left' | 'right'
   ev.preventDefault()
   pausePlayback()
   selectedId.value = item.id
-  const kind: 'clip' | 'text' = item.kind === 'text' ? 'text' : 'clip'
+  const kind: 'clip' | 'text' | 'overlay' = item.kind === 'text' ? 'text' : item.kind === 'overlay' ? 'overlay' : 'clip'
   const track =
     tracks.value.find((t) => t.id === item.track_id) ||
     tracks.value.find((t) => t.items.some((i) => i.id === item.id)) ||
@@ -2175,7 +2386,7 @@ function onTrimMove(ev: PointerEvent) {
   ev.preventDefault()
   const rawDeltaMs = (ev.clientX - t.startX) / pxPerMs.value
 
-  if (t.kind === 'text') {
+  if (t.kind === 'text' || t.kind === 'overlay') {
     if (t.edge === 'left') {
       let newStart = clampRange(t.origStart + rawDeltaMs, t.prevLimitMs, t.origEnd - 100)
       newStart = clampRange(snapTime(Math.round(newStart), t.itemId), t.prevLimitMs, t.origEnd - 100)
@@ -2250,17 +2461,18 @@ function onTrimEnd(ev: PointerEvent) {
   if (!t) return
   const moved = Math.abs(ev.clientX - t.startX) >= 2
   if (!moved) return
-  if (t.kind === 'text') {
+  if (t.kind === 'text' || t.kind === 'overlay') {
+    const op = t.kind === 'overlay' ? 'update_overlay' : 'update_text'
     if (t.edge === 'left') {
       if (Math.round(t.newValue) === t.origStart) return
-      void applyOp('update_text', {
+      void applyOp(op, {
         item_id: t.itemId,
         start_ms: Math.round(t.newValue),
         duration_ms: Math.max(80, Math.round(t.previewDurationMs)),
       })
     } else {
       if (Math.round(t.newValue) === t.origEnd) return
-      void applyOp('update_text', {
+      void applyOp(op, {
         item_id: t.itemId,
         start_ms: t.origStart,
         duration_ms: Math.max(80, Math.round(t.newValue - t.origStart)),
@@ -3097,6 +3309,29 @@ onBeforeUnmount(() => {
                     </div>
 
                     <div
+                      v-else-if="item.kind === 'overlay'"
+                      class="wb-overlay-item"
+                      :class="{ 'is-selected': selectedId === item.id, 'is-dim': !item.enabled }"
+                      :style="itemStyle(item)"
+                      @click.stop="onItemClick(item)"
+                    >
+                      <div
+                        v-if="item.asset_id"
+                        class="wb-overlay-thumb"
+                        :style="{ backgroundImage: `url(${thumbUrl(item.asset_id, 0)})` }"
+                      ></div>
+                      <div class="wb-clip-meta">
+                        <span class="wb-clip-name">{{ item.asset_name || item.name || '贴纸' }}</span>
+                        <span class="wb-badge">{{ overlayFitLabel(item.fit) }}</span>
+                        <span v-if="(item.blend_mode || 'normal') !== 'normal'" class="wb-badge">{{ overlayBlendLabel(item.blend_mode) }}</span>
+                      </div>
+                      <template v-if="selectedId === item.id && canEditNow">
+                        <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
+                        <div class="wb-trim-handle is-right" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'right')"></div>
+                      </template>
+                    </div>
+
+                    <div
                       v-else-if="item.kind === 'clip' && track.type === 'audio'"
                       class="wb-audio-clip"
                       :class="{
@@ -3149,6 +3384,7 @@ onBeforeUnmount(() => {
         <template v-if="!selectedItem">
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openMediaSheet">添加素材</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="addTextQuick">添加文字</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openStickerSheet">贴纸</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openMusicSheet">添加音乐</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_undo" @click="applyOp('undo')">撤销{{ wb.undo_count ? `(${wb.undo_count})` : '' }}</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_redo" @click="applyOp('redo')">重做{{ wb.redo_count ? `(${wb.redo_count})` : '' }}</button>
@@ -3156,6 +3392,12 @@ onBeforeUnmount(() => {
         <template v-else-if="selectedItem.kind === 'text'">
           <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openTextEdit(selectedItem)">编辑文字</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTextStyle(selectedItem)">样式</button>
+          <button type="button" class="wb-tool-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除</button>
+          <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
+        </template>
+        <template v-else-if="selectedItem.kind === 'overlay'">
+          <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openOverlaySheet(selectedItem)">编辑贴纸</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="doDuplicate">复制</button>
           <button type="button" class="wb-tool-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除</button>
           <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
         </template>
@@ -3327,6 +3569,108 @@ onBeforeUnmount(() => {
             <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="saveTextEdit">保存字幕</button>
             <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
           </div>
+              </template>
+
+              <template v-else-if="activeSheet === 'sticker'">
+                <p class="wb-sheet-note">
+                  选择项目里的静态图片加入叠加轨 O1（默认 {{ overlayDefaultDurationMs }}ms，从播放头附近空位开始；GIF 与视频叠加暂不支持）。
+                </p>
+                <div v-if="!imageAssets.length" class="wb-sheet-empty">项目还没有可用图片素材，请先在「素材」页导入 PNG/JPEG/WebP 图片。</div>
+                <div v-else class="wb-media-grid">
+                  <button
+                    v-for="asset in imageAssets"
+                    :key="asset.asset_id"
+                    type="button"
+                    class="wb-media-card"
+                    :disabled="!canEditNow"
+                    @click="addStickerAsset(asset)"
+                  >
+                    <div class="wb-media-thumb" :style="{ backgroundImage: `url(${thumbUrl(asset.asset_id, 0)})` }"></div>
+                    <div class="wb-media-info">
+                      <span class="wb-media-name">{{ asset.name }}</span>
+                      <span class="wb-media-sub">图片贴纸 · {{ overlayDefaultDurationMs }}ms</span>
+                    </div>
+                  </button>
+                </div>
+              </template>
+
+              <template v-else-if="activeSheet === 'overlay'">
+                <p v-if="!overlayEditingItem || overlayEditingItem.kind !== 'overlay'" class="wb-sheet-empty">请先在时间线选择一个贴纸条目。</p>
+                <template v-else>
+                  <p class="wb-sheet-note">
+                    已选：{{ overlayEditingItem.asset_name || overlayEditingItem.name || '贴纸' }} · 调整后点「应用」，上方预览立即更新
+                  </p>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">适配</div>
+                    <div class="wb-chip-row">
+                      <button
+                        v-for="opt in overlayFitOptions"
+                        :key="opt.value"
+                        type="button"
+                        class="wb-chip"
+                        :class="{ 'is-active': overlayDraft.fit === opt.value }"
+                        :disabled="!canEditNow"
+                        @click="overlayDraft.fit = opt.value"
+                      >{{ opt.label }}</button>
+                    </div>
+                  </div>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">混合模式</div>
+                    <div class="wb-chip-row">
+                      <button
+                        v-for="opt in overlayBlendOptions"
+                        :key="opt.value"
+                        type="button"
+                        class="wb-chip"
+                        :class="{ 'is-active': overlayDraft.blend_mode === opt.value }"
+                        :disabled="!canEditNow"
+                        @click="overlayDraft.blend_mode = opt.value"
+                      >{{ opt.label }}</button>
+                    </div>
+                  </div>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">时间</div>
+                    <div class="wb-style-row">
+                      <span>开始 ms</span>
+                      <input v-model.number="overlayDraft.start_ms" class="wb-number-input" type="number" min="0" step="100" :disabled="!canEditNow" />
+                      <span>时长 ms</span>
+                      <input v-model.number="overlayDraft.duration_ms" class="wb-number-input" type="number" min="100" step="100" :disabled="!canEditNow" />
+                    </div>
+                  </div>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">变换</div>
+                    <div class="wb-style-row">
+                      <span>位置 X</span>
+                      <input v-model.number="overlayDraft.transform.x" class="wb-range" type="range" min="-1920" max="1920" step="1" :disabled="!canEditNow" />
+                      <em>{{ Math.round(Number(overlayDraft.transform.x) || 0) }}</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>位置 Y</span>
+                      <input v-model.number="overlayDraft.transform.y" class="wb-range" type="range" min="-1080" max="1080" step="1" :disabled="!canEditNow" />
+                      <em>{{ Math.round(Number(overlayDraft.transform.y) || 0) }}</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>缩放</span>
+                      <input v-model.number="overlayDraft.transform.scale" class="wb-range" type="range" min="0.01" max="10" step="0.01" :disabled="!canEditNow" />
+                      <em>{{ Number(overlayDraft.transform.scale || 1).toFixed(2) }}×</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>旋转</span>
+                      <input v-model.number="overlayDraft.transform.rotation" class="wb-range" type="range" min="-360" max="360" step="1" :disabled="!canEditNow" />
+                      <em>{{ Math.round(Number(overlayDraft.transform.rotation) || 0) }}°</em>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>不透明度</span>
+                      <input v-model.number="overlayDraft.transform.opacity" class="wb-range" type="range" min="0" max="1" step="0.01" :disabled="!canEditNow" />
+                      <em>{{ Math.round(Number(overlayDraft.transform.opacity ?? 1) * 100) }}%</em>
+                    </div>
+                  </div>
+                  <p v-if="actionError" class="wb-sheet-error">{{ actionError }}</p>
+                  <div class="wb-sheet-actions">
+                    <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="applyOverlay">应用</button>
+                    <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
+                  </div>
+                </template>
               </template>
 
               <template v-else-if="activeSheet === 'text-style'">
@@ -4429,6 +4773,7 @@ onBeforeUnmount(() => {
 
 .wb-video-clip,
 .wb-text-item,
+.wb-overlay-item,
 .wb-audio-clip {
   position: absolute;
   top: 4px;
@@ -4447,6 +4792,7 @@ onBeforeUnmount(() => {
 .wb-clip.is-selected,
 .wb-video-clip.is-selected,
 .wb-text-item.is-selected,
+.wb-overlay-item.is-selected,
 .wb-audio-clip.is-selected {
   border-color: #ffcf70;
   box-shadow: 0 0 0 1px rgba(255, 207, 112, 0.35);
@@ -4543,6 +4889,44 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
+}
+
+.wb-overlay-item {
+  top: 4px;
+  bottom: 4px;
+  background: linear-gradient(180deg, #5a447a, #3f3159);
+}
+
+.wb-overlay-item.is-dim {
+  opacity: 0.45;
+}
+
+.wb-overlay-item .wb-clip-meta {
+  left: 38px;
+}
+
+.wb-overlay-thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 34px;
+  background-size: cover;
+  background-position: center;
+  background-color: #1d1d21;
+  pointer-events: none;
+}
+
+.wb-number-input {
+  width: 84px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1ece1;
+  padding: 0 8px;
+  font-size: 12px;
+  box-sizing: border-box;
 }
 
 .wb-audio-clip {

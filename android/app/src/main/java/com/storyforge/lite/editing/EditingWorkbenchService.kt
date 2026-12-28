@@ -57,6 +57,7 @@ class EditingWorkbenchService(
                 "filter_catalog" to FilterCatalog.catalogJson(),
                 "text_style_presets" to TextStyleSupport.catalogJson(),
                 "speed_curve_presets" to SpeedCurveSupport.presetCatalogJson(),
+                "overlay_catalog" to overlayCatalogJson(),
             ),
         )
     }
@@ -246,6 +247,104 @@ class EditingWorkbenchService(
                 }
                 working.addText(payload, createdBy = "user")
             }
+            "add_overlay" -> {
+                val assetId = body.strVal("asset_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 asset_id")
+                fun optionalInt(key: String): Int? {
+                    if (!body.containsKey(key)) return null
+                    return when (val element = body[key]) {
+                        null, is JsonNull -> null
+                        is JsonPrimitive -> {
+                            if (element.isString) throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                            element.content.toIntOrNull()
+                                ?: throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                        }
+                        else -> throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                    }
+                }
+                fun optionalString(key: String): String? {
+                    if (!body.containsKey(key)) return null
+                    return when (val element = body[key]) {
+                        null, is JsonNull -> null
+                        is JsonPrimitive -> {
+                            if (!element.isString) throw EditingException("EDITING_OP_INVALID", "$key 必须为字符串")
+                            element.content
+                        }
+                        else -> throw EditingException("EDITING_OP_INVALID", "$key 必须为字符串")
+                    }
+                }
+                val transform: JsonObject? = when (val element = body["transform"]) {
+                    null, is JsonNull -> null
+                    is JsonObject -> element
+                    else -> throw EditingException("EDITING_OP_INVALID", "transform 必须为对象")
+                }
+                working.addOverlay(
+                    assetId = assetId,
+                    timelineStartMs = optionalInt("start_ms") ?: optionalInt("timeline_start_ms"),
+                    durationMs = optionalInt("duration_ms"),
+                    trackId = optionalString("track_id"),
+                    fit = optionalString("fit"),
+                    blendMode = optionalString("blend_mode"),
+                    transform = transform,
+                    name = optionalString("name"),
+                    createdBy = "user",
+                )
+            }
+            "update_overlay" -> {
+                val itemId = body.strVal("item_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
+                fun optionalInt(key: String): Int? {
+                    if (!body.containsKey(key)) return null
+                    return when (val element = body[key]) {
+                        null, is JsonNull -> null
+                        is JsonPrimitive -> {
+                            if (element.isString) throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                            element.content.toIntOrNull()
+                                ?: throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                        }
+                        else -> throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                    }
+                }
+                fun optionalString(key: String): String? {
+                    if (!body.containsKey(key)) return null
+                    return when (val element = body[key]) {
+                        null, is JsonNull -> null
+                        is JsonPrimitive -> {
+                            if (!element.isString) throw EditingException("EDITING_OP_INVALID", "$key 必须为字符串")
+                            element.content
+                        }
+                        else -> throw EditingException("EDITING_OP_INVALID", "$key 必须为字符串")
+                    }
+                }
+                val payload = buildJsonObject {
+                    optionalInt("start_ms")?.let { put("timeline_start_ms", it) }
+                    optionalInt("timeline_start_ms")?.let { put("timeline_start_ms", it) }
+                    optionalInt("duration_ms")?.let { put("duration_ms", it) }
+                    optionalInt("end_ms")?.let { put("end_ms", it) }
+                    optionalString("fit")?.let { put("fit", it) }
+                    optionalString("blend_mode")?.let { put("blend_mode", it) }
+                    optionalString("name")?.let { put("name", it) }
+                    if (body.containsKey("transform")) {
+                        when (val element = body["transform"]) {
+                            null, is JsonNull -> put("transform", JsonNull)
+                            is JsonObject -> put("transform", element)
+                            else -> throw EditingException("EDITING_OP_INVALID", "transform 必须为对象或 null")
+                        }
+                    }
+                    if (body.containsKey("enabled")) {
+                        when (val element = body["enabled"]) {
+                            null, is JsonNull -> Unit
+                            is JsonPrimitive -> {
+                                val value = element.takeIf { !it.isString }?.content?.toBooleanStrictOrNull()
+                                    ?: throw EditingException("EDITING_OP_INVALID", "enabled 必须为布尔值")
+                                put("enabled", value)
+                            }
+                            else -> throw EditingException("EDITING_OP_INVALID", "enabled 必须为布尔值")
+                        }
+                    }
+                }
+                working.updateItem(itemId, payload, "user")
+            }
             "add_media" -> {
                 val assetId = body.strVal("asset_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 asset_id")
                 working.addClip(
@@ -310,6 +409,35 @@ class EditingWorkbenchService(
         state(projectId, savedDraftId)
     }
 
+
+    private fun overlayCatalogJson(): JsonObject = buildJsonObject {
+        fun option(value: String, label: String): JsonObject = buildJsonObject {
+            put("value", value)
+            put("label", label)
+        }
+        put(
+            "fit_modes",
+            JsonArray(
+                listOf(
+                    option("contain", "完整放入"),
+                    option("cover", "填满裁切"),
+                    option("original", "原始大小"),
+                ),
+            ),
+        )
+        put(
+            "blend_modes",
+            JsonArray(
+                listOf(
+                    option("normal", "正常"),
+                    option("multiply", "正片叠底"),
+                    option("screen", "滤色"),
+                    option("overlay", "叠加"),
+                ),
+            ),
+        )
+        put("default_duration_ms", JsonPrimitive(OverlaySupport.DEFAULT_DURATION_MS))
+    }
 
     /** Read-only speech map from enabled subtitles + transcripts mapped onto used clips (PC parity). */
     fun speechIntervals(projectId: String, draftIdOverride: String? = null): JsonObject = synchronized(lock) {
