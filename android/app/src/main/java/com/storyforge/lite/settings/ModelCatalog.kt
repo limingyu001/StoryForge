@@ -104,18 +104,24 @@ object ModelCatalog {
         put("source", "none")
     }
 
-    fun emptyAssetLibrary(): JsonObject = buildJsonObject {
-        put("base_url", "")
+    const val DEFAULT_ASSET_LIBRARY_BASE_URL = "https://8.156.41.171:8443/storyforge/api/v1"
+    const val DEFAULT_ASSET_LIBRARY_HOST_HEADER = "storyforge.starring.asia"
+    const val DEFAULT_ASSET_LIBRARY_VERIFY_TLS = false
+
+    fun defaultAssetLibrary(): JsonObject = buildJsonObject {
+        put("base_url", DEFAULT_ASSET_LIBRARY_BASE_URL)
         put("agent_key", "")
-        put("verify_tls", true)
-        put("host_header", "")
+        put("verify_tls", DEFAULT_ASSET_LIBRARY_VERIFY_TLS)
+        put("host_header", DEFAULT_ASSET_LIBRARY_HOST_HEADER)
         put("sources", buildJsonObject {
-            put("base_url", "none")
+            put("base_url", "default")
             put("agent_key", "none")
         })
         put("migrated_at", JsonNull)
         put("updated_at", JsonNull)
     }
+
+    fun emptyAssetLibrary(): JsonObject = defaultAssetLibrary()
 
     fun emptySettings(): JsonObject = buildJsonObject {
         put("schema_version", 2)

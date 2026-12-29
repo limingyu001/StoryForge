@@ -16,6 +16,7 @@ import com.storyforge.lite.editing.TextStyleSupport
 import com.storyforge.lite.editing.TextStyleValues
 import com.storyforge.lite.editing.TransformSupport
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -52,7 +53,9 @@ class SubtitleBitmapOverlay(
     private val height: Int,
     private val formatWidth: Int = 1920,
     private val formatHeight: Int = 1080,
+    private val projectFontFiles: Map<String, File> = emptyMap(),
 ) : BitmapOverlay() {
+    private val customTypefaceCache = HashMap<String, Typeface?>()
     private data class RenderedBlock(
         val bitmap: Bitmap,
         val blockWidth: Int,
@@ -125,6 +128,28 @@ class SubtitleBitmapOverlay(
     }
 
     private fun typefaceFor(values: TextStyleValues): Typeface {
+        val fontId = values.fontAssetId
+        if (fontId != null) {
+            val file = projectFontFiles[fontId]
+            if (file != null) {
+                val custom = if (customTypefaceCache.containsKey(fontId)) {
+                    customTypefaceCache[fontId]
+                } else {
+                    val loaded = runCatching { Typeface.createFromFile(file) }.getOrNull()
+                    customTypefaceCache[fontId] = loaded
+                    loaded
+                }
+                if (custom != null) {
+                    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        runCatching { Typeface.create(custom, values.weight, values.italic) }.getOrDefault(custom)
+                    } else {
+                        val legacyStyle = (if (values.weight >= 600) Typeface.BOLD else Typeface.NORMAL) or
+                            (if (values.italic) Typeface.ITALIC else 0)
+                        Typeface.create(custom, legacyStyle)
+                    }
+                }
+            }
+        }
         val familyName = values.family.trim().ifEmpty { TextStyleSupport.DEFAULT_FAMILY }
         val base = runCatching { Typeface.create(familyName, Typeface.NORMAL) }.getOrNull()
             ?: when {

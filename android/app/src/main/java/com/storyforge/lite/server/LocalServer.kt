@@ -22,6 +22,7 @@ import com.storyforge.lite.editing.EditingIds
 import com.storyforge.lite.editing.WorkbenchLockedException
 import com.storyforge.lite.editing.WorkbenchNotFoundException
 import com.storyforge.lite.media.WaveformResult
+import com.storyforge.lite.library.LibraryException
 import com.storyforge.lite.editing.objVal
 import com.storyforge.lite.editing.strVal
 import com.storyforge.lite.render.CoverGenerator
@@ -1194,6 +1195,199 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                     }
                     call.respondMediaFile(file, ContentType.parse("video/mp4"))
                 }
+
+                // --- P18: online/offline library import & project fonts ---
+                post("/{projectId}/asset-library/import") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val body = call.parseJsonBody()
+                    if (body == null) {
+                        call.respondError(HttpStatusCode.BadRequest, "INVALID_JSON", "请求体不是合法 JSON")
+                        return@post
+                    }
+                    val libraryAssetId = body.strVal("library_asset_id")?.trim().orEmpty()
+                    if (libraryAssetId.isBlank() || libraryAssetId.length > 120) {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "ASSET_LIBRARY_INVALID", "缺少合法的 library_asset_id")
+                        return@post
+                    }
+                    val source = body.strVal("source")?.trim()?.lowercase()?.ifEmpty { null } ?: "online"
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            container.assetLibrary.importAsset(projectId, libraryAssetId, source)
+                        }
+                        call.respondJson(result)
+                    } catch (error: LibraryException) {
+                        call.respondLibraryFailure(error)
+                    } catch (error: Exception) {
+                        call.respondEditingFailure(error)
+                    }
+                }
+
+                get("/{projectId}/fonts/{fontId}/content") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val fontId = call.parameters["fontId"].orEmpty()
+                    val prepared = withContext(Dispatchers.IO) {
+                        val font = container.workbenchEditing.resolveProjectFont(projectId, fontId) ?: return@withContext null
+                        val relative = font.strVal("relative_path") ?: return@withContext null
+                        val file = container.paths.resolveProjectFile(projectId, relative) ?: return@withContext null
+                        if (!file.isFile) return@withContext null
+                        val format = (font.strVal("format") ?: relative.substringAfterLast('.', "")).lowercase()
+                        val mime = when (format) {
+                            "otf" -> "font/otf"
+                            "woff" -> "font/woff"
+                            "woff2" -> "font/woff2"
+                            else -> "font/ttf"
+                        }
+                        file to mime
+                    }
+                    if (prepared == null) {
+                        call.respondError(HttpStatusCode.NotFound, "FONT_NOT_FOUND", "字体不存在或文件缺失")
+                        return@get
+                    }
+                    call.respondMediaFile(prepared.first, ContentType.parse(prepared.second))
+                }
+
+                post("/{projectId}/fonts/upload") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    if (withContext(Dispatchers.IO) { container.projects.getProject(projectId) } == null) {
+                        call.respondError(HttpStatusCode.NotFound, "PROJECT_NOT_FOUND", "项目不存在")
+                        return@post
+                    }
+                    val outcome = receiveFontUpload(call)
+                    when (outcome) {
+                        is FontUploadOutcome.Failure -> {
+                            call.respondError(outcome.status, outcome.code, outcome.message)
+                            return@post
+                        }
+                        is FontUploadOutcome.Success -> {
+                            val upload = outcome.upload
+                            val libraryAsset = upload.fields["library_asset"]?.takeIf { it.isNotBlank() }?.let { raw ->
+                                try {
+                                    json.parseToJsonElement(raw) as? JsonObject
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+                            try {
+                                val result = withContext(Dispatchers.IO) {
+                                    container.workbenchEditing.importLocalFont(
+                                        projectId = projectId,
+                                        fileName = upload.fileName,
+                                        bytes = upload.bytes,
+                                        libraryAsset = libraryAsset,
+                                        familyOverride = upload.fields["family"],
+                                    )
+                                }
+                                call.respondJson(result, HttpStatusCode.Created)
+                            } catch (error: LibraryException) {
+                                call.respondLibraryFailure(error)
+                            } catch (error: Exception) {
+                                call.respondEditingFailure(error)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- P18 offline/online asset library (index + content proxy + settings) ---
+            route("/asset-library") {
+                get("/index") {
+                    if (!call.authorize(token)) return@get
+                    val refresh = call.request.queryParameters["refresh"]?.lowercase() in setOf("1", "true", "yes")
+                    try {
+                        val payload = withContext(Dispatchers.IO) { container.assetLibrary.index(refresh) }
+                        call.respondJson(payload)
+                    } catch (error: LibraryException) {
+                        call.respondLibraryFailure(error)
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Asset library index failed", error)
+                        call.respondError(HttpStatusCode.BadGateway, "ASSET_LIBRARY_UNAVAILABLE", "读取素材库索引失败，请稍后重试")
+                    }
+                }
+
+                get("/assets/{assetId}/content") {
+                    if (!call.authorize(token)) return@get
+                    val assetId = call.parameters["assetId"].orEmpty()
+                    val source = call.request.queryParameters["source"]?.trim()?.lowercase().orEmpty().ifEmpty { "offline" }
+                    if (source == "offline") {
+                        try {
+                            val (file, mime) = withContext(Dispatchers.IO) { container.assetLibrary.offlinePreviewFile(assetId) }
+                            call.respondMediaFile(file, ContentType.parse(mime))
+                        } catch (error: LibraryException) {
+                            call.respondLibraryFailure(error)
+                        } catch (error: Exception) {
+                            Log.e(TAG, "Offline library content failed", error)
+                            call.respondError(HttpStatusCode.NotFound, "ASSET_LIBRARY_CONTENT_MISSING", "离线素材文件不存在")
+                        }
+                        return@get
+                    }
+                    if (source != "online") {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "ASSET_LIBRARY_INVALID", "source 仅支持 online 或 offline")
+                        return@get
+                    }
+                    val range = call.request.headers[HttpHeaders.Range]
+                    val stream = try {
+                        withContext(Dispatchers.IO) { container.assetLibrary.onlineContentStream(assetId, range) }
+                    } catch (error: LibraryException) {
+                        call.respondLibraryFailure(error)
+                        return@get
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Online library stream failed", error)
+                        call.respondError(HttpStatusCode.BadGateway, "ASSET_LIBRARY_UNAVAILABLE", "读取在线素材失败，请稍后重试")
+                        return@get
+                    }
+                    try {
+                        val contentType = stream.contentType?.let { runCatching { ContentType.parse(it) }.getOrNull() } ?: ContentType.Application.OctetStream
+                        call.response.header(HttpHeaders.CacheControl, "private, max-age=60")
+                        stream.acceptRanges?.let { call.response.header(HttpHeaders.AcceptRanges, it) }
+                        stream.etag?.let { call.response.header(HttpHeaders.ETag, it) }
+                        stream.contentRange?.let { call.response.header(HttpHeaders.ContentRange, it) }
+                        stream.contentLength?.let { call.response.header(HttpHeaders.ContentLength, it.toString()) }
+                        val status = if (stream.statusCode == 206) HttpStatusCode.PartialContent else HttpStatusCode.OK
+                        call.respondOutputStream(contentType, status) {
+                            stream.stream.copyTo(this, 64 * 1024)
+                        }
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Online library stream copy interrupted", error)
+                    } finally {
+                        stream.close()
+                    }
+                }
+            }
+
+            route("/mobile/settings/asset-library") {
+                get {
+                    if (!call.authorize(token)) return@get
+                    val payload = withContext(Dispatchers.IO) { container.settings.publicAssetLibrary() }
+                    call.respondJson(payload)
+                }
+
+                put {
+                    if (!call.authorize(token)) return@put
+                    val body = call.parseJsonBody()
+                    if (body == null) {
+                        call.respondError(HttpStatusCode.BadRequest, "INVALID_JSON", "请求体不是合法 JSON")
+                        return@put
+                    }
+                    try {
+                        val payload = withContext(Dispatchers.IO) { container.settings.updateAssetLibrary(body) }
+                        withContext(Dispatchers.IO) { container.assetLibrary.refreshSettingsCache() }
+                        call.respondJson(payload)
+                    } catch (error: IllegalArgumentException) {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "VALIDATION_ERROR", error.message ?: "素材库设置不合法")
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Save asset library settings failed", error)
+                        call.respondError(HttpStatusCode.InternalServerError, "SETTINGS_SAVE_FAILED", "保存素材库设置失败，请重试")
+                    }
+                }
+
+                post("/test") {
+                    if (!call.authorize(token)) return@post
+                    val result = withContext(Dispatchers.IO) { container.assetLibrary.testConnection() }
+                    call.respondJson(result)
+                }
             }
 
             // Minimal PC-compatible shape for ModelKeyNotice (no auth key values are exposed).
@@ -1896,6 +2090,83 @@ private fun mediaJson(media: MediaRecord): JsonObject = buildJsonObject {
     put("created_at", media.createdAt)
 }
 
+
+private suspend fun ApplicationCall.respondLibraryFailure(error: LibraryException) {
+    val status = when (error.httpStatus) {
+        404 -> HttpStatusCode.NotFound
+        413 -> HttpStatusCode.PayloadTooLarge
+        502 -> HttpStatusCode.BadGateway
+        503 -> HttpStatusCode.ServiceUnavailable
+        else -> HttpStatusCode.UnprocessableEntity
+    }
+    respondError(status, error.code, error.message ?: "素材库操作失败")
+}
+
+private data class FontUpload(val fileName: String, val bytes: ByteArray, val fields: Map<String, String>)
+
+private sealed interface FontUploadOutcome {
+    data class Success(val upload: FontUpload) : FontUploadOutcome
+    data class Failure(val status: HttpStatusCode, val code: String, val message: String) : FontUploadOutcome
+}
+
+private class FontUploadTooLarge : Exception()
+
+private suspend fun receiveFontUpload(call: ApplicationCall): FontUploadOutcome {
+    val maxBytes = 20L * 1024L * 1024L
+    val multipart = try {
+        call.receiveMultipart(formFieldLimit = maxBytes + 2L * 1024L * 1024L)
+    } catch (error: Exception) {
+        Log.w(TAG, "receiveMultipart (font) failed: " + (error.message ?: error.javaClass.simpleName))
+        return FontUploadOutcome.Failure(HttpStatusCode.BadRequest, "INVALID_UPLOAD", "上传请求格式不正确")
+    }
+    val fields = LinkedHashMap<String, String>()
+    var fileName: String? = null
+    var bytes: ByteArray? = null
+    try {
+        while (true) {
+            val part = multipart.readPart() ?: break
+            try {
+                when (part) {
+                    is PartData.FormItem -> fields[part.name.orEmpty()] = part.value
+                    is PartData.FileItem -> {
+                        if (bytes == null) {
+                            fileName = part.originalFileName?.takeIf { it.isNotBlank() } ?: "font.ttf"
+                            val out = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(64 * 1024)
+                            var total = 0L
+                            part.provider().toInputStream().use { input ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    if (read == 0) continue
+                                    total += read
+                                    if (total > maxBytes) throw FontUploadTooLarge()
+                                    out.write(buffer, 0, read)
+                                }
+                            }
+                            bytes = out.toByteArray()
+                        }
+                    }
+                    else -> Unit
+                }
+            } finally {
+                part.dispose()
+            }
+        }
+    } catch (_: FontUploadTooLarge) {
+        return FontUploadOutcome.Failure(HttpStatusCode.PayloadTooLarge, "FONT_TOO_LARGE", "字体文件不能超过 20 MB")
+    } catch (error: Exception) {
+        val raw = error.message.orEmpty()
+        if (raw.contains("limit", ignoreCase = true) || raw.contains("too large", ignoreCase = true)) {
+            return FontUploadOutcome.Failure(HttpStatusCode.PayloadTooLarge, "FONT_TOO_LARGE", "字体文件不能超过 20 MB")
+        }
+        Log.w(TAG, "Font upload failed: " + (error.message ?: error.javaClass.simpleName))
+        return FontUploadOutcome.Failure(HttpStatusCode.BadRequest, "INVALID_UPLOAD", "上传请求格式不正确")
+    }
+    val data = bytes ?: return FontUploadOutcome.Failure(HttpStatusCode.BadRequest, "NO_FILE", "未收到字体文件")
+    if (data.isEmpty()) return FontUploadOutcome.Failure(HttpStatusCode.UnprocessableEntity, "FONT_EMPTY", "字体文件为空")
+    return FontUploadOutcome.Success(FontUpload(fileName = fileName ?: "font.ttf", bytes = data, fields = fields))
+}
 
 private suspend fun ApplicationCall.respondEditingFailure(error: Exception) {
     when (error) {

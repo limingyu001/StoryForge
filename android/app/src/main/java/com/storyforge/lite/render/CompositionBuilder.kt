@@ -677,14 +677,16 @@ object CompositionBuilder {
         val overlayEntries = collectTextEntries(doc)
         val videoEffects = ArrayList<Effect>()
         videoEffects.add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT))
-        val overlayImages = collectOverlayImageEntries(doc, assetById, paths, project.id, warnings)
+        val fontFiles = collectProjectFontFiles(doc, paths, project.id)
+        val fontRefs = collectProjectFontRefs(doc, paths, project.id)
+        val overlayImages = collectOverlayImageEntries(doc, assetById, paths, project.id, width, fontRefs, warnings)
         for (entry in overlayImages) {
             videoEffects.add(ImageOverlayEffect(entry, formatWidth, formatHeight))
         }
         var subtitleCount = 0
         if (subtitlesEnabled && overlayEntries.isNotEmpty()) {
             videoEffects.add(
-                OverlayEffect(listOf(SubtitleBitmapOverlay(overlayEntries, width, height, formatWidth, formatHeight))),
+                OverlayEffect(listOf(SubtitleBitmapOverlay(overlayEntries, width, height, formatWidth, formatHeight, fontFiles))),
             )
             subtitleCount = overlayEntries.size
         }
@@ -699,11 +701,42 @@ object CompositionBuilder {
      * (track index, then timeline_start_ms). Unsupported art_text/video/GIF/corrupt images and
      * non-v1 blend modes are reported as warnings instead of failing preview/export.
      */
+    private fun collectProjectFontFiles(doc: JsonObject, paths: StoryForgePaths, projectId: String): Map<String, File> {
+        val fonts = (doc["fonts"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+        val result = LinkedHashMap<String, File>()
+        for (font in fonts) {
+            val id = font.strVal("id") ?: continue
+            val relative = font.strVal("relative_path") ?: continue
+            val file = paths.resolveProjectFile(projectId, relative)?.takeIf { it.isFile } ?: continue
+            result[id] = file
+        }
+        return result
+    }
+
+    private fun collectProjectFontRefs(doc: JsonObject, paths: StoryForgePaths, projectId: String): List<ProjectFontRef> {
+        val fonts = (doc["fonts"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+        val result = ArrayList<ProjectFontRef>()
+        for (font in fonts) {
+            val relative = font.strVal("relative_path") ?: continue
+            val file = paths.resolveProjectFile(projectId, relative)?.takeIf { it.isFile } ?: continue
+            result.add(
+                ProjectFontRef(
+                    family = font.strVal("family") ?: "",
+                    name = font.strVal("name") ?: "",
+                    file = file,
+                ),
+            )
+        }
+        return result
+    }
+
     private fun collectOverlayImageEntries(
         doc: JsonObject,
         assetById: Map<String, JsonObject>,
         paths: StoryForgePaths,
         projectId: String,
+        outputWidth: Int,
+        projectFonts: List<ProjectFontRef>,
         warnings: MutableList<String>,
     ): List<OverlayImageEntry> {
         val result = ArrayList<OverlayImageEntry>()
@@ -720,9 +753,54 @@ object CompositionBuilder {
             for (item in items) {
                 val itemId = item.strVal("id") ?: ""
                 val label = item.strVal("name") ?: itemId.ifBlank { "叠加" }
-                val artText = item["art_text"]
-                if (artText != null && artText !is kotlinx.serialization.json.JsonNull) {
-                    warnings.add("暂不支持艺术字叠加，已跳过：$label")
+                val artText = item.objVal("art_text")
+                if (artText != null) {
+                    val templateId = artText.strVal("template_asset_id") ?: ""
+                    val template = assetById[templateId]
+                    if (template == null || template.strVal("type") != "art_text") {
+                        warnings.add("跳过艺术字：模板不存在或类型不正确 $label")
+                        continue
+                    }
+                    val relativePath = template.objVal("source")?.strVal("relative_path")
+                    val file = relativePath?.let { paths.resolveProjectFile(projectId, it) }?.takeIf { it.isFile }
+                    if (file == null) {
+                        warnings.add("跳过艺术字：模板文件缺失 $label")
+                        continue
+                    }
+                    val rendered = try {
+                        ArtTextRenderer.render(
+                            templateBytes = file.readBytes(),
+                            slots = artText.objVal("slots"),
+                            metaFonts = template.objVal("text"),
+                            projectFonts = projectFonts,
+                            targetWidth = outputWidth,
+                        )
+                    } catch (error: Exception) {
+                        warnings.add("艺术字渲染失败（$label）：${error.message ?: "模板格式错误"}")
+                        null
+                    }
+                    if (rendered == null) continue
+                    val start = max(0, item.intVal("timeline_start_ms") ?: 0)
+                    val duration = max(1, EditingDocuments.itemDurationMs(item))
+                    var blend = OverlaySupport.blendOf(item)
+                    if (!OverlaySupport.isRenderableBlend(blend)) {
+                        warnings.add("暂不支持混合模式 $blend（$label），已按 normal 处理")
+                        blend = "normal"
+                    }
+                    result.add(
+                        OverlayImageEntry(
+                            id = itemId,
+                            assetId = templateId,
+                            assetName = template.strVal("name") ?: templateId,
+                            file = null,
+                            startMs = start,
+                            endMs = start + duration,
+                            fit = "contain",
+                            blendMode = blend,
+                            transform = TransformSupport.parse(item.objVal("transform")),
+                            preloaded = ImageOverlayBitmapRenderer.DecodedSource(rendered, rendered.width, rendered.height),
+                        ),
+                    )
                     continue
                 }
                 val assetId = item.strVal("asset_id")

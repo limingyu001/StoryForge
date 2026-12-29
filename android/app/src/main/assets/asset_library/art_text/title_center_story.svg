@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="320" viewBox="0 0 1000 320">
+  <rect x="70" y="24" width="860" height="272" rx="30" fill="#0F172A" opacity="0.82"/>
+  <rect x="462" y="46" width="76" height="8" rx="4" fill="#F6C453"/>
+  <rect x="350" y="93" width="38" height="6" rx="3" fill="#F6C453" opacity="0.65"/>
+  <rect x="612" y="93" width="38" height="6" rx="3" fill="#F6C453" opacity="0.65"/>
+  <text x="500" y="102" font-family="Noto Sans SC, sans-serif" font-size="24" font-weight="700" fill="#F6C453" text-anchor="middle" letter-spacing="8">特别呈现</text>
+  <text x="500" y="190" font-family="Noto Sans SC, sans-serif" font-size="72" font-weight="700" fill="#FFFFFF" text-anchor="middle" letter-spacing="3">我的精彩故事</text>
+  <text x="500" y="250" font-family="Noto Sans SC, sans-serif" font-size="30" font-weight="400" fill="#E2E8F0" text-anchor="middle" letter-spacing="3">每一刻都值得被记录</text>
+  <rect x="468" y="270" width="64" height="4" rx="2" fill="#F6C453" opacity="0.55"/>
+</svg>

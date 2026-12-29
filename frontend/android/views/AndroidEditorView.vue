@@ -7,6 +7,18 @@ import { useProjectStore } from '@/stores/projects'
 
 import { getMobileSettings, type MobileModelSettings } from '../api'
 import {
+  getAssetLibraryIndex,
+  importLibraryAssetFromIndex,
+  isLibraryAssetImported,
+  libraryAssetSubtitle,
+  libraryContentUrl,
+  searchLibraryLocally,
+  uploadProjectFont as uploadProjectFontApi,
+  type LibraryAsset,
+  type LibraryIndexResponse,
+} from '../library'
+import { libraryFontCss, projectFontCss } from '../fonts'
+import {
   recordingPreviewUrl,
   saveRecording,
   synthesizeTts,
@@ -115,6 +127,7 @@ interface TextStylePreset {
 
 interface TextStyleDraft {
   font_family: string
+  font_asset_id: string | null
   font_size: number
   font_weight: number
   font_italic: boolean
@@ -193,6 +206,7 @@ interface WorkbenchItem {
   blend_mode?: string
   transform?: OverlayTransformValue
   effects?: WorkbenchEffect[]
+  art_text?: { template_asset_id: string; slots?: Record<string, string> } | null
 }
 
 interface WorkbenchTrack {
@@ -222,6 +236,31 @@ interface WorkbenchAsset {
   type: string
   duration_ms?: number | null
   analysis_status?: string
+  library?: Record<string, any> | null
+  art_text?: Record<string, any> | null
+  tags?: string[]
+}
+
+interface ProjectFont {
+  id: string
+  name: string
+  family: string
+  relative_path?: string
+  format: string
+  size_bytes?: number
+  sha256?: string
+  library?: Record<string, any> | null
+  license?: string | null
+  attribution?: string | null
+}
+
+interface ArtTextTemplateMeta {
+  template?: boolean
+  canvas?: { width?: number; height?: number }
+  slots?: Array<{ id: string; label?: string; original?: string; font_family?: string; font_size?: number }>
+  families?: string[]
+  fonts?: Array<{ family?: string; missing?: boolean; project_font_family?: string }>
+  warnings?: string[]
 }
 
 interface WorkbenchTransition {
@@ -312,6 +351,7 @@ interface WorkbenchState {
     transitions?: WorkbenchTransition[]
   } | null
   assets: WorkbenchAsset[]
+  fonts?: ProjectFont[]
   counts: { video_clips: number; audio_clips: number; text_items: number; overlay_items?: number; items: number }
 }
 
@@ -473,7 +513,7 @@ interface KeyframeDragState {
   moved: boolean
 }
 
-type SheetName = 'ai' | 'export' | 'media' | 'music' | 'recording' | 'tts' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | 'track' | 'markers' | 'versions' | 'item' | null
+type SheetName = 'ai' | 'export' | 'media' | 'music' | 'recording' | 'tts' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | 'track' | 'markers' | 'versions' | 'library' | 'item' | null
 
 type MarkerColor = 'yellow' | 'green' | 'blue' | 'red' | 'purple'
 type TrackStateKey = 'muted' | 'solo' | 'hidden' | 'locked'
@@ -597,6 +637,17 @@ const overlayDraft = ref<OverlayDraft>({
   duration_ms: 3000,
   transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, anchor: 'center' },
 })
+const overlayArtTextDraft = ref<Record<string, string>>({})
+const libraryIndex = ref<LibraryIndexResponse | null>(null)
+const libraryLoading = ref(false)
+const libraryError = ref('')
+const libraryType = ref('')
+const libraryQuery = ref('')
+const libraryPage = ref(1)
+const libraryImportingId = ref('')
+const libraryAddingId = ref('')
+const libraryFontInput = ref<HTMLInputElement | null>(null)
+const libraryFontUploading = ref(false)
 const transformDraft = ref<TransformDraft>(identityTransform())
 const transformActiveProp = ref<TransformProperty>('x')
 const selectedKeyframeAt = ref<number | null>(null)
@@ -726,6 +777,46 @@ const imageAssets = computed(() =>
   (wb.value?.assets ?? []).filter(
     (a) => a.type === 'image' && !/\.gif(\?|$)/i.test((a.name || '').trim()),
   ),
+)
+const projectFonts = computed<ProjectFont[]>(() => wb.value?.fonts ?? [])
+const artTextTemplates = computed(() =>
+  (wb.value?.assets ?? []).filter((a) => a.type === 'art_text'),
+)
+const librarySource = computed<'online' | 'offline'>(() =>
+  libraryIndex.value?.source === 'online' ? 'online' : 'offline',
+)
+const libraryTypes = computed(() =>
+  (libraryIndex.value?.types ?? []).filter(
+    (t) =>
+      t.importable !== false &&
+      ['bgm', 'sfx', 'fonts', 'art_text', 'overlays'].includes(t.type) &&
+      t.asset_count > 0,
+  ),
+)
+const libraryResult = computed(() =>
+  searchLibraryLocally(libraryIndex.value?.assets ?? [], {
+    type: libraryType.value,
+    query: libraryQuery.value,
+    page: libraryPage.value,
+    pageSize: 6,
+  }),
+)
+const textStyleFontPreview = computed(() => {
+  const draft = textStyleEdit.value.draft
+  const font = draft.font_asset_id
+    ? projectFonts.value.find((entry) => entry.id === draft.font_asset_id)
+    : null
+  return font
+    ? projectFontCss(font, projectId.value, draft.font_family || 'Noto Sans SC')
+    : `"${draft.font_family || 'Noto Sans SC'}", sans-serif`
+})
+const overlayArtTextTemplate = computed<WorkbenchAsset | null>(() => {
+  const templateId = overlayEditingItem.value?.art_text?.template_asset_id
+  if (!templateId) return null
+  return (wb.value?.assets ?? []).find((entry) => entry.asset_id === templateId) ?? null
+})
+const overlayArtTextMeta = computed<ArtTextTemplateMeta>(() =>
+  (overlayArtTextTemplate.value?.art_text || {}) as ArtTextTemplateMeta,
 )
 const overlayFitOptions = computed<OverlayOption[]>(() =>
   wb.value?.overlay_catalog?.fit_modes?.length
@@ -896,7 +987,7 @@ const sheetTitle = computed(() => {
     case 'sticker':
       return '添加贴纸'
     case 'overlay':
-      return '编辑贴纸'
+      return selectedItem.value?.art_text ? '编辑艺术字' : '编辑贴纸'
     case 'transform':
       return '变换'
     case 'transition':
@@ -907,6 +998,8 @@ const sheetTitle = computed(() => {
       return '时间线标记'
     case 'versions':
       return '版本与检查点'
+    case 'library':
+      return '素材库'
     case 'item':
       return '条目操作'
     default:
@@ -941,7 +1034,8 @@ const sheetStyle = computed(() => {
     activeSheet.value === 'sticker' ||
     activeSheet.value === 'overlay' ||
     activeSheet.value === 'transform' ||
-    activeSheet.value === 'transition'
+    activeSheet.value === 'transition' ||
+    activeSheet.value === 'library'
   return {
     // Filter/style/speed sheets stay below the preview host so the live native preview remains visible above them.
     maxHeight: Math.round(isCompact ? Math.min(vh * 0.42, 380) : Math.min(vh * 0.82, 680)) + 'px',
@@ -3071,6 +3165,7 @@ function draftFromStyle(style: Record<string, any> | undefined, role: string): T
   const defaultY = role === 'title' ? 15 : role === 'subtitle' ? 82 : 50
   return {
     font_family: typeof font.family === 'string' && font.family.trim() ? font.family : 'Noto Sans SC',
+    font_asset_id: typeof font.asset_id === 'string' && /^fnt_[a-f0-9]{12}$/.test(font.asset_id) ? font.asset_id : null,
     font_size: clampStyleNumber(font.size_px, 54, 1, 400),
     font_weight: Math.round(clampStyleNumber(font.weight, 600, 100, 900)),
     font_italic: !!font.italic,
@@ -3102,6 +3197,7 @@ function draftToStylePatch(draft: TextStyleDraft): Record<string, any> {
   return {
     font: {
       family: draft.font_family || 'Noto Sans SC',
+      asset_id: draft.font_asset_id || null,
       size_px: Math.round(clampStyleNumber(draft.font_size, 54, 8, 400)),
       weight: Math.round(clampStyleNumber(draft.font_weight, 600, 100, 900)),
       italic: !!draft.font_italic,
@@ -3311,6 +3407,7 @@ function syncOverlayDraft(item: WorkbenchItem | null) {
       anchor: typeof t.anchor === 'string' ? t.anchor : 'center',
     },
   }
+  syncOverlayArtTextDraft(item)
 }
 
 function openOverlaySheet(item: WorkbenchItem | null) {
@@ -3350,18 +3447,187 @@ async function applyOverlay() {
     rotation: clamp(t.rotation, 0, -3600, 3600),
     opacity: clamp(t.opacity, 1, 0, 1),
   }
-  const ok = await applyOp('update_overlay', {
+  const payload: Record<string, any> = {
     item_id: item.id,
     start_ms: startMs,
     duration_ms: durationMs,
     fit,
     blend_mode: blend,
     transform,
-  })
+  }
+  if (item.art_text) {
+    payload.art_text = {
+      template_asset_id: item.art_text.template_asset_id,
+      slots: { ...overlayArtTextDraft.value },
+    }
+  }
+  const ok = await applyOp('update_overlay', payload)
   if (ok) {
     closeSheet()
-    showNotice('已应用贴纸设置')
+    showNotice(item.art_text ? '已应用艺术字设置' : '已应用贴纸设置')
   }
+}
+
+// --- P18 art text / project fonts / offline+online asset library ------------------------
+
+function syncOverlayArtTextDraft(item: WorkbenchItem | null) {
+  const next: Record<string, string> = {}
+  const art = item?.art_text
+  if (art) {
+    const template = (wb.value?.assets ?? []).find((entry) => entry.asset_id === art.template_asset_id)
+    const meta = (template?.art_text || {}) as ArtTextTemplateMeta
+    for (const slot of meta.slots || []) {
+      const existing = art.slots?.[slot.id]
+      next[slot.id] = typeof existing === 'string' ? existing : slot.original || ''
+    }
+    for (const [key, value] of Object.entries(art.slots || {})) {
+      if (!(key in next) && typeof value === 'string') next[key] = value
+    }
+  }
+  overlayArtTextDraft.value = next
+}
+
+async function addArtTextOverlay(template: WorkbenchAsset) {
+  if (!canEditNow.value) return
+  actionError.value = ''
+  const meta = (template.art_text || {}) as ArtTextTemplateMeta
+  const slots: Record<string, string> = {}
+  for (const slot of meta.slots || []) slots[slot.id] = slot.original || ''
+  const duration = overlayDefaultDurationMs.value
+  const start = findFreeOverlayStart(currentMs.value, duration)
+  const before = new Set(allItems.value.map((item) => item.id))
+  const ok = await applyOp('add_overlay', {
+    art_text: { template_asset_id: template.asset_id, slots },
+    start_ms: start,
+    duration_ms: duration,
+    fit: 'contain',
+    blend_mode: 'normal',
+  })
+  if (!ok) return
+  const added = allItems.value.find((item) => !before.has(item.id) && item.kind === 'overlay')
+  if (added) selectedId.value = added.id
+  closeSheet()
+  showNotice('已添加艺术字')
+}
+
+function previewUrlForProjectAsset(asset: WorkbenchAsset): string {
+  if (!asset.media_id) return ''
+  return `/api/projects/${encodeURIComponent(projectId.value)}/media/${encodeURIComponent(asset.media_id)}/content`
+}
+
+function libraryAssetImported(asset: LibraryAsset): boolean {
+  return isLibraryAssetImported(asset, wb.value?.assets ?? [], projectFonts.value)
+}
+
+function findImportedWorkbenchAsset(asset: LibraryAsset): WorkbenchAsset | undefined {
+  if (asset.type === 'fonts') return undefined
+  return (wb.value?.assets ?? []).find((entry) => entry.library?.asset_id === asset.id)
+}
+
+async function loadLibraryIndex(refresh = false) {
+  libraryLoading.value = true
+  libraryError.value = ''
+  try {
+    libraryIndex.value = await getAssetLibraryIndex(refresh)
+    libraryPage.value = 1
+  } catch (error) {
+    libraryIndex.value = null
+    libraryError.value = errText(error)
+  } finally {
+    libraryLoading.value = false
+  }
+}
+
+function openLibrarySheet(type = '') {
+  libraryType.value = type
+  libraryQuery.value = ''
+  libraryPage.value = 1
+  libraryError.value = ''
+  openSheet('library')
+  void loadLibraryIndex(false)
+}
+
+function selectLibraryType(type: string) {
+  libraryType.value = type
+  libraryPage.value = 1
+}
+
+function libraryPreviewUrl(asset: LibraryAsset): string {
+  return libraryContentUrl(asset.id, librarySource.value)
+}
+
+function libraryFontPreview(asset: LibraryAsset): string {
+  return libraryFontCss(asset, librarySource.value)
+}
+
+async function importLibraryAssetAction(asset: LibraryAsset) {
+  if (!canEditNow.value || libraryImportingId.value) return
+  libraryImportingId.value = asset.id
+  libraryError.value = ''
+  actionError.value = ''
+  try {
+    const result = await importLibraryAssetFromIndex(projectId.value, asset, librarySource.value)
+    const refreshed = await loadWorkbench()
+    if (!refreshed) throw new Error('导入后刷新工程失败')
+    if (result.already_imported) showNotice('该素材已在项目中')
+    else if (asset.type === 'fonts') showNotice('已导入字体，可在文字样式中选择')
+    else showNotice('已导入素材，可点击「添加」放入时间线')
+  } catch (error) {
+    libraryError.value = errText(error)
+  } finally {
+    libraryImportingId.value = ''
+  }
+}
+
+async function addLibraryAssetToTimeline(asset: LibraryAsset) {
+  if (!canEditNow.value || libraryAddingId.value) return
+  libraryAddingId.value = asset.id
+  libraryError.value = ''
+  try {
+    const projectAsset = findImportedWorkbenchAsset(asset)
+    if (!projectAsset) {
+      libraryError.value = '请先导入素材'
+      return
+    }
+    if (asset.type === 'art_text') await addArtTextOverlay(projectAsset)
+    else if (asset.type === 'overlays') await addStickerAsset(projectAsset)
+    else if (asset.type === 'bgm' || asset.type === 'sfx') await addMusicAsset(projectAsset)
+  } catch (error) {
+    libraryError.value = errText(error)
+  } finally {
+    libraryAddingId.value = ''
+  }
+}
+
+async function onLibraryFontFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !canEditNow.value) return
+  libraryFontUploading.value = true
+  libraryError.value = ''
+  try {
+    const result = await uploadProjectFontApi(projectId.value, file, file.name)
+    const refreshed = await loadWorkbench()
+    if (!refreshed) throw new Error('导入后刷新工程失败')
+    showNotice(result.already_imported ? '字体已在项目中' : '已导入项目字体，可在文字样式中选择')
+  } catch (error) {
+    libraryError.value = errText(error)
+  } finally {
+    libraryFontUploading.value = false
+  }
+}
+
+const systemFontFamilies = ['Noto Sans SC', 'sans-serif', 'serif', 'monospace'] as const
+
+function selectSystemFont(family: string) {
+  textStyleEdit.value.draft.font_family = family
+  textStyleEdit.value.draft.font_asset_id = null
+}
+
+function selectProjectFont(font: ProjectFont) {
+  textStyleEdit.value.draft.font_family = font.family || font.name
+  textStyleEdit.value.draft.font_asset_id = font.id
 }
 
 // --- transforms / keyframes (P11) -------------------------------------------------------
@@ -6111,6 +6377,7 @@ onBeforeUnmount(() => {
           >粘贴到播放头</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_undo" @click="applyOp('undo')">撤销{{ wb.undo_count ? `(${wb.undo_count})` : '' }}</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_redo" @click="applyOp('redo')">重做{{ wb.redo_count ? `(${wb.redo_count})` : '' }}</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openLibrarySheet('')">素材库</button>
           <button type="button" class="wb-tool-btn" @click="openVersionsSheet">版本</button>
         </template>
         <template v-else-if="selectedItem.kind === 'text'">
@@ -6125,7 +6392,7 @@ onBeforeUnmount(() => {
           <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
         </template>
         <template v-else-if="selectedItem.kind === 'overlay'">
-          <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openOverlaySheet(selectedItem)">编辑贴纸</button>
+          <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openOverlaySheet(selectedItem)">{{ selectedItem.art_text ? '编辑艺术字' : '编辑贴纸' }}</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransformSheet(selectedItem)">变换</button>
           <button type="button" class="wb-tool-btn" @click="copyItemToClipboard(selectedItem)">复制</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !copiedItemId" @click="pasteAtPlayhead">粘贴到播放头</button>
@@ -6481,6 +6748,129 @@ onBeforeUnmount(() => {
           </div>
               </template>
 
+              <template v-else-if="activeSheet === 'library'">
+                <div class="wb-lib-bar">
+                  <input
+                    v-model="libraryQuery"
+                    class="wb-input"
+                    type="search"
+                    placeholder="本地搜索名称/标签/描述"
+                    @input="libraryPage = 1"
+                  />
+                  <button type="button" class="wb-mini-btn" :disabled="libraryLoading" @click="loadLibraryIndex(true)">
+                    {{ libraryLoading ? '刷新中…' : '刷新索引' }}
+                  </button>
+                </div>
+                <p class="wb-sheet-note">检索与分页在客户端本地完成；素材库服务端只提供索引与素材流。</p>
+                <div v-if="libraryIndex?.degraded && libraryIndex?.message" class="wb-library-banner is-warn">
+                  {{ libraryIndex?.message }}（当前使用随包离线素材库）
+                </div>
+                <div v-else-if="libraryIndex?.source === 'online'" class="wb-library-banner is-ok">
+                  在线素材库已连接 · 共 {{ libraryIndex.asset_count }} 项{{ libraryIndex.index_from_cache ? ' · ETag 缓存命中' : '' }}
+                </div>
+                <div class="wb-style-chips wb-library-types">
+                  <button
+                    type="button"
+                    class="wb-chip"
+                    :class="{ 'is-active': libraryType === '' }"
+                    @click="selectLibraryType('')"
+                  >全部</button>
+                  <button
+                    v-for="t in libraryTypes"
+                    :key="t.type"
+                    type="button"
+                    class="wb-chip"
+                    :class="{ 'is-active': libraryType === t.type }"
+                    @click="selectLibraryType(t.type)"
+                  >{{ t.display_name }} {{ t.asset_count }}</button>
+                </div>
+                <p v-if="libraryError" class="wb-sheet-error">{{ libraryError }}</p>
+                <div v-if="libraryLoading && !libraryIndex" class="wb-sheet-empty">正在读取素材库索引…</div>
+                <div v-else-if="!libraryResult.items.length" class="wb-sheet-empty">没有匹配的素材</div>
+                <div v-else class="wb-media-grid wb-library-grid">
+                  <div v-for="asset in libraryResult.items" :key="asset.id" class="wb-media-card wb-library-card">
+                    <div class="wb-media-thumb wb-library-thumb">
+                      <img
+                        v-if="asset.type === 'overlays' || asset.type === 'art_text'"
+                        :src="libraryPreviewUrl(asset)"
+                        :alt="asset.name"
+                        loading="lazy"
+                      />
+                      <audio
+                        v-else-if="asset.type === 'bgm' || asset.type === 'sfx'"
+                        :src="libraryPreviewUrl(asset)"
+                        controls
+                        preload="none"
+                      ></audio>
+                      <span
+                        v-else
+                        class="wb-library-font-sample"
+                        :style="{ fontFamily: libraryFontPreview(asset) }"
+                      >字体 Aa 123</span>
+                    </div>
+                    <div class="wb-media-info">
+                      <span class="wb-media-name">{{ asset.name }}</span>
+                      <span class="wb-media-sub">{{ libraryAssetSubtitle(asset) }}</span>
+                      <span v-if="asset.description" class="wb-media-sub wb-library-desc">{{ asset.description }}</span>
+                    </div>
+                    <div class="wb-library-actions">
+                      <button
+                        v-if="!libraryAssetImported(asset)"
+                        type="button"
+                        class="wb-mini-btn is-accent"
+                        :disabled="!canEditNow || libraryImportingId === asset.id"
+                        @click="importLibraryAssetAction(asset)"
+                      >{{ libraryImportingId === asset.id ? '导入中…' : (asset.type === 'fonts' ? '导入字体' : '导入') }}</button>
+                      <template v-else>
+                        <span class="wb-badge">已导入</span>
+                        <button
+                          v-if="asset.type !== 'fonts'"
+                          type="button"
+                          class="wb-mini-btn"
+                          :disabled="!canEditNow || libraryAddingId === asset.id"
+                          @click="addLibraryAssetToTimeline(asset)"
+                        >{{ libraryAddingId === asset.id ? '添加中…' : (asset.type === 'art_text' ? '添加艺术字' : asset.type === 'overlays' ? '添加贴纸' : '加入音频轨') }}</button>
+                        <span v-else class="wb-media-sub">在文字样式里选择</span>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+                <div class="wb-library-pager">
+                  <button
+                    type="button"
+                    class="wb-mini-btn"
+                    :disabled="libraryResult.page <= 1"
+                    @click="libraryPage = Math.max(1, libraryResult.page - 1)"
+                  >上一页</button>
+                  <span>第 {{ libraryResult.page }} / {{ libraryResult.pageCount }} 页 · 共 {{ libraryResult.total }} 项</span>
+                  <button
+                    type="button"
+                    class="wb-mini-btn"
+                    :disabled="libraryResult.page >= libraryResult.pageCount"
+                    @click="libraryPage = Math.min(libraryResult.pageCount, libraryResult.page + 1)"
+                  >下一页</button>
+                </div>
+                <div class="wb-style-section">
+                  <div class="wb-style-section-title">本机字体文件</div>
+                  <p class="wb-sheet-note">支持 TTF/OTF（≤20MB）；导入后出现在文字样式的项目字体中。</p>
+                  <div class="wb-sheet-actions" style="justify-content: flex-start">
+                    <input
+                      ref="libraryFontInput"
+                      type="file"
+                      accept=".ttf,.otf,font/ttf,font/otf"
+                      style="display: none"
+                      @change="onLibraryFontFile"
+                    />
+                    <button
+                      type="button"
+                      class="wb-mini-btn"
+                      :disabled="!canEditNow || libraryFontUploading"
+                      @click="libraryFontInput?.click()"
+                    >{{ libraryFontUploading ? '上传中…' : '选择字体文件' }}</button>
+                  </div>
+                </div>
+              </template>
+
               <template v-else-if="activeSheet === 'media'">
 <p class="wb-sheet-note">从项目已导入素材中选择，将插入到播放头位置（{{ formatClock(currentMs) }}）。</p>
           <div v-if="!mediaAssets.length" class="wb-sheet-empty">项目还没有可用素材，请先在「素材」页导入视频或图片。</div>
@@ -6500,6 +6890,9 @@ onBeforeUnmount(() => {
 
               <template v-else-if="activeSheet === 'music'">
 <p class="wb-sheet-note">内置 BGM 会加入音频轨，可在时间线上裁剪、调音量或静音。</p>
+          <div class="wb-sheet-actions" style="justify-content:flex-start;margin-bottom:8px">
+            <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="openLibrarySheet('bgm')">从素材库导入音乐/音效</button>
+          </div>
           <div class="wb-music-list">
             <button type="button" class="wb-music-card" @click="addMusicBuiltin">
               <span class="wb-music-icon">♪</span>
@@ -6788,8 +7181,33 @@ onBeforeUnmount(() => {
 
               <template v-else-if="activeSheet === 'sticker'">
                 <p class="wb-sheet-note">
-                  选择项目里的静态图片加入叠加轨 O1（默认 {{ overlayDefaultDurationMs }}ms，从播放头附近空位开始；GIF 与视频叠加暂不支持）。
+                  选择项目里的静态图片或艺术字模板加入叠加轨 O1（默认 {{ overlayDefaultDurationMs }}ms，从播放头附近空位开始；GIF 与视频叠加暂不支持）。
                 </p>
+                <div class="wb-sheet-actions" style="justify-content:flex-start;margin-bottom:8px">
+                  <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="openLibrarySheet('overlays')">从素材库导入贴纸/艺术字</button>
+                  <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="openLibrarySheet('art_text')">打开艺术字素材库</button>
+                </div>
+                <div v-if="artTextTemplates.length" class="wb-style-section">
+                  <div class="wb-style-section-title">艺术字模板</div>
+                  <div class="wb-media-grid">
+                    <button
+                      v-for="tpl in artTextTemplates"
+                      :key="tpl.asset_id"
+                      type="button"
+                      class="wb-media-card"
+                      :disabled="!canEditNow"
+                      @click="addArtTextOverlay(tpl)"
+                    >
+                      <div class="wb-media-thumb wb-lib-artthumb">
+                        <img v-if="previewUrlForProjectAsset(tpl)" :src="previewUrlForProjectAsset(tpl)" :alt="tpl.name" />
+                      </div>
+                      <div class="wb-media-info">
+                        <span class="wb-media-name">{{ tpl.name }}</span>
+                        <span class="wb-media-sub">艺术字 · {{ overlayDefaultDurationMs }}ms</span>
+                      </div>
+                    </button>
+                  </div>
+                </div>
                 <div v-if="!imageAssets.length" class="wb-sheet-empty">项目还没有可用图片素材，请先在「素材」页导入 PNG/JPEG/WebP 图片。</div>
                 <div v-else class="wb-media-grid">
                   <button
@@ -6815,7 +7233,24 @@ onBeforeUnmount(() => {
                   <p class="wb-sheet-note">
                     已选：{{ overlayEditingItem.asset_name || overlayEditingItem.name || '贴纸' }} · 调整后点「应用」，上方预览立即更新
                   </p>
-                  <div class="wb-style-section">
+                  <div v-if="overlayEditingItem.art_text" class="wb-style-section">
+                    <div class="wb-style-section-title">艺术字内容（每槽位最多 80 字）</div>
+                    <div v-for="slot in overlayArtTextMeta.slots || []" :key="slot.id" class="wb-style-row wb-arttext-slot">
+                      <span>{{ slot.label || slot.id }}</span>
+                      <input
+                        v-model="overlayArtTextDraft[slot.id]"
+                        class="wb-input"
+                        type="text"
+                        maxlength="80"
+                        :placeholder="slot.original || ''"
+                        :disabled="!canEditNow"
+                      />
+                    </div>
+                    <p v-if="(overlayArtTextMeta.warnings || []).length" class="wb-sheet-note">
+                      {{ (overlayArtTextMeta.warnings || []).join('；') }}
+                    </p>
+                  </div>
+                  <div v-if="!overlayEditingItem.art_text" class="wb-style-section">
                     <div class="wb-style-section-title">适配</div>
                     <div class="wb-chip-row">
                       <button
@@ -7128,6 +7563,45 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="wb-style-section">
                     <div class="wb-style-section-title">字体与填充</div>
+                    <div class="wb-style-row">
+                      <span>字体预览</span>
+                      <div class="wb-font-preview" :style="{ fontFamily: textStyleFontPreview }">字体 Aa 123</div>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>系统字体</span>
+                      <div class="wb-style-chips">
+                        <button
+                          v-for="fam in systemFontFamilies"
+                          :key="fam"
+                          type="button"
+                          class="wb-chip"
+                          :class="{ 'is-active': !textStyleEdit.draft.font_asset_id && textStyleEdit.draft.font_family === fam }"
+                          :disabled="!canEditNow"
+                          @click="selectSystemFont(fam)"
+                        >{{ fam }}</button>
+                      </div>
+                    </div>
+                    <div v-if="projectFonts.length" class="wb-style-row">
+                      <span>项目字体</span>
+                      <div class="wb-style-chips">
+                        <button
+                          v-for="font in projectFonts"
+                          :key="font.id"
+                          type="button"
+                          class="wb-chip"
+                          :class="{ 'is-active': textStyleEdit.draft.font_asset_id === font.id }"
+                          :style="{ fontFamily: projectFontCss(font, projectId, font.family) }"
+                          :disabled="!canEditNow"
+                          @click="selectProjectFont(font)"
+                        >{{ font.name || font.family }}</button>
+                      </div>
+                    </div>
+                    <div class="wb-style-row">
+                      <span>字体库</span>
+                      <div class="wb-style-chips">
+                        <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="openLibrarySheet('fonts')">打开字体素材库 / 导入</button>
+                      </div>
+                    </div>
                     <div class="wb-style-row">
                       <span>字号</span>
                       <input v-model.number="textStyleEdit.draft.font_size" class="wb-range" type="range" min="8" max="200" step="1" :disabled="!canEditNow" />
@@ -10918,6 +11392,159 @@ onBeforeUnmount(() => {
   line-height: 1.45;
   color: #f1ece1;
   overflow-wrap: anywhere;
+}
+
+.wb-lib-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.wb-lib-bar .wb-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-library-banner {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.wb-library-banner.is-warn {
+  background: rgba(200, 138, 61, 0.18);
+  color: #f3c98a;
+  border: 1px solid rgba(200, 138, 61, 0.35);
+}
+
+.wb-library-banner.is-ok {
+  background: rgba(46, 122, 75, 0.18);
+  color: #a9e0bd;
+  border: 1px solid rgba(46, 122, 75, 0.3);
+}
+
+.wb-library-types {
+  margin: 8px 0;
+  flex-wrap: wrap;
+}
+
+.wb-library-grid {
+  margin-top: 8px;
+}
+
+.wb-library-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  align-items: stretch;
+  cursor: default;
+}
+
+.wb-library-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  min-height: 84px;
+  background: #151518;
+  border-radius: 10px;
+}
+
+.wb-library-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.wb-library-thumb audio {
+  width: 100%;
+}
+
+.wb-lib-artthumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #151518;
+  border-radius: 10px;
+  min-height: 64px;
+}
+
+.wb-lib-artthumb img {
+  max-height: 90px;
+  width: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.wb-library-font-sample {
+  font-size: 20px;
+  line-height: 1.3;
+  padding: 10px;
+  color: #f1ece1;
+  text-align: center;
+}
+
+.wb-library-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.wb-library-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.wb-library-actions .wb-mini-btn {
+  min-height: 30px;
+  padding: 0 10px;
+}
+
+.wb-library-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 11px;
+  color: #b7b2a8;
+}
+
+.wb-arttext-slot {
+  align-items: center;
+}
+
+.wb-arttext-slot .wb-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-font-preview {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #141416;
+  color: #f1ece1;
+  font-size: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@keyframes wb-spin-placeholder-keep {
+  from { opacity: 1; }
+  to { opacity: 1; }
 }
 
 @media (orientation: landscape) {

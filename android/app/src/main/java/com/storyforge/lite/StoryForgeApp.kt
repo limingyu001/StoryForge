@@ -15,6 +15,7 @@ import com.storyforge.lite.core.TimeUtil
 import com.storyforge.lite.editing.AudioStudioService
 import com.storyforge.lite.editing.EditingDocumentStore
 import com.storyforge.lite.editing.EditingWorkbenchService
+import com.storyforge.lite.library.AssetLibraryService
 import com.storyforge.lite.media.MediaCacheManager
 import com.storyforge.lite.data.AnalysisRepository
 import com.storyforge.lite.data.AppDatabase
@@ -84,6 +85,7 @@ class AppContainer(context: Context) {
         agents = agentRepository,
         renderAssets = renderAssets,
     )
+    val assetLibrary = AssetLibraryService(appContext, paths, settings, workbenchEditing)
     val audioStudio = AudioStudioService(
         paths = paths,
         projects = projects,

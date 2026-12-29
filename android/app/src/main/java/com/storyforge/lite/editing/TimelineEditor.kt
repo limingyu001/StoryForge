@@ -349,7 +349,7 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
      * are accepted here (GIF/video/art_text stay out of the v1 workbench).
      */
     fun addOverlay(
-        assetId: String,
+        assetId: String? = null,
         timelineStartMs: Int? = null,
         durationMs: Int? = null,
         trackId: String? = null,
@@ -359,15 +359,54 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
         name: String? = null,
         createdBy: String = "agent",
         enabled: Boolean = true,
+        artText: JsonObject? = null,
     ): JsonObject {
-        val asset = findAsset(assetId) ?: fail("EDITING_ASSET_NOT_FOUND", "素材不存在：$assetId")
-        val assetType = asset.strVal("type") ?: ""
-        if (assetType != "image") {
-            fail("EDITING_VALIDATION_FAILED", "贴纸仅支持图片素材：${asset.strVal("name") ?: assetId}")
+        if ((assetId == null) == (artText == null)) {
+            fail("EDITING_VALIDATION_FAILED", "叠加片段必须且只能提供 asset_id 或 art_text 之一")
         }
-        if (OverlaySupport.assetIsGif(asset)) {
-            fail("EDITING_VALIDATION_FAILED", "暂不支持 GIF 贴纸：${asset.strVal("name") ?: assetId}")
+        var asset: JsonObject? = null
+        var normalizedArtText: JsonObject? = null
+        if (artText != null) {
+            val templateId = artText.strVal("template_asset_id") ?: ""
+            if (!Regex("^ast_[a-f0-9]{12}$").matches(templateId)) {
+                fail("EDITING_VALIDATION_FAILED", "艺术字模板 ID 非法：$templateId")
+            }
+            val template = findAsset(templateId) ?: fail("EDITING_ASSET_NOT_FOUND", "艺术字模板不存在：$templateId")
+            if (template.strVal("type") != "art_text") {
+                fail("EDITING_VALIDATION_FAILED", "艺术字模板类型不正确：$templateId")
+            }
+            val slotsObj = when (val slotsElement = artText["slots"]) {
+                null, is kotlinx.serialization.json.JsonNull -> JsonObject(emptyMap())
+                is JsonObject -> slotsElement
+                else -> fail("EDITING_VALIDATION_FAILED", "艺术字槽位必须为对象")
+            }
+            for ((slotKey, slotValue) in slotsObj) {
+                if ((slotValue as? JsonPrimitive)?.takeIf { it.isString } == null) {
+                    fail("EDITING_VALIDATION_FAILED", "艺术字槽位 $slotKey 必须为字符串")
+                }
+            }
+            val unknown = artText.filterKeys { it != "template_asset_id" && it != "slots" }
+            normalizedArtText = JsonObject(
+                LinkedHashMap<String, kotlinx.serialization.json.JsonElement>().apply {
+                    put("template_asset_id", JsonPrimitive(templateId))
+                    put("slots", slotsObj)
+                    unknown.forEach { (k, v) -> put(k, v) }
+                },
+            )
+            asset = template
+        } else {
+            val id = assetId ?: ""
+            val found = findAsset(id) ?: fail("EDITING_ASSET_NOT_FOUND", "素材不存在：$id")
+            val assetType = found.strVal("type") ?: ""
+            if (assetType != "image") {
+                fail("EDITING_VALIDATION_FAILED", "贴纸仅支持图片素材：${found.strVal("name") ?: id}")
+            }
+            if (OverlaySupport.assetIsGif(found)) {
+                fail("EDITING_VALIDATION_FAILED", "暂不支持 GIF 贴纸：${found.strVal("name") ?: id}")
+            }
+            asset = found
         }
+        val resolvedAsset = asset ?: fail("EDITING_ASSET_NOT_FOUND", "叠加素材不存在")
         val fitValue = fit ?: "contain"
         if (fitValue !in OverlaySupport.FIT_MODES) fail("EDITING_VALIDATION_FAILED", "fit 非法：$fitValue")
         val blendValue = blendMode ?: "normal"
@@ -408,7 +447,12 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
             val item = buildJsonObject {
                 put("id", EditingIds.item())
                 put("kind", "overlay")
-                put("asset_id", assetId)
+                if (normalizedArtText != null) {
+                    put("art_text", normalizedArtText)
+                    put("asset_id", JsonNull)
+                } else {
+                    put("asset_id", assetId ?: "")
+                }
                 put("timeline_start_ms", start)
                 put("duration_ms", duration)
                 put("enabled", enabled)
@@ -416,7 +460,7 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                 put("blend_mode", blendValue)
                 put("transform", transformValue)
                 put("effects", JsonArray(emptyList()))
-                put("name", (name ?: asset.strVal("name") ?: "贴纸").take(200))
+                put("name", (name ?: resolvedAsset.strVal("name") ?: if (normalizedArtText != null) "艺术字" else "贴纸").take(200))
                 put("provenance", buildJsonObject { put("created_by", createdBy) })
                 put("created_at", nowIso)
                 put("updated_at", nowIso)
@@ -504,10 +548,52 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                         }
                     }
                 } else if (kind == "overlay") {
-                    val assetId = original.strVal("asset_id")
-                    val asset = assetId?.let { findAsset(it) }
-                        ?: fail("EDITING_ASSET_NOT_FOUND", "叠加素材不存在：${assetId ?: ""}")
-                    if (asset.strVal("type") != "image") fail("EDITING_VALIDATION_FAILED", "贴纸仅支持图片素材")
+                    val existingArtText = original.objVal("art_text")
+                    var nextArtText: JsonObject? = existingArtText
+                    if (existingArtText != null) {
+                        val templateId = existingArtText.strVal("template_asset_id") ?: ""
+                        val template = findAsset(templateId)
+                            ?: fail("EDITING_ASSET_NOT_FOUND", "艺术字模板不存在：$templateId")
+                        if (template.strVal("type") != "art_text") {
+                            fail("EDITING_VALIDATION_FAILED", "艺术字模板类型不正确：$templateId")
+                        }
+                        if (payload.containsKey("art_text")) {
+                            val element = payload["art_text"]
+                            if (element is kotlinx.serialization.json.JsonNull) {
+                                fail("EDITING_VALIDATION_FAILED", "叠加片段必须保留 art_text 或 asset_id")
+                            }
+                            val incoming = element as? JsonObject
+                                ?: fail("EDITING_OP_INVALID", "art_text 必须为对象")
+                            val incomingTemplate = incoming.strVal("template_asset_id") ?: templateId
+                            if (incomingTemplate != templateId) {
+                                fail("EDITING_VALIDATION_FAILED", "艺术字槽位更新必须保留 template_asset_id")
+                            }
+                            val slotsElement = incoming["slots"]
+                            val slotsObj = when (slotsElement) {
+                                null, is kotlinx.serialization.json.JsonNull -> JsonObject(emptyMap())
+                                is JsonObject -> slotsElement
+                                else -> fail("EDITING_OP_INVALID", "art_text.slots 必须为对象")
+                            }
+                            for ((slotKey, slotValue) in slotsObj) {
+                                if ((slotValue as? JsonPrimitive)?.takeIf { it.isString } == null) {
+                                    fail("EDITING_VALIDATION_FAILED", "艺术字槽位 $slotKey 必须为字符串")
+                                }
+                            }
+                            val unknown = incoming.filterKeys { it != "template_asset_id" && it != "slots" }
+                            nextArtText = JsonObject(
+                                LinkedHashMap<String, kotlinx.serialization.json.JsonElement>().apply {
+                                    put("template_asset_id", JsonPrimitive(templateId))
+                                    put("slots", slotsObj)
+                                    unknown.forEach { (k, v) -> put(k, v) }
+                                },
+                            )
+                        }
+                    } else {
+                        val assetId = original.strVal("asset_id")
+                        val asset = assetId?.let { findAsset(it) }
+                            ?: fail("EDITING_ASSET_NOT_FOUND", "叠加素材不存在：${assetId ?: ""}")
+                        if (asset.strVal("type") != "image") fail("EDITING_VALIDATION_FAILED", "贴纸仅支持图片素材")
+                    }
                     val rawDuration = payload["duration_ms"]
                     val newDuration = when {
                         rawDuration != null && rawDuration !is JsonNull -> payload.intVal("duration_ms")
@@ -533,14 +619,13 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                         }
                         nextBlend = blendText
                     }
-                    next = next.withKeys(
-                        mapOf(
-                            "timeline_start_ms" to JsonPrimitive(newStart),
-                            "duration_ms" to JsonPrimitive(newDuration),
-                            "fit" to JsonPrimitive(nextFit),
-                            "blend_mode" to JsonPrimitive(nextBlend),
-                        ),
-                    )
+                    val overlayUpdates = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+                    overlayUpdates["timeline_start_ms"] = JsonPrimitive(newStart)
+                    overlayUpdates["duration_ms"] = JsonPrimitive(newDuration)
+                    overlayUpdates["fit"] = JsonPrimitive(nextFit)
+                    overlayUpdates["blend_mode"] = JsonPrimitive(nextBlend)
+                    if (nextArtText != null) overlayUpdates["art_text"] = nextArtText
+                    next = next.withKeys(overlayUpdates)
                 } else if (kind == "text") {
                     val text = original.objVal("text") ?: buildJsonObject { put("content", "") }
                     val role = payload.strVal("role") ?: text.strVal("role") ?: "subtitle"

@@ -229,6 +229,158 @@ class ModelSettingsStore(private val paths: StoryForgePaths) {
     private fun authHeaderFor(provider: String): String =
         if (provider == "xiaomimimo" || provider == "mimo") "api-key" else "bearer"
 
+    // --- P18 online asset library settings ------------------------------------
+
+    private fun normalizeAssetLibrary(raw: JsonObject?): JsonObject {
+        val defaults = ModelCatalog.defaultAssetLibrary()
+        if (raw == null) return defaults
+        val baseUrl = raw.str("base_url")
+        val hostHeader = raw.str("host_header")
+        val agentKey = raw.str("agent_key")
+        val hasUserWrite = raw["updated_at"] != null && raw["updated_at"] !is JsonNull
+        val legacyPlaceholder = !hasUserWrite && baseUrl.isEmpty() && hostHeader.isEmpty() && agentKey.isEmpty()
+        if (legacyPlaceholder) return defaults
+        val merged = LinkedHashMap<String, JsonElement>()
+        defaults.forEach { (key, value) -> merged[key] = value }
+        raw.forEach { (key, value) ->
+            if (value !is JsonNull || key == "updated_at" || key == "migrated_at") merged[key] = value
+        }
+        merged["base_url"] = JsonPrimitive(baseUrl)
+        merged["agent_key"] = JsonPrimitive(agentKey)
+        merged["host_header"] = JsonPrimitive(hostHeader)
+        val verifyElement = raw["verify_tls"]
+        merged["verify_tls"] = JsonPrimitive(if (verifyElement is JsonPrimitive) verifyElement.contentOrNull == "true" else ModelCatalog.DEFAULT_ASSET_LIBRARY_VERIFY_TLS)
+        if (merged["sources"] !is JsonObject) {
+            merged["sources"] = buildJsonObject {
+                put("base_url", "settings")
+                put("agent_key", if (agentKey.isBlank()) "none" else "settings")
+            }
+        }
+        return JsonObject(merged)
+    }
+
+    data class AssetLibraryConfig(
+        val baseUrl: String,
+        val agentKey: String,
+        val verifyTls: Boolean,
+        val hostHeader: String,
+    )
+
+    fun assetLibraryConfig(): AssetLibraryConfig = synchronized(lock) {
+        val entry = normalize(load())["asset_library"] as? JsonObject ?: ModelCatalog.defaultAssetLibrary()
+        AssetLibraryConfig(
+            baseUrl = entry.str("base_url"),
+            agentKey = entry.str("agent_key"),
+            verifyTls = entry["verify_tls"]?.let { (it as? JsonPrimitive)?.contentOrNull == "true" } ?: ModelCatalog.DEFAULT_ASSET_LIBRARY_VERIFY_TLS,
+            hostHeader = entry.str("host_header"),
+        )
+    }
+
+    fun publicAssetLibrary(): JsonObject = synchronized(lock) {
+        val current = normalize(load())["asset_library"] as? JsonObject ?: ModelCatalog.defaultAssetLibrary()
+        val baseUrl = current.str("base_url")
+        val agentKey = current.str("agent_key")
+        val sources = current["sources"] as? JsonObject
+        buildJsonObject {
+            put("base_url", baseUrl)
+            put("base_url_configured", baseUrl.isNotBlank())
+            put("base_url_source", sources?.str("base_url")?.ifBlank { "none" } ?: "none")
+            put("agent_key_set", agentKey.isNotBlank())
+            put("agent_key_masked", TextSafety.maskSecret(agentKey))
+            put("agent_key_source", sources?.str("agent_key")?.ifBlank { "none" } ?: "none")
+            put("host_header", current.str("host_header"))
+            put("verify_tls", current["verify_tls"]?.let { (it as? JsonPrimitive)?.contentOrNull == "true" } ?: false)
+            put("defaults", buildJsonObject {
+                put("base_url", ModelCatalog.DEFAULT_ASSET_LIBRARY_BASE_URL)
+                put("host_header", ModelCatalog.DEFAULT_ASSET_LIBRARY_HOST_HEADER)
+                put("verify_tls", ModelCatalog.DEFAULT_ASSET_LIBRARY_VERIFY_TLS)
+            })
+            put("updated_at", current["updated_at"] ?: JsonNull)
+        }
+    }
+
+    @Throws(IllegalArgumentException::class)
+    fun updateAssetLibrary(request: JsonObject): JsonObject = synchronized(lock) {
+        val current = normalize(load())
+        val existing = current["asset_library"] as? JsonObject ?: ModelCatalog.defaultAssetLibrary()
+        var baseUrl = existing.str("base_url")
+        var agentKey = existing.str("agent_key")
+        var hostHeader = existing.str("host_header")
+        var verifyTls = existing["verify_tls"]?.let { (it as? JsonPrimitive)?.contentOrNull == "true" } ?: ModelCatalog.DEFAULT_ASSET_LIBRARY_VERIFY_TLS
+        val sources = LinkedHashMap<String, String>()
+        (existing["sources"] as? JsonObject)?.forEach { (key, value) ->
+            val text = (value as? JsonPrimitive)?.contentOrNull ?: return@forEach
+            if (text.isNotBlank()) sources[key] = text
+        }
+        fun readString(key: String): String? {
+            if (!request.containsKey(key)) return null
+            val element = request[key]
+            if (element is JsonNull) return ""
+            val primitive = element as? JsonPrimitive
+            if (primitive == null || !primitive.isString) throw IllegalArgumentException("$key 必须是字符串")
+            return primitive.content
+        }
+        readString("base_url")?.let { raw ->
+            val trimmed = raw.trim()
+            baseUrl = if (trimmed.isEmpty()) {
+                sources["base_url"] = "none"
+                ""
+            } else {
+                sources["base_url"] = "settings"
+                try {
+                    com.storyforge.lite.editing.LibrarySupport.validateBaseUrl(trimmed)
+                } catch (error: IllegalArgumentException) {
+                    throw IllegalArgumentException(error.message ?: "素材库地址不合法")
+                }
+            }
+        }
+        if (request.boolOrFalse("clear_agent_key")) {
+            agentKey = ""
+            sources["agent_key"] = "none"
+        } else {
+            readString("agent_key")?.let { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.isNotEmpty()) {
+                    if (trimmed.length > 4096) throw IllegalArgumentException("Agent Key 过长，请检查输入")
+                    if (trimmed.any { it.code < 0x20 || it.code == 0x7F }) {
+                        throw IllegalArgumentException("Agent Key 不能包含换行或控制字符")
+                    }
+                    agentKey = trimmed
+                    sources["agent_key"] = "settings"
+                }
+            }
+        }
+        readString("host_header")?.let { raw ->
+            try {
+                hostHeader = com.storyforge.lite.editing.LibrarySupport.validateHostHeader(raw)
+            } catch (error: IllegalArgumentException) {
+                throw IllegalArgumentException(error.message ?: "Host 头不合法")
+            }
+        }
+        if (request.containsKey("verify_tls")) {
+            val element = request["verify_tls"]
+            val primitive = element as? JsonPrimitive
+            if (primitive == null || primitive.isString) throw IllegalArgumentException("verify_tls 必须是布尔值")
+            verifyTls = primitive.content == "true"
+        }
+        val now = TimeUtil.nowIso()
+        val updatedLibrary = buildJsonObject {
+            put("base_url", baseUrl)
+            put("agent_key", agentKey)
+            put("verify_tls", verifyTls)
+            put("host_header", hostHeader)
+            put("sources", buildJsonObject {
+                put("base_url", sources["base_url"]?.takeIf { it.isNotBlank() } ?: if (baseUrl.isBlank()) "none" else "settings")
+                put("agent_key", sources["agent_key"]?.takeIf { it.isNotBlank() } ?: if (agentKey.isBlank()) "none" else "settings")
+            })
+            put("migrated_at", existing["migrated_at"] ?: JsonNull)
+            put("updated_at", now)
+        }
+        val updated = JsonObject(current.toMutableMap().apply { put("asset_library", updatedLibrary) })
+        persist(updated)
+        publicAssetLibrary()
+    }
+
     private fun normalize(raw: JsonObject?): JsonObject {
         if (raw == null) return ModelCatalog.emptySettings()
         val existingPurposes = raw["purposes"] as? JsonObject ?: JsonObject(emptyMap())
@@ -262,7 +414,7 @@ class ModelSettingsStore(private val paths: StoryForgePaths) {
             put("legacy_migrated_at", raw["legacy_migrated_at"] ?: JsonNull)
             put("legacy_sources", raw["legacy_sources"] as? JsonArray ?: buildJsonArray {})
             put("purposes", normalizedPurposes)
-            put("asset_library", raw["asset_library"] as? JsonObject ?: ModelCatalog.emptyAssetLibrary())
+            put("asset_library", normalizeAssetLibrary(raw["asset_library"] as? JsonObject))
         }
     }
 

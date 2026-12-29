@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300">
+  <rect x="60" y="60" width="1080" height="180" fill="#101828" opacity="0.92"/>
+  <rect x="60" y="60" width="16" height="180" fill="#EF4444"/>
+  <rect x="948" y="108" width="156" height="52" rx="26" fill="#EF4444"/>
+  <text x="1026" y="142" font-family="Noto Sans SC, sans-serif" font-size="24" font-weight="700" fill="#FFFFFF" text-anchor="middle" letter-spacing="1">直播中</text>
+  <text x="108" y="116" font-family="Noto Sans SC, sans-serif" font-size="22" font-weight="700" fill="#F87171" letter-spacing="4">热点速报</text>
+  <text x="108" y="186" font-family="Noto Sans SC, sans-serif" font-size="56" font-weight="700" fill="#FFFFFF" letter-spacing="1">今日现场直击</text>
+  <rect x="108" y="204" width="80" height="8" rx="4" fill="#F87171" opacity="0.9"/>
+</svg>

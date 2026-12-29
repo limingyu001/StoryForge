@@ -60,6 +60,7 @@ object EditingIds {
     fun shotList(): String = random("shl_")
     fun transition(): String = random("trn_")
     fun marker(): String = random("mkr_")
+    fun font(): String = random("fnt_")
 }
 
 /** Snapshot of one project media file with its latest analysis state. */
@@ -242,6 +243,7 @@ object EditingDocuments {
     private fun assetTypeFor(fileType: String): String = when (fileType) {
         "image" -> "image"
         "audio" -> "audio"
+        "art_text" -> "art_text"
         else -> "video"
     }
 
@@ -257,28 +259,33 @@ object EditingDocuments {
         val createdAt = existing?.strVal("created_at") ?: now
         // Generated audio (recording/TTS) has no analysis run; keep the duration registered at save
         // time (or the previous probe/analysis duration) instead of resetting it to null on later syncs.
-        val existingProbe = existing?.objVal("source")?.objVal("probe")
+        val existingSource = existing?.objVal("source")
+        val existingProbe = existingSource?.objVal("probe")
         val existingAnalysis = existing?.objVal("analysis")
+        val existingLibrary = existingSource?.get("library")
+        val existingKind = existingSource?.strVal("kind")?.takeIf { it == "library" }
         val probeDurationMs = info.durationMs ?: existingProbe?.intVal("duration_ms")
         val analysisDurationMs = info.durationMs ?: existingAnalysis?.intVal("duration_ms")
+        val preservedName = if (existingKind == "library") existing?.strVal("name")?.takeIf { it.isNotBlank() } else null
         val candidate = buildJsonObject {
             put("id", id)
-            put("name", info.fileName.take(255))
+            put("name", (preservedName ?: info.fileName).take(255))
             put("type", assetTypeFor(info.fileType))
             put("source", buildJsonObject {
-                put("kind", "uploaded")
+                put("kind", existingKind ?: "uploaded")
                 put("media_id", info.mediaId)
                 put("relative_path", normalizeRelativePath(info.relativePath)?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("sha256", info.sha256?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("size_bytes", info.fileSize)
+                if (existingLibrary is JsonObject) put("library", existingLibrary)
                 put("probe", buildJsonObject {
                     put("duration_ms", probeDurationMs?.let { JsonPrimitive(it) } ?: JsonNull)
-                    put("width", JsonNull)
-                    put("height", JsonNull)
-                    put("rotation", 0)
-                    put("has_audio", JsonNull)
-                    put("fps", JsonNull)
-                    put("vfr", false)
+                    put("width", existingProbe?.get("width") ?: JsonNull)
+                    put("height", existingProbe?.get("height") ?: JsonNull)
+                    put("rotation", existingProbe?.intVal("rotation") ?: 0)
+                    put("has_audio", existingProbe?.get("has_audio") ?: JsonNull)
+                    put("fps", existingProbe?.get("fps") ?: JsonNull)
+                    put("vfr", existingProbe?.boolVal("vfr") ?: false)
                 })
             })
             put("analysis", buildJsonObject {
@@ -510,6 +517,9 @@ object EditingDocuments {
                 put("duration_ms", (analysisDuration ?: probeDuration)?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("analysis_status", analysis?.strVal("status") ?: "missing")
                 put("analysis_run_id", analysis?.strVal("run_id")?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("library", asset.objVal("source")?.get("library") ?: JsonNull)
+                put("art_text", if (type == "art_text") (asset["text"] ?: JsonNull) else JsonNull)
+                put("tags", asset.arrVal("tags") ?: JsonArray(emptyList()))
             })
         }
 
@@ -593,10 +603,20 @@ object EditingDocuments {
                         text?.strVal("style_id")?.let { put("style_id", it) }
                         put("transform", TransformSupport.projectedTransform(item.objVal("transform")))
                     } else if (kind == "overlay") {
-                        val assetId = item.strVal("asset_id") ?: ""
-                        put("asset_id", assetId)
-                        put("asset_name", assetNames[assetId] ?: "")
-                        put("asset_type", assetTypes[assetId] ?: "image")
+                        val artText = item.objVal("art_text")
+                        if (artText != null) {
+                            val templateId = artText.strVal("template_asset_id") ?: ""
+                            put("asset_id", "")
+                            put("asset_name", assetNames[templateId] ?: "")
+                            put("asset_type", "art_text")
+                            put("art_text", artText)
+                        } else {
+                            val assetId = item.strVal("asset_id") ?: ""
+                            put("asset_id", assetId)
+                            put("asset_name", assetNames[assetId] ?: "")
+                            put("asset_type", assetTypes[assetId] ?: "image")
+                            put("art_text", JsonNull)
+                        }
                         put("fit", OverlaySupport.fitOf(item))
                         put("blend_mode", OverlaySupport.blendOf(item))
                         put("transform", OverlaySupport.projectedTransform(item.objVal("transform")))
@@ -653,6 +673,7 @@ object EditingDocuments {
             put("duration_ms", duration)
             put("sequence", sequenceView)
             put("assets", JsonArray(assets))
+            put("fonts", doc.arrVal("fonts") ?: JsonArray(emptyList()))
             put("counts", buildJsonObject {
                 put("video_clips", videoClips)
                 put("audio_clips", audioClips)
@@ -861,6 +882,37 @@ object EditingDocuments {
             if (type !in ASSET_TYPES) issues.add("asset type 非法：$id -> $type")
             assetMap[id] = asset
         }
+        val fontIds = HashSet<String>()
+        when (val fontsElement = doc["fonts"]) {
+            null, is JsonNull -> Unit
+            !is JsonArray -> issues.add("fonts 必须是数组")
+            else -> for (element in fontsElement) {
+                val font = element as? JsonObject
+                if (font == null) {
+                    issues.add("fonts 含非对象项")
+                    continue
+                }
+                val fontId = font.strVal("id") ?: ""
+                if (!FontSupport.FONT_ID_PATTERN.matches(fontId)) issues.add("font id 非法：$fontId")
+                if (!fontIds.add(fontId)) issues.add("font id 重复：$fontId")
+                val name = font.strVal("name")
+                if (name.isNullOrBlank() || name.length > 120) issues.add("font name 必须为 1–120 个字符：$fontId")
+                val family = font.strVal("family")
+                if (family.isNullOrBlank() || family.length > 120) issues.add("font family 必须为 1–120 个字符：$fontId")
+                val relPath = font.strVal("relative_path")
+                if (relPath.isNullOrBlank() || normalizeRelativePath(relPath) == null) {
+                    issues.add("字体路径必须是项目内相对路径：$fontId")
+                }
+                val format = font.strVal("format")
+                if (format.isNullOrBlank() || format.length > 16) issues.add("font format 非法：$fontId")
+                val size = font["size_bytes"]
+                val sizeValue = (size as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
+                if (sizeValue == null || sizeValue < 0L) issues.add("font size_bytes 必须 ≥ 0：$fontId")
+                if (font.strVal("sha256").isNullOrBlank()) issues.add("font 缺少 sha256：$fontId")
+                if (font.strVal("created_at").isNullOrBlank()) issues.add("font 缺少 created_at：$fontId")
+                if (font.strVal("updated_at").isNullOrBlank()) issues.add("font 缺少 updated_at：$fontId")
+            }
+        }
         val styleIds = HashSet<String>()
         val styleElements = doc["text_styles"]
         if (styleElements != null && styleElements !is JsonArray && styleElements !is JsonNull) {
@@ -878,6 +930,10 @@ object EditingDocuments {
                 if (!styleIds.add(styleId)) issues.add("text style id 重复：$styleId")
                 if (style.strVal("name").isNullOrBlank()) issues.add("text style 缺少 name：$styleId")
                 issues.addAll(TextStyleSupport.validateStyle(style, "text_styles[$styleId]"))
+                val fontId = style.objVal("font")?.strVal("asset_id")
+                if (!fontId.isNullOrBlank() && fontId !in fontIds) {
+                    issues.add("文本样式引用的字体不存在：$styleId")
+                }
             }
         }
         doc.objVal("settings")?.let { settings ->

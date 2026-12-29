@@ -194,12 +194,33 @@ object OverlaySupport {
             if (artTextElement !is JsonObject) {
                 issues.add("叠加 art_text 必须为对象：$itemId")
             } else {
+                val otherAsset = item["asset_id"]
+                if (otherAsset != null && otherAsset !is JsonNull) {
+                    issues.add("叠加片段只能提供 asset_id 或 art_text 之一：$itemId")
+                }
                 val templateId = artTextElement.strVal("template_asset_id") ?: ""
-                val template = assetMap[templateId]
-                if (template == null) {
-                    issues.add("艺术字模板不存在：$itemId")
-                } else if (template.strVal("type") != "art_text") {
-                    issues.add("艺术字模板类型不正确：$itemId")
+                if (!Regex("^ast_[a-f0-9]{12}$").matches(templateId)) {
+                    issues.add("艺术字模板 ID 非法：$itemId")
+                } else {
+                    val template = assetMap[templateId]
+                    if (template == null) {
+                        issues.add("艺术字模板不存在：$itemId")
+                    } else if (template.strVal("type") != "art_text") {
+                        issues.add("艺术字模板类型不正确：$itemId")
+                    }
+                }
+                val slots = artTextElement["slots"]
+                if (slots != null && slots !is JsonNull) {
+                    if (slots !is JsonObject) {
+                        issues.add("叠加 art_text.slots 必须为对象：$itemId")
+                    } else {
+                        for ((key, value) in slots) {
+                            val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+                            if (text == null) {
+                                issues.add("叠加 art_text.slots.$key 必须为字符串：$itemId")
+                            }
+                        }
+                    }
                 }
             }
         } else {

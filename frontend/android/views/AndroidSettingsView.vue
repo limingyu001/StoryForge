@@ -10,6 +10,12 @@ import {
   type MobileModelSettings,
   type PurposeSettings,
 } from '../api'
+import {
+  getAssetLibrarySettings,
+  testAssetLibraryConnection,
+  updateAssetLibrarySettings,
+  type AssetLibrarySettings,
+} from '../library'
 
 interface PurposeForm {
   base_url: string
@@ -34,6 +40,105 @@ const quickError = ref('')
 const diagnostics = ref<MobileDiagnostics | null>(null)
 const diagnosticsError = ref('')
 const diagnosticsLoading = ref(false)
+
+const librarySettings = ref<AssetLibrarySettings | null>(null)
+const libraryBaseUrl = ref('')
+const libraryAgentKey = ref('')
+const libraryHostHeader = ref('')
+const libraryVerifyTls = ref(false)
+const libraryBusy = ref(false)
+const libraryTesting = ref(false)
+const libraryMessage = ref('')
+const libraryError = ref('')
+
+function syncLibraryForm(next: AssetLibrarySettings) {
+  libraryBaseUrl.value = next.base_url || ''
+  libraryHostHeader.value = next.host_header || ''
+  libraryVerifyTls.value = !!next.verify_tls
+  libraryAgentKey.value = ''
+}
+
+async function loadLibrarySettings() {
+  try {
+    const next = await getAssetLibrarySettings()
+    librarySettings.value = next
+    if (!libraryBaseUrl.value && !libraryHostHeader.value) syncLibraryForm(next)
+    else {
+      libraryBaseUrl.value = next.base_url || ''
+      libraryHostHeader.value = next.host_header || ''
+      libraryVerifyTls.value = !!next.verify_tls
+    }
+  } catch (caught) {
+    libraryError.value = caught instanceof Error ? caught.message : '素材库设置加载失败'
+  }
+}
+
+function resetLibraryDefaults() {
+  const defaults = librarySettings.value?.defaults
+  if (!defaults) return
+  libraryBaseUrl.value = defaults.base_url
+  libraryHostHeader.value = defaults.host_header
+  libraryVerifyTls.value = !!defaults.verify_tls
+  libraryMessage.value = '已填入默认地址与连接选项，点击「保存」生效'
+  libraryError.value = ''
+}
+
+async function saveLibrarySettings() {
+  libraryBusy.value = true
+  libraryError.value = ''
+  libraryMessage.value = ''
+  try {
+    const payload: Record<string, any> = {
+      base_url: libraryBaseUrl.value.trim(),
+      host_header: libraryHostHeader.value.trim(),
+      verify_tls: libraryVerifyTls.value,
+    }
+    const key = libraryAgentKey.value.trim()
+    if (key) payload.agent_key = key
+    const next = await updateAssetLibrarySettings(payload)
+    librarySettings.value = next
+    syncLibraryForm(next)
+    libraryMessage.value = '已保存并加密存储；可点「测试连接」验证在线素材库'
+  } catch (caught) {
+    libraryError.value = caught instanceof Error ? caught.message : '保存素材库设置失败'
+  } finally {
+    libraryBusy.value = false
+  }
+}
+
+async function clearLibraryKey() {
+  libraryBusy.value = true
+  libraryError.value = ''
+  libraryMessage.value = ''
+  try {
+    const next = await updateAssetLibrarySettings({ clear_agent_key: true })
+    librarySettings.value = next
+    libraryAgentKey.value = ''
+    libraryMessage.value = '已清除素材库访问 Key，在线素材库将降级为离线素材库'
+  } catch (caught) {
+    libraryError.value = caught instanceof Error ? caught.message : '清除 Key 失败'
+  } finally {
+    libraryBusy.value = false
+  }
+}
+
+async function testLibrary() {
+  libraryTesting.value = true
+  libraryError.value = ''
+  libraryMessage.value = ''
+  try {
+    const result = await testAssetLibraryConnection()
+    if (result.ok) {
+      libraryMessage.value = result.message + (result.elapsed_ms > 0 ? ' · ' + result.elapsed_ms + ' ms' : '')
+    } else {
+      libraryError.value = result.message
+    }
+  } catch (caught) {
+    libraryError.value = caught instanceof Error ? caught.message : '测试连接失败'
+  } finally {
+    libraryTesting.value = false
+  }
+}
 
 const noKey = computed(() => settings.value !== null && settings.value.configured_count === 0)
 const configuredCount = computed(() => settings.value?.configured_count ?? 0)
@@ -82,12 +187,14 @@ async function loadDiagnostics() {
 function handleResume() {
   void loadSettings()
   void loadDiagnostics()
+  void loadLibrarySettings()
 }
 
 onMounted(() => {
   window.addEventListener('storyforge:resume', handleResume)
   void loadSettings(true)
   void loadDiagnostics()
+  void loadLibrarySettings()
 })
 
 onBeforeUnmount(() => window.removeEventListener('storyforge:resume', handleResume))
@@ -288,6 +395,82 @@ function formatTime(value?: string | null): string {
         </div>
         <p v-if="quickError" class="android-error">{{ quickError }}</p>
         <p v-if="quickMessage" class="android-success">{{ quickMessage }}</p>
+      </section>
+
+      <section class="android-card library-card">
+        <h2 class="android-card-title">在线素材库</h2>
+        <p class="android-card-desc">
+          索引与素材来自线上素材库（默认使用当前线上地址），检索在本地完成；断网或拉取失败时自动降级为随包离线素材库。访问 Key 只保存在本机加密存储，不写入安装包。
+        </p>
+        <label class="android-field">
+          <span class="android-label">素材库地址（API 根地址，如 https://host/storyforge/api/v1）</span>
+          <input
+            v-model="libraryBaseUrl"
+            class="android-input"
+            type="url"
+            inputmode="url"
+            autocapitalize="off"
+            spellcheck="false"
+            :placeholder="librarySettings?.defaults?.base_url || 'https://host/storyforge/api/v1'"
+          />
+        </label>
+        <label class="android-field">
+          <span class="android-label">素材库访问 Key（Bearer，留空保持不变）</span>
+          <input
+            v-model="libraryAgentKey"
+            class="android-input"
+            type="password"
+            autocomplete="new-password"
+            autocapitalize="off"
+            spellcheck="false"
+            :placeholder="
+              librarySettings?.agent_key_set
+                ? '已保存 ' + librarySettings.agent_key_masked + '，留空保持不变'
+                : '粘贴素材库只读 Agent Key'
+            "
+          />
+          <span class="android-note">在线素材库需要鉴权；未填写 Key 时只使用离线素材库，不会报错崩溃。</span>
+        </label>
+        <details class="purpose-card">
+          <summary class="purpose-summary">
+            <span class="purpose-title"><strong>连接选项（Host 头 / TLS）</strong></span>
+            <span class="key-chip">{{ libraryVerifyTls ? '校验 TLS' : '跳过 TLS 校验' }}</span>
+          </summary>
+          <div class="purpose-body">
+            <label class="android-field">
+              <span class="android-label">Host 头覆盖（可选，仅主机名或 主机名:端口）</span>
+              <input
+                v-model="libraryHostHeader"
+                class="android-input"
+                type="text"
+                autocapitalize="off"
+                spellcheck="false"
+                placeholder="例如 storyforge.example.com"
+              />
+            </label>
+            <label class="android-field android-check-row">
+              <input v-model="libraryVerifyTls" type="checkbox" />
+              <span>校验 HTTPS 证书（使用 IP 直连自签名证书时关闭）</span>
+            </label>
+          </div>
+        </details>
+        <div class="android-actions quick-actions">
+          <button type="button" class="android-btn android-btn--primary" :disabled="libraryBusy" @click="saveLibrarySettings">
+            {{ libraryBusy ? '保存中…' : '保存素材库设置' }}
+          </button>
+          <button type="button" class="android-btn android-btn--sm" :disabled="libraryTesting" @click="testLibrary">
+            {{ libraryTesting ? '测试中…' : '测试连接' }}
+          </button>
+          <button type="button" class="android-btn android-btn--sm" :disabled="libraryBusy" @click="resetLibraryDefaults">填入默认</button>
+          <button
+            type="button"
+            class="android-btn android-btn--sm"
+            :disabled="libraryBusy || !librarySettings?.agent_key_set"
+            @click="clearLibraryKey"
+          >清除 Key</button>
+        </div>
+        <p v-if="libraryError" class="android-error">{{ libraryError }}</p>
+        <p v-if="libraryMessage" class="android-success">{{ libraryMessage }}</p>
       </section>
 
       <section class="android-card purposes-card">

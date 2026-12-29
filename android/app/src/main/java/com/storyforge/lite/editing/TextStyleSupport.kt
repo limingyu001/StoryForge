@@ -23,6 +23,7 @@ data class TextStylePreset(
 /** Parsed static text style values (PC TextVisualStyle subset), defaults applied. */
 data class TextStyleValues(
     val family: String,
+    val fontAssetId: String? = null,
     val sizePx: Int,
     val weight: Int,
     val italic: Boolean,
@@ -279,8 +280,13 @@ object TextStyleSupport {
             val italic = font["italic"]
             if (italic != null && boolValue(italic) == null) issues.add("$label.font.italic 必须是布尔值")
             val asset = font["asset_id"]
-            if (asset != null && asset !is JsonNull && (asset !is JsonPrimitive || !asset.isString)) {
-                issues.add("$label.font.asset_id 必须是字符串或 null")
+            if (asset != null && asset !is JsonNull) {
+                val text = (asset as? JsonPrimitive)?.takeIf { it.isString }?.content
+                if (text == null) {
+                    issues.add("$label.font.asset_id 必须是字符串或 null")
+                } else if (!FontSupport.FONT_ID_PATTERN.matches(text)) {
+                    issues.add("$label.font.asset_id 格式非法：$text")
+                }
             }
         }
         validateSection(issues, style, "fill", "$label.fill") { fill ->
@@ -515,6 +521,7 @@ object TextStyleSupport {
         val anchor = position.strVal("anchor")?.takeIf { it in ANCHORS } ?: "center"
         return TextStyleValues(
             family = font.strVal("family")?.takeIf { it.isNotBlank() } ?: DEFAULT_FAMILY,
+            fontAssetId = font.strVal("asset_id")?.takeIf { FontSupport.FONT_ID_PATTERN.matches(it) },
             sizePx = (font.intVal("size_px") ?: DEFAULT_SIZE_PX).coerceIn(1, 2000),
             weight = (font.intVal("weight") ?: DEFAULT_WEIGHT).coerceIn(100, 900),
             italic = font.boolVal("italic") ?: false,

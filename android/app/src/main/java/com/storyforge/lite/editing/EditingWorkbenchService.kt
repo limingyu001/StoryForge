@@ -1,5 +1,6 @@
 package com.storyforge.lite.editing
 
+import android.media.MediaMetadataRetriever
 import com.storyforge.lite.BuildConfig
 import com.storyforge.lite.agent.AgentRepository
 import com.storyforge.lite.analysis.AnalysisJson
@@ -363,8 +364,8 @@ class EditingWorkbenchService(
             "reorder" -> "调整主轨顺序"
             "update_text" -> "编辑文字"
             "add_text" -> "添加文字"
-            "add_overlay" -> "添加贴纸"
-            "update_overlay" -> "修改贴纸"
+            "add_overlay" -> if (body["art_text"] is JsonObject) "添加艺术字" else "添加贴纸"
+            "update_overlay" -> "修改贴纸/叠加"
             "transform" -> "调整变换"
             "add_audio" -> "插入音频"
             "add_media" -> "添加素材"
@@ -402,6 +403,390 @@ class EditingWorkbenchService(
         }
         findAssetInDoc(synced, EditingDocuments.assetIdForMedia(media.id))
             ?: throw EditingException("EDITING_ASSET_NOT_FOUND", "无法登记生成的音频素材")
+    }
+
+    // --- P18 asset library / project font imports -------------------------------------------
+
+    private fun writeProjectBytes(projectId: String, relativePath: String, bytes: ByteArray): File {
+        val target = paths.resolveProjectFile(projectId, relativePath)
+            ?: throw EditingException("EDITING_PATH_INVALID", "项目内路径非法：$relativePath")
+        target.parentFile?.mkdirs()
+        AnalysisJson.writeAtomically(target, bytes)
+        return target
+    }
+
+    private fun appendImportChange(projectId: String, op: String, summary: String, doc: JsonObject, draftId: String?) {
+        val sequence = EditingDocuments.firstSequence(doc)
+        changeLog(projectId).append(
+            actor = "user",
+            op = op,
+            summary = summary,
+            scope = if (draftId != null) VersionSupport.SOURCE_DRAFT else VersionSupport.SOURCE_FORMAL,
+            docRevision = doc.objVal("meta")?.intVal("revision") ?: 1,
+            sequenceRevision = sequence?.intVal("revision"),
+            draftId = draftId,
+        )
+    }
+
+    private fun saveImportedDoc(projectId: String, draftId: String?, doc: JsonObject) {
+        if (draftId != null) docs.saveDraft(projectId, draftId, doc) else docs.saveCommitted(projectId, doc)
+    }
+
+    private fun fontJson(
+        fontId: String,
+        name: String,
+        family: String,
+        relativePath: String,
+        format: String,
+        sizeBytes: Long,
+        sha256: String,
+        license: String?,
+        attribution: String?,
+        library: JsonObject?,
+        now: String,
+    ): JsonObject = buildJsonObject {
+        put("id", fontId)
+        put("name", name.take(120))
+        put("family", family.take(120))
+        put("relative_path", relativePath)
+        put("format", format)
+        put("size_bytes", sizeBytes)
+        put("sha256", sha256)
+        put("license", license?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("attribution", attribution?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("library", library ?: JsonNull)
+        put("created_at", now)
+        put("updated_at", now)
+    }
+
+    private fun fontsOf(doc: JsonObject): List<JsonObject> =
+        (doc["fonts"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+
+    fun existingLibraryImport(projectId: String, libraryAssetId: String): JsonObject? = synchronized(lock) {
+        if (projectId.isBlank() || libraryAssetId.isBlank()) return null
+        val project = projects.getProject(projectId) ?: return null
+        val (_, doc) = loadCurrent(projectId, null)
+        val existingFont = fontsOf(doc).firstOrNull {
+            it.objVal("library")?.strVal("asset_id") == libraryAssetId
+        }
+        if (existingFont != null) {
+            return buildJsonObject {
+                put("kind", "font")
+                put("library_asset_id", libraryAssetId)
+                put("already_imported", true)
+                put("font", existingFont)
+            }
+        }
+        val existingAsset = (doc.objVal("assets")?.arrVal("items") ?: JsonArray(emptyList()))
+            .mapNotNull { it as? JsonObject }
+            .firstOrNull { it.objVal("source")?.objVal("library")?.strVal("asset_id") == libraryAssetId }
+        if (existingAsset != null) {
+            return buildJsonObject {
+                put("kind", "asset")
+                put("library_asset_id", libraryAssetId)
+                put("already_imported", true)
+                put("asset", existingAsset)
+                put("warnings", JsonArray(emptyList()))
+            }
+        }
+        return null
+    }
+
+    fun importLibraryFont(
+        projectId: String,
+        asset: JsonObject,
+        bytes: ByteArray,
+        family: String,
+        format: String,
+    ): JsonObject = synchronized(lock) {
+        val project = projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        if (runCatching { agents.hasActiveJobForProject(projectId) }.getOrDefault(false)) {
+            throw WorkbenchLockedException("AI 导演/剪辑正在执行，手动编辑已锁定")
+        }
+        val libraryId = asset.strVal("id") ?: throw EditingException("EDITING_LIBRARY_INVALID", "素材缺少 id")
+        val existing = existingLibraryImport(projectId, libraryId)
+        if (existing != null) return existing
+        val inspection = FontSupport.inspect(bytes, "font.$format")
+        if (inspection.error != null) throw EditingException("EDITING_LIBRARY_INVALID", inspection.error)
+        val resolvedFormat = inspection.format ?: format.lowercase().trimStart('.')
+        val (draftId, currentDoc) = loadCurrent(projectId, null)
+        val now = TimeUtil.nowIso()
+        val fontId = EditingIds.font()
+        val fileName = LibrarySupport.safeFileName(asset.strVal("filename") ?: asset.strVal("name"), resolvedFormat)
+        val relativePath = "assets/fonts/$fontId-$fileName"
+        val target = writeProjectBytes(projectId, relativePath, bytes)
+        val sha = FontSupport.sha256Hex(bytes)
+        val extra = asset["extra"] as? JsonObject
+        val font = fontJson(
+            fontId = fontId,
+            name = asset.strVal("name") ?: fileName,
+            family = family.ifBlank { inspection.family ?: fileName.substringBeforeLast('.') },
+            relativePath = relativePath,
+            format = resolvedFormat,
+            sizeBytes = bytes.size.toLong(),
+            sha256 = sha,
+            license = extra?.strVal("license") ?: asset.strVal("license"),
+            attribution = extra?.strVal("attribution") ?: asset.strVal("attribution"),
+            library = LibrarySupport.librarySource(asset, sha),
+            now = now,
+        )
+        val updated = try {
+            val fonts = fontsOf(currentDoc) + font
+            val meta = currentDoc.objVal("meta") ?: JsonObject(emptyMap())
+            val next = currentDoc.withKeys(
+                mapOf(
+                    "fonts" to JsonArray(fonts),
+                    "meta" to meta.withText("updated_at", now),
+                ),
+            )
+            val issues = EditingDocuments.validate(next)
+            if (issues.isNotEmpty()) throw EditingException("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
+            next
+        } catch (error: Exception) {
+            target.delete()
+            throw error
+        }
+        try {
+            saveImportedDoc(projectId, draftId, updated)
+        } catch (error: Exception) {
+            target.delete()
+            throw error
+        }
+        appendImportChange(projectId, "import_library_font", "导入字体「${font.strVal("name") ?: ""}」", updated, draftId)
+        return buildJsonObject {
+            put("kind", "font")
+            put("library_asset_id", libraryId)
+            put("already_imported", false)
+            put("font", font)
+        }
+    }
+
+    fun importLocalFont(
+        projectId: String,
+        fileName: String,
+        bytes: ByteArray,
+        libraryAsset: JsonObject? = null,
+        familyOverride: String? = null,
+    ): JsonObject = synchronized(lock) {
+        projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        if (runCatching { agents.hasActiveJobForProject(projectId) }.getOrDefault(false)) {
+            throw WorkbenchLockedException("AI 导演/剪辑正在执行，手动编辑已锁定")
+        }
+        if (libraryAsset != null) {
+            val libraryId = libraryAsset.strVal("id") ?: throw EditingException("EDITING_LIBRARY_INVALID", "素材缺少 id")
+            existingLibraryImport(projectId, libraryId)?.let { return it }
+        }
+        val inspection = FontSupport.inspect(bytes, fileName)
+        if (inspection.error != null) throw EditingException("EDITING_LIBRARY_INVALID", inspection.error)
+        val format = inspection.format ?: throw EditingException("EDITING_LIBRARY_INVALID", "不是有效的 TTF/OTF 字体文件")
+        val safeNameRaw = LibrarySupport.safeFileName(fileName, format)
+        if (!safeNameRaw.lowercase().endsWith(".$format")) {
+            throw EditingException("EDITING_LIBRARY_INVALID", "字体扩展名需为 .$format")
+        }
+        val displayName = (if (libraryAsset != null) libraryAsset.strVal("name") else null)
+            ?: fileName.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.').trim().ifEmpty { "字体" }
+        val family = familyOverride?.takeIf { it.isNotBlank() }
+            ?: (libraryAsset?.get("extra") as? JsonObject)?.strVal("family")
+            ?: inspection.family
+            ?: displayName
+        val (draftId, currentDoc) = loadCurrent(projectId, null)
+        val now = TimeUtil.nowIso()
+        val fontId = EditingIds.font()
+        val relativePath = "assets/fonts/$fontId-$safeNameRaw"
+        val target = writeProjectBytes(projectId, relativePath, bytes)
+        val sha = FontSupport.sha256Hex(bytes)
+        val extra = libraryAsset?.get("extra") as? JsonObject
+        val font = fontJson(
+            fontId = fontId,
+            name = displayName,
+            family = family,
+            relativePath = relativePath,
+            format = format,
+            sizeBytes = bytes.size.toLong(),
+            sha256 = sha,
+            license = extra?.strVal("license") ?: libraryAsset?.strVal("license"),
+            attribution = extra?.strVal("attribution") ?: libraryAsset?.strVal("attribution"),
+            library = libraryAsset?.let { LibrarySupport.librarySource(it, sha) },
+            now = now,
+        )
+        val updated = try {
+            val fonts = fontsOf(currentDoc) + font
+            val meta = currentDoc.objVal("meta") ?: JsonObject(emptyMap())
+            val next = currentDoc.withKeys(
+                mapOf(
+                    "fonts" to JsonArray(fonts),
+                    "meta" to meta.withText("updated_at", now),
+                ),
+            )
+            val issues = EditingDocuments.validate(next)
+            if (issues.isNotEmpty()) throw EditingException("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
+            next
+        } catch (error: Exception) {
+            target.delete()
+            throw error
+        }
+        try {
+            saveImportedDoc(projectId, draftId, updated)
+        } catch (error: Exception) {
+            target.delete()
+            throw error
+        }
+        appendImportChange(projectId, "import_font", "导入字体「$displayName」", updated, draftId)
+        return buildJsonObject {
+            put("kind", "font")
+            if (libraryAsset != null) put("library_asset_id", libraryAsset.strVal("id") ?: "")
+            put("already_imported", false)
+            put("font", font)
+        }
+    }
+
+    fun resolveProjectFont(projectId: String, fontId: String): JsonObject? = synchronized(lock) {
+        if (projects.getProject(projectId) == null) return null
+        val (_, doc) = loadCurrent(projectId, null)
+        fontsOf(doc).firstOrNull { it.strVal("id") == fontId }
+    }
+
+    fun importLibraryAsset(projectId: String, asset: JsonObject, bytes: ByteArray): JsonObject = synchronized(lock) {
+        val project = projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        if (runCatching { agents.hasActiveJobForProject(projectId) }.getOrDefault(false)) {
+            throw WorkbenchLockedException("AI 导演/剪辑正在执行，手动编辑已锁定")
+        }
+        val libraryId = asset.strVal("id") ?: throw EditingException("EDITING_LIBRARY_INVALID", "素材缺少 id")
+        val existing = existingLibraryImport(projectId, libraryId)
+        if (existing != null) return existing
+        val type = asset.strVal("type") ?: throw EditingException("EDITING_LIBRARY_INVALID", "素材类型缺失")
+        val validationError = LibrarySupport.validateImportBytes(asset, bytes)
+        if (validationError != null) throw EditingException("EDITING_LIBRARY_INVALID", validationError)
+        val format = LibrarySupport.formatOf(asset)
+        val mediaType: String
+        val folder: String
+        when (type) {
+            "bgm", "sfx" -> { mediaType = "audio"; folder = type }
+            "overlays" -> { mediaType = "image"; folder = "image" }
+            "art_text" -> { mediaType = "art_text"; folder = "art_text" }
+            else -> throw EditingException("EDITING_LIBRARY_UNSUPPORTED", "该类型暂不支持导入：$type")
+        }
+        val (draftId, currentDoc) = loadCurrent(projectId, null)
+        val now = TimeUtil.nowIso()
+        val artMeta = if (type == "art_text") ArtTextSupport.extractMeta(bytes) else null
+        val artTextJson = artMeta?.let { LibrarySupport.artTextMetaJson(it, fontsOf(currentDoc)) }
+        val prefix = libraryId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(48)
+        val safeName = LibrarySupport.safeFileName(asset.strVal("filename") ?: asset.strVal("name"), format)
+        val relativePath = "assets/library/$folder/$prefix-$safeName"
+        val target = writeProjectBytes(projectId, relativePath, bytes)
+        val sha = FontSupport.sha256Hex(bytes)
+        val media = try {
+            projects.addGeneratedMedia(
+                project = project,
+                fileName = asset.strVal("filename") ?: safeName,
+                relativePath = relativePath,
+                fileType = mediaType,
+                fileSize = bytes.size.toLong(),
+                sha256 = sha,
+            )
+        } catch (error: Exception) {
+            target.delete()
+            throw error
+        }
+        var durationMs = LibrarySupport.durationMsOf(asset)
+        if (durationMs == null && mediaType == "audio") {
+            durationMs = runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(target.path)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull()
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }.getOrNull()?.takeIf { it > 0 }
+        }
+        val assetId = EditingDocuments.assetIdForMedia(media.id)
+        val entryName = (asset.strVal("name") ?: safeName).take(255)
+        val updated = try {
+            val overrides = if (durationMs != null) mapOf(media.id to durationMs) else emptyMap()
+            val synced = EditingDocuments.syncDocument(
+                currentDoc,
+                project,
+                docs.assetSyncInfo(projectId, overrides),
+                now,
+                BuildConfig.VERSION_NAME,
+            )
+            val assetLib = synced.objVal("assets") ?: throw EditingException("EDITING_ASSET_NOT_FOUND", "素材库缺失")
+            val items = (assetLib.arrVal("items") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }.toMutableList()
+            val index = items.indexOfFirst { it.strVal("id") == assetId }
+            if (index < 0) throw EditingException("EDITING_ASSET_NOT_FOUND", "无法登记库素材")
+            val raw = items[index]
+            val source = raw.objVal("source") ?: JsonObject(emptyMap())
+            val probe = source.objVal("probe") ?: JsonObject(emptyMap())
+            val analysis = raw.objVal("analysis") ?: JsonObject(emptyMap())
+            val patchedProbe = probe.withKeys(
+                mapOf(
+                    "duration_ms" to (durationMs?.let { JsonPrimitive(it) } ?: probe["duration_ms"] ?: JsonNull),
+                    "width" to (artMeta?.canvas?.width?.let { JsonPrimitive(it) } ?: probe["width"] ?: JsonNull),
+                    "height" to (artMeta?.canvas?.height?.let { JsonPrimitive(it) } ?: probe["height"] ?: JsonNull),
+                    "has_audio" to if (mediaType == "audio") JsonPrimitive(true) else (probe["has_audio"] ?: JsonNull),
+                ),
+            )
+            val patchedSource = source.withKeys(
+                mapOf(
+                    "kind" to JsonPrimitive("library"),
+                    "library" to LibrarySupport.librarySource(asset, sha),
+                    "probe" to patchedProbe,
+                ),
+            )
+            val patchedAnalysis = analysis.withKeys(
+                mapOf(
+                    "duration_ms" to (durationMs?.let { JsonPrimitive(it) } ?: analysis["duration_ms"] ?: JsonNull),
+                    "status" to (analysis["status"] ?: JsonPrimitive("missing")),
+                    "run_id" to (analysis["run_id"] ?: JsonNull),
+                ),
+            )
+            run {
+                var patched = raw.withKeys(
+                    mapOf(
+                        "name" to JsonPrimitive(entryName),
+                        "type" to JsonPrimitive(mediaType),
+                        "source" to patchedSource,
+                        "analysis" to patchedAnalysis,
+                        "tags" to (asset.arrVal("tags") ?: JsonArray(emptyList())),
+                        "updated_at" to JsonPrimitive(now),
+                    ),
+                )
+                if (artTextJson != null) patched = patched.withKey("text", artTextJson)
+                items[index] = patched
+                val meta = synced.objVal("meta") ?: JsonObject(emptyMap())
+                synced.withKeys(
+                    mapOf(
+                        "assets" to assetLib.withKey("items", JsonArray(items)),
+                        "meta" to meta.withText("updated_at", now),
+                    ),
+                )
+            }
+        } catch (error: Exception) {
+            projects.deleteMedia(projectId, media.id)
+            throw error
+        }
+        val issues = EditingDocuments.validate(updated)
+        if (issues.isNotEmpty()) {
+            projects.deleteMedia(projectId, media.id)
+            throw EditingException("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
+        }
+        try {
+            saveImportedDoc(projectId, draftId, updated)
+        } catch (error: Exception) {
+            projects.deleteMedia(projectId, media.id)
+            throw error
+        }
+        val patchedAsset = (updated.objVal("assets")?.arrVal("items") ?: JsonArray(emptyList()))
+            .mapNotNull { it as? JsonObject }.firstOrNull { it.strVal("id") == assetId } ?: JsonObject(emptyMap())
+        appendImportChange(projectId, "import_library_asset", "导入素材「$entryName」", updated, draftId)
+        return buildJsonObject {
+            put("kind", "asset")
+            put("library_asset_id", libraryId)
+            put("already_imported", false)
+            put("asset", patchedAsset)
+            put("warnings", JsonArray(emptyList()))
+        }
     }
 
     fun applyOp(projectId: String, draftIdOverride: String?, body: JsonObject): JsonObject = synchronized(lock) {
@@ -775,8 +1160,19 @@ class EditingWorkbenchService(
                 working.addText(payload, createdBy = "user")
             }
             "add_overlay" -> {
-                val assetId = body.strVal("asset_id")
-                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 asset_id")
+                val artTextElement = body["art_text"]
+                val artText: JsonObject? = when (artTextElement) {
+                    null, is JsonNull -> null
+                    is JsonObject -> artTextElement
+                    else -> throw EditingException("EDITING_OP_INVALID", "art_text 必须为对象")
+                }
+                val rawAssetId = body.strVal("asset_id")
+                if (artText == null && rawAssetId == null) {
+                    throw EditingException("EDITING_OP_INVALID", "缺少 asset_id 或 art_text")
+                }
+                if (artText != null && rawAssetId != null) {
+                    throw EditingException("EDITING_OP_INVALID", "叠加只能提供 asset_id 或 art_text 之一")
+                }
                 fun optionalInt(key: String): Int? {
                     if (!body.containsKey(key)) return null
                     return when (val element = body[key]) {
@@ -806,7 +1202,7 @@ class EditingWorkbenchService(
                     else -> throw EditingException("EDITING_OP_INVALID", "transform 必须为对象")
                 }
                 working.addOverlay(
-                    assetId = assetId,
+                    assetId = rawAssetId,
                     timelineStartMs = optionalInt("start_ms") ?: optionalInt("timeline_start_ms"),
                     durationMs = optionalInt("duration_ms"),
                     trackId = optionalString("track_id"),
@@ -815,6 +1211,7 @@ class EditingWorkbenchService(
                     transform = transform,
                     name = optionalString("name"),
                     createdBy = "user",
+                    artText = artText,
                 )
             }
             "update_overlay" -> {
@@ -851,6 +1248,7 @@ class EditingWorkbenchService(
                     optionalString("fit")?.let { put("fit", it) }
                     optionalString("blend_mode")?.let { put("blend_mode", it) }
                     optionalString("name")?.let { put("name", it) }
+                    if (body.containsKey("art_text")) put("art_text", body["art_text"] ?: JsonNull)
                     if (body.containsKey("transform")) {
                         when (val element = body["transform"]) {
                             null, is JsonNull -> put("transform", JsonNull)

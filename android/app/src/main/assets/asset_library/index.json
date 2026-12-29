@@ -1,0 +1,323 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2026-12-29T00:00:00Z",
+  "asset_count": 14,
+  "assets": [
+    {
+      "id": "overlays_50cbe680b039",
+      "type": "overlays",
+      "kind": "file",
+      "name": "金色五角星",
+      "description": "金色渐变五角星贴纸，带白色描边与柔和投影，适合用作评分、收藏或重点强调。",
+      "tags": [
+        "贴纸",
+        "五角星",
+        "强调",
+        "基础"
+      ],
+      "format": "png",
+      "mime_type": "image/png",
+      "size": 38619,
+      "filename": "sticker_star.png",
+      "extra": {
+        "category": "sticker",
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "overlays_8dd678e78399",
+      "type": "overlays",
+      "kind": "file",
+      "name": "热卖爆炸贴",
+      "description": "红黄配色的爆炸形促销徽章，中央写有 HOT，适合突出热卖、爆款或限时活动。",
+      "tags": [
+        "贴纸",
+        "徽章",
+        "促销",
+        "爆炸贴"
+      ],
+      "format": "png",
+      "mime_type": "image/png",
+      "size": 85932,
+      "filename": "sticker_burst_hot.png",
+      "extra": {
+        "category": "sticker",
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "overlays_7e35f02cd891",
+      "type": "overlays",
+      "kind": "file",
+      "name": "指向箭头",
+      "description": "蓝色渐变的粗体右箭头贴纸，带白色描边与投影，用于引导视线或指示方向。",
+      "tags": [
+        "贴纸",
+        "箭头",
+        "引导",
+        "指示"
+      ],
+      "format": "png",
+      "mime_type": "image/png",
+      "size": 20971,
+      "filename": "sticker_arrow_right.png",
+      "extra": {
+        "category": "sticker",
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "overlays_c197c2e15780",
+      "type": "overlays",
+      "kind": "file",
+      "name": "对话气泡",
+      "description": "白色圆角对话气泡贴纸，带深色描边和三个彩色圆点，适合标注台词或补充说明。",
+      "tags": [
+        "贴纸",
+        "气泡",
+        "对话",
+        "注释"
+      ],
+      "format": "png",
+      "mime_type": "image/png",
+      "size": 27489,
+      "filename": "sticker_speech_bubble.png",
+      "extra": {
+        "category": "sticker",
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "overlays_1f491a924832",
+      "type": "overlays",
+      "kind": "file",
+      "name": "荧光笔划线",
+      "description": "明黄色手绘感荧光笔划线条，圆角笔触带轻微叠色，用于强调文字或标题重点。",
+      "tags": [
+        "贴纸",
+        "荧光笔",
+        "下划线",
+        "强调"
+      ],
+      "format": "png",
+      "mime_type": "image/png",
+      "size": 21138,
+      "filename": "sticker_highlighter.png",
+      "extra": {
+        "category": "sticker",
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "overlays_48d6bfad17bf",
+      "type": "overlays",
+      "kind": "file",
+      "name": "绿色对勾",
+      "description": "绿色渐变粗体对勾贴纸，带白色描边与柔和投影，适合表示完成、通过或正确。",
+      "tags": [
+        "贴纸",
+        "对勾",
+        "完成",
+        "正确"
+      ],
+      "format": "png",
+      "mime_type": "image/png",
+      "size": 38397,
+      "filename": "sticker_check.png",
+      "extra": {
+        "category": "sticker",
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "art_text_c47ab97fd396",
+      "type": "art_text",
+      "kind": "file",
+      "name": "热点新闻条",
+      "description": "横条新闻字幕模板：深色底条配红色侧条与标题，含小标签和右侧直播角标，适合新闻、现场或快讯字幕。",
+      "tags": [
+        "艺术字",
+        "新闻条",
+        "字幕",
+        "横条"
+      ],
+      "format": "svg",
+      "mime_type": "image/svg+xml",
+      "size": 872,
+      "filename": "news_lower_breaking.svg",
+      "extra": {
+        "category": "art_text",
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "art_text_79849cdd0c76",
+      "type": "art_text",
+      "kind": "file",
+      "name": "居中主标题",
+      "description": "居中主副标题模板：深色圆角底板配金色点缀，包含顶部小标签、大号主标题和副标题，适合封面或开场标题。",
+      "tags": [
+        "艺术字",
+        "主标题",
+        "副标题",
+        "封面"
+      ],
+      "format": "svg",
+      "mime_type": "image/svg+xml",
+      "size": 1040,
+      "filename": "title_center_story.svg",
+      "extra": {
+        "category": "art_text",
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "art_text_8f7c0ef05fc2",
+      "type": "art_text",
+      "kind": "file",
+      "name": "促销圆角徽章",
+      "description": "促销徽章模板：红金圆角徽章内排两行文字，适合优惠、活动或折扣角标提示。",
+      "tags": [
+        "艺术字",
+        "促销",
+        "徽章",
+        "角标"
+      ],
+      "format": "svg",
+      "mime_type": "image/svg+xml",
+      "size": 759,
+      "filename": "promo_badge.svg",
+      "extra": {
+        "category": "art_text",
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "fonts_af8991fa3130",
+      "type": "fonts",
+      "kind": "file",
+      "name": "Long Cang",
+      "description": "Long Cang（龙藏体）手写风格中文字体，已做常用字子集（保留 GB2312 一级汉字、ASCII 与常用标点），适合标题、手写笔记与文艺字幕；字体采用 SIL Open Font License 1.1 授权。",
+      "tags": [
+        "字体",
+        "手写",
+        "中文",
+        "标题",
+        "OFL"
+      ],
+      "format": "ttf",
+      "mime_type": "font/ttf",
+      "size": 2668404,
+      "filename": "long_cang_regular.ttf",
+      "extra": {
+        "category": "font",
+        "family": "Long Cang",
+        "style": "Regular",
+        "weight": 400,
+        "license": "OFL-1.1",
+        "attribution": "Long Cang"
+      }
+    },
+    {
+      "id": "bgm_27d9a7738a98",
+      "type": "bgm",
+      "kind": "file",
+      "name": "轻快晴日",
+      "description": "自制的轻快原声背景音乐，约 12 秒，明快的拨弦旋律搭配温暖和弦与轻柔打击乐，适合生活、旅行和日常短片。",
+      "tags": [
+        "背景音乐",
+        "轻快",
+        "原声",
+        "日常"
+      ],
+      "format": "ogg",
+      "mime_type": "audio/ogg",
+      "size": 169117,
+      "filename": "cheerful_day_bgm.ogg",
+      "extra": {
+        "category": "bgm",
+        "duration": 12.0,
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "sfx_cf53e3d1fa76",
+      "type": "sfx",
+      "kind": "file",
+      "name": "清脆提示叮",
+      "description": "清脆的钟铃提示音，适合消息提醒、重点出现或正确反馈。",
+      "tags": [
+        "音效",
+        "叮",
+        "提示音",
+        "清脆"
+      ],
+      "format": "ogg",
+      "mime_type": "audio/ogg",
+      "size": 7893,
+      "filename": "sfx_ding_clear.ogg",
+      "extra": {
+        "category": "sfx",
+        "duration": 0.85,
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "sfx_f1e414465fdd",
+      "type": "sfx",
+      "kind": "file",
+      "name": "轻击点击",
+      "description": "短促柔和的气泡轻击声，适合按钮点击、选项切换或文字弹出。",
+      "tags": [
+        "音效",
+        "轻击",
+        "点击",
+        "界面"
+      ],
+      "format": "ogg",
+      "mime_type": "audio/ogg",
+      "size": 5704,
+      "filename": "sfx_tap_light.ogg",
+      "extra": {
+        "category": "sfx",
+        "duration": 0.38,
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    },
+    {
+      "id": "sfx_e29a371fd1fa",
+      "type": "sfx",
+      "kind": "file",
+      "name": "成功上扬音",
+      "description": "明快的三音上扬提示音，适合完成导出、任务成功或获得奖励。",
+      "tags": [
+        "音效",
+        "成功",
+        "提示音",
+        "上扬"
+      ],
+      "format": "ogg",
+      "mime_type": "audio/ogg",
+      "size": 9607,
+      "filename": "sfx_success_chime.ogg",
+      "extra": {
+        "category": "sfx",
+        "duration": 1.28,
+        "license": "self-made",
+        "attribution": "StoryForge Android Lite"
+      }
+    }
+  ]
+}

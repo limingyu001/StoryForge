@@ -29,12 +29,13 @@ data class OverlayImageEntry(
     val id: String,
     val assetId: String,
     val assetName: String,
-    val file: File,
+    val file: File? = null,
     val startMs: Int,
     val endMs: Int,
     val fit: String,
     val blendMode: String,
     val transform: TransformSupport.TransformSpec,
+    val preloaded: ImageOverlayBitmapRenderer.DecodedSource? = null,
 )
 
 /** Pure-ish Android bitmap helpers for static sticker layers (PC layers.py fit stage). */
@@ -228,10 +229,10 @@ private class ImageOverlayShaderProgram(
         if (frameWidth <= 0 || frameHeight <= 0) return C.INDEX_UNSET
         var bitmap = cachedFitBitmap
         if (bitmap == null || bitmap.isRecycled) {
-            val source = decoded ?: ImageOverlayBitmapRenderer.decode(entry.file).also { decoded = it }
+            val source = decoded ?: entry.preloaded ?: entry.file?.let { ImageOverlayBitmapRenderer.decode(it).also { decoded = it } }
             if (source == null) {
                 failed = true
-                Log.w("ImageOverlay", "decode_failed file=${entry.file.name} asset=${entry.assetId}")
+                Log.w("ImageOverlay", "decode_failed file=${entry.file?.name ?: "art_text"} asset=${entry.assetId}")
                 return C.INDEX_UNSET
             }
             bitmap = ImageOverlayBitmapRenderer.renderFitLayer(

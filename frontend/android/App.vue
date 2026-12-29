@@ -47,7 +47,7 @@ onBeforeUnmount(() => window.removeEventListener('storyforge:resume', handleResu
         <span class="android-brand-mark" aria-hidden="true">S</span>
         <span class="android-brand-name">StoryForge <em>轻剪</em></span>
       </div>
-      <span class="android-bar-stage">P17</span>
+      <span class="android-bar-stage">P18</span>
     </header>
 
     <main class="android-main">
