@@ -32,7 +32,9 @@ class EditingDocumentStore(
     }
     private val lock = Any()
 
-    fun projectDocFile(projectId: String): File = File(File(paths.projectDir(projectId), "editing"), "project.json")
+    fun editingDir(projectId: String): File = File(paths.projectDir(projectId), "editing")
+
+    fun projectDocFile(projectId: String): File = File(editingDir(projectId), "project.json")
 
     private fun draftsDir(projectId: String): File = File(File(paths.projectDir(projectId), "editing"), "drafts")
 
@@ -105,6 +107,30 @@ class EditingDocumentStore(
     /** Writes the committed document (project.json) atomically without touching drafts/revisions. */
     fun saveCommitted(projectId: String, doc: JsonObject) = synchronized(lock) {
         writeFile(projectDocFile(projectId), doc)
+    }
+
+    /**
+     * Atomically replaces project.json for a version/checkpoint restore, first snapshotting the
+     * previous formal document into revisions/rev_<n>.json (same retention as keepDraft).
+     */
+    fun replaceCommittedWithBackup(projectId: String, doc: JsonObject) = synchronized(lock) {
+        val mainFile = projectDocFile(projectId)
+        if (mainFile.isFile) {
+            val existing = readFile(mainFile)
+            val fallback = maxOf(1, (doc.objVal("meta")?.intVal("revision") ?: 2) - 1)
+            val oldRevision = existing?.objVal("meta")?.intVal("revision") ?: fallback
+            val revDir = revisionsDir(projectId).apply { mkdirs() }
+            runCatching { mainFile.copyTo(File(revDir, "rev_$oldRevision.json"), overwrite = true) }
+            pruneRevisions(projectId)
+        }
+        writeFile(mainFile, doc)
+    }
+
+    /** Atomically replaces a draft document (restore target when a draft is active). */
+    fun replaceDraft(projectId: String, draftId: String, doc: JsonObject, clearHistory: Boolean = true) = synchronized(lock) {
+        val file = draftFile(projectId, draftId) ?: throw EditingException("EDITING_DRAFT_INVALID", "草稿编号非法")
+        writeFile(file, doc)
+        if (clearHistory) deleteHistory(projectId, draftId)
     }
 
     private fun draftFile(projectId: String, draftId: String): File? {

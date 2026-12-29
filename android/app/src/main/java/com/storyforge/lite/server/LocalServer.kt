@@ -546,6 +546,130 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                     }
                 }
 
+                // --- P17: versions / checkpoints / recent changes ---
+                get("/{projectId}/editing/versions") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    try {
+                        val versions = withContext(Dispatchers.IO) { container.workbenchEditing.listVersions(projectId) }
+                        call.respondJson(versions)
+                    } catch (error: Exception) {
+                        call.respondEditingFailure(error)
+                    }
+                }
+
+                post("/{projectId}/editing/versions") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val body = call.parseJsonBody()
+                    if (body == null) {
+                        call.respondError(HttpStatusCode.BadRequest, "INVALID_JSON", "请求体不是合法 JSON")
+                        return@post
+                    }
+                    try {
+                        val result = withContext(Dispatchers.IO) { container.workbenchEditing.createVersion(projectId, body) }
+                        call.respondJson(result, HttpStatusCode.Created)
+                    } catch (error: Exception) {
+                        call.respondEditingFailure(error)
+                    }
+                }
+
+                post("/{projectId}/editing/versions/{versionId}/restore") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val versionId = call.parameters["versionId"].orEmpty()
+                    try {
+                        val result = withContext(Dispatchers.IO) { container.workbenchEditing.restoreVersion(projectId, versionId) }
+                        call.respondJson(result)
+                    } catch (error: Exception) {
+                        call.respondEditingFailure(error)
+                    }
+                }
+
+                delete("/{projectId}/editing/versions/{versionId}") {
+                    if (!call.authorize(token)) return@delete
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val versionId = call.parameters["versionId"].orEmpty()
+                    try {
+                        val result = withContext(Dispatchers.IO) { container.workbenchEditing.deleteVersion(projectId, versionId) }
+                        call.respondJson(result)
+                    } catch (error: Exception) {
+                        call.respondEditingFailure(error)
+                    }
+                }
+
+                get("/{projectId}/editing/checkpoints") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    try {
+                        val checkpoints = withContext(Dispatchers.IO) { container.workbenchEditing.listCheckpoints(projectId) }
+                        call.respondJson(checkpoints)
+                    } catch (error: Exception) {
+                        call.respondEditingFailure(error)
+                    }
+                }
+
+                post("/{projectId}/editing/checkpoints") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val body = call.parseJsonBody()
+                    if (body == null) {
+                        call.respondError(HttpStatusCode.BadRequest, "INVALID_JSON", "请求体不是合法 JSON")
+                        return@post
+                    }
+                    try {
+                        val result = withContext(Dispatchers.IO) { container.workbenchEditing.createCheckpoint(projectId, body) }
+                        call.respondJson(result, HttpStatusCode.Created)
+                    } catch (error: Exception) {
+                        call.respondEditingFailure(error)
+                    }
+                }
+
+                post("/{projectId}/editing/checkpoints/{checkpointId}/restore") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val checkpointId = call.parameters["checkpointId"].orEmpty()
+                    try {
+                        val result = withContext(Dispatchers.IO) { container.workbenchEditing.restoreCheckpoint(projectId, checkpointId) }
+                        call.respondJson(result)
+                    } catch (error: Exception) {
+                        call.respondEditingFailure(error)
+                    }
+                }
+
+                delete("/{projectId}/editing/checkpoints/{checkpointId}") {
+                    if (!call.authorize(token)) return@delete
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val checkpointId = call.parameters["checkpointId"].orEmpty()
+                    try {
+                        val result = withContext(Dispatchers.IO) { container.workbenchEditing.deleteCheckpoint(projectId, checkpointId) }
+                        call.respondJson(result)
+                    } catch (error: Exception) {
+                        call.respondEditingFailure(error)
+                    }
+                }
+
+                get("/{projectId}/editing/changes") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val sinceRaw = call.request.queryParameters["since_revision"] ?: "0"
+                    val limitRaw = call.request.queryParameters["limit"] ?: "100"
+                    val since = sinceRaw.toIntOrNull()
+                    val limit = limitRaw.toIntOrNull()
+                    if (since == null || since < 0 || limit == null || limit < 1) {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "EDITING_OP_INVALID", "since_revision/limit 非法")
+                        return@get
+                    }
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            container.workbenchEditing.changes(projectId, since, limit.coerceAtMost(500))
+                        }
+                        call.respondJson(result)
+                    } catch (error: Exception) {
+                        call.respondEditingFailure(error)
+                    }
+                }
+
                 // --- P16: local recording save + TTS synthesis ---
                 post("/{projectId}/editing/recordings") {
                     if (!call.authorize(token)) return@post
@@ -1770,6 +1894,30 @@ private fun mediaJson(media: MediaRecord): JsonObject = buildJsonObject {
     put("file_type", media.fileType)
     put("file_size", media.fileSize)
     put("created_at", media.createdAt)
+}
+
+
+private suspend fun ApplicationCall.respondEditingFailure(error: Exception) {
+    when (error) {
+        is WorkbenchNotFoundException -> respondError(HttpStatusCode.NotFound, "PROJECT_NOT_FOUND", error.message ?: "项目不存在")
+        is WorkbenchLockedException -> respondError(
+            HttpStatusCode.Conflict,
+            "EDITING_LOCKED_AGENT_RUNNING",
+            error.message ?: "AI 任务运行中，手动编辑已锁定",
+        )
+        is EditingException -> {
+            val status = when (error.code) {
+                "EDITING_VERSION_NOT_FOUND", "EDITING_CHECKPOINT_NOT_FOUND", "EDITING_DRAFT_NOT_FOUND" -> HttpStatusCode.NotFound
+                "EDITING_INDEX_CONFLICT", "EDITING_LOCKED_AGENT_RUNNING" -> HttpStatusCode.Conflict
+                else -> HttpStatusCode.UnprocessableEntity
+            }
+            respondError(status, error.code, error.message ?: "操作失败")
+        }
+        else -> {
+            Log.e("LocalServer", "Version operation failed", error)
+            respondError(HttpStatusCode.InternalServerError, "EDITING_VERSION_FAILED", "版本操作失败，请重试")
+        }
+    }
 }
 
 private suspend fun ApplicationCall.respondJson(element: JsonElement, status: HttpStatusCode = HttpStatusCode.OK) {

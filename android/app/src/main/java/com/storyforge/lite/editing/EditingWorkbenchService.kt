@@ -67,6 +67,312 @@ class EditingWorkbenchService(
         )
     }
 
+    // --- P17 versions / checkpoints / recent changes -----------------------------------------
+
+    private fun snapshotStore(projectId: String): SnapshotStore = SnapshotStore(projectId, docs.editingDir(projectId))
+
+    private fun changeLog(projectId: String): ChangeLog = ChangeLog(docs.editingDir(projectId))
+
+    private data class SnapshotSource(val doc: JsonObject, val source: String, val draftId: String?)
+
+    private fun resolveSnapshotSource(projectId: String, requested: String?): SnapshotSource {
+        val mode = requested?.trim()?.lowercase().orEmpty().ifEmpty { "current" }
+        if (mode !in setOf("current", "draft", "formal")) {
+            throw EditingException("EDITING_OP_INVALID", "source 仅支持 current/draft/formal")
+        }
+        val activeDraft = activeDraftId(projectId)
+        if (mode == "draft" || (mode == "current" && activeDraft != null)) {
+            val draftId = activeDraft ?: throw EditingException("EDITING_OP_INVALID", "当前没有活动草稿，无法快照草稿")
+            val draft = docs.loadDraft(projectId, draftId)
+                ?: throw EditingException("EDITING_OP_INVALID", "当前没有活动草稿，无法快照草稿")
+            return SnapshotSource(draft, VersionSupport.SOURCE_DRAFT, draftId)
+        }
+        val formal = docs.loadSynced(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        return SnapshotSource(formal, VersionSupport.SOURCE_FORMAL, null)
+    }
+
+    private fun requireStringOrNull(body: JsonObject, key: String): String? {
+        if (!body.containsKey(key)) return null
+        return when (val element = body[key]) {
+            null, is JsonNull -> null
+            is JsonPrimitive -> if (element.isString) element.content
+                else throw EditingException("EDITING_OP_INVALID", "$key 必须为字符串")
+            else -> throw EditingException("EDITING_OP_INVALID", "$key 必须为字符串")
+        }
+    }
+
+    private fun checkExpectedIndexRevision(body: JsonObject, current: Int) {
+        if (!body.containsKey("expected_index_revision") || body["expected_index_revision"] is JsonNull) return
+        val raw = body["expected_index_revision"]
+        val expected = (raw as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
+            ?: throw EditingException("EDITING_OP_INVALID", "expected_index_revision 必须为整数")
+        if (expected < 1) throw EditingException("EDITING_OP_INVALID", "expected_index_revision 必须 ≥ 1")
+        if (expected != current) {
+            throw EditingException("EDITING_INDEX_CONFLICT", "版本列表已更新，请刷新后重试")
+        }
+    }
+
+    fun listVersions(projectId: String): JsonArray = synchronized(lock) {
+        projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        JsonArray(snapshotStore(projectId).listVersions())
+    }
+
+    fun createVersion(projectId: String, body: JsonObject): JsonObject = synchronized(lock) {
+        projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        ensureEditable(projectId)
+        val name = VersionSupport.normalizeName(requireStringOrNull(body, "name"))
+        val description = VersionSupport.normalizeDescription(requireStringOrNull(body, "description"))
+        val store = snapshotStore(projectId)
+        checkExpectedIndexRevision(body, store.readIndex().revision)
+        val source = resolveSnapshotSource(projectId, requireStringOrNull(body, "source"))
+        val result = store.createVersion(
+            doc = source.doc,
+            name = name,
+            description = description,
+            source = source.source,
+            sourceDraftId = source.draftId,
+        )
+        buildJsonObject {
+            put("revision", source.doc.objVal("meta")?.intVal("revision") ?: 1)
+            put("index_revision", result.indexRevision)
+            put("version", result.entry)
+        }
+    }
+
+    fun deleteVersion(projectId: String, versionId: String): JsonObject = synchronized(lock) {
+        projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        ensureEditable(projectId)
+        val store = snapshotStore(projectId)
+        if (!VersionSupport.VERSION_ID_PATTERN.matches(versionId) || !store.delete(VersionSupport.KIND_VERSION, versionId)) {
+            throw EditingException("EDITING_VERSION_NOT_FOUND", "版本不存在：$versionId")
+        }
+        buildJsonObject {
+            put("index_revision", store.readIndex().revision)
+            put("deleted", true)
+        }
+    }
+
+    fun restoreVersion(projectId: String, versionId: String): JsonObject {
+        if (!VersionSupport.VERSION_ID_PATTERN.matches(versionId)) {
+            throw EditingException("EDITING_VERSION_NOT_FOUND", "版本不存在：$versionId")
+        }
+        return restoreEntry(projectId, VersionSupport.KIND_VERSION, versionId)
+    }
+
+    fun listCheckpoints(projectId: String): JsonArray = synchronized(lock) {
+        projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        JsonArray(snapshotStore(projectId).listCheckpoints())
+    }
+
+    fun createCheckpoint(projectId: String, body: JsonObject): JsonObject = synchronized(lock) {
+        projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        ensureEditable(projectId)
+        val rawName = requireStringOrNull(body, "name")?.trim()?.takeIf { it.isNotEmpty() }
+        val name = if (rawName == null) "检查点" else VersionSupport.normalizeName(rawName)
+        val sessionId = VersionSupport.normalizeSessionId(requireStringOrNull(body, "session_id")) ?: "android"
+        val store = snapshotStore(projectId)
+        checkExpectedIndexRevision(body, store.readIndex().revision)
+        val source = resolveSnapshotSource(projectId, requireStringOrNull(body, "source"))
+        val result = store.createCheckpoint(
+            doc = source.doc,
+            name = name,
+            sessionId = sessionId,
+            createdBy = "user",
+            source = source.source,
+            sourceDraftId = source.draftId,
+        )
+        buildJsonObject {
+            put("revision", source.doc.objVal("meta")?.intVal("revision") ?: 1)
+            put("index_revision", result.indexRevision)
+            put("checkpoint", result.entry)
+        }
+    }
+
+    fun deleteCheckpoint(projectId: String, checkpointId: String): JsonObject = synchronized(lock) {
+        projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        ensureEditable(projectId)
+        val store = snapshotStore(projectId)
+        if (!VersionSupport.CHECKPOINT_ID_PATTERN.matches(checkpointId) || !store.delete(VersionSupport.KIND_CHECKPOINT, checkpointId)) {
+            throw EditingException("EDITING_CHECKPOINT_NOT_FOUND", "检查点不存在：$checkpointId")
+        }
+        buildJsonObject {
+            put("index_revision", store.readIndex().revision)
+            put("deleted", true)
+        }
+    }
+
+    fun restoreCheckpoint(projectId: String, checkpointId: String): JsonObject {
+        if (!VersionSupport.CHECKPOINT_ID_PATTERN.matches(checkpointId)) {
+            throw EditingException("EDITING_CHECKPOINT_NOT_FOUND", "检查点不存在：$checkpointId")
+        }
+        return restoreEntry(projectId, VersionSupport.KIND_CHECKPOINT, checkpointId)
+    }
+
+    fun changes(projectId: String, sinceRevision: Int, limit: Int): JsonObject = synchronized(lock) {
+        projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        val since = sinceRevision.coerceAtLeast(0)
+        val clampedLimit = limit.coerceIn(1, 500)
+        val (records, current) = changeLog(projectId).readSince(since, clampedLimit)
+        buildJsonObject {
+            put("since_revision", since)
+            put("current_revision", current)
+            put("changes", JsonArray(records))
+        }
+    }
+
+    private fun restoreEntry(projectId: String, kind: String, entryId: String): JsonObject = synchronized(lock) {
+        projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        ensureEditable(projectId)
+        val store = snapshotStore(projectId)
+        val (entry, _) = store.findEntry(kind, entryId)
+        val kindLabel = if (kind == VersionSupport.KIND_VERSION) "版本" else "检查点"
+        if (entry == null) {
+            val code = if (kind == VersionSupport.KIND_VERSION) "EDITING_VERSION_NOT_FOUND" else "EDITING_CHECKPOINT_NOT_FOUND"
+            throw EditingException(code, "${kindLabel}不存在：$entryId")
+        }
+        val snapshotDoc = try {
+            store.loadSnapshot(entry)
+        } catch (error: SnapshotCorruptException) {
+            throw EditingException("EDITING_SNAPSHOT_CORRUPT", error.message ?: "快照损坏，无法恢复")
+        }
+        val activeDraft = activeDraftId(projectId)
+        val target: String
+        val draftId: String?
+        val currentDoc: JsonObject
+        if (activeDraft != null) {
+            val draft = docs.loadDraft(projectId, activeDraft)
+                ?: throw EditingException("EDITING_DRAFT_NOT_FOUND", "草稿不存在或已失效")
+            target = VersionSupport.SOURCE_DRAFT
+            draftId = activeDraft
+            currentDoc = draft
+        } else {
+            target = VersionSupport.SOURCE_FORMAL
+            draftId = null
+            currentDoc = docs.loadSynced(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        }
+        val now = TimeUtil.nowIso()
+        val transactionId = EditingIds.transaction()
+        val restored = VersionSupport.mergeRestored(currentDoc, snapshotDoc, now, actor = "system", transactionId = transactionId)
+        if (restored.strVal("project_id") != projectId) {
+            throw EditingException("EDITING_SNAPSHOT_CORRUPT", "快照 project_id 不一致")
+        }
+        val issues = EditingDocuments.validate(restored)
+        if (issues.isNotEmpty()) {
+            throw EditingException("EDITING_VALIDATION_FAILED", "恢复后的文档未通过校验：" + issues.take(3).joinToString("；"))
+        }
+
+        // Destructive restore safety: always snapshot the current working state first; abort if it fails.
+        val backupName = "恢复前自动检查点 · " + VersionSupport.entryName(entry).take(80)
+        val backup = try {
+            store.createCheckpoint(
+                doc = currentDoc,
+                name = backupName,
+                sessionId = "restore",
+                createdBy = "system",
+                source = target,
+                sourceDraftId = draftId,
+                reason = VersionSupport.REASON_PRE_RESTORE,
+            )
+        } catch (error: Exception) {
+            throw EditingException(
+                "EDITING_SNAPSHOT_WRITE_FAILED",
+                "无法保存恢复前自动检查点，已取消恢复：" + (error.message ?: "未知错误"),
+            )
+        }
+
+        try {
+            if (target == VersionSupport.SOURCE_DRAFT) {
+                docs.replaceDraft(projectId, draftId!!, restored, clearHistory = true)
+            } else {
+                docs.replaceCommittedWithBackup(projectId, restored)
+                docs.cleanupOrphanDrafts(projectId, null)
+            }
+        } catch (error: Exception) {
+            throw EditingException(
+                "EDITING_SNAPSHOT_WRITE_FAILED",
+                "写入恢复文档失败：" + (error.message ?: "未知错误"),
+            )
+        }
+
+        val docRevision = restored.objVal("meta")?.intVal("revision") ?: 1
+        val restoredFrom = buildJsonObject {
+            put("type", kind)
+            put("id", entryId)
+            put("revision", entry.intVal("revision") ?: 1)
+        }
+        changeLog(projectId).append(
+            actor = "user",
+            op = "restore",
+            summary = "恢复$kindLabel「${VersionSupport.entryName(entry)}」",
+            scope = target,
+            docRevision = docRevision,
+            sequenceRevision = EditingDocuments.firstSequence(restored)?.intVal("revision"),
+            draftId = draftId,
+            transactionId = transactionId,
+            at = now,
+            extra = mapOf(
+                "restored_from" to restoredFrom,
+                "backup_checkpoint_id" to (backup.entry.strVal("id")?.let { JsonPrimitive(it) } ?: JsonNull),
+            ),
+        )
+
+        buildJsonObject {
+            put("revision", docRevision)
+            put("restored_from", restoredFrom)
+            put("warnings", JsonArray(emptyList()))
+            put("target", target)
+            put("draft_id", draftId?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("backup_checkpoint", backup.entry)
+            put("index_revision", store.readIndex().revision)
+        }
+    }
+
+    private fun recordManualChange(projectId: String, op: String, body: JsonObject, doc: JsonObject, draftId: String) {
+        val sequence = EditingDocuments.firstSequence(doc)
+        changeLog(projectId).append(
+            actor = "user",
+            op = op,
+            summary = opSummary(op, body),
+            scope = VersionSupport.SOURCE_DRAFT,
+            docRevision = doc.objVal("meta")?.intVal("revision") ?: 1,
+            sequenceRevision = sequence?.intVal("revision"),
+            draftId = draftId,
+        )
+    }
+
+    private fun opSummary(op: String, body: JsonObject): String {
+        return when (op) {
+            "undo" -> "撤销上一步"
+            "redo" -> "重做操作"
+            "split" -> "分割片段"
+            "trim" -> "裁剪片段"
+            "speed", "speed_curve" -> "调整变速"
+            "audio" -> "调整音频"
+            "filter_add" -> "添加滤镜"
+            "filter_update" -> "修改滤镜"
+            "filter_remove" -> "移除滤镜"
+            "delete" -> if (body.strVal("mode") == "lift") "移除片段" else "波纹删除片段"
+            "duplicate" -> "复制片段"
+            "paste" -> "粘贴片段"
+            "move", "move_item_to_track" -> "移动片段"
+            "add_track" -> "新建轨道"
+            "track_state" -> "切换轨道状态"
+            "add_marker" -> "添加标记"
+            "update_marker" -> "编辑标记"
+            "remove_marker" -> "删除标记"
+            "reorder" -> "调整主轨顺序"
+            "update_text" -> "编辑文字"
+            "add_text" -> "添加文字"
+            "add_overlay" -> "添加贴纸"
+            "update_overlay" -> "修改贴纸"
+            "transform" -> "调整变换"
+            "add_audio" -> "插入音频"
+            "add_media" -> "添加素材"
+            "add_music" -> "添加音乐"
+            else -> "编辑时间线（$op）"
+        }
+    }
+
     /** Throws WorkbenchLockedException while an agent turn is queued/running; 404 style otherwise. */
     fun ensureEditable(projectId: String) {
         synchronized(lock) {
@@ -126,6 +432,7 @@ class EditingWorkbenchService(
             if (issues.isNotEmpty()) throw EditingException("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
             docs.saveDraft(projectId, draftId, timeline.doc)
             docs.saveHistory(projectId, draftId, step.undo, step.redo)
+            recordManualChange(projectId, op, body, timeline.doc, draftId)
             return state(projectId, draftId)
         }
 
@@ -673,6 +980,7 @@ class EditingWorkbenchService(
             docs.saveDraft(projectId, savedDraftId, working.doc)
             docs.saveHistory(projectId, savedDraftId, EditHistory.push(undoBefore.first, baseDoc), emptyList())
         }
+        recordManualChange(projectId, op, body, working.doc, savedDraftId)
         state(projectId, savedDraftId)
     }
 

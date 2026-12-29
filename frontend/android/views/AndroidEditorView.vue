@@ -70,6 +70,20 @@ import {
   type TransformKeyframe,
   type TransformProperty,
 } from '../transformKeyframes'
+import {
+  createCheckpoint,
+  createVersion,
+  deleteCheckpoint,
+  deleteVersion,
+  getChanges,
+  listCheckpoints,
+  listVersions,
+  restoreCheckpoint,
+  restoreVersion,
+  type ChangeRecord,
+  type SnapshotSource,
+  type VersionEntry,
+} from '../versions'
 
 interface SpeechIntervalsResponse {
   sequence_id?: string
@@ -459,7 +473,7 @@ interface KeyframeDragState {
   moved: boolean
 }
 
-type SheetName = 'ai' | 'export' | 'media' | 'music' | 'recording' | 'tts' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | 'track' | 'markers' | 'item' | null
+type SheetName = 'ai' | 'export' | 'media' | 'music' | 'recording' | 'tts' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | 'track' | 'markers' | 'versions' | 'item' | null
 
 type MarkerColor = 'yellow' | 'green' | 'blue' | 'red' | 'purple'
 type TrackStateKey = 'muted' | 'solo' | 'hidden' | 'locked'
@@ -469,6 +483,16 @@ interface MarkerDraftForm {
   color: MarkerColor
   note: string
   timeSec: number | string
+}
+
+interface VersionConfirmState {
+  kind: 'version' | 'checkpoint'
+  id: string
+  name: string
+  mode: 'restore' | 'delete'
+  source?: string
+  createdAt?: string
+  revision?: number
 }
 
 interface ItemEditDraft {
@@ -542,6 +566,17 @@ const trackSheetId = ref<string | null>(null)
 const markerDraft = ref<MarkerDraftForm>({ name: '', color: 'yellow', note: '', timeSec: 0 })
 const markerEditId = ref<string | null>(null)
 const markerEditDraft = ref<MarkerDraftForm>({ name: '', color: 'yellow', note: '', timeSec: 0 })
+const versions = ref<VersionEntry[]>([])
+const checkpoints = ref<VersionEntry[]>([])
+const changes = ref<ChangeRecord[]>([])
+const versionsBusy = ref(false)
+const versionsLoading = ref(false)
+const versionsError = ref('')
+const versionName = ref('')
+const versionDescription = ref('')
+const versionSource = ref<SnapshotSource>('formal')
+const checkpointName = ref('')
+const versionConfirm = ref<VersionConfirmState | null>(null)
 const copiedItemId = ref<string | null>(null)
 const copiedItemLabel = ref('')
 const deleteMode = ref<'ripple' | 'lift'>('ripple')
@@ -870,6 +905,8 @@ const sheetTitle = computed(() => {
       return '轨道状态'
     case 'markers':
       return '时间线标记'
+    case 'versions':
+      return '版本与检查点'
     case 'item':
       return '条目操作'
     default:
@@ -1778,6 +1815,197 @@ async function removeMarker(marker: WorkbenchMarker) {
     showNotice('已删除标记')
   }
 }
+
+// --- P17 versions / checkpoints / recent changes ------------------------------------------
+
+const hasActiveDraft = computed(() => !!(wb.value?.is_draft && wb.value?.draft_id))
+const recentChanges = computed(() =>
+  [...changes.value].sort((a, b) => Number(b.revision) - Number(a.revision)).slice(0, 12),
+)
+
+function snapshotSourceLabel(source?: string | null): string {
+  if (source === 'draft') return '草稿'
+  if (source === 'formal') return '正式'
+  return source || '正式'
+}
+
+function formatVersionTime(value?: string | null): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+function activeSnapshotSource(): SnapshotSource {
+  return hasActiveDraft.value && versionSource.value === 'draft' ? 'draft' : 'formal'
+}
+
+function resetVersionPanelState() {
+  versions.value = []
+  checkpoints.value = []
+  changes.value = []
+  versionConfirm.value = null
+  versionsError.value = ''
+}
+
+async function loadVersionPanel() {
+  if (!projectId.value) return
+  versionsLoading.value = true
+  versionsError.value = ''
+  try {
+    const [versionList, checkpointList, feed] = await Promise.all([
+      listVersions(projectId.value),
+      listCheckpoints(projectId.value),
+      getChanges(projectId.value, 0, 100),
+    ])
+    versions.value = versionList
+    checkpoints.value = checkpointList
+    changes.value = feed.changes || []
+  } catch (error) {
+    versionsError.value = errText(error)
+  } finally {
+    versionsLoading.value = false
+  }
+}
+
+function openVersionsSheet() {
+  resetVersionPanelState()
+  versionName.value = ''
+  versionDescription.value = ''
+  checkpointName.value = ''
+  versionSource.value = hasActiveDraft.value ? 'draft' : 'formal'
+  openSheet('versions')
+  void loadVersionPanel()
+}
+
+function setVersionConfirm(
+  kind: 'version' | 'checkpoint',
+  entry: VersionEntry,
+  mode: 'restore' | 'delete',
+) {
+  versionsError.value = ''
+  versionConfirm.value = {
+    kind,
+    id: entry.id,
+    name: entry.name || (kind === 'version' ? '未命名版本' : '检查点'),
+    mode,
+    source: entry.source,
+    createdAt: entry.created_at,
+    revision: entry.revision,
+  }
+}
+
+function askVersionRestore(entry: VersionEntry) {
+  setVersionConfirm('version', entry, 'restore')
+}
+
+function askVersionDelete(entry: VersionEntry) {
+  setVersionConfirm('version', entry, 'delete')
+}
+
+function askCheckpointRestore(entry: VersionEntry) {
+  setVersionConfirm('checkpoint', entry, 'restore')
+}
+
+function askCheckpointDelete(entry: VersionEntry) {
+  setVersionConfirm('checkpoint', entry, 'delete')
+}
+
+function cancelVersionConfirm() {
+  versionConfirm.value = null
+}
+
+async function createVersionFromPanel() {
+  if (!canEditNow.value || versionsBusy.value) return
+  const name = versionName.value.trim()
+  if (!name) {
+    versionsError.value = '请填写版本名称'
+    return
+  }
+  if (name.length > 120) {
+    versionsError.value = '版本名称不能超过 120 个字'
+    return
+  }
+  versionsBusy.value = true
+  versionsError.value = ''
+  try {
+    await createVersion(projectId.value, {
+      name,
+      description: versionDescription.value.trim() || null,
+      source: activeSnapshotSource(),
+    })
+    versionName.value = ''
+    versionDescription.value = ''
+    showNotice('版本已保存')
+    await loadVersionPanel()
+  } catch (error) {
+    versionsError.value = errText(error)
+  } finally {
+    versionsBusy.value = false
+  }
+}
+
+async function createCheckpointFromPanel() {
+  if (!canEditNow.value || versionsBusy.value) return
+  const name = checkpointName.value.trim()
+  if (name.length > 120) {
+    versionsError.value = '检查点名称不能超过 120 个字'
+    return
+  }
+  versionsBusy.value = true
+  versionsError.value = ''
+  try {
+    await createCheckpoint(projectId.value, {
+      ...(name ? { name } : {}),
+      session_id: 'android',
+      source: activeSnapshotSource(),
+    })
+    checkpointName.value = ''
+    showNotice('检查点已保存')
+    await loadVersionPanel()
+  } catch (error) {
+    versionsError.value = errText(error)
+  } finally {
+    versionsBusy.value = false
+  }
+}
+
+async function confirmVersionAction() {
+  const confirm = versionConfirm.value
+  if (!confirm || versionsBusy.value || !canEditNow.value) return
+  const label = confirm.kind === 'version' ? '版本' : '检查点'
+  versionsBusy.value = true
+  versionsError.value = ''
+  try {
+    if (confirm.mode === 'restore') {
+      if (confirm.kind === 'version') await restoreVersion(projectId.value, confirm.id)
+      else await restoreCheckpoint(projectId.value, confirm.id)
+      versionConfirm.value = null
+      selectedId.value = null
+      showNotice(`已恢复「${confirm.name}」，恢复前状态已存为检查点`)
+      await loadWorkbench()
+      await loadVersionPanel()
+    } else {
+      if (confirm.kind === 'version') await deleteVersion(projectId.value, confirm.id)
+      else await deleteCheckpoint(projectId.value, confirm.id)
+      versionConfirm.value = null
+      showNotice(`已删除${label}「${confirm.name}」`)
+      await loadVersionPanel()
+    }
+  } catch (error) {
+    versionConfirm.value = null
+    versionsError.value = errText(error)
+  } finally {
+    versionsBusy.value = false
+  }
+}
+
+watch(
+  () => [wb.value?.is_draft, wb.value?.draft_id] as const,
+  () => {
+    if (!hasActiveDraft.value && versionSource.value === 'draft') versionSource.value = 'formal'
+  },
+)
 
 // --- item actions: copy/paste, precise time, trim, cross-track move, ripple delete --------
 
@@ -4424,6 +4652,7 @@ function closeSheet() {
   sheetDragPointerId = null
   if (activeSheet.value === 'recording') cleanupRecordingOnClose()
   else if (activeSheet.value === 'tts') cleanupTtsOnClose()
+  else if (activeSheet.value === 'versions') versionConfirm.value = null
   activeSheet.value = null
   actionError.value = ''
   if (previewAttached.value) refreshPreviewRectSoon()
@@ -5882,6 +6111,7 @@ onBeforeUnmount(() => {
           >粘贴到播放头</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_undo" @click="applyOp('undo')">撤销{{ wb.undo_count ? `(${wb.undo_count})` : '' }}</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_redo" @click="applyOp('redo')">重做{{ wb.redo_count ? `(${wb.redo_count})` : '' }}</button>
+          <button type="button" class="wb-tool-btn" @click="openVersionsSheet">版本</button>
         </template>
         <template v-else-if="selectedItem.kind === 'text'">
           <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openTextEdit(selectedItem)">编辑文字</button>
@@ -7625,6 +7855,164 @@ onBeforeUnmount(() => {
                           <button type="button" class="wb-mini-btn" @click="cancelEditMarker">取消</button>
                         </div>
                       </div>
+                    </div>
+                  </div>
+                </div>
+              </template>
+
+              <template v-else-if="activeSheet === 'versions'">
+                <p class="wb-sheet-note">
+                  当前工作状态：<span class="wb-badge wb-version-badge" :class="{ 'is-draft': hasActiveDraft }">{{ hasActiveDraft ? '草稿' : '正式' }}</span>
+                  · {{ hasActiveDraft ? '恢复会写入当前草稿（正式时间线不变）' : '恢复会覆盖正式时间线（旧正式自动备份）' }}
+                </p>
+                <p v-if="!canEditNow" class="wb-sheet-note wb-sheet-warn">{{ lockMessage || '当前已锁定，暂不能创建、恢复或删除快照' }}</p>
+                <p v-if="versionsError" class="wb-sheet-error is-sticky">{{ versionsError }}</p>
+
+                <div v-if="versionConfirm" class="wb-version-confirm">
+                  <template v-if="versionConfirm.mode === 'restore'">
+                    <div class="wb-version-confirm-title">确认恢复{{ versionConfirm.kind === 'version' ? '版本' : '检查点' }}？</div>
+                    <div class="wb-version-confirm-row"><span>名称</span><strong>{{ versionConfirm.name }}</strong></div>
+                    <div class="wb-version-confirm-row"><span>类型</span><span>{{ versionConfirm.kind === 'version' ? '版本' : '检查点' }}</span></div>
+                    <div class="wb-version-confirm-row"><span>来源</span><span>{{ snapshotSourceLabel(versionConfirm.source) }}</span></div>
+                    <div class="wb-version-confirm-row"><span>创建时间</span><span>{{ formatVersionTime(versionConfirm.createdAt) }}</span></div>
+                    <div class="wb-version-confirm-row"><span>快照 revision</span><span>{{ versionConfirm.revision ?? '—' }}</span></div>
+                    <p class="wb-version-confirm-text">
+                      {{ hasActiveDraft
+                        ? '恢复会用该快照覆盖当前草稿并清空草稿的撤销/重做历史；正式时间线不受影响。恢复前会自动把当前状态保存为检查点，可在检查点列表恢复。'
+                        : '恢复会用该快照覆盖当前正式时间线并清空相关历史；旧正式文档会备份到 revisions。恢复前会自动把当前状态保存为检查点，可在检查点列表恢复。' }}
+                    </p>
+                    <div class="wb-sheet-actions">
+                      <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || versionsBusy" @click="confirmVersionAction">确认恢复</button>
+                      <button type="button" class="wb-mini-btn" @click="cancelVersionConfirm">取消</button>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div class="wb-version-confirm-title">删除这个{{ versionConfirm.kind === 'version' ? '版本' : '检查点' }}？</div>
+                    <p class="wb-version-confirm-text">仅移除快照文件与记录，当前时间线不受影响。</p>
+                    <div class="wb-sheet-actions">
+                      <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow || versionsBusy" @click="confirmVersionAction">确认删除</button>
+                      <button type="button" class="wb-mini-btn" @click="cancelVersionConfirm">取消</button>
+                    </div>
+                  </template>
+                </div>
+
+                <div class="wb-style-section">
+                  <div class="wb-style-section-title">快照来源</div>
+                  <div class="wb-version-source-row">
+                    <template v-if="hasActiveDraft">
+                      <button
+                        type="button"
+                        class="wb-version-source-btn"
+                        :class="{ 'is-active': versionSource === 'draft' }"
+                        :disabled="!canEditNow || versionsBusy"
+                        @click="versionSource = 'draft'"
+                      >当前草稿</button>
+                      <button
+                        type="button"
+                        class="wb-version-source-btn"
+                        :class="{ 'is-active': versionSource === 'formal' }"
+                        :disabled="!canEditNow || versionsBusy"
+                        @click="versionSource = 'formal'"
+                      >正式时间线</button>
+                    </template>
+                    <span v-else class="wb-version-source-static">正式时间线</span>
+                  </div>
+                  <p class="wb-sheet-note">
+                    这是创建版本/检查点时的快照来源：当前将保存「{{ activeSnapshotSource() === 'draft' ? '当前草稿' : '正式时间线' }}」。
+                  </p>
+                </div>
+
+                <div class="wb-style-section">
+                  <div class="wb-style-section-title">创建版本</div>
+                  <label class="wb-field-label">版本名称</label>
+                  <input
+                    v-model="versionName"
+                    class="wb-input"
+                    type="text"
+                    maxlength="120"
+                    placeholder="版本名，比如：粗剪 v1"
+                    :disabled="!canEditNow || versionsBusy"
+                  />
+                  <label class="wb-field-label">描述（可选）</label>
+                  <input
+                    v-model="versionDescription"
+                    class="wb-input"
+                    type="text"
+                    maxlength="200"
+                    placeholder="备注这个版本的内容"
+                    :disabled="!canEditNow || versionsBusy"
+                  />
+                  <div class="wb-sheet-actions">
+                    <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || versionsBusy" @click="createVersionFromPanel">创建版本</button>
+                  </div>
+                </div>
+
+                <div class="wb-style-section">
+                  <div class="wb-style-section-title">版本（{{ versions.length }}）</div>
+                  <p v-if="versionsLoading && !versions.length" class="wb-sheet-empty">加载中…</p>
+                  <p v-else-if="!versions.length" class="wb-sheet-empty">还没有命名版本。先保存一个粗剪版本。</p>
+                  <div v-else class="wb-version-list">
+                    <div v-for="entry in versions" :key="entry.id" class="wb-version-row">
+                      <div class="wb-version-row-head">
+                        <strong class="wb-version-name">{{ entry.name }}</strong>
+                        <span class="wb-badge wb-version-badge" :class="{ 'is-draft': entry.source === 'draft' }">{{ snapshotSourceLabel(entry.source) }}</span>
+                      </div>
+                      <p class="wb-version-meta">版本 {{ entry.revision }} · {{ formatVersionTime(entry.created_at) }}</p>
+                      <p v-if="entry.description" class="wb-version-desc">{{ entry.description }}</p>
+                      <div class="wb-version-actions">
+                        <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || versionsBusy" @click="askVersionRestore(entry)">恢复</button>
+                        <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow || versionsBusy" @click="askVersionDelete(entry)">删除</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="wb-style-section">
+                  <div class="wb-style-section-title">检查点（{{ checkpoints.length }}）</div>
+                  <label class="wb-field-label">检查点名称（可选，留空自动命名）</label>
+                  <input
+                    v-model="checkpointName"
+                    class="wb-input"
+                    type="text"
+                    maxlength="120"
+                    placeholder="检查点名，比如：AI 改稿前"
+                    :disabled="!canEditNow || versionsBusy"
+                  />
+                  <div class="wb-sheet-actions">
+                    <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || versionsBusy" @click="createCheckpointFromPanel">创建检查点</button>
+                  </div>
+                  <p class="wb-sheet-note">检查点 7 天后自动过期，每个会话最多保留 20 个。</p>
+                  <p v-if="!checkpoints.length" class="wb-sheet-empty">还没有检查点。</p>
+                  <div v-else class="wb-version-list">
+                    <div v-for="entry in checkpoints" :key="entry.id" class="wb-version-row">
+                      <div class="wb-version-row-head">
+                        <strong class="wb-version-name">{{ entry.name }}</strong>
+                        <span class="wb-badge wb-version-badge" :class="{ 'is-draft': entry.source === 'draft' }">{{ snapshotSourceLabel(entry.source) }}</span>
+                        <span v-if="entry.reason === 'pre_restore'" class="wb-badge wb-version-badge is-auto">恢复前自动</span>
+                      </div>
+                      <p class="wb-version-meta">{{ formatVersionTime(entry.created_at) }}</p>
+                      <p v-if="entry.expires_at" class="wb-version-meta">过期：{{ formatVersionTime(entry.expires_at) }}</p>
+                      <div class="wb-version-actions">
+                        <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || versionsBusy" @click="askCheckpointRestore(entry)">恢复</button>
+                        <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow || versionsBusy" @click="askCheckpointDelete(entry)">删除</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="wb-style-section">
+                  <div class="wb-version-section-head">
+                    <div class="wb-style-section-title">最近变更</div>
+                    <button type="button" class="wb-mini-btn" :disabled="versionsLoading || versionsBusy" @click="loadVersionPanel">刷新</button>
+                  </div>
+                  <p v-if="!recentChanges.length" class="wb-sheet-empty">还没有变更记录。</p>
+                  <div v-else class="wb-change-list">
+                    <div v-for="change in recentChanges" :key="change.revision" class="wb-change-row">
+                      <div class="wb-change-main">
+                        <span class="wb-change-summary">#{{ change.revision }} {{ change.summary }}</span>
+                        <span class="wb-badge wb-version-badge" :class="{ 'is-draft': change.scope === 'draft' }">{{ snapshotSourceLabel(change.scope) }}</span>
+                      </div>
+                      <p class="wb-version-meta">{{ change.actor || 'user' }} · {{ formatVersionTime(change.at) }}</p>
                     </div>
                   </div>
                 </div>
@@ -10324,6 +10712,213 @@ onBeforeUnmount(() => {
   font-size: 11px;
 }
 
+
+/* P17 versions / checkpoints sheet */
+.wb-version-badge {
+  font-size: 10px;
+  line-height: 1.35;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #d8d3c8;
+}
+
+.wb-version-badge.is-draft {
+  background: rgba(232, 176, 92, 0.2);
+  color: #f4c87d;
+}
+
+.wb-version-badge.is-auto {
+  background: rgba(120, 160, 255, 0.18);
+  color: #b9cdff;
+}
+
+.wb-version-confirm {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(232, 176, 92, 0.55);
+  background: rgba(232, 176, 92, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wb-version-confirm-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f6d9a8;
+}
+
+.wb-version-confirm-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: #cfc8ba;
+}
+
+.wb-version-confirm-row strong {
+  min-width: 0;
+  color: #f5f1e8;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.wb-version-confirm-text {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #ffe4bb;
+}
+
+.wb-version-confirm .wb-sheet-actions {
+  margin-top: 8px;
+}
+
+.wb-version-confirm .wb-mini-btn {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.wb-version-source-row {
+  display: flex;
+  gap: 6px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.wb-version-source-btn {
+  flex: 1;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cfc8ba;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wb-version-source-btn.is-active {
+  background: rgba(232, 176, 92, 0.18);
+  border-color: rgba(232, 176, 92, 0.6);
+  color: #f4c87d;
+}
+
+.wb-version-source-btn:disabled {
+  opacity: 0.5;
+}
+
+.wb-version-source-static {
+  flex: 1;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: rgba(232, 176, 92, 0.14);
+  color: #f4c87d;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wb-version-list,
+.wb-change-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.wb-version-row,
+.wb-change-row {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.wb-version-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-version-name {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  font-weight: 650;
+  color: #f5f1e8;
+  overflow-wrap: anywhere;
+}
+
+.wb-version-meta {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: #b7b2a8;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-version-desc {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #b7b2a8;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.wb-version-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-version-actions .wb-mini-btn {
+  min-height: 32px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+
+.wb-version-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-version-section-head .wb-style-section-title {
+  margin-bottom: 0;
+}
+
+.wb-version-section-head .wb-mini-btn {
+  min-height: 30px;
+  padding: 0 12px;
+}
+
+.wb-change-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-change-summary {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #f1ece1;
+  overflow-wrap: anywhere;
+}
 
 @media (orientation: landscape) {
   .workbench {

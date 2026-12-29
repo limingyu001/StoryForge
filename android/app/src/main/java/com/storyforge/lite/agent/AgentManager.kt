@@ -11,6 +11,7 @@ import com.storyforge.lite.core.TimeUtil
 import com.storyforge.lite.data.AnalysisRepository
 import com.storyforge.lite.data.ProjectRecord
 import com.storyforge.lite.data.ProjectRepository
+import com.storyforge.lite.editing.ChangeLog
 import com.storyforge.lite.editing.EditingDocumentStore
 import com.storyforge.lite.editing.EditingDocuments
 import com.storyforge.lite.editing.EditingException
@@ -1099,6 +1100,15 @@ class AgentManager(
         val issues = EditingDocuments.validate(draft)
         if (issues.isNotEmpty()) throw AgentValidationException("草稿未通过校验：" + issues.take(3).joinToString("；"))
         val kept = docs.keepDraft(projectId, draftId) ?: throw AgentValidationException("保留草稿失败")
+        ChangeLog(docs.editingDir(projectId)).append(
+            actor = "user",
+            op = "keep_draft",
+            summary = "保留草稿到正式时间线",
+            scope = "formal",
+            docRevision = kept.objVal("meta")?.intVal("revision") ?: 1,
+            sequenceRevision = EditingDocuments.firstSequence(kept)?.intVal("revision"),
+            draftId = draftId,
+        )
         repository.clearSessionDraftRef(projectId, draftId)
         val job = repository.findJobByDraftId(projectId, draftId)
         val artifactId = AgentRead.parseObject(job?.resultJson).strVal("artifact_id")
@@ -1128,6 +1138,17 @@ class AgentManager(
     fun discardDraft(projectId: String, draftId: String): JsonObject {
         ensureStarted()
         val deleted = docs.deleteDraft(projectId, draftId)
+        if (deleted) {
+            ChangeLog(docs.editingDir(projectId)).append(
+                actor = "user",
+                op = "discard_draft",
+                summary = "丢弃草稿，恢复正式时间线",
+                scope = "formal",
+                docRevision = null,
+                sequenceRevision = null,
+                draftId = draftId,
+            )
+        }
         repository.clearSessionDraftRef(projectId, draftId)
         val job = repository.findJobByDraftId(projectId, draftId)
         if (!deleted && job == null) throw AgentNotFoundException("草稿不存在或已失效")
