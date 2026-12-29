@@ -42,6 +42,16 @@ data class RenderJob(
     val startedAt: String?,
     val finishedAt: String?,
     val draftId: String? = null,
+    val quality: String = "standard",
+    val videoBitrateKbps: Int? = null,
+    val fps: Int? = null,
+    val startMs: Int = 0,
+    val endMs: Int? = null,
+    val timelineDurationMs: Int? = null,
+    val coverMode: String? = null,
+    val coverTimeMs: Int? = null,
+    val coverId: String? = null,
+    val coverPath: String? = null,
 )
 
 class RenderJobStore(private val paths: StoryForgePaths) {
@@ -85,6 +95,16 @@ class RenderJobStore(private val paths: StoryForgePaths) {
         put("started_at", job.startedAt?.let { JsonPrimitive(it) } ?: JsonNull)
         put("finished_at", job.finishedAt?.let { JsonPrimitive(it) } ?: JsonNull)
         put("draft_id", job.draftId?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("quality", job.quality)
+        put("video_bitrate_kbps", job.videoBitrateKbps?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("fps", job.fps?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("start_ms", job.startMs)
+        put("end_ms", job.endMs?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("timeline_duration_ms", job.timelineDurationMs?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("cover_mode", job.coverMode?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("cover_time_ms", job.coverTimeMs?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("cover_id", job.coverId?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("cover_path", job.coverPath?.let { JsonPrimitive(it) } ?: JsonNull)
     }
 
     private fun fromJson(obj: JsonObject): RenderJob? {
@@ -116,6 +136,16 @@ class RenderJobStore(private val paths: StoryForgePaths) {
             startedAt = obj.strVal("started_at"),
             finishedAt = obj.strVal("finished_at"),
             draftId = obj.strVal("draft_id"),
+            quality = obj.strVal("quality") ?: "standard",
+            videoBitrateKbps = obj.intVal("video_bitrate_kbps"),
+            fps = obj.intVal("fps"),
+            startMs = obj.intVal("start_ms") ?: 0,
+            endMs = obj.intVal("end_ms"),
+            timelineDurationMs = obj.intVal("timeline_duration_ms"),
+            coverMode = obj.strVal("cover_mode"),
+            coverTimeMs = obj.intVal("cover_time_ms"),
+            coverId = obj.strVal("cover_id"),
+            coverPath = obj.strVal("cover_path"),
         )
     }
 
@@ -133,6 +163,12 @@ class RenderJobStore(private val paths: StoryForgePaths) {
             val obj = json.parseToJsonElement(file.readText(Charsets.UTF_8)) as? JsonObject ?: return null
             fromJson(obj)
         }.getOrNull()
+    }
+
+    fun delete(projectId: String, renderId: String): Boolean = synchronized(this) {
+        val file = jobFile(projectId, renderId) ?: return false
+        if (!file.isFile) return false
+        file.delete()
     }
 
     fun list(projectId: String): List<RenderJob> = synchronized(this) {

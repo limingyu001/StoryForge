@@ -8,8 +8,11 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.AudioEncoderSettings
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.storyforge.lite.analysis.AnalysisForegroundService
 import com.storyforge.lite.core.TimeUtil
 import com.storyforge.lite.data.ProjectRecord
@@ -17,8 +20,14 @@ import com.storyforge.lite.data.ProjectRepository
 import com.storyforge.lite.data.StoryForgePaths
 import com.storyforge.lite.editing.EditingDocumentStore
 import com.storyforge.lite.editing.EditingDocuments
+import com.storyforge.lite.editing.ExportRangeSupport
+import com.storyforge.lite.editing.intVal
+import com.storyforge.lite.editing.objVal
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
 
 class RenderConflictException(message: String) : Exception(message)
 
@@ -57,7 +66,7 @@ class RenderManager(
                 val progress = holder.progress.coerceIn(0, 99)
                 if (progress != job.progress) {
                     store.save(job.copy(progress = progress, message = "导出中 $progress%"))
-                    AnalysisForegroundService.updateHolder(context, HOLDER, "视频导出中", "导出 720p · $progress%", progress)
+                    AnalysisForegroundService.updateHolder(context, HOLDER, "视频导出中", "导出中 · $progress%", progress)
                 }
             }
             if (activeJobId == jobId && !cancelRequested) handler?.postDelayed(this, 600)
@@ -96,6 +105,7 @@ class RenderManager(
         bgmEnabled: Boolean,
         subtitlesEnabled: Boolean,
         draftId: String? = null,
+        options: RenderOptions = RenderOptions(),
     ): RenderJob {
         ensureStarted()
         synchronized(lock) {
@@ -108,6 +118,34 @@ class RenderManager(
             } ?: throw IllegalArgumentException(if (normalizedDraftId != null) "草稿不存在或已失效" else "项目缺少时间线文件")
             val issues = EditingDocuments.validate(docSnapshot)
             if (issues.isNotEmpty()) throw IllegalArgumentException(issues.joinToString("；").take(400))
+            val timelineDurationMs = EditingDocuments.sequenceDurationMs(docSnapshot)
+            val (targetWidth, targetHeight) = CompositionBuilder.targetSize(project)
+            val formatFps = EditingDocuments.firstSequence(docSnapshot)
+                ?.objVal("format")?.intVal("fps")?.takeIf { it in 1..120 } ?: 30
+            val resolved = ExportOptions.resolve(
+                options = options,
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                defaultFps = formatFps,
+                timelineDurationMs = timelineDurationMs,
+            )
+            val cover = resolved.cover
+            if (cover?.mode == "image") {
+                val coverId = cover.coverId ?: ""
+                val coverFile = paths.resolveProjectFile(project.id, "covers/$coverId.jpg")
+                if (coverFile == null || !coverFile.isFile) {
+                    throw RenderOptionsException("封面图片不存在，请重新上传")
+                }
+            }
+            val docForBuild = if (resolved.startMs == 0 && resolved.endMs >= timelineDurationMs) {
+                docSnapshot
+            } else {
+                try {
+                    ExportRangeSupport.sliceDocument(docSnapshot, resolved.startMs, resolved.endMs)
+                } catch (e: IllegalArgumentException) {
+                    throw RenderOptionsException(e.message ?: "导出区间无效")
+                }
+            }
             val now = TimeUtil.nowIso()
             val job = RenderJob(
                 id = store.newJobId(),
@@ -120,8 +158,8 @@ class RenderManager(
                 outputPath = null,
                 fileSizeBytes = null,
                 durationMs = null,
-                width = null,
-                height = null,
+                width = resolved.width,
+                height = resolved.height,
                 videoMimeType = null,
                 audioMimeType = null,
                 videoEncoder = null,
@@ -133,14 +171,50 @@ class RenderManager(
                 startedAt = null,
                 finishedAt = null,
                 draftId = normalizedDraftId,
+                quality = resolved.quality,
+                videoBitrateKbps = resolved.videoBitrateKbps,
+                fps = resolved.fps,
+                startMs = resolved.startMs,
+                endMs = resolved.endMs,
+                timelineDurationMs = timelineDurationMs,
+                coverMode = cover?.mode,
+                coverTimeMs = cover?.timeMs,
+                coverId = cover?.coverId,
+                coverPath = null,
             )
             store.save(job)
             activeJobId = job.id
             activeProjectId = project.id
             cancelRequested = false
-            handler?.post { executeRender(project.id, job.id, bgmEnabled, subtitlesEnabled, docSnapshot) }
+            handler?.post { executeRender(project.id, job.id, bgmEnabled, subtitlesEnabled, docForBuild, resolved) }
             return job
         }
+    }
+
+    /** Removes a finished job plus its output video and generated cover. Active jobs are rejected. */
+    fun deleteRender(projectId: String, renderId: String): Boolean {
+        ensureStarted()
+        synchronized(lock) {
+            val job = store.get(projectId, renderId) ?: return false
+            if (job.status == "queued" || job.status == "running" || activeJobId == renderId) {
+                throw RenderConflictException("导出进行中，无法删除")
+            }
+            job.outputPath?.let { rel ->
+                paths.resolveProjectFile(projectId, rel)?.takeIf { it.isFile }?.let { runCatching { it.delete() } }
+            }
+            job.coverPath?.let { rel ->
+                paths.resolveProjectFile(projectId, rel)?.takeIf { it.isFile }?.let { runCatching { it.delete() } }
+            }
+            return store.delete(projectId, renderId)
+        }
+    }
+
+    /** Resolves the finished MP4 for native share/save actions. */
+    fun renderFilePath(projectId: String, renderId: String): File? {
+        ensureStarted()
+        val job = store.get(projectId, renderId) ?: return null
+        if (job.status != "succeeded") return null
+        return job.outputPath?.let { paths.resolveProjectFile(projectId, it) }?.takeIf { it.isFile }
     }
 
     fun cancelRender(projectId: String, renderId: String): RenderJob? {
@@ -180,6 +254,7 @@ class RenderManager(
         bgmEnabled: Boolean,
         subtitlesEnabled: Boolean,
         docSnapshot: JsonObject,
+        resolved: ResolvedRenderOptions,
     ) {
         val base = store.get(projectId, jobId)
         if (base == null) {
@@ -217,18 +292,46 @@ class RenderManager(
             return
         }
         val built = try {
-            CompositionBuilder.buildProjectComposition(paths, assets, project, doc, bgmEnabled, subtitlesEnabled, renderTransitions = true)
+            CompositionBuilder.buildProjectComposition(
+                paths = paths,
+                assets = assets,
+                project = project,
+                doc = doc,
+                bgmEnabled = bgmEnabled,
+                subtitlesEnabled = subtitlesEnabled,
+                renderTransitions = true,
+                outputWidth = resolved.width,
+                outputHeight = resolved.height,
+            )
         } catch (e: Exception) {
             failLocal(projectId, job, "RENDER_TIMELINE_INVALID", e.message ?: "时间线无法生成合成")
             return
         }
         job = job.copy(width = built.width, height = built.height, warnings = built.warnings, message = "导出中…", progress = 1)
         store.save(job)
-        AnalysisForegroundService.updateHolder(context, HOLDER, "视频导出中", "导出 720p · 1%", 1)
+        AnalysisForegroundService.updateHolder(context, HOLDER, "视频导出中", "导出中 · 1%", 1)
+        val encoderFactory = try {
+            DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setBitrate(resolved.videoBitrateKbps * 1000)
+                        .build(),
+                )
+                .setRequestedAudioEncoderSettings(
+                    AudioEncoderSettings.Builder()
+                        .setBitrate(ExportOptions.AUDIO_BITRATE_KBPS * 1000)
+                        .build(),
+                )
+                .build()
+        } catch (e: Exception) {
+            failLocal(projectId, job, "RENDER_ENGINE_INIT_FAILED", e.message ?: "编码器配置失败")
+            return
+        }
         val transformer = try {
             Transformer.Builder(context)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         if (cancelRequested) finishCancelled(projectId, jobId) else finishSuccess(projectId, jobId, exportResult)
@@ -251,7 +354,7 @@ class RenderManager(
             return
         }
         handler?.postDelayed(progressRunnable, 600)
-        Log.i(TAG, "Render started job=$jobId project=$projectId size=${built.width}x${built.height} clips=${built.clipCount} subtitles=${built.subtitleCount} bgm=$bgmEnabled")
+        Log.i(TAG, "Render started job=$jobId project=$projectId size=${built.width}x${built.height} fps=${resolved.fps} bitrate=${resolved.videoBitrateKbps} range=${resolved.startMs}-${resolved.endMs} quality=${resolved.quality} clips=${built.clipCount} subtitles=${built.subtitleCount} bgm=$bgmEnabled cover=${resolved.cover?.mode}")
     }
 
     private fun cleanupActive(jobId: String) {
@@ -272,6 +375,41 @@ class RenderManager(
             return
         }
         val outputFile = job.outputPath?.let { paths.resolveProjectFile(projectId, it) }
+        var warnings = job.warnings
+        val coverWidth = result.width.takeIf { it > 0 } ?: job.width ?: 1280
+        val coverHeight = result.height.takeIf { it > 0 } ?: job.height ?: 720
+        var coverPath: String? = job.coverPath
+        if (job.coverMode != null && outputFile != null && outputFile.isFile) {
+            val coverRel = "covers/${jobId}_cover.jpg"
+            try {
+                val coverBytes = when (job.coverMode) {
+                    "image" -> {
+                        val source = jobsCoverSource(projectId, job)
+                        CoverGenerator.fitCover(source, coverWidth, coverHeight)
+                    }
+                    else -> {
+                        val rate = result.durationMs.takeIf { it > 0 } ?: (job.endMs?.minus(job.startMs) ?: 0).toLong()
+                        val maxAbs = (job.endMs ?: Int.MAX_VALUE) - 1
+                        val clampedAbs = if (job.endMs != null) {
+                            max(job.startMs, min(job.coverTimeMs ?: 0, maxAbs.coerceAtLeast(job.startMs)))
+                        } else {
+                            max(0, job.coverTimeMs ?: 0)
+                        }
+                        var offsetMs = max(0, clampedAbs - job.startMs).toLong()
+                        if (rate > 0) offsetMs = min(offsetMs, max(0, rate - 1))
+                        CoverGenerator.generateFrameCover(outputFile, offsetMs, coverWidth, coverHeight)
+                    }
+                }
+                val target = paths.resolveProjectFile(projectId, coverRel)
+                if (target == null) throw CoverImageException("无法解析封面路径")
+                CoverGenerator.writeCover(target, coverBytes)
+                coverPath = coverRel
+            } catch (e: Exception) {
+                val message = "封面生成失败：" + (e.message ?: "未知错误")
+                warnings = warnings + message
+                Log.w(TAG, "Cover generation failed job=$jobId: $message")
+            }
+        }
         val updated = job.copy(
             status = "succeeded",
             progress = 100,
@@ -286,11 +424,21 @@ class RenderManager(
             audioEncoder = result.audioEncoderName,
             error = null,
             errorCode = null,
+            warnings = warnings,
+            coverPath = coverPath,
             finishedAt = TimeUtil.nowIso(),
         )
         store.save(updated)
-        Log.i(TAG, "Render succeeded job=$jobId size=${updated.fileSizeBytes} ${updated.width}x${updated.height} duration=${updated.durationMs} v=${updated.videoEncoder} a=${updated.audioEncoder}")
+        Log.i(TAG, "Render succeeded job=$jobId size=${updated.fileSizeBytes} ${updated.width}x${updated.height} duration=${updated.durationMs} bitrate=${job.videoBitrateKbps} cover=${updated.coverPath} v=${updated.videoEncoder} a=${updated.audioEncoder}")
         cleanupActive(jobId)
+    }
+
+    private fun jobsCoverSource(projectId: String, job: RenderJob): ByteArray {
+        val coverId = job.coverId ?: throw CoverImageException("缺少封面图片编号")
+        val file = paths.resolveProjectFile(projectId, "covers/$coverId.jpg")
+            ?: throw CoverImageException("封面图片不存在，请重新上传")
+        if (!file.isFile) throw CoverImageException("封面图片不存在，请重新上传")
+        return CoverGenerator.normalizeFile(file)
     }
 
     private fun finishFailure(projectId: String, jobId: String, exception: ExportException) {
@@ -336,6 +484,9 @@ class RenderManager(
 
     private fun deletePartial(projectId: String, job: RenderJob) {
         job.outputPath?.let { rel ->
+            paths.resolveProjectFile(projectId, rel)?.takeIf { it.isFile }?.let { file -> runCatching { file.delete() } }
+        }
+        job.coverPath?.let { rel ->
             paths.resolveProjectFile(projectId, rel)?.takeIf { it.isFile }?.let { file -> runCatching { file.delete() } }
         }
     }

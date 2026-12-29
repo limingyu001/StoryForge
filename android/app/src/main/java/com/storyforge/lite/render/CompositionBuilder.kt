@@ -173,8 +173,12 @@ object CompositionBuilder {
         bgmEnabled: Boolean,
         subtitlesEnabled: Boolean,
         renderTransitions: Boolean = false,
+        outputWidth: Int? = null,
+        outputHeight: Int? = null,
     ): BuiltComposition {
-        val (width, height) = targetSize(project)
+        val target = targetSize(project)
+        val width = outputWidth?.takeIf { it >= 16 } ?: target.first
+        val height = outputHeight?.takeIf { it >= 16 } ?: target.second
         val warnings = ArrayList<String>()
         val assetList = (doc.objVal("assets")?.arrVal("items") ?: JsonArray(emptyList()))
             .mapNotNull { it as? JsonObject }

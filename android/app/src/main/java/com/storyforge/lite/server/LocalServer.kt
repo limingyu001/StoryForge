@@ -16,13 +16,18 @@ import com.storyforge.lite.core.TextSafety
 import com.storyforge.lite.editing.boolVal
 import com.storyforge.lite.editing.intVal
 import com.storyforge.lite.editing.EditingException
+import com.storyforge.lite.editing.EditingIds
 import com.storyforge.lite.editing.WorkbenchLockedException
 import com.storyforge.lite.editing.WorkbenchNotFoundException
 import com.storyforge.lite.media.WaveformResult
 import com.storyforge.lite.editing.objVal
 import com.storyforge.lite.editing.strVal
+import com.storyforge.lite.render.CoverGenerator
+import com.storyforge.lite.render.CoverImageException
+import com.storyforge.lite.render.ExportOptions
 import com.storyforge.lite.render.RenderConflictException
 import com.storyforge.lite.render.RenderJob
+import com.storyforge.lite.render.RenderOptionsException
 import com.storyforge.lite.data.MediaRecord
 import com.storyforge.lite.data.ProjectRecord
 import com.storyforge.lite.data.ProjectView
@@ -788,17 +793,113 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                     val bgm = body.boolVal("bgm") ?: true
                     val subtitles = body.boolVal("subtitles") ?: true
                     val draftId = body.strVal("draft_id")?.takeIf { it.isNotBlank() }
+                    val options = try {
+                        ExportOptions.parse(body)
+                    } catch (error: RenderOptionsException) {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "RENDER_OPTIONS_INVALID", error.message ?: "导出参数非法")
+                        return@post
+                    }
                     try {
-                        val job = withContext(Dispatchers.IO) { container.renderManager.startRender(project, bgm, subtitles, draftId) }
+                        val job = withContext(Dispatchers.IO) {
+                            container.renderManager.startRender(project, bgm, subtitles, draftId, options)
+                        }
                         call.respondJson(renderJobJson(job), HttpStatusCode.Accepted)
                     } catch (error: RenderConflictException) {
                         call.respondError(HttpStatusCode.Conflict, "RENDER_ACTIVE", error.message ?: "已有导出任务在进行")
+                    } catch (error: RenderOptionsException) {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "RENDER_OPTIONS_INVALID", error.message ?: "导出参数非法")
                     } catch (error: IllegalArgumentException) {
                         call.respondError(HttpStatusCode.UnprocessableEntity, "RENDER_TIMELINE_INVALID", error.message ?: "时间线校验失败")
                     } catch (error: Exception) {
                         Log.e(TAG, "Start render failed", error)
                         call.respondError(HttpStatusCode.InternalServerError, "RENDER_START_FAILED", "启动导出失败，请重试")
                     }
+                }
+
+                post("/{projectId}/renders/covers") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val project = withContext(Dispatchers.IO) { container.projects.getProject(projectId) }
+                    if (project == null) {
+                        call.respondError(HttpStatusCode.NotFound, "PROJECT_NOT_FOUND", "项目不存在")
+                        return@post
+                    }
+                    val bytes = when (val outcome = receiveCoverUpload(call)) {
+                        is CoverUploadOutcome.Success -> outcome.bytes
+                        is CoverUploadOutcome.Failure -> {
+                            call.respondError(outcome.status, outcome.code, outcome.message)
+                            return@post
+                        }
+                    }
+                    val saved = withContext(Dispatchers.IO) { saveNormalizedCover(container, projectId, bytes) }
+                    when (saved) {
+                        is CoverSaveOutcome.Success -> call.respondJson(buildJsonObject {
+                            put("cover_id", saved.coverId)
+                        }, HttpStatusCode.Created)
+                        is CoverSaveOutcome.Failure -> call.respondError(saved.status, saved.code, saved.message)
+                    }
+                }
+
+                post("/{projectId}/renders/covers/from-asset") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val body = call.parseJsonBody() ?: JsonObject(emptyMap())
+                    val project = withContext(Dispatchers.IO) { container.projects.getProject(projectId) }
+                    if (project == null) {
+                        call.respondError(HttpStatusCode.NotFound, "PROJECT_NOT_FOUND", "项目不存在")
+                        return@post
+                    }
+                    val assetId = body.strVal("asset_id")?.trim().orEmpty()
+                    if (assetId.isEmpty()) {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "COVER_INVALID", "缺少素材编号")
+                        return@post
+                    }
+                    val prepared = withContext(Dispatchers.IO) {
+                        val asset = container.workbenchEditing.resolveAsset(projectId, assetId) ?: return@withContext null
+                        val file = container.workbenchEditing.resolveAssetFile(projectId, asset) ?: return@withContext null
+                        asset.strVal("type") to file
+                    }
+                    if (prepared == null) {
+                        call.respondError(HttpStatusCode.NotFound, "ASSET_NOT_FOUND", "素材不存在或文件缺失")
+                        return@post
+                    }
+                    if (prepared.first != "image") {
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "COVER_INVALID", "只能选择图片素材作为封面")
+                        return@post
+                    }
+                    val bytes = withContext(Dispatchers.IO) {
+                        runCatching { CoverGenerator.normalizeFile(prepared.second) }
+                    }
+                    val normalizedBytes = bytes.getOrElse { error ->
+                        val message = (error as? CoverImageException)?.message ?: "无法识别封面图片，请使用 JPG、PNG 或 WebP"
+                        call.respondError(HttpStatusCode.UnprocessableEntity, "COVER_INVALID", message)
+                        return@post
+                    }
+                    val saved = withContext(Dispatchers.IO) { saveNormalizedCover(container, projectId, normalizedBytes) }
+                    when (saved) {
+                        is CoverSaveOutcome.Success -> call.respondJson(buildJsonObject {
+                            put("cover_id", saved.coverId)
+                        }, HttpStatusCode.Created)
+                        is CoverSaveOutcome.Failure -> call.respondError(saved.status, saved.code, saved.message)
+                    }
+                }
+
+                get("/{projectId}/renders/covers/{coverId}/file") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val coverId = call.parameters["coverId"].orEmpty()
+                    if (!ExportOptions.COVER_ID_PATTERN.matches(coverId)) {
+                        call.respondError(HttpStatusCode.NotFound, "COVER_NOT_FOUND", "封面图片不存在")
+                        return@get
+                    }
+                    val file = withContext(Dispatchers.IO) {
+                        container.paths.resolveProjectFile(projectId, "covers/$coverId.jpg")?.takeIf { it.isFile }
+                    }
+                    if (file == null) {
+                        call.respondError(HttpStatusCode.NotFound, "COVER_NOT_FOUND", "封面图片不存在")
+                        return@get
+                    }
+                    call.respondMediaFile(file, ContentType.parse("image/jpeg"))
                 }
 
                 get("/{projectId}/renders") {
@@ -835,6 +936,46 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                         return@post
                     }
                     call.respondJson(renderJobJson(job))
+                }
+
+                get("/{projectId}/renders/{renderId}/cover") {
+                    if (!call.authorize(token)) return@get
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val renderId = call.parameters["renderId"].orEmpty()
+                    val job = withContext(Dispatchers.IO) { container.renderManager.getRender(projectId, renderId) }
+                    if (job == null) {
+                        call.respondError(HttpStatusCode.NotFound, "RENDER_NOT_FOUND", "导出任务不存在")
+                        return@get
+                    }
+                    val coverPath = job.coverPath
+                    if (coverPath == null) {
+                        call.respondError(HttpStatusCode.NotFound, "RENDER_COVER_MISSING", "封面尚未生成")
+                        return@get
+                    }
+                    val file = withContext(Dispatchers.IO) {
+                        container.paths.resolveProjectFile(projectId, coverPath)?.takeIf { it.isFile }
+                    }
+                    if (file == null) {
+                        call.respondError(HttpStatusCode.NotFound, "RENDER_COVER_MISSING", "封面文件不存在")
+                        return@get
+                    }
+                    call.respondMediaFile(file, ContentType.parse("image/jpeg"))
+                }
+
+                delete("/{projectId}/renders/{renderId}") {
+                    if (!call.authorize(token)) return@delete
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val renderId = call.parameters["renderId"].orEmpty()
+                    try {
+                        val deleted = withContext(Dispatchers.IO) { container.renderManager.deleteRender(projectId, renderId) }
+                        if (!deleted) {
+                            call.respondError(HttpStatusCode.NotFound, "RENDER_NOT_FOUND", "导出任务不存在")
+                            return@delete
+                        }
+                        call.respond(HttpStatusCode.NoContent)
+                    } catch (error: RenderConflictException) {
+                        call.respondError(HttpStatusCode.Conflict, "RENDER_ACTIVE", error.message ?: "导出进行中，无法删除")
+                    }
                 }
 
                 get("/{projectId}/renders/{renderId}/file") {
@@ -1085,6 +1226,81 @@ private fun isClientDisconnect(cause: Throwable): Boolean {
 private sealed interface UploadOutcome {
     data class Success(val media: MediaRecord) : UploadOutcome
     data class Failure(val status: HttpStatusCode, val code: String, val message: String) : UploadOutcome
+}
+
+private sealed interface CoverUploadOutcome {
+    data class Success(val bytes: ByteArray) : CoverUploadOutcome
+    data class Failure(val status: HttpStatusCode, val code: String, val message: String) : CoverUploadOutcome
+}
+
+private sealed interface CoverSaveOutcome {
+    data class Success(val coverId: String) : CoverSaveOutcome
+    data class Failure(val status: HttpStatusCode, val code: String, val message: String) : CoverSaveOutcome
+}
+
+private suspend fun receiveCoverUpload(call: ApplicationCall): CoverUploadOutcome {
+    val multipart = try {
+        call.receiveMultipart(formFieldLimit = CoverGenerator.MAX_UPLOAD_BYTES + 4L * 1024L * 1024L)
+    } catch (error: Exception) {
+        Log.w(TAG, "receiveMultipart (cover) failed: " + (error.message ?: error.javaClass.simpleName))
+        return CoverUploadOutcome.Failure(HttpStatusCode.BadRequest, "INVALID_UPLOAD", "上传请求格式不正确")
+    }
+    try {
+        while (true) {
+            val part = multipart.readPart() ?: break
+            try {
+                if (part is PartData.FileItem) {
+                    val bytes = part.provider().toInputStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        val out = java.io.ByteArrayOutputStream()
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            total += read
+                            if (total > CoverGenerator.MAX_UPLOAD_BYTES) {
+                                return CoverUploadOutcome.Failure(
+                                    HttpStatusCode.PayloadTooLarge,
+                                    "COVER_TOO_LARGE",
+                                    "封面图片不能超过 32 MB",
+                                )
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                        out.toByteArray()
+                    }
+                    return CoverUploadOutcome.Success(bytes)
+                }
+            } finally {
+                part.dispose()
+            }
+        }
+    } catch (error: Exception) {
+        Log.w(TAG, "Cover upload failed: " + (error.message ?: error.javaClass.simpleName))
+        return CoverUploadOutcome.Failure(HttpStatusCode.BadRequest, "INVALID_UPLOAD", "上传请求格式不正确")
+    }
+    return CoverUploadOutcome.Failure(HttpStatusCode.BadRequest, "NO_FILE", "未收到封面图片")
+}
+
+private fun saveNormalizedCover(container: AppContainer, projectId: String, rawBytes: ByteArray): CoverSaveOutcome {
+    val normalized = try {
+        CoverGenerator.normalizeSource(rawBytes)
+    } catch (error: CoverImageException) {
+        return CoverSaveOutcome.Failure(HttpStatusCode.UnprocessableEntity, "COVER_INVALID", error.message ?: "封面图片无效")
+    } catch (error: Exception) {
+        return CoverSaveOutcome.Failure(HttpStatusCode.UnprocessableEntity, "COVER_INVALID", "无法识别封面图片，请使用 JPG、PNG 或 WebP")
+    }
+    val coverId = EditingIds.random("cvr_")
+    val destination = container.paths.resolveProjectFile(projectId, "covers/$coverId.jpg")
+        ?: return CoverSaveOutcome.Failure(HttpStatusCode.InternalServerError, "COVER_SAVE_FAILED", "无法保存封面图片")
+    return try {
+        CoverGenerator.writeCover(destination, normalized)
+        CoverSaveOutcome.Success(coverId)
+    } catch (error: Exception) {
+        Log.e(TAG, "Save cover failed", error)
+        CoverSaveOutcome.Failure(HttpStatusCode.InternalServerError, "COVER_SAVE_FAILED", "保存封面图片失败")
+    }
 }
 
 private class UploadTooLargeException : Exception()
@@ -1423,6 +1639,30 @@ private fun renderJobJson(job: RenderJob): JsonObject = buildJsonObject {
     } else {
         put("file_url", JsonNull)
     }
+    put("quality", job.quality)
+    put("video_bitrate_kbps", job.videoBitrateKbps?.let { JsonPrimitive(it) } ?: JsonNull)
+    put("fps", job.fps?.let { JsonPrimitive(it) } ?: JsonNull)
+    put("start_ms", job.startMs)
+    put("end_ms", job.endMs?.let { JsonPrimitive(it) } ?: JsonNull)
+    put("timeline_duration_ms", job.timelineDurationMs?.let { JsonPrimitive(it) } ?: JsonNull)
+    put("cover_mode", job.coverMode?.let { JsonPrimitive(it) } ?: JsonNull)
+    put("cover_path", job.coverPath?.let { JsonPrimitive(it) } ?: JsonNull)
+    if (job.coverPath != null) {
+        put("cover_url", JsonPrimitive("/api/projects/" + job.projectId + "/renders/" + job.id + "/cover"))
+    } else {
+        put("cover_url", JsonNull)
+    }
+    val estimateDurationMs: Long = job.durationMs
+        ?: ((job.endMs ?: job.timelineDurationMs ?: 0) - job.startMs).coerceAtLeast(0).toLong()
+    val estimateBitrate = job.videoBitrateKbps ?: 0
+    put(
+        "estimated_size_bytes",
+        if (estimateBitrate > 0 && estimateDurationMs > 0) {
+            JsonPrimitive(ExportOptions.estimateSizeBytes(estimateDurationMs.toInt(), estimateBitrate))
+        } else {
+            JsonNull
+        },
+    )
     put("file_size_bytes", job.fileSizeBytes?.let { JsonPrimitive(it) } ?: JsonNull)
     put("duration_ms", job.durationMs?.let { JsonPrimitive(it) } ?: JsonNull)
     put("width", job.width?.let { JsonPrimitive(it) } ?: JsonNull)

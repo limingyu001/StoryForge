@@ -8,6 +8,16 @@ import { useProjectStore } from '@/stores/projects'
 import { getMobileSettings, type MobileModelSettings } from '../api'
 import WaveformCanvas from '../components/WaveformCanvas.vue'
 import {
+  AUDIO_BITRATE_KBPS,
+  EXPORT_BITRATE_PRESETS,
+  EXPORT_QUALITY_OPTIONS,
+  clampExportRange,
+  estimateExportBytes,
+  formatMbps,
+  resolveVideoBitrateKbps,
+  type ExportQuality,
+} from '../exportOptions'
+import {
   BASE_SPEED_MAX,
   BASE_SPEED_MIN,
   SPEED_EASING_LABELS,
@@ -365,6 +375,16 @@ interface RenderJob {
   warnings?: string[]
   created_at: string
   finished_at?: string | null
+  quality?: string
+  video_bitrate_kbps?: number | null
+  fps?: number | null
+  start_ms?: number
+  end_ms?: number | null
+  timeline_duration_ms?: number | null
+  cover_mode?: string | null
+  cover_url?: string | null
+  cover_path?: string | null
+  estimated_size_bytes?: number | null
 }
 
 interface TrimState {
@@ -514,8 +534,24 @@ const steps = ref<AgentEvent[]>([])
 const lastSeq = ref(0)
 
 const renderJob = ref<RenderJob | null>(null)
+const renderJobs = ref<RenderJob[]>([])
+const renderHistorySelected = ref<RenderJob | null>(null)
+const deleteRenderBusyId = ref('')
 const renderError = ref('')
 const renderBusy = ref(false)
+const exportQuality = ref<ExportQuality>('standard')
+const exportBitrateMode = ref<'auto' | number>('auto')
+const exportRangeEnabled = ref(false)
+const exportRangeStartSec = ref(0)
+const exportRangeEndSec = ref(0)
+const exportCoverMode = ref<'none' | 'frame' | 'image'>('none')
+const exportCoverFrameMode = ref<'first' | 'playhead'>('first')
+const exportCoverAssetId = ref('')
+const exportCoverId = ref('')
+const exportCoverPreviewUrl = ref('')
+const exportCoverError = ref('')
+const coverUploadBusy = ref(false)
+const coverFileInputRef = ref<HTMLInputElement | null>(null)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let polling = false
@@ -644,15 +680,74 @@ const renderFileUrl = computed(() => {
   if (!job || job.status !== 'succeeded' || !job.file_url) return ''
   return `${job.file_url}?v=${encodeURIComponent(job.finished_at || job.render_id)}`
 })
-const renderStatusLabel = computed(() => {
-  const status = renderJob.value?.status || ''
+function statusLabelOf(status: string): string {
   if (status === 'queued') return '排队中'
   if (status === 'running') return '导出中'
   if (status === 'succeeded') return '导出完成'
   if (status === 'failed') return '导出失败'
   if (status === 'cancelled') return '已取消'
-  return status
+  return status || '未知'
+}
+const renderStatusLabel = computed(() => statusLabelOf(renderJob.value?.status || ''))
+const exportWidth = computed(() =>
+  wb.value?.orientation === 'portrait' || wb.value?.orientation === 'square' ? 720 : 1280,
+)
+const exportHeight = computed(() => (wb.value?.orientation === 'portrait' ? 1280 : 720))
+const exportFps = computed(() => {
+  const fps = Number(wb.value?.sequence?.format?.fps)
+  return Number.isFinite(fps) && fps >= 1 && fps <= 120 ? Math.round(fps) : 30
 })
+const exportBitrateKbps = computed(() =>
+  resolveVideoBitrateKbps(
+    exportQuality.value,
+    exportWidth.value,
+    exportHeight.value,
+    exportFps.value,
+    exportBitrateMode.value === 'auto' ? null : Number(exportBitrateMode.value),
+  ),
+)
+const exportRangeResolved = computed(() =>
+  clampExportRange(
+    Math.round(Number(exportRangeStartSec.value || 0) * 1000),
+    Math.round(Number(exportRangeEndSec.value || 0) * 1000),
+    durationMs.value,
+  ),
+)
+const exportEffectiveStartMs = computed(() =>
+  exportRangeEnabled.value ? exportRangeResolved.value.startMs : 0,
+)
+const exportEffectiveEndMs = computed(() =>
+  exportRangeEnabled.value ? exportRangeResolved.value.endMs : durationMs.value,
+)
+const exportEffectiveDurationMs = computed(() =>
+  Math.max(0, exportEffectiveEndMs.value - exportEffectiveStartMs.value),
+)
+const exportEstimatedBytes = computed(() =>
+  estimateExportBytes(exportEffectiveDurationMs.value, exportBitrateKbps.value),
+)
+const exportRangeValid = computed(
+  () => !exportRangeEnabled.value || exportRangeResolved.value.valid,
+)
+const exportPlayheadMs = computed(() => Math.max(0, Math.round(currentMs.value)))
+const exportCoverTimeMs = computed(() =>
+  exportCoverFrameMode.value === 'playhead' ? exportPlayheadMs.value : 0,
+)
+const exportCoverReady = computed(() => exportCoverMode.value !== 'image' || !!exportCoverId.value)
+const exportQualityLabel = computed(() => (exportQuality.value === 'high' ? '高质量' : '标准'))
+const exportRangeLabel = computed(() => {
+  if (!exportRangeEnabled.value) return '整条'
+  return `${formatClock(exportEffectiveStartMs.value)}–${formatClock(exportEffectiveEndMs.value)}`
+})
+const canStartExport = computed(
+  () =>
+    hasVideoClips.value &&
+    !renderBusy.value &&
+    !renderActive.value &&
+    !editLocked.value &&
+    exportRangeValid.value &&
+    exportEffectiveDurationMs.value > 0 &&
+    exportCoverReady.value,
+)
 const sheetTitle = computed(() => {
   switch (activeSheet.value) {
     case 'ai':
@@ -3683,6 +3778,7 @@ function openSheet(name: Exclude<SheetName, null>) {
       .catch(() => undefined)
   }
   if (name === 'export') {
+    initExportForm()
     void loadRenders()
   }
 }
@@ -3986,6 +4082,20 @@ function startRenderPolling() {
   }, 1000)
 }
 
+function upsertRenderJob(job: RenderJob) {
+  const index = renderJobs.value.findIndex((entry) => entry.render_id === job.render_id)
+  if (index >= 0) renderJobs.value.splice(index, 1, job)
+  else renderJobs.value.unshift(job)
+  renderJobs.value.sort(
+    (a, b) =>
+      (b.created_at || '').localeCompare(a.created_at || '') ||
+      b.render_id.localeCompare(a.render_id),
+  )
+  if (renderHistorySelected.value?.render_id === job.render_id) {
+    renderHistorySelected.value = job
+  }
+}
+
 async function pollRenderOnce() {
   const current = renderJob.value
   if (!current || renderPolling) return
@@ -3993,6 +4103,7 @@ async function pollRenderOnce() {
   try {
     const job = await apiGet<RenderJob>(`/projects/${projectId.value}/renders/${current.render_id}`)
     renderJob.value = job
+    upsertRenderJob(job)
     if (!['queued', 'running'].includes(job.status)) {
       stopRenderPolling()
       if (job.status === 'failed') renderError.value = job.error || '导出失败'
@@ -4011,13 +4122,190 @@ async function pollRenderOnce() {
 async function loadRenders() {
   try {
     const jobs = await apiGet<RenderJob[]>(`/projects/${projectId.value}/renders`)
+    renderJobs.value = jobs
     if (jobs.length) {
       const latest = jobs[0]
       if (!renderJob.value || renderJob.value.render_id !== latest.render_id) renderJob.value = latest
+      if (renderHistorySelected.value) {
+        const refreshed = jobs.find((entry) => entry.render_id === renderHistorySelected.value?.render_id)
+        renderHistorySelected.value = refreshed || null
+      }
       if (['queued', 'running'].includes(latest.status)) startRenderPolling()
+    } else {
+      renderJob.value = null
+      renderHistorySelected.value = null
     }
   } catch {
     // ignore
+  }
+}
+
+function initExportForm() {
+  exportQuality.value = 'standard'
+  exportBitrateMode.value = 'auto'
+  exportRangeEnabled.value = false
+  exportRangeStartSec.value = 0
+  exportRangeEndSec.value = Number((Math.max(0, durationMs.value) / 1000).toFixed(3))
+  exportCoverMode.value = 'none'
+  exportCoverFrameMode.value = 'first'
+  exportCoverAssetId.value = ''
+  exportCoverId.value = ''
+  exportCoverPreviewUrl.value = ''
+  exportCoverError.value = ''
+  renderHistorySelected.value = null
+  renderError.value = ''
+}
+
+function setExportCoverMode(mode: 'none' | 'frame' | 'image', frameMode: 'first' | 'playhead' = 'first') {
+  if (renderActive.value) return
+  exportCoverMode.value = mode
+  if (mode === 'frame') exportCoverFrameMode.value = frameMode
+  if (mode !== 'image') exportCoverPreviewUrl.value = ''
+  exportCoverError.value = ''
+}
+
+function coverUploadUrl(coverId: string): string {
+  return `/api/projects/${encodeURIComponent(projectId.value)}/renders/covers/${encodeURIComponent(coverId)}/file`
+}
+
+function applyCoverId(coverId: string, assetId = '') {
+  exportCoverId.value = coverId
+  exportCoverAssetId.value = assetId
+  exportCoverMode.value = 'image'
+  exportCoverPreviewUrl.value = `${coverUploadUrl(coverId)}?v=${Date.now()}`
+  exportCoverError.value = ''
+}
+
+async function pickProjectCover(asset: WorkbenchAsset) {
+  if (coverUploadBusy.value || renderActive.value) return
+  coverUploadBusy.value = true
+  exportCoverError.value = ''
+  try {
+    const result = await apiPost<{ cover_id: string }>(
+      `/projects/${projectId.value}/renders/covers/from-asset`,
+      { asset_id: asset.asset_id },
+    )
+    applyCoverId(result.cover_id, asset.asset_id)
+  } catch (error) {
+    exportCoverError.value = errText(error)
+  } finally {
+    coverUploadBusy.value = false
+  }
+}
+
+function chooseCoverFile() {
+  if (coverUploadBusy.value || renderActive.value) return
+  coverFileInputRef.value?.click()
+}
+
+async function onCoverFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || coverUploadBusy.value) return
+  coverUploadBusy.value = true
+  exportCoverError.value = ''
+  try {
+    const form = new FormData()
+    form.append('file', file)
+    const { data } = await apiClient.post<{ cover_id: string }>(
+      `/projects/${projectId.value}/renders/covers`,
+      form,
+    )
+    applyCoverId(data.cover_id)
+  } catch (error) {
+    exportCoverError.value = errText(error)
+  } finally {
+    coverUploadBusy.value = false
+  }
+}
+
+function useRangeStartFromPlayhead() {
+  const endSec = Number(exportRangeEndSec.value) || 0
+  const startSec = Math.min(currentMs.value / 1000, Math.max(0, endSec - 0.001))
+  exportRangeStartSec.value = Number(startSec.toFixed(3))
+  exportRangeEnabled.value = true
+}
+
+function useRangeEndFromPlayhead() {
+  const startSec = Number(exportRangeStartSec.value) || 0
+  const endSec = Math.max(currentMs.value / 1000, startSec + 0.001)
+  exportRangeEndSec.value = Number(endSec.toFixed(3))
+  exportRangeEnabled.value = true
+}
+
+function renderRangeText(job: RenderJob): string {
+  const start = Number(job.start_ms || 0)
+  const end = job.end_ms == null ? null : Number(job.end_ms)
+  const total = job.timeline_duration_ms == null ? null : Number(job.timeline_duration_ms)
+  if (start <= 0 && (end == null || total == null || end >= total)) return '整条'
+  if (end == null) return `${formatClock(start)}–结尾`
+  return `${formatClock(start)}–${formatClock(end)}`
+}
+
+function renderJobFileSrc(job: RenderJob): string {
+  if (!job.file_url) return ''
+  return `${job.file_url}?v=${encodeURIComponent(job.finished_at || job.render_id)}`
+}
+
+function renderJobCoverSrc(job: RenderJob): string {
+  if (!job.cover_url) return ''
+  return `${job.cover_url}?v=${encodeURIComponent(job.finished_at || job.render_id)}`
+}
+
+function viewRenderJob(job: RenderJob) {
+  renderHistorySelected.value =
+    renderHistorySelected.value?.render_id === job.render_id ? null : job
+}
+
+function shareRenderJob(job: RenderJob) {
+  const bridge = nativeBridge()
+  if (!bridge || typeof bridge.shareRender !== 'function') {
+    showNotice('当前环境不支持系统分享')
+    return
+  }
+  try {
+    const result = String(bridge.shareRender(projectId.value, job.render_id) || '')
+    showNotice(result === 'ok' ? '已打开系统分享面板' : result || '分享失败')
+  } catch (error) {
+    showNotice('分享失败：' + (error instanceof Error ? error.message : String(error)))
+  }
+}
+
+function saveRenderJob(job: RenderJob) {
+  const bridge = nativeBridge()
+  if (!bridge || typeof bridge.saveRenderToGallery !== 'function') {
+    showNotice('当前环境不支持保存到相册')
+    return
+  }
+  try {
+    const result = String(bridge.saveRenderToGallery(projectId.value, job.render_id) || '')
+    showNotice(result === 'ok' ? '已保存到相册 Movies/StoryForge' : result || '保存失败')
+  } catch (error) {
+    showNotice('保存失败：' + (error instanceof Error ? error.message : String(error)))
+  }
+}
+
+async function deleteRenderJob(job: RenderJob) {
+  if (deleteRenderBusyId.value) return
+  if (job.status === 'queued' || job.status === 'running') return
+  deleteRenderBusyId.value = job.render_id
+  renderError.value = ''
+  try {
+    await apiClient.delete(`/projects/${projectId.value}/renders/${job.render_id}`)
+    renderJobs.value = renderJobs.value.filter((entry) => entry.render_id !== job.render_id)
+    if (renderHistorySelected.value?.render_id === job.render_id) {
+      renderHistorySelected.value = null
+    }
+    if (renderJob.value?.render_id === job.render_id) {
+      stopRenderPolling()
+      renderJob.value = renderJobs.value[0] || null
+    }
+    showNotice('已删除导出记录')
+  } catch (error) {
+    renderError.value = errText(error)
+  } finally {
+    deleteRenderBusyId.value = ''
   }
 }
 
@@ -4025,15 +4313,39 @@ async function startExport() {
   const state = wb.value
   if (!state || renderBusy.value || renderActive.value || !hasVideoClips.value) return
   if (editLocked.value && !renderActive.value) return
+  if (!exportRangeValid.value) {
+    renderError.value = '导出区间的结束时间必须大于开始时间'
+    return
+  }
+  if (!exportCoverReady.value) {
+    renderError.value = '请先选择封面图片素材或从相册上传'
+    return
+  }
   renderBusy.value = true
   renderError.value = ''
   actionError.value = ''
   try {
     pausePlayback()
-    const body: Record<string, any> = { bgm: false, subtitles: true }
+    const body: Record<string, any> = {
+      bgm: false,
+      subtitles: true,
+      quality: exportQuality.value,
+      fps: exportFps.value,
+    }
+    if (exportBitrateMode.value !== 'auto') body.video_bitrate_kbps = Number(exportBitrateMode.value)
     if (state.draft_id) body.draft_id = state.draft_id
+    if (exportRangeEnabled.value) {
+      body.start_ms = exportRangeResolved.value.startMs
+      body.end_ms = exportRangeResolved.value.endMs
+    }
+    if (exportCoverMode.value === 'frame') {
+      body.cover = { mode: 'frame', time_ms: exportCoverTimeMs.value }
+    } else if (exportCoverMode.value === 'image') {
+      body.cover = { mode: 'image', cover_id: exportCoverId.value }
+    }
     const job = await apiPost<RenderJob>(`/projects/${projectId.value}/renders`, body)
     renderJob.value = job
+    upsertRenderJob(job)
     startRenderPolling()
   } catch (error) {
     renderError.value = errText(error)
@@ -4522,12 +4834,175 @@ onBeforeUnmount(() => {
               </template>
 
               <template v-else-if="activeSheet === 'export'">
-<p class="wb-sheet-note">
-            导出当前工作台所见的时间线{{ wb?.is_draft ? '（草稿快照）' : '（正式时间线）' }}；H.264 + AAC，按项目方向输出 720p。
+          <p class="wb-sheet-note">
+            导出当前工作台所见的时间线{{ wb?.is_draft ? '（草稿快照）' : '（正式时间线）' }}；H.264 + AAC {{ AUDIO_BITRATE_KBPS }} kbps，{{ exportWidth }}×{{ exportHeight }}。
           </p>
+          <div class="wb-export-section">
+            <div class="wb-export-title">
+              <strong>画质与码率</strong>
+              <span>{{ exportWidth }}×{{ exportHeight }} · {{ exportFps }} fps</span>
+            </div>
+            <div class="wb-chip-row">
+              <button
+                v-for="option in EXPORT_QUALITY_OPTIONS"
+                :key="option.value"
+                type="button"
+                class="wb-chip"
+                :class="{ 'is-active': exportQuality === option.value }"
+                :disabled="renderActive"
+                @click="exportQuality = option.value"
+              >
+                {{ option.label }}（自动 {{ formatMbps(resolveVideoBitrateKbps(option.value, exportWidth, exportHeight, exportFps, null)) }}）
+              </button>
+            </div>
+            <div class="wb-chip-row">
+              <button
+                type="button"
+                class="wb-chip"
+                :class="{ 'is-active': exportBitrateMode === 'auto' }"
+                :disabled="renderActive"
+                @click="exportBitrateMode = 'auto'"
+              >
+                自动码率
+              </button>
+              <button
+                v-for="kbps in EXPORT_BITRATE_PRESETS"
+                :key="kbps"
+                type="button"
+                class="wb-chip"
+                :class="{ 'is-active': exportBitrateMode === kbps }"
+                :disabled="renderActive"
+                @click="exportBitrateMode = kbps"
+              >
+                {{ formatMbps(kbps) }}
+              </button>
+            </div>
+            <p class="wb-export-summary">
+              {{ exportQualityLabel }} · {{ formatMbps(exportBitrateKbps) }} · {{ exportRangeLabel }} · 预计 {{ formatBytes(exportEstimatedBytes) }}
+            </p>
+          </div>
+          <div class="wb-export-section">
+            <div class="wb-export-title">
+              <strong>导出区间</strong>
+              <span>输出时长 {{ formatClock(exportEffectiveDurationMs) }}</span>
+            </div>
+            <div class="wb-chip-row">
+              <button
+                type="button"
+                class="wb-chip"
+                :class="{ 'is-active': !exportRangeEnabled }"
+                :disabled="renderActive"
+                @click="exportRangeEnabled = false"
+              >
+                整条（{{ formatClock(durationMs) }}）
+              </button>
+              <button
+                type="button"
+                class="wb-chip"
+                :class="{ 'is-active': exportRangeEnabled }"
+                :disabled="renderActive"
+                @click="exportRangeEnabled = true"
+              >
+                区间导出
+              </button>
+            </div>
+            <div v-if="exportRangeEnabled" class="wb-export-range">
+              <label>
+                <span>开始（秒）</span>
+                <input v-model.number="exportRangeStartSec" type="number" min="0" :max="durationMs / 1000" step="0.1" inputmode="decimal" />
+              </label>
+              <label>
+                <span>结束（秒）</span>
+                <input v-model.number="exportRangeEndSec" type="number" min="0" :max="durationMs / 1000" step="0.1" inputmode="decimal" />
+              </label>
+              <div class="wb-chip-row">
+                <button type="button" class="wb-chip" @click="useRangeStartFromPlayhead">从播放头开始</button>
+                <button type="button" class="wb-chip" @click="useRangeEndFromPlayhead">到播放头结束</button>
+              </div>
+              <p v-if="!exportRangeValid" class="wb-sheet-error">
+                结束时间必须大于开始时间（{{ formatClock(exportEffectiveStartMs) }}–{{ formatClock(exportEffectiveEndMs) }}）
+              </p>
+            </div>
+          </div>
+          <div class="wb-export-section">
+            <div class="wb-export-title">
+              <strong>封面</strong>
+              <span>导出完成后生成 cover.jpg</span>
+            </div>
+            <div class="wb-chip-row">
+              <button
+                type="button"
+                class="wb-chip"
+                :class="{ 'is-active': exportCoverMode === 'none' }"
+                :disabled="renderActive"
+                @click="setExportCoverMode('none')"
+              >
+                不设置
+              </button>
+              <button
+                type="button"
+                class="wb-chip"
+                :class="{ 'is-active': exportCoverMode === 'frame' && exportCoverFrameMode === 'first' }"
+                :disabled="renderActive"
+                @click="setExportCoverMode('frame', 'first')"
+              >
+                首帧
+              </button>
+              <button
+                type="button"
+                class="wb-chip"
+                :class="{ 'is-active': exportCoverMode === 'frame' && exportCoverFrameMode === 'playhead' }"
+                :disabled="renderActive"
+                @click="setExportCoverMode('frame', 'playhead')"
+              >
+                当前播放头（{{ formatClock(exportPlayheadMs) }}）
+              </button>
+              <button
+                type="button"
+                class="wb-chip"
+                :class="{ 'is-active': exportCoverMode === 'image' }"
+                :disabled="renderActive"
+                @click="setExportCoverMode('image')"
+              >
+                素材图
+              </button>
+            </div>
+            <p v-if="exportCoverMode === 'frame'" class="wb-export-hint">
+              将从成片 {{ formatClock(exportCoverTimeMs) }} 处抽取画面，按 {{ exportWidth }}×{{ exportHeight }} 裁切并保存为 JPEG。
+            </p>
+            <div v-if="exportCoverMode === 'image'" class="wb-export-cover-pick">
+              <p class="wb-export-hint">从项目图片素材选择，或从相册上传 JPG / PNG / WebP（≤ 32 MB）。</p>
+              <div v-if="imageAssets.length" class="wb-cover-grid">
+                <button
+                  v-for="asset in imageAssets"
+                  :key="asset.asset_id"
+                  type="button"
+                  class="wb-cover-asset"
+                  :class="{ 'is-active': exportCoverAssetId === asset.asset_id }"
+                  :disabled="coverUploadBusy || renderActive"
+                  @click="pickProjectCover(asset)"
+                >
+                  <div class="wb-cover-thumb" :style="{ backgroundImage: `url(${thumbUrl(asset.asset_id, 0)})` }"></div>
+                  <span>{{ asset.name }}</span>
+                </button>
+              </div>
+              <p v-else class="wb-export-hint">项目还没有图片素材。</p>
+              <div class="wb-chip-row">
+                <button type="button" class="wb-chip" :disabled="coverUploadBusy || renderActive" @click="chooseCoverFile">
+                  {{ coverUploadBusy ? '处理中…' : '从相册选择图片' }}
+                </button>
+              </div>
+              <input ref="coverFileInputRef" type="file" accept="image/jpeg,image/png,image/webp" class="wb-hidden-input" @change="onCoverFileChange" />
+              <p v-if="exportCoverError" class="wb-sheet-error">{{ exportCoverError }}</p>
+              <div v-if="exportCoverPreviewUrl" class="wb-export-cover-preview">
+                <img :src="exportCoverPreviewUrl" alt="封面预览" />
+                <span>已选封面，导出时按成片画幅中心裁切</span>
+              </div>
+            </div>
+          </div>
           <div class="wb-sheet-actions">
-            <button type="button" class="wb-mini-btn is-accent" :disabled="renderBusy || renderActive || !hasVideoClips" @click="startExport">
-              {{ renderBusy ? '提交中…' : renderActive ? '导出中…' : '开始导出 720p' }}
+            <button type="button" class="wb-mini-btn is-accent" :disabled="!canStartExport" @click="startExport">
+              {{ renderBusy ? '提交中…' : renderActive ? '导出中…' : exportRangeEnabled ? '开始导出区间' : '开始导出 720p' }}
             </button>
             <button v-if="renderActive" type="button" class="wb-mini-btn is-danger" @click="cancelExport">取消导出</button>
           </div>
@@ -4543,15 +5018,81 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="renderJob.status === 'succeeded'" class="wb-render-meta">
               <span>{{ renderJob.width || '?' }}×{{ renderJob.height || '?' }}</span>
+              <span v-if="renderJob.fps">{{ renderJob.fps }} fps</span>
+              <span v-if="renderJob.video_bitrate_kbps">{{ formatMbps(renderJob.video_bitrate_kbps) }}</span>
+              <span>{{ renderRangeText(renderJob) }}</span>
               <span>{{ formatClock(renderJob.duration_ms || 0) }}</span>
               <span>{{ formatBytes(renderJob.file_size_bytes || 0) }}</span>
               <span v-if="renderJob.video_encoder">{{ renderJob.video_encoder }}</span>
+              <span v-if="renderJob.cover_url">封面已生成</span>
             </div>
             <p v-if="renderJob.error" class="wb-sheet-error">{{ renderJob.error }}{{ renderJob.error_code ? '（' + renderJob.error_code + '）' : '' }}</p>
             <ul v-if="(renderJob.warnings || []).length" class="wb-render-warnings">
               <li v-for="(w, i) in renderJob.warnings" :key="i">{{ w }}</li>
             </ul>
             <video v-if="renderFileUrl" class="wb-render-video" :src="renderFileUrl" controls playsinline preload="metadata"></video>
+            <div v-if="renderJob.status === 'succeeded'" class="wb-history-actions">
+              <button type="button" class="wb-mini-btn" @click="shareRenderJob(renderJob)">分享</button>
+              <button type="button" class="wb-mini-btn" @click="saveRenderJob(renderJob)">保存到相册</button>
+            </div>
+          </div>
+          <div v-if="renderJobs.length" class="wb-export-history">
+            <div class="wb-export-title">
+              <strong>导出历史（{{ renderJobs.length }}）</strong>
+              <span>回看 / 分享 / 保存 / 删除</span>
+            </div>
+            <div v-for="job in renderJobs" :key="job.render_id" class="wb-history-card">
+              <div class="wb-history-top">
+                <div
+                  v-if="renderJobCoverSrc(job)"
+                  class="wb-history-cover"
+                  :style="{ backgroundImage: `url(${renderJobCoverSrc(job)})` }"
+                ></div>
+                <div v-else class="wb-history-cover is-empty">无封面</div>
+                <div class="wb-history-info">
+                  <div class="wb-render-head">
+                    <span class="wb-render-badge" :class="'is-' + job.status">{{ statusLabelOf(job.status) }}</span>
+                    <span class="wb-render-msg">{{ job.message || job.error_code || job.render_id }}</span>
+                    <span class="wb-render-pct">{{ formatClock(job.duration_ms || 0) }}</span>
+                  </div>
+                  <div class="wb-render-meta">
+                    <span>{{ job.width || '?' }}×{{ job.height || '?' }}</span>
+                    <span v-if="job.fps">{{ job.fps }} fps</span>
+                    <span v-if="job.video_bitrate_kbps">{{ formatMbps(job.video_bitrate_kbps) }}</span>
+                    <span>{{ renderRangeText(job) }}</span>
+                    <span v-if="job.file_size_bytes">{{ formatBytes(job.file_size_bytes) }}</span>
+                    <span>{{ job.created_at ? job.created_at.replace('T', ' ').slice(0, 16) : '' }}</span>
+                  </div>
+                  <p v-if="job.error" class="wb-sheet-error">{{ job.error }}{{ job.error_code ? '（' + job.error_code + '）' : '' }}</p>
+                  <ul v-if="(job.warnings || []).length" class="wb-render-warnings">
+                    <li v-for="(w, i) in job.warnings" :key="i">{{ w }}</li>
+                  </ul>
+                  <div class="wb-history-actions">
+                    <button v-if="job.status === 'succeeded'" type="button" class="wb-mini-btn" @click="viewRenderJob(job)">
+                      {{ renderHistorySelected?.render_id === job.render_id ? '收起' : '回看' }}
+                    </button>
+                    <button v-if="job.status === 'succeeded'" type="button" class="wb-mini-btn" @click="shareRenderJob(job)">分享</button>
+                    <button v-if="job.status === 'succeeded'" type="button" class="wb-mini-btn" @click="saveRenderJob(job)">保存</button>
+                    <button
+                      type="button"
+                      class="wb-mini-btn is-danger"
+                      :disabled="deleteRenderBusyId === job.render_id || ['queued', 'running'].includes(job.status)"
+                      @click="deleteRenderJob(job)"
+                    >
+                      {{ deleteRenderBusyId === job.render_id ? '删除中…' : '删除' }}
+                    </button>
+                  </div>
+                  <video
+                    v-if="renderHistorySelected?.render_id === job.render_id && job.status === 'succeeded'"
+                    class="wb-render-video"
+                    :src="renderJobFileSrc(job)"
+                    controls
+                    playsinline
+                    preload="metadata"
+                  ></video>
+                </div>
+              </div>
+            </div>
           </div>
               </template>
 
@@ -7292,6 +7833,197 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   background: #000;
 }
+
+.wb-export-section {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.wb-export-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #f1ece1;
+}
+
+.wb-export-title span {
+  font-size: 10px;
+  color: #9d988e;
+}
+
+.wb-export-summary {
+  margin: 10px 0 0;
+  font-size: 11px;
+  color: #cfc9be;
+  line-height: 1.5;
+}
+
+.wb-export-range {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-export-range label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: #b7b2a8;
+}
+
+.wb-export-range input {
+  width: 110px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.25);
+  color: #f1ece1;
+  font-size: 12px;
+}
+
+.wb-export-hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: #9d988e;
+  line-height: 1.5;
+}
+
+.wb-export-cover-pick {
+  margin-top: 4px;
+}
+
+.wb-cover-grid {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.wb-cover-asset {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #f1ece1;
+  text-align: left;
+  font-size: 11px;
+  min-width: 0;
+}
+
+.wb-cover-asset span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-cover-asset.is-active {
+  border-color: #e8b05c;
+  background: rgba(232, 176, 92, 0.14);
+  color: #f4c87d;
+}
+
+.wb-cover-thumb {
+  flex: none;
+  width: 52px;
+  height: 38px;
+  border-radius: 6px;
+  background-size: cover;
+  background-position: center;
+  background-color: #111;
+}
+
+.wb-hidden-input {
+  display: none;
+}
+
+.wb-export-cover-preview {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 10px;
+  color: #9d988e;
+}
+
+.wb-export-cover-preview img {
+  width: 100%;
+  max-height: 180px;
+  object-fit: cover;
+  border-radius: 10px;
+  background: #000;
+}
+
+.wb-export-history {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-history-card {
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #232328;
+}
+
+.wb-history-top {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.wb-history-cover {
+  flex: none;
+  width: 84px;
+  height: 48px;
+  border-radius: 8px;
+  background-size: cover;
+  background-position: center;
+  background-color: #111;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: #7d786f;
+}
+
+.wb-history-cover.is-empty {
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+}
+
+.wb-history-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-history-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-history-actions a.wb-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  box-sizing: border-box;
+}
+
 
 /* Speed curve */
 .wb-speed-modes {

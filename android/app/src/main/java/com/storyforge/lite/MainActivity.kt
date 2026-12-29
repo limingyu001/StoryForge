@@ -326,6 +326,38 @@ class MainActivity : ComponentActivity() {
         fun setPreviewTransformGestures(enabled: Boolean) {
             activity.previewController.setTransformGestures(enabled)
         }
+
+        // --- P14 render share / save bridge ------------------------------------------------
+
+        private fun renderFile(projectId: String, renderId: String): java.io.File? {
+            if (projectId.isBlank() || projectId.length > 64) return null
+            if (!Regex("^rnd_[a-f0-9]{12}$").matches(renderId)) return null
+            val container = (activity.application as StoryForgeApp).container
+            return container.renderManager.renderFilePath(projectId, renderId)
+        }
+
+        @JavascriptInterface
+        fun shareRender(projectId: String, renderId: String): String {
+            val file = renderFile(projectId, renderId) ?: return "成片不存在或尚未导出完成"
+            activity.runOnUiThread {
+                val result = com.storyforge.lite.render.RenderFileSharer.share(activity, file)
+                if (result != "ok") {
+                    android.widget.Toast.makeText(activity, result, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            return "ok"
+        }
+
+        @JavascriptInterface
+        fun saveRenderToGallery(projectId: String, renderId: String): String {
+            val file = renderFile(projectId, renderId) ?: return "成片不存在或尚未导出完成"
+            val result = com.storyforge.lite.render.RenderFileSharer.saveToGallery(
+                activity,
+                file,
+                "StoryForge_" + renderId + ".mp4",
+            )
+            return result
+        }
     }
 
     /** Dispatches a P11 preview transform gesture (detail JSON) to the workbench page. */
