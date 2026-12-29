@@ -64,6 +64,7 @@ class EditingWorkbenchService(
                 "transform_catalog" to TransformSupport.catalogJson(),
                 "transition_catalog" to TransitionSupport.catalogJson(),
                 "marker_colors" to markerColorsJson(),
+                "storyboard_catalog" to StoryboardSupport.catalogJson(),
             ),
         )
     }
@@ -357,7 +358,18 @@ class EditingWorkbenchService(
             "paste" -> "粘贴片段"
             "move", "move_item_to_track" -> "移动片段"
             "add_track" -> "新建轨道"
+            "delete_track" -> "删除空轨道"
             "track_state" -> "切换轨道状态"
+            "link_group" -> "建立联动组"
+            "unlink_group" -> "解除联动组"
+            "create_linked_audio" -> "创建联动音频"
+            "create_storyboard" -> "新建故事板"
+            "update_storyboard" -> "编辑故事板"
+            "add_shot" -> "添加镜头"
+            "update_shot" -> "编辑镜头"
+            "delete_shot" -> "删除镜头"
+            "approve_storyboard" -> "批准故事板"
+            "bind_storyboard" -> "绑定故事板"
             "add_marker" -> "添加标记"
             "update_marker" -> "编辑标记"
             "remove_marker" -> "删除标记"
@@ -1007,13 +1019,13 @@ class EditingWorkbenchService(
             "delete" -> {
                 val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
                 val scopeRaw = body.strVal("ripple_scope")
-                if (scopeRaw != null && scopeRaw !in setOf("track", "all", "linked")) {
-                    throw EditingException("EDITING_OP_INVALID", "ripple_scope 必须为 track 或 all")
+                if (scopeRaw != null && scopeRaw !in setOf("track", "all", "all_tracks", "linked")) {
+                    throw EditingException("EDITING_OP_INVALID", "ripple_scope 必须为 track、all 或 linked")
                 }
                 working.deleteItem(
                     itemId = itemId,
                     mode = body.strVal("mode") ?: "ripple",
-                    rippleScope = if (scopeRaw == "all") "all" else "track",
+                    rippleScope = scopeRaw ?: "track",
                 )
             }
             "duplicate" -> {
@@ -1060,6 +1072,80 @@ class EditingWorkbenchService(
                 val name = optionalStringField(body, "name")
                 val index = optionalIntField(body, "index")
                 working.addTrack(type, name, index)
+            }
+            "delete_track" -> {
+                val trackId = body.strVal("track_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 track_id")
+                working.deleteTrack(trackId)
+            }
+            "link_group" -> {
+                val array = body.arrVal("item_ids")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_ids")
+                val ids = array.map { element ->
+                    (element as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        ?: throw EditingException("EDITING_OP_INVALID", "item_ids 必须是字符串数组")
+                }
+                if (ids.size != 2) throw EditingException("EDITING_OP_INVALID", "联动组必须恰好包含两个片段")
+                working.linkGroup(ids)
+            }
+            "unlink_group" -> {
+                val groupId = body.strVal("group_id") ?: body.strVal("linked_group_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 group_id")
+                working.unlinkGroup(groupId)
+            }
+            "create_linked_audio" -> {
+                val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
+                working.createLinkedAudio(itemId, optionalStringField(body, "track_id"))
+            }
+            "create_storyboard" -> {
+                val allowed = listOf("name", "brief", "platform", "mode", "target_duration_ms", "duration_range_ms", "constraints", "beats")
+                val payload = buildJsonObject { for (key in allowed) if (body.containsKey(key)) put(key, body[key]!!) }
+                working.createStoryboard(payload)
+            }
+            "update_storyboard" -> {
+                val storyboardId = body.strVal("storyboard_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 storyboard_id")
+                val allowed = listOf("name", "brief", "platform", "mode", "target_duration_ms", "duration_range_ms", "constraints", "beats")
+                val payload = buildJsonObject { for (key in allowed) if (body.containsKey(key)) put(key, body[key]!!) }
+                if (payload.isEmpty()) throw EditingException("EDITING_OP_INVALID", "缺少要修改的故事板字段")
+                working.updateStoryboard(storyboardId, payload)
+            }
+            "add_shot" -> {
+                val storyboardId = body.strVal("storyboard_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 storyboard_id")
+                val allowed = listOf("intent", "duration_target_ms", "duration_range_ms", "must_include", "must_avoid", "candidate_refs", "status", "notes")
+                val payload = buildJsonObject { for (key in allowed) if (body.containsKey(key)) put(key, body[key]!!) }
+                working.addShot(storyboardId, payload)
+            }
+            "update_shot" -> {
+                val storyboardId = body.strVal("storyboard_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 storyboard_id")
+                val shotId = body.strVal("shot_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 shot_id")
+                val allowed = listOf("intent", "duration_target_ms", "duration_range_ms", "must_include", "must_avoid", "candidate_refs", "status", "notes")
+                val payload = buildJsonObject { for (key in allowed) if (body.containsKey(key)) put(key, body[key]!!) }
+                if (payload.isEmpty()) throw EditingException("EDITING_OP_INVALID", "缺少要修改的镜头字段")
+                working.updateShot(storyboardId, shotId, payload)
+            }
+            "delete_shot" -> {
+                val storyboardId = body.strVal("storyboard_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 storyboard_id")
+                val shotId = body.strVal("shot_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 shot_id")
+                working.deleteShot(storyboardId, shotId)
+            }
+            "approve_storyboard" -> {
+                val storyboardId = body.strVal("storyboard_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 storyboard_id")
+                working.approveStoryboard(storyboardId)
+            }
+            "bind_storyboard" -> {
+                val storyboardId = body.strVal("storyboard_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 storyboard_id")
+                val revision = if (body.containsKey("storyboard_revision")) {
+                    optionalIntField(body, "storyboard_revision")
+                        ?: throw EditingException("EDITING_OP_INVALID", "storyboard_revision 必须为整数")
+                } else null
+                working.bindStoryboard(storyboardId, revision)
             }
             "track_state" -> {
                 val trackId = body.strVal("track_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 track_id")

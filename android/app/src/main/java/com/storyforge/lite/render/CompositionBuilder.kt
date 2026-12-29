@@ -413,7 +413,9 @@ object CompositionBuilder {
                 sourceInMs = primarySourceIn,
                 sourceOutMs = primarySourceOut,
                 outputDurationMs = primaryDuration,
-                removeAudio = false,
+                // A linked av-group carries its audio on the audio-track twin clip; suppress the
+                // video clip's embedded audio to avoid double playback (PC mixes audio tracks only).
+                removeAudio = clip.strVal("linked_group_id") != null,
                 dissolve = dissolve,
             )
             seqBuilder.addItem(edited)
@@ -539,8 +541,13 @@ object CompositionBuilder {
                     warnings.add("跳过音频：素材 $assetId 不在工程中")
                     continue
                 }
-                if ((asset.strVal("type") ?: "") != "audio") {
+                val audioAssetType = asset.strVal("type") ?: ""
+                if (audioAssetType != "audio" && audioAssetType != "video") {
                     warnings.add("跳过非音频素材：${asset.strVal("name") ?: assetId}")
+                    continue
+                }
+                if (audioAssetType == "video" && asset.objVal("source")?.objVal("probe")?.boolVal("has_audio") == false) {
+                    warnings.add("跳过无音轨视频的联动音频：${asset.strVal("name") ?: assetId}")
                     continue
                 }
                 val relativePath = asset.objVal("source")?.strVal("relative_path")

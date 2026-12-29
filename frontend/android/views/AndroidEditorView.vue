@@ -207,6 +207,8 @@ interface WorkbenchItem {
   transform?: OverlayTransformValue
   effects?: WorkbenchEffect[]
   art_text?: { template_asset_id: string; slots?: Record<string, string> } | null
+  linked_group_id?: string | null
+  shot_id?: string
 }
 
 interface WorkbenchTrack {
@@ -217,6 +219,145 @@ interface WorkbenchTrack {
   state?: { muted?: boolean; locked?: boolean; hidden?: boolean; solo?: boolean }
   item_count: number
   items: WorkbenchItem[]
+}
+
+interface StoryboardBeat {
+  id?: string
+  order?: number
+  purpose?: string
+  narrative_role?: string | null
+  duration_target_ms?: number
+  duration_range_ms?: number[]
+  preferred_asset_ids?: string[]
+  locked_asset_ids?: string[]
+  must_include?: string[]
+  must_avoid?: string[]
+  notes?: string | null
+  [key: string]: any
+}
+
+interface StoryboardCandidateRef {
+  asset_id: string
+  in_ms: number
+  out_ms: number
+  score?: number | null
+  reason?: string | null
+}
+
+interface StoryboardShot {
+  id?: string
+  order?: number
+  intent?: string
+  duration_target_ms?: number
+  duration_range_ms?: number[]
+  must_include?: string[]
+  must_avoid?: string[]
+  candidate_refs?: StoryboardCandidateRef[]
+  status?: string
+  notes?: string | null
+  created_at?: string
+  updated_at?: string
+  [key: string]: any
+}
+
+interface StoryboardLandingBeat {
+  beat_id?: string
+  order?: number
+  status?: string
+  actual_duration_ms?: number
+  target_duration_ms?: number
+  range_ms?: number[]
+  [key: string]: any
+}
+
+interface StoryboardLandingShot {
+  shot_id?: string
+  order?: number
+  status?: string
+  actual_duration_ms?: number
+  target_duration_ms?: number
+  [key: string]: any
+}
+
+interface StoryboardLanding {
+  storyboard_id?: string
+  storyboard_revision?: number
+  mode?: string
+  beats?: StoryboardLandingBeat[]
+  shots?: StoryboardLandingShot[]
+  orphan_item_ids?: string[]
+}
+
+interface StoryboardView {
+  id: string
+  name?: string
+  revision?: number
+  status?: string
+  mode?: string
+  brief?: string
+  platform?: string
+  target_duration_ms?: number
+  duration_range_ms?: number[]
+  constraints?: Record<string, any>
+  beats?: StoryboardBeat[]
+  shots?: StoryboardShot[]
+  approved_by?: string | null
+  approved_at?: string | null
+  issues?: string[]
+  warnings?: string[]
+  landing?: StoryboardLanding
+  [key: string]: any
+}
+
+interface StoryboardCatalog {
+  modes?: { value: string; label: string }[]
+  statuses?: string[]
+  shot_statuses?: string[]
+  narrative_roles?: string[]
+}
+
+interface WorkbenchLinkedGroup {
+  id: string
+  type?: string
+  item_ids?: string[]
+  created_at?: string
+  [key: string]: any
+}
+
+interface StoryboardBeatForm {
+  id: string
+  purpose: string
+  narrative_role: string
+  targetSec: number | string
+  lowSec: number | string
+  highSec: number | string
+  notes: string
+}
+
+interface StoryboardShotForm {
+  id: string
+  intent: string
+  targetSec: number | string
+  lowSec: number | string
+  highSec: number | string
+  status: string
+  notes: string
+  candidateAssetId: string
+  candidateInSec: number | string
+  candidateOutSec: number | string
+}
+
+interface StoryboardForm {
+  id: string
+  name: string
+  brief: string
+  platform: string
+  mode: string
+  targetSec: number | string
+  lowSec: number | string
+  highSec: number | string
+  beats: StoryboardBeatForm[]
+  shots: StoryboardShotForm[]
 }
 
 interface WorkbenchMarker {
@@ -338,6 +479,8 @@ interface WorkbenchState {
   overlay_catalog?: OverlayCatalog
   transform_catalog?: TransformCatalog
   transition_catalog?: TransitionCatalog
+  storyboard_catalog?: StoryboardCatalog
+  storyboards?: StoryboardView[]
   sequence: {
     id: string
     name: string
@@ -346,7 +489,9 @@ interface WorkbenchState {
     locked: boolean
     tracks: WorkbenchTrack[]
     markers?: WorkbenchMarker[]
-    storyboard?: any
+    storyboard_ref?: { id: string; revision: number } | null
+    storyboard?: StoryboardView | null
+    linked_groups?: WorkbenchLinkedGroup[]
     format?: any
     transitions?: WorkbenchTransition[]
   } | null
@@ -513,7 +658,8 @@ interface KeyframeDragState {
   moved: boolean
 }
 
-type SheetName = 'ai' | 'export' | 'media' | 'music' | 'recording' | 'tts' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | 'track' | 'markers' | 'versions' | 'library' | 'item' | null
+type SheetName = 'ai' | 'export' | 'media' | 'music' | 'recording' | 'tts' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | 'track' | 'markers' | 'versions' | 'library' | 'storyboard' | 'item' | null
+type RippleScope = 'track' | 'all' | 'linked'
 
 type MarkerColor = 'yellow' | 'green' | 'blue' | 'red' | 'purple'
 type TrackStateKey = 'muted' | 'solo' | 'hidden' | 'locked'
@@ -620,7 +766,11 @@ const versionConfirm = ref<VersionConfirmState | null>(null)
 const copiedItemId = ref<string | null>(null)
 const copiedItemLabel = ref('')
 const deleteMode = ref<'ripple' | 'lift'>('ripple')
-const rippleScope = ref<'track' | 'all'>('track')
+const rippleScope = ref<RippleScope>('track')
+const storyboardSelectedId = ref<string | null>(null)
+const storyboardForm = ref<StoryboardForm | null>(null)
+const storyboardNew = ref<{ name: string; mode: string; brief: string }>({ name: '手动故事板', mode: 'beats', brief: '' })
+const storyboardBusy = ref(false)
 const itemDraft = ref<ItemEditDraft>({ startSec: 0, inSec: 0, outSec: 0, durationSec: 0 })
 const moveTargetTrackId = ref('')
 const filterDraft = ref<Record<string, Record<string, number>>>({})
@@ -992,6 +1142,8 @@ const sheetTitle = computed(() => {
       return '变换'
     case 'transition':
       return '转场'
+    case 'storyboard':
+      return '分镜故事板'
     case 'track':
       return '轨道状态'
     case 'markers':
@@ -1689,9 +1841,10 @@ const DELETE_MODE_OPTIONS: { value: 'ripple' | 'lift'; label: string }[] = [
   { value: 'ripple', label: '波纹删除' },
   { value: 'lift', label: '留空删除' },
 ]
-const RIPPLE_SCOPE_OPTIONS: { value: 'track' | 'all'; label: string }[] = [
+const RIPPLE_SCOPE_OPTIONS: { value: RippleScope; label: string }[] = [
   { value: 'track', label: '本轨' },
   { value: 'all', label: '全部轨' },
+  { value: 'linked', label: '联动' },
 ]
 
 function trackTypeLabel(type: string): string {
@@ -1740,6 +1893,477 @@ async function toggleTrackState(key: TrackStateKey) {
   if (ok) {
     const label = TRACK_STATE_OPTIONS.find((opt) => opt.key === key)?.label ?? key
     showNotice(`${track.name || trackShortLabel(track)}：${label}已${current ? '关闭' : '开启'}`)
+  }
+}
+
+// --- P19 storyboards ----------------------------------------------------------------------
+
+const storyboards = computed<StoryboardView[]>(() => wb.value?.storyboards ?? [])
+const storyboardSelected = computed<StoryboardView | null>(
+  () => storyboards.value.find((board) => board.id === storyboardSelectedId.value) ?? null,
+)
+const boundStoryboardId = computed(() => wb.value?.sequence?.storyboard_ref?.id || '')
+const storyboardAssetOptions = computed(() =>
+  (wb.value?.assets ?? []).filter((asset) => asset.type === 'video' || asset.type === 'image'),
+)
+const STORYBOARD_NARRATIVE_ROLES: { value: string; label: string }[] = [
+  { value: '', label: '无' },
+  { value: 'hook', label: '开场钩子' },
+  { value: 'build', label: '铺垫' },
+  { value: 'turn', label: '转折' },
+  { value: 'payoff', label: '高潮回报' },
+  { value: 'outro', label: '收尾' },
+]
+const STORYBOARD_SHOT_STATUSES: { value: string; label: string }[] = [
+  { value: 'draft', label: '草稿' },
+  { value: 'approved', label: '已批准' },
+  { value: 'rejected', label: '已拒绝' },
+]
+
+function storyboardModeLabel(mode?: string): string {
+  return mode === 'beats' ? '段落' : '镜头'
+}
+function storyboardStatusLabel(status?: string): string {
+  const map: Record<string, string> = { draft: '草稿', approved: '已批准', rejected: '已拒绝', archived: '已归档' }
+  return map[status || 'draft'] || status || '草稿'
+}
+function storyboardShotStatusLabel(status?: string): string {
+  const map: Record<string, string> = { draft: '草稿', approved: '已批准', rejected: '已拒绝' }
+  return map[status || 'draft'] || status || '草稿'
+}
+function secFromMs(ms?: number | null): number {
+  return Math.round(Number(ms) || 0) / 1000
+}
+function storyboardLandingForBeat(index: number, formId: string): StoryboardLandingBeat | null {
+  const list = storyboardSelected.value?.landing?.beats ?? []
+  if (formId) {
+    const matched = list.find((entry) => entry.beat_id === formId)
+    if (matched) return matched
+  }
+  return list[index] ?? null
+}
+function storyboardLandingForShot(formId: string): StoryboardLandingShot | null {
+  const list = storyboardSelected.value?.landing?.shots ?? []
+  return list.find((entry) => entry.shot_id === formId) ?? null
+}
+function landingStatusLabel(status?: string): string {
+  if (status === 'landed') return '已落地'
+  if (status === 'deviation') return '时长偏离'
+  if (status === 'missing') return '未落地'
+  return '未落地'
+}
+
+function syncStoryboardForm(board: StoryboardView | null) {
+  if (!board) {
+    storyboardForm.value = null
+    return
+  }
+  const toSec = (value: unknown) => secFromMs(Number(value) || 0)
+  const beats = [...(board.beats ?? [])]
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    .map((beat) => ({
+      id: beat.id || '',
+      purpose: beat.purpose || '',
+      narrative_role: beat.narrative_role || '',
+      targetSec: toSec(beat.duration_target_ms ?? 0),
+      lowSec: toSec(beat.duration_range_ms?.[0] ?? 0),
+      highSec: toSec(beat.duration_range_ms?.[1] ?? 0),
+      notes: beat.notes || '',
+    }))
+  const shots = [...(board.shots ?? [])]
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    .map((shot) => {
+      const ref = (shot.candidate_refs ?? [])[0]
+      return {
+        id: shot.id || '',
+        intent: shot.intent || '',
+        targetSec: toSec(shot.duration_target_ms),
+        lowSec: toSec(shot.duration_range_ms?.[0] ?? 0),
+        highSec: toSec(shot.duration_range_ms?.[1] ?? 0),
+        status: shot.status || 'draft',
+        notes: shot.notes || '',
+        candidateAssetId: ref?.asset_id || '',
+        candidateInSec: toSec(ref?.in_ms ?? 0),
+        candidateOutSec: toSec(ref?.out_ms ?? 0),
+      }
+    })
+  storyboardForm.value = {
+    id: board.id,
+    name: board.name || '',
+    brief: board.brief || '',
+    platform: board.platform || '',
+    mode: board.mode || 'shots',
+    targetSec: toSec(board.target_duration_ms ?? 0),
+    lowSec: toSec(board.duration_range_ms?.[0] ?? 0),
+    highSec: toSec(board.duration_range_ms?.[1] ?? 0),
+    beats,
+    shots,
+  }
+}
+
+function selectStoryboard(boardId: string) {
+  storyboardSelectedId.value = boardId
+  syncStoryboardForm(storyboards.value.find((board) => board.id === boardId) ?? null)
+}
+
+function openStoryboardSheet() {
+  actionError.value = ''
+  const list = storyboards.value
+  const preferred = storyboardSelectedId.value && list.some((b) => b.id === storyboardSelectedId.value)
+    ? storyboardSelectedId.value
+    : (boundStoryboardId.value && list.some((b) => b.id === boundStoryboardId.value) ? boundStoryboardId.value : list[0]?.id || '')
+  if (preferred) selectStoryboard(preferred)
+  else {
+    storyboardSelectedId.value = null
+    storyboardForm.value = null
+  }
+  if (!storyboardNew.value.name) storyboardNew.value = { name: '手动故事板', mode: 'beats', brief: '' }
+  openSheet('storyboard')
+}
+
+async function createStoryboardFromForm() {
+  if (!canEditNow.value || storyboardBusy.value) return
+  actionError.value = ''
+  const name = storyboardNew.value.name.trim()
+  if (!name) {
+    actionError.value = '请输入故事板名称'
+    return
+  }
+  const mode = storyboardNew.value.mode === 'shots' ? 'shots' : 'beats'
+  const before = new Set(storyboards.value.map((board) => board.id))
+  const payload: Record<string, any> = {
+    name,
+    mode,
+    brief: storyboardNew.value.brief || '',
+    target_duration_ms: mode === 'beats' ? 6000 : 3000,
+    duration_range_ms: mode === 'beats' ? [4000, 8000] : [1000, 5000],
+  }
+  if (mode === 'beats') {
+    payload.beats = [
+      { order: 1, purpose: '开场', narrative_role: 'hook', duration_target_ms: 3000, duration_range_ms: [2000, 4000] },
+      { order: 2, purpose: '收尾', narrative_role: 'outro', duration_target_ms: 3000, duration_range_ms: [2000, 4000] },
+    ]
+  }
+  storyboardBusy.value = true
+  try {
+    const ok = await applyOp('create_storyboard', payload)
+    if (ok) {
+      const created = storyboards.value.find((board) => !before.has(board.id))
+      if (created) {
+        storyboardSelectedId.value = created.id
+        syncStoryboardForm(created)
+        showNotice(`已新建${storyboardModeLabel(created.mode)}故事板`)
+      }
+    }
+  } finally {
+    storyboardBusy.value = false
+  }
+}
+
+async function saveStoryboardHeader() {
+  const form = storyboardForm.value
+  if (!form || !canEditNow.value || storyboardBusy.value) return
+  actionError.value = ''
+  const name = form.name.trim()
+  if (!name) {
+    actionError.value = '故事板名称不能为空'
+    return
+  }
+  const targetMs = parseSecondsInput(form.targetSec, '目标时长', true)
+  if (targetMs === null) return
+  const lowMs = parseSecondsInput(form.lowSec, '总时长下限', true)
+  if (lowMs === null) return
+  const highMs = parseSecondsInput(form.highSec, '总时长上限', true)
+  if (highMs === null) return
+  if (lowMs > highMs) {
+    actionError.value = '总时长下限不能大于上限'
+    return
+  }
+  storyboardBusy.value = true
+  try {
+    const ok = await applyOp('update_storyboard', {
+      storyboard_id: form.id,
+      name,
+      brief: form.brief || '',
+      platform: form.platform || '',
+      target_duration_ms: targetMs,
+      duration_range_ms: [lowMs, highMs],
+    })
+    if (ok) {
+      syncStoryboardForm(storyboards.value.find((b) => b.id === form.id) ?? null)
+      showNotice('已保存故事板信息')
+    }
+  } finally {
+    storyboardBusy.value = false
+  }
+}
+
+function addBeatForm() {
+  const form = storyboardForm.value
+  if (!form) return
+  form.beats.push({ id: '', purpose: '新段落', narrative_role: '', targetSec: 3, lowSec: 2, highSec: 4, notes: '' })
+}
+function removeBeatForm(index: number) {
+  const form = storyboardForm.value
+  if (!form || form.beats.length <= 1) {
+    actionError.value = 'beats 模式至少需要保留一个段落'
+    return
+  }
+  form.beats.splice(index, 1)
+}
+function moveBeatForm(index: number, delta: number) {
+  const form = storyboardForm.value
+  if (!form) return
+  const target = index + delta
+  if (target < 0 || target >= form.beats.length) return
+  const [entry] = form.beats.splice(index, 1)
+  form.beats.splice(target, 0, entry)
+}
+
+async function saveStoryboardBeats() {
+  const form = storyboardForm.value
+  if (!form || form.mode !== 'beats' || !canEditNow.value || storyboardBusy.value) return
+  actionError.value = ''
+  const beats: Record<string, any>[] = []
+  for (let index = 0; index < form.beats.length; index += 1) {
+    const beat = form.beats[index]
+    const purpose = beat.purpose.trim()
+    if (!purpose) {
+      actionError.value = `第 ${index + 1} 个段落缺少目的`
+      return
+    }
+    const targetMs = parseSecondsInput(beat.targetSec, `第 ${index + 1} 个段落目标时长`, true)
+    if (targetMs === null) return
+    const lowMs = parseSecondsInput(beat.lowSec, `第 ${index + 1} 个段落范围下限`, false)
+    if (lowMs === null) return
+    const highMs = parseSecondsInput(beat.highSec, `第 ${index + 1} 个段落范围上限`, true)
+    if (highMs === null) return
+    if (lowMs > highMs) {
+      actionError.value = `第 ${index + 1} 个段落范围下限不能大于上限`
+      return
+    }
+    const entry: Record<string, any> = {
+      order: index + 1,
+      purpose,
+      duration_target_ms: targetMs,
+      duration_range_ms: [lowMs, highMs],
+    }
+    if (beat.id) entry.id = beat.id
+    if (beat.narrative_role) entry.narrative_role = beat.narrative_role
+    if (beat.notes.trim()) entry.notes = beat.notes.trim()
+    beats.push(entry)
+  }
+  storyboardBusy.value = true
+  try {
+    const ok = await applyOp('update_storyboard', { storyboard_id: form.id, beats })
+    if (ok) {
+      syncStoryboardForm(storyboards.value.find((b) => b.id === form.id) ?? null)
+      showNotice('已保存段落列表')
+    }
+  } finally {
+    storyboardBusy.value = false
+  }
+}
+
+async function addShotQuick() {
+  const form = storyboardForm.value
+  if (!form || form.mode !== 'shots' || !canEditNow.value || storyboardBusy.value) return
+  actionError.value = ''
+  storyboardBusy.value = true
+  try {
+    const ok = await applyOp('add_shot', {
+      storyboard_id: form.id,
+      intent: '新镜头',
+      duration_target_ms: 3000,
+      duration_range_ms: [2000, 4000],
+      status: 'draft',
+    })
+    if (ok) {
+      syncStoryboardForm(storyboards.value.find((b) => b.id === form.id) ?? null)
+      showNotice('已添加镜头')
+    }
+  } finally {
+    storyboardBusy.value = false
+  }
+}
+
+function buildShotPayload(shot: StoryboardShotForm): Record<string, any> | null {
+  const targetMs = parseSecondsInput(shot.targetSec, '镜头目标时长', false)
+  if (targetMs === null) return null
+  const lowMs = parseSecondsInput(shot.lowSec, '镜头范围下限', true)
+  if (lowMs === null) return null
+  const highMs = parseSecondsInput(shot.highSec, '镜头范围上限', true)
+  if (highMs === null) return null
+  if (lowMs > highMs) {
+    actionError.value = '镜头范围下限不能大于上限'
+    return null
+  }
+  const refs: StoryboardCandidateRef[] = []
+  if (shot.candidateAssetId) {
+    const inMs = parseSecondsInput(shot.candidateInSec, '候选入点', true)
+    if (inMs === null) return null
+    const outMs = parseSecondsInput(shot.candidateOutSec, '候选出点', false)
+    if (outMs === null) return null
+    if (outMs <= inMs) {
+      actionError.value = '候选出点必须大于入点'
+      return null
+    }
+    refs.push({ asset_id: shot.candidateAssetId, in_ms: inMs, out_ms: outMs })
+  }
+  const payload: Record<string, any> = {
+    intent: shot.intent.trim(),
+    duration_target_ms: targetMs,
+    duration_range_ms: [lowMs, highMs],
+    status: shot.status || 'draft',
+    candidate_refs: refs,
+  }
+  if (shot.notes.trim()) payload.notes = shot.notes.trim()
+  return payload
+}
+
+async function saveShotForm(shot: StoryboardShotForm) {
+  const form = storyboardForm.value
+  if (!form || !shot.id || !canEditNow.value || storyboardBusy.value) return
+  actionError.value = ''
+  const payload = buildShotPayload(shot)
+  if (!payload) return
+  storyboardBusy.value = true
+  try {
+    const ok = await applyOp('update_shot', {
+      storyboard_id: form.id,
+      shot_id: shot.id,
+      ...payload,
+    })
+    if (ok) {
+      syncStoryboardForm(storyboards.value.find((b) => b.id === form.id) ?? null)
+      showNotice('已保存镜头')
+    }
+  } finally {
+    storyboardBusy.value = false
+  }
+}
+
+async function deleteShotForm(shot: StoryboardShotForm) {
+  const form = storyboardForm.value
+  if (!form || !shot.id || !canEditNow.value || storyboardBusy.value) return
+  actionError.value = ''
+  storyboardBusy.value = true
+  try {
+    const ok = await applyOp('delete_shot', { storyboard_id: form.id, shot_id: shot.id })
+    if (ok) {
+      syncStoryboardForm(storyboards.value.find((b) => b.id === form.id) ?? null)
+      showNotice('已删除镜头')
+    }
+  } finally {
+    storyboardBusy.value = false
+  }
+}
+
+async function approveStoryboard() {
+  const form = storyboardForm.value
+  if (!form || !canEditNow.value || storyboardBusy.value) return
+  actionError.value = ''
+  storyboardBusy.value = true
+  try {
+    const ok = await applyOp('approve_storyboard', { storyboard_id: form.id })
+    if (ok) {
+      syncStoryboardForm(storyboards.value.find((b) => b.id === form.id) ?? null)
+      showNotice('已批准故事板')
+    }
+  } finally {
+    storyboardBusy.value = false
+  }
+}
+
+async function bindStoryboard() {
+  const form = storyboardForm.value
+  if (!form || !canEditNow.value || storyboardBusy.value) return
+  actionError.value = ''
+  storyboardBusy.value = true
+  try {
+    const ok = await applyOp('bind_storyboard', { storyboard_id: form.id })
+    if (ok) {
+      syncStoryboardForm(storyboards.value.find((b) => b.id === form.id) ?? null)
+      showNotice('已绑定到时间线')
+    }
+  } finally {
+    storyboardBusy.value = false
+  }
+}
+
+// --- P19 track management / linked groups -------------------------------------------------
+
+const trackSheetCanDelete = computed(() => {
+  const track = trackSheetTrack.value
+  if (!track) return false
+  if ((track.item_count ?? 0) > 0) return false
+  if (track.state?.locked) return false
+  if (track.type === 'overlay') return true
+  return tracks.value.filter((entry) => entry.type === track.type).length > 1
+})
+
+async function deleteTrackFromSheet() {
+  const track = trackSheetTrack.value
+  if (!track || !canEditNow.value || !trackSheetCanDelete.value) return
+  actionError.value = ''
+  const name = track.name || trackShortLabel(track)
+  const ok = await applyOp('delete_track', { track_id: track.id })
+  if (ok) {
+    showNotice(`已删除空轨 ${name}`)
+    if (activeSheet.value === 'track') closeSheet()
+  }
+}
+
+async function addEmptyTrack(type: 'video' | 'audio' | 'subtitle' | 'overlay') {
+  if (!canEditNow.value) return
+  actionError.value = ''
+  const before = new Set(tracks.value.map((track) => track.id))
+  const ok = await applyOp('add_track', { type })
+  if (ok) {
+    const added = tracks.value.find((track) => !before.has(track.id) && track.type === type)
+    showNotice(`已新建${trackTypeLabel(type)}轨道${added ? ' ' + (added.name || trackShortLabel(added)) : ''}`)
+  }
+}
+
+const itemLinkedGroup = computed<WorkbenchLinkedGroup | null>(() => {
+  const groupId = itemSheetItem.value?.linked_group_id
+  if (!groupId) return null
+  return (wb.value?.sequence?.linked_groups ?? []).find((group) => group.id === groupId) ?? null
+})
+const itemLinkedTwin = computed<WorkbenchItem | null>(() => {
+  const item = itemSheetItem.value
+  const group = itemLinkedGroup.value
+  if (!item || !group) return null
+  const twinId = (group.item_ids ?? []).find((id) => id !== item.id)
+  if (!twinId) return null
+  return allItems.value.find((entry) => entry.id === twinId) ?? null
+})
+const itemCanCreateLinkedAudio = computed(() => {
+  const item = itemSheetItem.value
+  if (!item || item.kind !== 'clip' || item.track_type !== 'video') return false
+  return (item.asset_type || 'video') === 'video'
+})
+
+async function createLinkedAudioForItem() {
+  const item = itemSheetItem.value
+  if (!item || !canEditNow.value) return
+  actionError.value = ''
+  const ok = await applyOp('create_linked_audio', { item_id: item.id })
+  if (ok) {
+    syncItemDraft()
+    showNotice('已创建联动音频并建立联动组')
+  }
+}
+
+async function unlinkLinkedGroupForItem() {
+  const item = itemSheetItem.value
+  const groupId = item?.linked_group_id
+  if (!item || !groupId || !canEditNow.value) return
+  actionError.value = ''
+  const ok = await applyOp('unlink_group', { group_id: groupId })
+  if (ok) {
+    syncItemDraft()
+    showNotice('已解除联动组')
   }
 }
 
@@ -2149,8 +2773,9 @@ const itemTrackLocked = computed(() => {
 
 function compatibleMoveTrackTypes(item: WorkbenchItem): string[] {
   if (item.kind === 'clip') {
-    const source = item.asset_type || item.track_type || ''
-    return [source === 'audio' ? 'audio' : 'video']
+    // Linked audio twins reference a video asset but live on an audio track (PC semantics).
+    const audio = item.track_type === 'audio' || (!item.track_type && item.asset_type === 'audio')
+    return [audio ? 'audio' : 'video']
   }
   if (item.kind === 'text') return ['subtitle', 'overlay']
   if (item.kind === 'overlay') return ['overlay']
@@ -2168,7 +2793,7 @@ function firstVisibleVideoTrackId(): string {
 function compatibleMoveTracks(item: WorkbenchItem | null): WorkbenchTrack[] {
   if (!item) return []
   const types = compatibleMoveTrackTypes(item)
-  const isVideoClip = item.kind === 'clip' && (item.asset_type || item.track_type || 'video') !== 'audio'
+  const isVideoClip = item.kind === 'clip' && item.track_type === 'video'
   const firstVideoId = isVideoClip ? firstVisibleVideoTrackId() : ''
   return tracks.value.filter((track) => {
     if (!types.includes(track.type) || track.id === item.track_id) return false
@@ -2180,11 +2805,11 @@ function compatibleMoveTracks(item: WorkbenchItem | null): WorkbenchTrack[] {
 const itemMoveTracks = computed(() => compatibleMoveTracks(itemSheetItem.value))
 const itemIsVideoClip = computed(() => {
   const item = itemSheetItem.value
-  return !!item && item.kind === 'clip' && (item.asset_type || item.track_type || 'video') !== 'audio'
+  return !!item && item.kind === 'clip' && item.track_type === 'video'
 })
 
 function newTrackTypeForItem(item: WorkbenchItem): 'video' | 'audio' | 'subtitle' | 'overlay' {
-  if (item.kind === 'clip') return (item.asset_type || item.track_type) === 'audio' ? 'audio' : 'video'
+  if (item.kind === 'clip') return item.track_type === 'video' ? 'video' : 'audio'
   if (item.kind === 'text') return 'subtitle'
   return 'overlay'
 }
@@ -6256,6 +6881,7 @@ onBeforeUnmount(() => {
                       <div class="wb-clip-shade"></div>
                       <div class="wb-clip-meta">
                         <span class="wb-clip-name">{{ item.asset_name || item.name || '片段' }}</span>
+                        <span v-if="item.linked_group_id" class="wb-badge">联动</span>
                         <span v-if="(item.effects?.length ?? 0) > 0" class="wb-badge">滤镜{{ (item.effects?.length ?? 0) > 1 ? (item.effects?.length ?? 0) : '' }}</span>
                         <span v-if="item.speed_curve" class="wb-badge">曲线{{ (item.speed ?? 1) !== 1 ? ' ' + item.speed + '×' : '' }}</span>
                         <span v-else-if="(item.speed ?? 1) !== 1" class="wb-badge">{{ item.speed }}×</span>
@@ -6337,6 +6963,7 @@ onBeforeUnmount(() => {
                       </div>
                       <div class="wb-clip-meta">
                         <span class="wb-clip-name">{{ item.asset_name || '音频' }}</span>
+                        <span v-if="item.linked_group_id" class="wb-badge">联动</span>
                         <span v-if="customEnvelopePoints(item)" class="wb-badge">包络</span>
                         <span v-if="item.muted" class="wb-badge">静音</span>
                         <span v-else-if="!customEnvelopePoints(item)" class="wb-badge">{{ Math.round((item.volume ?? 1) * 100) + '%' }}</span>
@@ -6378,6 +7005,7 @@ onBeforeUnmount(() => {
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_undo" @click="applyOp('undo')">撤销{{ wb.undo_count ? `(${wb.undo_count})` : '' }}</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_redo" @click="applyOp('redo')">重做{{ wb.redo_count ? `(${wb.redo_count})` : '' }}</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openLibrarySheet('')">素材库</button>
+          <button type="button" class="wb-tool-btn" @click="openStoryboardSheet">分镜</button>
           <button type="button" class="wb-tool-btn" @click="openVersionsSheet">版本</button>
         </template>
         <template v-else-if="selectedItem.kind === 'text'">
@@ -8190,6 +8818,178 @@ onBeforeUnmount(() => {
                 </template>
               </template>
 
+              <template v-else-if="activeSheet === 'storyboard'">
+                <p class="wb-sheet-note">手动创建/编辑故事板（复用 storyboards[]，保留未知字段）；批准后可绑定到时间线。段落模式按 beat 落地时长对账，镜头模式按候选区间编辑。</p>
+                <p v-if="editLocked" class="wb-sheet-note wb-sheet-warn">{{ lockMessage }}</p>
+                <p v-if="actionError" class="wb-sheet-error is-sticky">{{ actionError }}</p>
+                <div class="wb-style-section">
+                  <div class="wb-style-section-title">新建故事板</div>
+                  <label class="wb-field-label">名称</label>
+                  <input v-model="storyboardNew.name" class="wb-input" type="text" maxlength="120" :disabled="!canEditNow" />
+                  <label class="wb-field-label">模式</label>
+                  <div class="wb-chip-row">
+                    <button type="button" class="wb-chip" :class="{ 'is-active': storyboardNew.mode === 'beats' }" :disabled="!canEditNow" @click="storyboardNew.mode = 'beats'">段落 beats</button>
+                    <button type="button" class="wb-chip" :class="{ 'is-active': storyboardNew.mode === 'shots' }" :disabled="!canEditNow" @click="storyboardNew.mode = 'shots'">镜头 shots</button>
+                  </div>
+                  <label class="wb-field-label">简述（可选）</label>
+                  <input v-model="storyboardNew.brief" class="wb-input" type="text" maxlength="600" :disabled="!canEditNow" />
+                  <div class="wb-sheet-actions">
+                    <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || storyboardBusy" @click="createStoryboardFromForm">新建故事板</button>
+                  </div>
+                </div>
+
+                <div class="wb-style-section">
+                  <div class="wb-style-section-title">故事板列表（{{ storyboards.length }}）</div>
+                  <p v-if="!storyboards.length" class="wb-sheet-empty">还没有故事板。</p>
+                  <div v-else class="wb-chip-row">
+                    <button
+                      v-for="board in storyboards"
+                      :key="board.id"
+                      type="button"
+                      class="wb-chip"
+                      :class="{ 'is-active': storyboardSelectedId === board.id }"
+                      @click="selectStoryboard(board.id)"
+                    >{{ board.name || '故事板' }} · {{ storyboardModeLabel(board.mode) }} · {{ storyboardStatusLabel(board.status) }}{{ boundStoryboardId === board.id ? ' · 已绑定' : '' }}</button>
+                  </div>
+                </div>
+
+                <template v-if="storyboardForm && storyboardSelected">
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">故事板信息 · {{ storyboardSelected.id }} · r{{ storyboardSelected.revision }}</div>
+                    <p class="wb-sheet-note">
+                      状态：{{ storyboardStatusLabel(storyboardSelected.status) }} · 模式：{{ storyboardModeLabel(storyboardSelected.mode) }}{{ storyboardSelected.approved_at ? ' · 批准于 ' + storyboardSelected.approved_at : '' }} · 绑定：{{ boundStoryboardId === storyboardSelected.id ? '当前时间线' : '未绑定' }}
+                    </p>
+                    <label class="wb-field-label">名称</label>
+                    <input v-model="storyboardForm.name" class="wb-input" type="text" maxlength="120" :disabled="!canEditNow || storyboardBusy" />
+                    <label class="wb-field-label">简述</label>
+                    <input v-model="storyboardForm.brief" class="wb-input" type="text" maxlength="600" :disabled="!canEditNow || storyboardBusy" />
+                    <div class="wb-field-row">
+                      <div>
+                        <label class="wb-field-label">目标时长（秒）</label>
+                        <input v-model.number="storyboardForm.targetSec" class="wb-input" type="number" min="0" step="0.1" :disabled="!canEditNow || storyboardBusy" />
+                      </div>
+                      <div>
+                        <label class="wb-field-label">总范围下限（秒）</label>
+                        <input v-model.number="storyboardForm.lowSec" class="wb-input" type="number" min="0" step="0.1" :disabled="!canEditNow || storyboardBusy" />
+                      </div>
+                      <div>
+                        <label class="wb-field-label">总范围上限（秒）</label>
+                        <input v-model.number="storyboardForm.highSec" class="wb-input" type="number" min="0" step="0.1" :disabled="!canEditNow || storyboardBusy" />
+                      </div>
+                    </div>
+                    <div class="wb-sheet-actions">
+                      <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || storyboardBusy" @click="saveStoryboardHeader">保存基础信息</button>
+                      <button type="button" class="wb-mini-btn" :disabled="!canEditNow || storyboardBusy || (storyboardSelected.issues?.length ?? 0) > 0" @click="approveStoryboard">批准故事板</button>
+                      <button type="button" class="wb-mini-btn" :disabled="!canEditNow || storyboardBusy || storyboardSelected.status !== 'approved'" @click="bindStoryboard">绑定到时间线</button>
+                    </div>
+                    <div v-if="(storyboardSelected.issues?.length ?? 0) > 0" class="wb-story-messages">
+                      <p v-for="(issue, idx) in storyboardSelected.issues" :key="'issue-' + idx" class="wb-sheet-error">校验问题：{{ issue }}</p>
+                    </div>
+                    <div v-if="(storyboardSelected.warnings?.length ?? 0) > 0" class="wb-story-messages">
+                      <p v-for="(warning, idx) in storyboardSelected.warnings" :key="'warning-' + idx" class="wb-sheet-warn">提示：{{ warning }}</p>
+                    </div>
+                  </div>
+
+                  <div v-if="storyboardForm.mode === 'beats'" class="wb-style-section">
+                    <div class="wb-style-section-title">段落列表（{{ storyboardForm.beats.length }}）</div>
+                    <div v-for="(beat, index) in storyboardForm.beats" :key="beat.id || ('new-beat-' + index)" class="wb-story-card">
+                      <div class="wb-story-card-head">
+                        <strong>段落 {{ index + 1 }}{{ beat.id ? ' · ' + beat.id : ' · 未保存' }}</strong>
+                        <span v-if="storyboardLandingForBeat(index, beat.id)" class="wb-badge">{{ landingStatusLabel(storyboardLandingForBeat(index, beat.id)?.status) }} · {{ Math.round(storyboardLandingForBeat(index, beat.id)?.actual_duration_ms ?? 0) }}ms</span>
+                      </div>
+                      <label class="wb-field-label">目的</label>
+                      <input v-model="beat.purpose" class="wb-input" type="text" maxlength="120" :disabled="!canEditNow || storyboardBusy" />
+                      <label class="wb-field-label">叙事角色</label>
+                      <div class="wb-chip-row">
+                        <button v-for="opt in STORYBOARD_NARRATIVE_ROLES" :key="opt.value" type="button" class="wb-chip" :class="{ 'is-active': beat.narrative_role === opt.value }" :disabled="!canEditNow || storyboardBusy" @click="beat.narrative_role = opt.value">{{ opt.label }}</button>
+                      </div>
+                      <div class="wb-field-row">
+                        <div>
+                          <label class="wb-field-label">目标（秒）</label>
+                          <input v-model.number="beat.targetSec" class="wb-input" type="number" min="0" step="0.1" :disabled="!canEditNow || storyboardBusy" />
+                        </div>
+                        <div>
+                          <label class="wb-field-label">范围下限</label>
+                          <input v-model.number="beat.lowSec" class="wb-input" type="number" min="0.1" step="0.1" :disabled="!canEditNow || storyboardBusy" />
+                        </div>
+                        <div>
+                          <label class="wb-field-label">范围上限</label>
+                          <input v-model.number="beat.highSec" class="wb-input" type="number" min="0.1" step="0.1" :disabled="!canEditNow || storyboardBusy" />
+                        </div>
+                      </div>
+                      <label class="wb-field-label">备注（可选）</label>
+                      <input v-model="beat.notes" class="wb-input" type="text" maxlength="300" :disabled="!canEditNow || storyboardBusy" />
+                      <div class="wb-sheet-actions">
+                        <button type="button" class="wb-mini-btn" :disabled="!canEditNow || storyboardBusy || index === 0" @click="moveBeatForm(index, -1)">上移</button>
+                        <button type="button" class="wb-mini-btn" :disabled="!canEditNow || storyboardBusy || index === storyboardForm.beats.length - 1" @click="moveBeatForm(index, 1)">下移</button>
+                        <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow || storyboardBusy" @click="removeBeatForm(index)">删除</button>
+                      </div>
+                    </div>
+                    <div class="wb-sheet-actions">
+                      <button type="button" class="wb-mini-btn" :disabled="!canEditNow || storyboardBusy" @click="addBeatForm">添加段落</button>
+                      <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || storyboardBusy" @click="saveStoryboardBeats">保存段落列表</button>
+                    </div>
+                    <p class="wb-sheet-note">段落 order 按当前顺序自动编号；已有段落 id 与未知字段会保留；范围总和必须与故事板总范围相交。</p>
+                  </div>
+
+                  <div v-else class="wb-style-section">
+                    <div class="wb-style-section-title">镜头列表（{{ storyboardForm.shots.length }}）</div>
+                    <p v-if="!storyboardForm.shots.length" class="wb-sheet-empty">还没有镜头，点下方「添加镜头」。</p>
+                    <div v-for="(shot, index) in storyboardForm.shots" :key="shot.id || ('shot-' + index)" class="wb-story-card">
+                      <div class="wb-story-card-head">
+                        <strong>镜头 {{ index + 1 }} · {{ shot.id || '未保存' }}</strong>
+                        <span class="wb-badge">{{ storyboardShotStatusLabel(shot.status) }} · {{ landingStatusLabel(storyboardLandingForShot(shot.id)?.status) }} · {{ Math.round(storyboardLandingForShot(shot.id)?.actual_duration_ms ?? 0) }}ms</span>
+                      </div>
+                      <label class="wb-field-label">意图</label>
+                      <input v-model="shot.intent" class="wb-input" type="text" maxlength="300" :disabled="!canEditNow || storyboardBusy" />
+                      <div class="wb-field-row">
+                        <div>
+                          <label class="wb-field-label">目标（秒）</label>
+                          <input v-model.number="shot.targetSec" class="wb-input" type="number" min="0.1" step="0.1" :disabled="!canEditNow || storyboardBusy" />
+                        </div>
+                        <div>
+                          <label class="wb-field-label">范围下限</label>
+                          <input v-model.number="shot.lowSec" class="wb-input" type="number" min="0" step="0.1" :disabled="!canEditNow || storyboardBusy" />
+                        </div>
+                        <div>
+                          <label class="wb-field-label">范围上限</label>
+                          <input v-model.number="shot.highSec" class="wb-input" type="number" min="0" step="0.1" :disabled="!canEditNow || storyboardBusy" />
+                        </div>
+                      </div>
+                      <label class="wb-field-label">状态</label>
+                      <div class="wb-chip-row">
+                        <button v-for="opt in STORYBOARD_SHOT_STATUSES" :key="opt.value" type="button" class="wb-chip" :class="{ 'is-active': shot.status === opt.value }" :disabled="!canEditNow || storyboardBusy" @click="shot.status = opt.value">{{ opt.label }}</button>
+                      </div>
+                      <label class="wb-field-label">候选区间（可选，单个；选择素材后填写秒数）</label>
+                      <select v-model="shot.candidateAssetId" class="wb-input" :disabled="!canEditNow || storyboardBusy">
+                        <option value="">无候选</option>
+                        <option v-for="asset in storyboardAssetOptions" :key="asset.asset_id" :value="asset.asset_id">{{ asset.name }}{{ asset.duration_ms ? ' · ' + (asset.duration_ms / 1000).toFixed(1) + 's' : '' }}</option>
+                      </select>
+                      <div v-if="shot.candidateAssetId" class="wb-field-row">
+                        <div>
+                          <label class="wb-field-label">候选入点（秒）</label>
+                          <input v-model.number="shot.candidateInSec" class="wb-input" type="number" min="0" step="0.05" :disabled="!canEditNow || storyboardBusy" />
+                        </div>
+                        <div>
+                          <label class="wb-field-label">候选出点（秒）</label>
+                          <input v-model.number="shot.candidateOutSec" class="wb-input" type="number" min="0.05" step="0.05" :disabled="!canEditNow || storyboardBusy" />
+                        </div>
+                      </div>
+                      <label class="wb-field-label">备注（可选）</label>
+                      <input v-model="shot.notes" class="wb-input" type="text" maxlength="300" :disabled="!canEditNow || storyboardBusy" />
+                      <div class="wb-sheet-actions">
+                        <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || storyboardBusy || !shot.id" @click="saveShotForm(shot)">保存镜头</button>
+                        <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow || storyboardBusy || !shot.id" @click="deleteShotForm(shot)">删除镜头</button>
+                      </div>
+                    </div>
+                    <div class="wb-sheet-actions">
+                      <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || storyboardBusy" @click="addShotQuick">添加镜头</button>
+                    </div>
+                    <p class="wb-sheet-note">镜头支持意图、时长范围、状态、备注与单个候选素材区间；删除后剩余镜头自动重新编号。</p>
+                  </div>
+                </template>
+              </template>
+
               <template v-else-if="activeSheet === 'track'">
                 <p v-if="!trackSheetTrack" class="wb-sheet-empty">轨道已不存在，请关闭面板后重试。</p>
                 <template v-else>
@@ -8214,6 +9014,20 @@ onBeforeUnmount(() => {
                       >{{ opt.label }} · {{ trackSheetTrack.state?.[opt.key] ? '开' : '关' }}</button>
                     </div>
                     <p class="wb-sheet-note">静音/隐藏/独奏：存在独奏音频轨时，仅独奏且未静音的音频轨可听，其余音频轨条目暗显。锁定轨仍可在此解锁。</p>
+                  </div>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">轨道管理</div>
+                    <div class="wb-chip-row">
+                      <button type="button" class="wb-chip" :disabled="!canEditNow" @click="addEmptyTrack('video')">新建视频轨</button>
+                      <button type="button" class="wb-chip" :disabled="!canEditNow" @click="addEmptyTrack('audio')">新建音频轨</button>
+                      <button type="button" class="wb-chip" :disabled="!canEditNow" @click="addEmptyTrack('subtitle')">新建字幕轨</button>
+                      <button type="button" class="wb-chip" :disabled="!canEditNow" @click="addEmptyTrack('overlay')">新建叠加轨</button>
+                    </div>
+                    <p class="wb-sheet-note">新建空轨不会自动移动条目；视频/图片片段仍受多视频轨叠层挂账限制，只能位于首个可见视频轨。</p>
+                    <div class="wb-sheet-actions">
+                      <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow || !trackSheetCanDelete" @click="deleteTrackFromSheet">删除此空轨</button>
+                    </div>
+                    <p class="wb-sheet-note">仅可删除空轨道且不能删除最后一条同类轨（叠加轨除外）；删除后同类型轨道 index 自动重排。</p>
                   </div>
                 </template>
               </template>
@@ -8503,6 +9317,29 @@ onBeforeUnmount(() => {
                   <p v-if="actionError" class="wb-sheet-error is-sticky">{{ actionError }}</p>
 
                   <div class="wb-style-section">
+                    <div class="wb-style-section-title">联动组</div>
+                    <template v-if="itemSheetItem.kind === 'clip'">
+                      <template v-if="itemSheetItem.linked_group_id">
+                        <p class="wb-sheet-note">
+                          已联动：{{ itemSheetItem.linked_group_id }}<span v-if="itemLinkedTwin"> · 另一端：{{ itemDisplayLabel(itemLinkedTwin) }}（{{ itemTrackLabel(itemLinkedTwin) }}）</span>
+                        </p>
+                        <p class="wb-sheet-note">联动片段会同步移动/裁剪/变速/分割/删除；视频片段内嵌原声自动静音，由联动音频轨片段输出。</p>
+                        <div class="wb-sheet-actions">
+                          <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow" @click="unlinkLinkedGroupForItem">解除联动</button>
+                        </div>
+                      </template>
+                      <template v-else-if="itemCanCreateLinkedAudio">
+                        <p class="wb-sheet-note">为当前视频片段在同素材同区间创建音频轨联动副本（音频轨输出原声，视频片段内嵌原声自动静音）。</p>
+                        <div class="wb-sheet-actions">
+                          <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="createLinkedAudioForItem">创建联动音频</button>
+                        </div>
+                      </template>
+                      <p v-else class="wb-sheet-note">联动组需由视频轨视频片段创建音频联动；当前片段不满足条件。</p>
+                    </template>
+                    <p v-else class="wb-sheet-note">联动组仅作用于视频/音频 clip 片段。</p>
+                  </div>
+
+                  <div class="wb-style-section">
                     <div class="wb-style-section-title">复制与粘贴</div>
                     <p class="wb-sheet-note">
                       剪贴板：{{ copiedItemId ? (copiedItemLabel || '条目') + '（粘贴到播放头 ' + formatClock(currentMs) + '）' : '为空，先点「复制」' }}
@@ -8610,7 +9447,7 @@ onBeforeUnmount(() => {
                         <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || !moveTargetTrackId" @click="moveItemToTrack">移动到该轨</button>
                       </div>
                     </template>
-                    <p v-else class="wb-sheet-note">{{ itemIsVideoClip ? '暂不支持多视频轨叠层合成（P19），视频/图片片段只能位于首个可见视频轨。' : '没有其他兼容的目标轨道，可新建一条轨道并移动。' }}</p>
+                    <p v-else class="wb-sheet-note">{{ itemIsVideoClip ? '多视频轨叠层合成已挂账（真机预览冻结），视频/图片片段仍只能位于首个可见视频轨。' : '没有其他兼容的目标轨道，可新建一条轨道并移动。' }}</p>
                     <div v-if="!itemIsVideoClip" class="wb-sheet-actions">
                       <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="createTrackAndMove">
                         新建{{ trackTypeLabel(itemNewTrackType) }}轨并移动
@@ -8643,7 +9480,7 @@ onBeforeUnmount(() => {
                       >波纹范围 · {{ opt.label }}</button>
                     </div>
                     <p class="wb-sheet-note">
-                      {{ deleteMode === 'ripple' ? (rippleScope === 'all' ? '波纹删除：所有轨后续条目按被删时长前移，系统字幕由后端处理。' : '波纹删除：仅本轨后续条目按被删时长前移，系统字幕由后端处理。') : '留空删除：删除后保留空档，后续条目不前移。' }}
+                      {{ deleteMode === 'ripple' ? (rippleScope === 'all' ? '波纹删除：所有轨后续条目按被删时长前移，系统字幕由后端处理。' : rippleScope === 'linked' ? '联动波纹删除：本轨与联动片段所在轨的后续条目按各自被删时长前移，系统字幕由后端处理。' : '波纹删除：仅本轨后续条目按被删时长前移，系统字幕由后端处理。') : '留空删除：删除后保留空档，后续条目不前移。' }}
                     </p>
                     <div class="wb-sheet-actions">
                       <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除条目</button>
@@ -10832,6 +11669,40 @@ onBeforeUnmount(() => {
 }
 
 
+
+/* P19 storyboards / track management / linked groups */
+.wb-story-card {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wb-story-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: #f1ece1;
+}
+
+.wb-story-messages {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wb-story-messages p {
+  margin: 0;
+  font-size: 11px;
+}
 
 /* P15 basic editing long tail */
 .wb-track-label-text {

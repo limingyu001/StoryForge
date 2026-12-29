@@ -61,6 +61,8 @@ object EditingIds {
     fun transition(): String = random("trn_")
     fun marker(): String = random("mkr_")
     fun font(): String = random("fnt_")
+    fun shot(): String = random("sht_")
+    fun linkedGroup(): String = random("lnk_")
 }
 
 /** Snapshot of one project media file with its latest analysis state. */
@@ -86,7 +88,7 @@ object EditingDocuments {
     const val SCHEMA_VERSION = "1.7"
     const val DOCUMENT_TYPE = "storyforge.editing_project"
 
-    val ID_PATTERN = Regex("^(ast|seq|trk|itm|sbd|bt|sty|lnk|fx|mkr|trs|tseg|trn|txn|drf|dsn|dms|turn|art|shl)_[a-f0-9]{12}$")
+    val ID_PATTERN = Regex("^(ast|seq|trk|itm|sbd|sht|bt|sty|lnk|fx|mkr|trs|tseg|trn|txn|drf|dsn|dms|turn|art|shl)_[a-f0-9]{12}$")
     val ASSET_ID_PATTERN = Regex("^ast_[a-f0-9]{12}$")
     val ITEM_ID_PATTERN = Regex("^itm_[a-f0-9]{12}$")
     val TRACK_ID_PATTERN = Regex("^trk_[a-f0-9]{12}$")
@@ -550,6 +552,8 @@ object EditingDocuments {
                     put("end_ms", itemStart + itemDuration)
                     put("enabled", item.boolVal("enabled") ?: true)
                     item.strVal("beat_id")?.let { put("beat_id", it) }
+                    item.strVal("shot_id")?.let { put("shot_id", it) }
+                    put("linked_group_id", item["linked_group_id"] ?: JsonNull)
                     item.objVal("provenance")?.let { put("provenance", it) }
                     item.strVal("name")?.let { put("name", it) }
                     val projectedEffects = (item.arrVal("effects") ?: JsonArray(emptyList())).mapNotNull { effectElement ->
@@ -643,7 +647,15 @@ object EditingDocuments {
             })
         }
 
-        val projectionStoryboard = storyboardSummary(storyboardFor(doc))
+        val boundStoryboard = storyboardFor(doc)
+        val projectionStoryboard = if (seq != null && boundStoryboard != null) {
+            StoryboardSupport.detailView(doc, seq, boundStoryboard)
+        } else {
+            storyboardSummary(boundStoryboard)
+        }
+        val storyboardViews = (doc.arrVal("storyboards") ?: JsonArray(emptyList()))
+            .mapNotNull { it as? JsonObject }
+            .map { StoryboardSupport.detailView(doc, seq, it) }
         val sequenceView = if (seq == null) JsonNull else buildJsonObject {
             put("id", seq.strVal("id") ?: "")
             put("name", seq.strVal("name") ?: "")
@@ -651,6 +663,7 @@ object EditingDocuments {
             put("duration_ms", duration)
             put("locked", seq.boolVal("locked") ?: false)
             if (seq.objVal("format") != null) put("format", seq.objVal("format")!!)
+            put("storyboard_ref", seq["storyboard_ref"] ?: JsonNull)
             if (projectionStoryboard != null) {
                 put("storyboard", projectionStoryboard)
             } else {
@@ -658,6 +671,7 @@ object EditingDocuments {
             }
             put("tracks", JsonArray(trackViews))
             put("transitions", JsonArray(seq.arrVal("transitions") ?: JsonArray(emptyList())))
+            put("linked_groups", JsonArray(seq.arrVal("linked_groups") ?: JsonArray(emptyList())))
             put("markers", JsonArray(markersOfSequence(seq).map { markerView(it) }))
         }
 
@@ -672,6 +686,7 @@ object EditingDocuments {
             put("draft_id", draftId?.let { JsonPrimitive(it) } ?: JsonNull)
             put("duration_ms", duration)
             put("sequence", sequenceView)
+            put("storyboards", JsonArray(storyboardViews))
             put("assets", JsonArray(assets))
             put("fonts", doc.arrVal("fonts") ?: JsonArray(emptyList()))
             put("counts", buildJsonObject {
@@ -770,6 +785,8 @@ object EditingDocuments {
                         put("blend_mode", OverlaySupport.blendOf(item))
                     }
                     item.strVal("beat_id")?.let { put("beat_id", it) }
+                    item.strVal("shot_id")?.let { put("shot_id", it) }
+                    put("linked_group_id", item["linked_group_id"] ?: JsonNull)
                 })
             }
         }
@@ -782,23 +799,15 @@ object EditingDocuments {
         }
         val duration = sequenceDurationMs(doc)
         val storyboard = storyboardFor(doc)
-        val storyboardView = if (storyboard == null) JsonNull else buildJsonObject {
-            put("id", storyboard.strVal("id") ?: "")
-            put("revision", storyboard.intVal("revision") ?: 1)
-            put("name", storyboard.strVal("name") ?: "")
-            put("target_duration_ms", storyboard.intVal("target_duration_ms") ?: 0)
-            put("beats", JsonArray((storyboard.arrVal("beats") ?: JsonArray(emptyList())).mapNotNull { el ->
+        val storyboardView = if (storyboard == null) JsonNull else {
+            val detail = StoryboardSupport.detailView(doc, seq, storyboard)
+            val beatViews = (detail.arrVal("beats") ?: JsonArray(emptyList())).mapNotNull { el ->
                 val beat = el as? JsonObject ?: return@mapNotNull null
                 val beatId = beat.strVal("id") ?: ""
                 val landed = items.count { it.strVal("beat_id") == beatId && it.strVal("kind") == "clip" }
-                buildJsonObject {
-                    put("id", beatId)
-                    put("order", beat.intVal("order") ?: 0)
-                    put("purpose", beat.strVal("purpose") ?: "")
-                    beat.arrVal("duration_range_ms")?.let { put("duration_range_ms", it) }
-                    put("landed_clips", landed)
-                }
-            }))
+                beat.withInt("landed_clips", landed)
+            }
+            detail.withKey("beats", JsonArray(beatViews))
         }
         return buildJsonObject {
             put("sequence_id", seq.strVal("id") ?: "")
@@ -949,6 +958,7 @@ object EditingDocuments {
                 else -> issues.add("settings.default_text_style_id 必须是字符串或 null")
             }
         }
+        issues.addAll(StoryboardSupport.validateStoryboards(doc))
         val sequence = firstSequence(doc)
         if (sequence == null) {
             issues.add("缺少 sequence")
@@ -956,11 +966,13 @@ object EditingDocuments {
             val seqId = sequence.strVal("id") ?: ""
             if (!SEQUENCE_ID_PATTERN.matches(seqId)) issues.add("sequence id 非法：$seqId")
             if ((sequence.intVal("revision") ?: 0) < 1) issues.add("sequence.revision 必须 ≥ 1")
+            issues.addAll(StoryboardSupport.validateSequenceRef(sequence, doc))
             val trackIds = HashSet<String>()
             val itemIds = HashSet<String>()
             val effectIds = HashSet<String>()
             val transitionTrackTypes = HashMap<String, String>()
             val transitionItems = HashMap<String, TransitionSupport.ItemRef>()
+            val linkedItems = LinkedHashMap<String, LinkedGroupSupport.ItemInfo>()
             val tracks = sequence.arrVal("tracks") ?: JsonArray(emptyList())
             for (trackElement in tracks) {
                 val track = trackElement as? JsonObject ?: continue
@@ -981,6 +993,23 @@ object EditingDocuments {
                     if (!ITEM_ID_PATTERN.matches(itemId)) issues.add("item id 非法：$itemId")
                     if (!itemIds.add(itemId)) issues.add("item id 重复：$itemId")
                     val kind = item.strVal("kind") ?: "clip"
+                    val linkedElement = item["linked_group_id"]
+                    val linkedGroupIdValue: String? = when {
+                        linkedElement == null || linkedElement is JsonNull -> null
+                        linkedElement is JsonPrimitive && linkedElement.isString &&
+                            LinkedGroupSupport.ID_PATTERN.matches(linkedElement.content) -> linkedElement.content
+                        else -> {
+                            issues.add("item linked_group_id 非法：$itemId")
+                            null
+                        }
+                    }
+                    val shotElement = item["shot_id"]
+                    if (shotElement != null && shotElement !is JsonNull) {
+                        val shotRef = (shotElement as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        if (shotRef == null || !StoryboardSupport.SHOT_ID_PATTERN.matches(shotRef)) {
+                            issues.add("item shot_id 非法：$itemId")
+                        }
+                    }
                     val start = item.intVal("timeline_start_ms")
                     if (start == null || start < 0) issues.add("item 缺少合法 timeline_start_ms：$itemId")
                     val duration = itemDurationMs(item)
@@ -1034,7 +1063,6 @@ object EditingDocuments {
                             }
                             if (type != "video" && type != "audio") issues.add("clip 只能位于视频/音频轨：$itemId")
                             val assetType = asset.strVal("type")
-                            if (type == "audio" && assetType != "audio") issues.add("音频轨只能放音频素材：$itemId")
                             if (type == "video" && assetType == "audio") issues.add("音频素材不能进视频轨：$itemId")
                         }
                         val speed = item.doubleVal("speed") ?: 1.0
@@ -1091,6 +1119,17 @@ object EditingDocuments {
                         }
                         spans.add(intArrayOf(newStart, newEnd))
                     }
+                    val linkedSource = item.objVal("source")
+                    linkedItems[itemId] = LinkedGroupSupport.ItemInfo(
+                        id = itemId,
+                        kind = kind,
+                        trackId = trackId,
+                        trackType = type,
+                        assetId = if (kind == "clip") linkedSource?.strVal("asset_id") ?: "" else "",
+                        inMs = linkedSource?.intVal("in_ms") ?: 0,
+                        outMs = linkedSource?.intVal("out_ms") ?: 0,
+                        linkedGroupId = linkedGroupIdValue,
+                    )
                 }
             }
             issues.addAll(
@@ -1142,6 +1181,7 @@ object EditingDocuments {
                     }
                 }
             }
+            issues.addAll(LinkedGroupSupport.validate(sequence, linkedItems))
         }
         return issues
     }
