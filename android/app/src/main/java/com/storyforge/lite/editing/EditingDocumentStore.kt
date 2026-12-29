@@ -38,7 +38,7 @@ class EditingDocumentStore(
 
     private fun revisionsDir(projectId: String): File = File(File(paths.projectDir(projectId), "editing"), "revisions")
 
-    fun assetSyncInfo(projectId: String): List<AssetSyncInfo> {
+    fun assetSyncInfo(projectId: String, durationOverrides: Map<String, Int> = emptyMap()): List<AssetSyncInfo> {
         val media = projects.listMedia(projectId)
         val runsByMedia = analysisRepository.listLatestRuns(projectId).groupBy { it.mediaId }
         return media.map { item ->
@@ -50,7 +50,7 @@ class EditingDocumentStore(
                 fileSize = item.fileSize,
                 relativePath = item.filePath,
                 sha256 = item.contentSha256,
-                durationMs = run?.durationMs,
+                durationMs = durationOverrides[item.id] ?: run?.durationMs,
                 analysisStatus = analysisStatus(run),
                 analysisRunId = run?.id,
             )
@@ -100,6 +100,11 @@ class EditingDocumentStore(
         }
         if (existing == null || synced !== existing) writeFile(file, synced)
         synced
+    }
+
+    /** Writes the committed document (project.json) atomically without touching drafts/revisions. */
+    fun saveCommitted(projectId: String, doc: JsonObject) = synchronized(lock) {
+        writeFile(projectDocFile(projectId), doc)
     }
 
     private fun draftFile(projectId: String, draftId: String): File? {

@@ -273,6 +273,78 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
     }
 
     /**
+     * P16 adds an audio asset (recording / TTS / imported audio) to the first unlocked audio track
+     * that has no overlapping enabled item at [timelineStartMs, timelineStartMs + duration); when no
+     * audio track fits a new audio track is created. Duration defaults to the asset duration and is
+     * clamped to it.
+     */
+    fun addAudioToFreeTrack(
+        assetId: String,
+        timelineStartMs: Int? = null,
+        durationMs: Int? = null,
+        createdBy: String = "user",
+    ): JsonObject {
+        val asset = findAsset(assetId) ?: fail("EDITING_ASSET_NOT_FOUND", "素材不存在：$assetId")
+        val assetType = asset.strVal("type") ?: ""
+        if (assetType != "audio") {
+            fail("EDITING_OP_INVALID", "只能添加音频素材：${asset.strVal("name") ?: assetId}")
+        }
+        val assetDuration = assetDurationMs(asset)
+            ?: fail("EDITING_ASSET_DURATION_UNKNOWN", "素材时长未知，请先完成分析：${asset.strVal("name")}")
+        val start = timelineStartMs ?: 0
+        if (start < 0) fail("EDITING_VALIDATION_FAILED", "timeline_start_ms 不能为负")
+        val wanted = durationMs ?: assetDuration
+        if (wanted <= 0) fail("EDITING_VALIDATION_FAILED", "duration_ms 必须大于 0")
+        val duration = minOf(wanted, assetDuration)
+        val assetName = asset.strVal("name") ?: "clip"
+        val nowIso = TimeUtil.nowIso()
+        var created: JsonObject? = null
+        mutate { seq ->
+            val tracks = tracksOf(seq)
+            fun fits(track: JsonObject): Boolean {
+                if (track.objVal("state")?.boolVal("locked") == true) return false
+                val items = track.arrVal("items") ?: return true
+                for (element in items) {
+                    val item = element as? JsonObject ?: continue
+                    if (item.boolVal("enabled") == false) continue
+                    val otherStart = item.intVal("timeline_start_ms") ?: 0
+                    val otherEnd = otherStart + EditingDocuments.itemDurationMs(item)
+                    if (start < otherEnd && start + duration > otherStart) return false
+                }
+                return true
+            }
+            val target = tracks.firstOrNull { it.strVal("type") == "audio" && fits(it) }
+                ?: createTrackObject(tracks, "audio", null, null, nowIso)
+            val items = (target.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+            val item = buildJsonObject {
+                put("id", EditingIds.item())
+                put("kind", "clip")
+                put("timeline_start_ms", start)
+                put("source", buildJsonObject {
+                    put("asset_id", assetId)
+                    put("in_ms", 0)
+                    put("out_ms", duration)
+                })
+                put("speed", 1.0)
+                put("enabled", true)
+                put("fade_in_ms", 0)
+                put("fade_out_ms", 0)
+                put("blend_mode", "normal")
+                put("name", assetName.take(200))
+                put("provenance", buildJsonObject { put("created_by", createdBy) })
+                put("created_at", nowIso)
+                put("updated_at", nowIso)
+            }
+            items.add(item)
+            items.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
+            tracks[tracks.indexOf(target)] = target.withKey("items", JsonArray(items))
+            created = item
+            withTracks(seq, tracks)
+        }
+        return created!!
+    }
+
+    /**
      * P10 adds a static image sticker to an existing overlay track or creates O1. Only image assets
      * are accepted here (GIF/video/art_text stay out of the v1 workbench).
      */

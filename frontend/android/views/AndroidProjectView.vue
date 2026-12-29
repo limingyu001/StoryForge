@@ -143,7 +143,7 @@ function goEditor() {
       <button type="button" class="android-back" @click="goProjects">← 项目</button>
       <div>
         <h1 class="android-title">{{ project?.name || '项目素材' }}</h1>
-        <p class="android-subtitle">本地 SQLite 项目 · 相册导入视频/图片 · P15 新增基础编辑长尾（轨道静音/独奏/隐藏/锁定与新建轨道、时间线标记、复制粘贴、跨轨移动、精确时间与源入出点、波纹删除范围），沿用导出增强、变换关键帧、贴纸/图片叠加、可编辑工作台、AI 剪辑、滤镜、文字样式、变速曲线、音频增强、预览与 720p 导出</p>
+        <p class="android-subtitle">本地 SQLite 项目 · 相册导入视频/图片 · P16 新增录音与文字转语音配音（麦克风录音/试听/命名/落音频轨、MiMo TTS 9 音色与可选风格），沿用基础编辑长尾、导出增强、变换关键帧、贴纸/图片叠加、可编辑工作台、AI 剪辑、滤镜、文字样式、变速曲线、音频增强、预览与 720p 导出</p>
       </div>
     </div>
 

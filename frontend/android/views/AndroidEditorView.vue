@@ -6,6 +6,14 @@ import { apiClient, extractErrorMessage } from '@/api/client'
 import { useProjectStore } from '@/stores/projects'
 
 import { getMobileSettings, type MobileModelSettings } from '../api'
+import {
+  recordingPreviewUrl,
+  saveRecording,
+  synthesizeTts,
+  type NativeRecordingState,
+  type SavedRecordingResult,
+  type TtsPayload,
+} from '../audioStudio'
 import WaveformCanvas from '../components/WaveformCanvas.vue'
 import {
   AUDIO_BITRATE_KBPS,
@@ -451,7 +459,7 @@ interface KeyframeDragState {
   moved: boolean
 }
 
-type SheetName = 'ai' | 'export' | 'media' | 'music' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | 'track' | 'markers' | 'item' | null
+type SheetName = 'ai' | 'export' | 'media' | 'music' | 'recording' | 'tts' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | 'track' | 'markers' | 'item' | null
 
 type MarkerColor = 'yellow' | 'green' | 'blue' | 'red' | 'purple'
 type TrackStateKey = 'muted' | 'solo' | 'hidden' | 'locked'
@@ -563,6 +571,39 @@ const kfTrackRef = ref<HTMLElement | null>(null)
 const kfDragMs = ref<number | null>(null)
 const kfDragIndex = ref<number | null>(null)
 
+const TTS_TEXT_MAX = 2000
+const TTS_STYLE_MAX = 500
+const TTS_VOICES = [
+  { value: 'mimo_default', label: '默认音色（中/英）' },
+  { value: '冰糖', label: '冰糖 中文女声' },
+  { value: '茉莉', label: '茉莉 中文女声' },
+  { value: '苏打', label: '苏打 中文男声' },
+  { value: '白桦', label: '白桦 中文男声' },
+  { value: 'Mia', label: 'Mia 英文女声' },
+  { value: 'Chloe', label: 'Chloe 英文女声' },
+  { value: 'Milo', label: 'Milo 英文男声' },
+  { value: 'Dean', label: 'Dean 英文男声' },
+] as const
+const RECORDING_WAVE_BARS = 48
+const recordingState = ref<NativeRecordingState | null>(null)
+const recordingBridgeMissing = ref(false)
+const recordingError = ref('')
+const recordingName = ref('')
+const recordingStartMs = ref(0)
+const recordingSaving = ref(false)
+const recordingActionBusy = ref(false)
+const recordingStopping = ref(false)
+const recordingSavedResult = ref<SavedRecordingResult | null>(null)
+const ttsText = ref('')
+const ttsVoice = ref('mimo_default')
+const ttsStyle = ref('')
+const ttsBusy = ref(false)
+const ttsError = ref('')
+const ttsNeedsSettings = ref(false)
+const ttsStartMs = ref(0)
+const ttsFromTextItemId = ref<string | null>(null)
+let ttsRequestSeq = 0
+
 const sessionId = ref('')
 const messages = ref<AgentMessage[]>([])
 const inputText = ref('')
@@ -597,6 +638,7 @@ let renderPollTimer: ReturnType<typeof setInterval> | null = null
 let renderPolling = false
 let previewPlayTimer: ReturnType<typeof setInterval> | null = null
 let previewWatchTimer: ReturnType<typeof setInterval> | null = null
+let recordingPollTimer: ReturnType<typeof setInterval> | null = null
 let playbackRaf: number | null = null
 let playAnchorPosMs = 0
 let playAnchorPerfMs = 0
@@ -802,6 +844,10 @@ const sheetTitle = computed(() => {
       return '添加素材到主轨'
     case 'music':
       return '添加音乐 / BGM'
+    case 'recording':
+      return '录音'
+    case 'tts':
+      return '配音'
     case 'text':
       return '编辑文字'
     case 'text-style':
@@ -4354,6 +4400,7 @@ function openSheet(name: Exclude<SheetName, null>) {
   sheetDragPointerId = null
   activeSheet.value = name
   syncPreviewAttachment()
+  if (name === 'recording') initRecordingSheet()
   if (name === 'ai') {
     void refreshMessages()
       .then(() => {
@@ -4371,9 +4418,12 @@ function openSheet(name: Exclude<SheetName, null>) {
 }
 
 function closeSheet() {
+  if (activeSheet.value === 'recording' && recordingSaving.value) return
   cancelKeyframeDrag()
   sheetDragOffset.value = 0
   sheetDragPointerId = null
+  if (activeSheet.value === 'recording') cleanupRecordingOnClose()
+  else if (activeSheet.value === 'tts') cleanupTtsOnClose()
   activeSheet.value = null
   actionError.value = ''
   if (previewAttached.value) refreshPreviewRectSoon()
@@ -4442,6 +4492,462 @@ async function addMusicAsset(asset: WorkbenchAsset) {
     if (added) selectedId.value = added.id
     closeSheet()
   }
+}
+
+// --- P16 recording / TTS -----------------------------------------------------------------
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  return Math.max(0, Math.min(1, value))
+}
+
+function defaultRecordingName(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `录音-${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+}
+
+function normalizeRecordingState(raw: any): NativeRecordingState {
+  const peaks = Array.isArray(raw?.peaks)
+    ? raw.peaks.map((peak: unknown) => clamp01(Number(peak))).slice(-RECORDING_WAVE_BARS)
+    : []
+  const permission = ['granted', 'denied', 'permanently_denied', 'unknown'].includes(raw?.permission)
+    ? (raw.permission as NativeRecordingState['permission'])
+    : 'unknown'
+  const numberOrZero = (value: unknown) => {
+    const num = Number(value)
+    return Number.isFinite(num) && num > 0 ? num : 0
+  }
+  return {
+    state: typeof raw?.state === 'string' && raw.state ? raw.state : 'idle',
+    recording_id: typeof raw?.recording_id === 'string' && raw.recording_id ? raw.recording_id : null,
+    elapsed_ms: numberOrZero(raw?.elapsed_ms),
+    duration_ms: numberOrZero(raw?.duration_ms),
+    level: clamp01(Number(raw?.level)),
+    peaks,
+    size_bytes: numberOrZero(raw?.size_bytes),
+    sample_rate: numberOrZero(raw?.sample_rate) || 48000,
+    channels: numberOrZero(raw?.channels) || 1,
+    max_duration_ms: numberOrZero(raw?.max_duration_ms) || 600000,
+    error: typeof raw?.error === 'string' && raw.error ? raw.error : null,
+    warning: typeof raw?.warning === 'string' && raw.warning ? raw.warning : null,
+    permission,
+    can_ask_again: raw?.can_ask_again === true,
+  }
+}
+
+function parseRecordingState(raw: unknown): NativeRecordingState | null {
+  let value: any = raw
+  if (typeof raw === 'string') {
+    const text = raw.trim()
+    if (!text) return null
+    try {
+      value = JSON.parse(text)
+    } catch {
+      return null
+    }
+  }
+  if (!value || typeof value !== 'object') return null
+  return normalizeRecordingState(value)
+}
+
+const recordingPhase = computed(() => recordingState.value?.state || 'idle')
+const recordingElapsedMs = computed(() => {
+  const st = recordingState.value
+  if (!st) return 0
+  if (st.state === 'recording') return st.elapsed_ms || st.duration_ms || 0
+  return st.duration_ms || st.elapsed_ms || 0
+})
+const recordingLevelPct = computed(() => Math.round(clamp01(Number(recordingState.value?.level) || 0) * 100))
+const recordingPeaks = computed<number[]>(() => {
+  const bars = new Array<number>(RECORDING_WAVE_BARS).fill(6)
+  const recent = (recordingState.value?.peaks ?? []).slice(-RECORDING_WAVE_BARS)
+  const offset = RECORDING_WAVE_BARS - recent.length
+  recent.forEach((peak, index) => {
+    bars[offset + index] = Math.max(6, Math.min(100, Math.round(clamp01(Number(peak)) * 100)))
+  })
+  return bars
+})
+const recordingHasTake = computed(() => {
+  const st = recordingState.value
+  if (!st?.recording_id) return false
+  if (st.state === 'stopped') return true
+  return st.state === 'interrupted' && (st.duration_ms > 0 || st.elapsed_ms > 0)
+})
+const recordingPreviewSrc = computed(() => {
+  const id = recordingState.value?.recording_id
+  return recordingHasTake.value && id ? recordingPreviewUrl(id) : ''
+})
+const recordingPermissionBlocked = computed(() => {
+  const st = recordingState.value
+  if (!st) return false
+  return (
+    st.state === 'permission_denied' ||
+    st.permission === 'permanently_denied' ||
+    (st.permission === 'denied' && !st.can_ask_again)
+  )
+})
+const recordingCanAskAgain = computed(() => {
+  const st = recordingState.value
+  if (!st) return false
+  return st.permission !== 'permanently_denied' && st.can_ask_again
+})
+const recordingPermissionMessage = computed(() => {
+  const st = recordingState.value
+  return st?.error || '需要麦克风权限才能录音'
+})
+const recordingWarning = computed(() => {
+  const st = recordingState.value
+  if (!st) return ''
+  if (st.warning) return st.warning
+  if (st.state === 'interrupted') return '录音被系统中断（如来电或其他应用占用麦克风）'
+  return ''
+})
+const recordingNativeError = computed(() => {
+  const st = recordingState.value
+  return st?.state === 'error' ? st.error || '录音出错，请重新尝试' : ''
+})
+const recordingStatusLabel = computed(() => {
+  switch (recordingPhase.value) {
+    case 'requesting_permission':
+      return '等待麦克风授权'
+    case 'starting':
+      return '正在启动录音'
+    case 'recording':
+      return '正在录音'
+    case 'stopped':
+      return '录音完成'
+    case 'permission_denied':
+      return '未获得麦克风权限'
+    case 'error':
+      return '录音出错'
+    case 'interrupted':
+      return '录音被中断'
+    default:
+      return '准备录音'
+  }
+})
+const recordingMaxSeconds = computed(() => Math.round((recordingState.value?.max_duration_ms || 600000) / 1000))
+const recordingFormatLabel = computed(() => {
+  const st = recordingState.value
+  const khz = Math.round((st?.sample_rate || 48000) / 1000)
+  const channels = st?.channels || 1
+  return `${khz} kHz · ${channels === 1 ? '单声道' : channels + ' 声道'}`
+})
+const recordingSizeBytes = computed(() => Math.max(0, Number(recordingState.value?.size_bytes) || 0))
+const recordingCanOperate = computed(
+  () => canEditNow.value && !recordingSaving.value && !recordingActionBusy.value && !recordingBridgeMissing.value,
+)
+const recordingCanSave = computed(() => canEditNow.value && !recordingSaving.value && recordingHasTake.value)
+const recordingStopAllowed = computed(
+  () => !recordingStopping.value && !recordingSaving.value && !recordingBridgeMissing.value,
+)
+
+function setRecordingState(next: NativeRecordingState) {
+  recordingState.value = next
+  if (recordingStopping.value && ['stopped', 'error', 'interrupted', 'permission_denied', 'idle'].includes(next.state)) {
+    recordingStopping.value = false
+  }
+}
+
+function pollRecordingState() {
+  const bridge = nativeBridge()
+  if (!bridge || typeof bridge.getRecordingState !== 'function') return
+  try {
+    const parsed = parseRecordingState(bridge.getRecordingState())
+    if (parsed) setRecordingState(parsed)
+  } catch {
+    // Ignore transient bridge errors while polling; explicit actions surface errors.
+  }
+}
+
+function shouldPollRecordingState(): boolean {
+  if (recordingStopping.value) return true
+  return ['requesting_permission', 'starting', 'recording'].includes(recordingPhase.value)
+}
+
+function stopRecordingPolling() {
+  if (recordingPollTimer) clearInterval(recordingPollTimer)
+  recordingPollTimer = null
+}
+
+function startRecordingPolling() {
+  stopRecordingPolling()
+  recordingPollTimer = setInterval(() => {
+    if (activeSheet.value !== 'recording') {
+      stopRecordingPolling()
+      return
+    }
+    if (!shouldPollRecordingState()) return
+    pollRecordingState()
+  }, 100)
+}
+
+function initRecordingSheet() {
+  stopRecordingPolling()
+  recordingState.value = null
+  recordingError.value = ''
+  recordingSavedResult.value = null
+  recordingSaving.value = false
+  recordingActionBusy.value = false
+  recordingStopping.value = false
+  recordingStartMs.value = Math.max(0, Math.round(currentMs.value))
+  recordingName.value = defaultRecordingName()
+  const bridge = nativeBridge()
+  const available =
+    !!bridge && typeof bridge.startRecording === 'function' && typeof bridge.getRecordingState === 'function'
+  recordingBridgeMissing.value = !available
+  if (!available) {
+    recordingError.value = '当前环境不支持原生录音，可使用配音或添加已有音频'
+    return
+  }
+  pollRecordingState()
+  startRecordingPolling()
+}
+
+function openRecordingSheet() {
+  if (!canEditNow.value) return
+  openSheet('recording')
+}
+
+function startNativeRecording() {
+  if (!canEditNow.value || recordingActionBusy.value || recordingSaving.value) return
+  const bridge = nativeBridge()
+  if (!bridge || typeof bridge.startRecording !== 'function') {
+    recordingBridgeMissing.value = true
+    recordingError.value = '当前环境不支持原生录音，可使用配音或添加已有音频'
+    return
+  }
+  recordingActionBusy.value = true
+  recordingError.value = ''
+  recordingSavedResult.value = null
+  recordingStopping.value = false
+  try {
+    const parsed = parseRecordingState(bridge.startRecording())
+    if (parsed) setRecordingState(parsed)
+    else pollRecordingState()
+  } catch (error) {
+    recordingError.value =
+      error instanceof Error && error.message ? error.message : '无法开始录音，请检查麦克风权限或稍后重试'
+  } finally {
+    recordingActionBusy.value = false
+  }
+}
+
+function stopNativeRecording() {
+  if (!recordingStopAllowed.value) return
+  const bridge = nativeBridge()
+  if (!bridge || typeof bridge.stopRecording !== 'function') {
+    recordingError.value = '当前环境不支持原生录音'
+    return
+  }
+  recordingError.value = ''
+  try {
+    const parsed = parseRecordingState(bridge.stopRecording())
+    if (parsed) {
+      recordingStopping.value = !['stopped', 'error', 'interrupted', 'permission_denied', 'idle'].includes(parsed.state)
+      setRecordingState(parsed)
+    } else {
+      recordingStopping.value = true
+    }
+  } catch {
+    recordingError.value = '停止录音失败，请重试'
+  }
+}
+
+function rerecordNative() {
+  if (!canEditNow.value || recordingActionBusy.value || recordingSaving.value) return
+  const bridge = nativeBridge()
+  const oldId = recordingState.value?.recording_id || ''
+  recordingError.value = ''
+  recordingStopping.value = false
+  recordingSavedResult.value = null
+  if (oldId) {
+    try {
+      if (bridge && typeof bridge.cancelRecording === 'function') bridge.cancelRecording(oldId)
+    } catch {
+      // Best-effort cleanup of the discarded take.
+    }
+  }
+  recordingState.value = null
+  startNativeRecording()
+}
+
+async function saveRecordingAndInsert() {
+  if (!canEditNow.value || recordingSaving.value) return
+  const st = recordingState.value
+  const recordingId = st?.recording_id || ''
+  if (!recordingId) {
+    recordingError.value = '没有可保存的录音，请先录音'
+    return
+  }
+  const name = recordingName.value.trim()
+  if (!name) {
+    recordingError.value = '录音名称不能为空'
+    return
+  }
+  recordingError.value = ''
+  recordingSaving.value = true
+  try {
+    let saved = recordingSavedResult.value
+    if (!saved) {
+      saved = await saveRecording(projectId.value, { recording_id: recordingId, name })
+      recordingSavedResult.value = saved
+    }
+    const before = new Set(allItems.value.map((i) => i.id))
+    const ok = await applyOp('add_audio', {
+      asset_id: saved.asset_id,
+      start_ms: Math.max(0, Math.round(recordingStartMs.value)),
+      duration_ms: saved.duration_ms,
+    })
+    if (!ok) {
+      recordingError.value =
+        (actionError.value ? actionError.value + '；' : '') +
+        '录音已保存为项目素材，但插入音频轨失败，可关闭后手动添加该素材'
+      return
+    }
+    const added = allItems.value.find((i) => !before.has(i.id))
+    if (added) selectedId.value = added.id
+    try {
+      const bridge = nativeBridge()
+      if (bridge && typeof bridge.cancelRecording === 'function') bridge.cancelRecording(recordingId)
+    } catch {
+      // Temp take already moved into the project; cleanup is best effort.
+    }
+    recordingSaving.value = false
+    recordingState.value = null
+    closeSheet()
+    showNotice(`录音已插入音频轨（${(Number(saved.duration_ms || 0) / 1000).toFixed(1)} 秒）`)
+  } catch (error) {
+    recordingError.value = error instanceof Error && error.message ? error.message : extractErrorMessage(error)
+  } finally {
+    recordingSaving.value = false
+  }
+}
+
+function openRecordingAppSettings() {
+  const bridge = nativeBridge()
+  try {
+    if (bridge && typeof bridge.openAppSettings === 'function') {
+      bridge.openAppSettings()
+    } else {
+      recordingError.value = '当前环境无法打开系统设置，请手动在系统设置中开启麦克风权限'
+    }
+  } catch {
+    recordingError.value = '无法打开系统设置，请手动在系统设置中开启麦克风权限'
+  }
+}
+
+function cleanupRecordingOnClose() {
+  stopRecordingPolling()
+  const st = recordingState.value
+  const recordingId = st?.recording_id || ''
+  try {
+    if (st && !recordingSaving.value) {
+      const bridge = nativeBridge()
+      if (bridge && typeof bridge.cancelRecording === 'function') bridge.cancelRecording(recordingId)
+    }
+  } catch {
+    // Ignore native cleanup failures when closing the sheet.
+  }
+  recordingState.value = null
+  recordingError.value = ''
+  recordingSavedResult.value = null
+  recordingStopping.value = false
+  recordingActionBusy.value = false
+  recordingName.value = ''
+}
+
+function handlePageUnload() {
+  if (recordingSaving.value) return
+  const st = recordingState.value
+  if (!st) return
+  try {
+    const bridge = nativeBridge()
+    if (bridge && typeof bridge.cancelRecording === 'function') bridge.cancelRecording(st.recording_id || '')
+  } catch {
+    // Best effort before page unload.
+  }
+}
+
+function openTtsSheet(fromSelectedText = false) {
+  if (!canEditNow.value) return
+  const item = fromSelectedText ? selectedItem.value : null
+  const fromText = item && item.kind === 'text' ? item : null
+  ttsRequestSeq += 1
+  ttsBusy.value = false
+  ttsError.value = ''
+  ttsNeedsSettings.value = false
+  ttsText.value = fromText ? (fromText.content || '').trim().slice(0, TTS_TEXT_MAX) : ''
+  ttsVoice.value = 'mimo_default'
+  ttsStyle.value = ''
+  ttsStartMs.value = fromText
+    ? Math.max(0, Math.round(fromText.timeline_start_ms))
+    : Math.max(0, Math.round(currentMs.value))
+  ttsFromTextItemId.value = fromText ? fromText.id : null
+  openSheet('tts')
+}
+
+function cleanupTtsOnClose() {
+  ttsRequestSeq += 1
+  ttsBusy.value = false
+  ttsError.value = ''
+  ttsNeedsSettings.value = false
+  ttsFromTextItemId.value = null
+}
+
+async function generateTts() {
+  if (!canEditNow.value || ttsBusy.value) return
+  const text = ttsText.value.trim()
+  if (!text) {
+    ttsError.value = '请输入要朗读的文字'
+    return
+  }
+  if (text.length > TTS_TEXT_MAX) {
+    ttsError.value = `朗读文字最多 ${TTS_TEXT_MAX} 字`
+    return
+  }
+  const style = ttsStyle.value.trim()
+  if (style.length > TTS_STYLE_MAX) {
+    ttsError.value = `风格描述最多 ${TTS_STYLE_MAX} 字`
+    return
+  }
+  const payload: TtsPayload = { text, voice: ttsVoice.value }
+  if (style) payload.style = style
+  const token = ++ttsRequestSeq
+  ttsBusy.value = true
+  ttsError.value = ''
+  ttsNeedsSettings.value = false
+  try {
+    const result = await synthesizeTts(projectId.value, payload)
+    if (token !== ttsRequestSeq || activeSheet.value !== 'tts') return
+    const before = new Set(allItems.value.map((i) => i.id))
+    const ok = await applyOp('add_audio', {
+      asset_id: result.asset_id,
+      start_ms: Math.max(0, Math.round(ttsStartMs.value)),
+      duration_ms: result.duration_ms,
+    })
+    if (token !== ttsRequestSeq || activeSheet.value !== 'tts') return
+    if (!ok) {
+      ttsError.value = actionError.value || '配音已生成，但插入音频轨失败'
+      return
+    }
+    const added = allItems.value.find((i) => !before.has(i.id))
+    if (added) selectedId.value = added.id
+    closeSheet()
+    showNotice(`配音已插入音频轨（${(Number(result.duration_ms || 0) / 1000).toFixed(1)} 秒）`)
+  } catch (error) {
+    if (token !== ttsRequestSeq) return
+    ttsError.value = error instanceof Error && error.message ? error.message : extractErrorMessage(error)
+    const status = (error as any)?.status
+    ttsNeedsSettings.value = status === 503 || ttsError.value.includes('未配置')
+  } finally {
+    if (token === ttsRequestSeq) ttsBusy.value = false
+  }
+}
+
+function openSettingsFromTts() {
+  closeSheet()
+  void router.push({ name: 'settings' })
 }
 
 // --- AI director -------------------------------------------------------------------------
@@ -4982,6 +5488,7 @@ function handleResume() {
   }
   if (turnActive.value) void pollOnce()
   else void refreshMessages().catch(() => undefined)
+  if (activeSheet.value === 'recording') pollRecordingState()
   void loadWorkbench()
 }
 
@@ -5007,6 +5514,7 @@ watch(projectId, (next, prev) => {
 
 onMounted(() => {
   window.addEventListener('storyforge:resume', handleResume)
+  window.addEventListener('beforeunload', handlePageUnload)
   window.addEventListener(PREVIEW_TRANSFORM_EVENT, onPreviewTransformEvent)
   window.addEventListener('pointermove', onGlobalPointerMove, { passive: false })
   window.addEventListener('pointerup', onGlobalPointerUp)
@@ -5048,6 +5556,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  cleanupRecordingOnClose()
+  cleanupTtsOnClose()
+  stopRecordingPolling()
+  window.removeEventListener('beforeunload', handlePageUnload)
   stopPolling()
   stopRenderPolling()
   stopPreviewTimers()
@@ -5359,6 +5871,8 @@ onBeforeUnmount(() => {
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="addTextQuick">添加文字</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openStickerSheet">贴纸</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openMusicSheet">添加音乐</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openRecordingSheet">录音</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTtsSheet(false)">配音</button>
           <button
             type="button"
             class="wb-tool-btn"
@@ -5372,6 +5886,7 @@ onBeforeUnmount(() => {
         <template v-else-if="selectedItem.kind === 'text'">
           <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openTextEdit(selectedItem)">编辑文字</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTextStyle(selectedItem)">样式</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTtsSheet(true)">配音</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransformSheet(selectedItem)">变换</button>
           <button type="button" class="wb-tool-btn" @click="copyItemToClipboard(selectedItem)">复制</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !copiedItemId" @click="pasteAtPlayhead">粘贴到播放头</button>
@@ -5771,6 +6286,255 @@ onBeforeUnmount(() => {
               </span>
             </button>
           </div>
+              </template>
+
+              <template v-else-if="activeSheet === 'recording'">
+                <p class="wb-sheet-note">
+                  录音会保存为项目音频素材并插入到音频轨，起点为打开面板时的播放头位置（{{ formatClock(recordingStartMs) }}）。
+                </p>
+
+                <div v-if="recordingBridgeMissing" class="wb-rec-card">
+                  <p class="wb-rec-error">{{ recordingError || '当前环境不支持原生录音，可使用配音或添加已有音频' }}</p>
+                  <p class="wb-sheet-note">无法录音时仍可使用「配音」或添加已有音频素材。</p>
+                </div>
+
+                <template v-else>
+                  <div class="wb-rec-card">
+                    <div class="wb-rec-status-row">
+                      <span class="wb-rec-dot" :class="{ 'is-live': recordingPhase === 'recording' }"></span>
+                      <strong class="wb-rec-status">{{ recordingStatusLabel }}</strong>
+                      <span class="wb-rec-timer">{{ formatClock(recordingElapsedMs) }}</span>
+                    </div>
+
+                    <template v-if="recordingPhase === 'recording'">
+                      <div class="wb-rec-meter">
+                        <div class="wb-rec-level" :style="{ width: recordingLevelPct + '%' }"></div>
+                      </div>
+                      <div class="wb-rec-wave" aria-hidden="true">
+                        <span
+                          v-for="(peak, idx) in recordingPeaks"
+                          :key="idx"
+                          class="wb-rec-bar"
+                          :style="{ height: peak + '%' }"
+                        ></span>
+                      </div>
+                      <p class="wb-rec-meta">最长 {{ recordingMaxSeconds }} 秒 · {{ recordingFormatLabel }}</p>
+                    </template>
+
+                    <p v-if="recordingWarning" class="wb-rec-warn">{{ recordingWarning }}</p>
+                    <p v-if="recordingError" class="wb-sheet-error">{{ recordingError }}</p>
+
+                    <template v-if="recordingPermissionBlocked">
+                      <p class="wb-rec-warn">{{ recordingPermissionMessage }}</p>
+                      <p class="wb-sheet-note">
+                        {{
+                          recordingCanAskAgain
+                            ? '可以重新授权，或在系统设置中开启麦克风权限。'
+                            : '麦克风权限已被拒绝，请到系统设置中开启录音权限。'
+                        }}
+                      </p>
+                      <div class="wb-sheet-actions">
+                        <button type="button" class="wb-mini-btn" @click="openRecordingAppSettings">去设置</button>
+                        <button
+                          v-if="recordingCanAskAgain"
+                          type="button"
+                          class="wb-mini-btn is-accent"
+                          :disabled="!recordingCanOperate"
+                          @click="startNativeRecording"
+                        >
+                          重新授权
+                        </button>
+                      </div>
+                      <p class="wb-sheet-note">无法录音时仍可使用「配音」或添加已有音频素材。</p>
+                    </template>
+
+                    <template v-else-if="recordingPhase === 'idle'">
+                      <p class="wb-sheet-note">点击开始后系统会请求麦克风权限，录音过程中请保持在本页面。</p>
+                      <div class="wb-sheet-actions">
+                        <button
+                          type="button"
+                          class="wb-mini-btn is-accent"
+                          :disabled="!recordingCanOperate"
+                          @click="startNativeRecording"
+                        >
+                          开始录音
+                        </button>
+                      </div>
+                    </template>
+
+                    <template
+                      v-else-if="recordingPhase === 'requesting_permission' || recordingPhase === 'starting'"
+                    >
+                      <p class="wb-sheet-note">
+                        {{ recordingPhase === 'requesting_permission' ? '正在请求麦克风权限…' : '正在启动录音…' }}
+                      </p>
+                      <div class="wb-sheet-actions">
+                        <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
+                      </div>
+                    </template>
+
+                    <template v-else-if="recordingPhase === 'recording'">
+                      <div class="wb-sheet-actions">
+                        <button
+                          type="button"
+                          class="wb-mini-btn is-danger"
+                          :disabled="!recordingStopAllowed"
+                          @click="stopNativeRecording"
+                        >
+                          {{ recordingStopping ? '正在停止…' : '停止录音' }}
+                        </button>
+                      </div>
+                    </template>
+
+                    <template v-else-if="recordingPhase === 'error'">
+                      <p class="wb-rec-error">{{ recordingNativeError }}</p>
+                      <p class="wb-sheet-note">无法录音时仍可使用「配音」或添加已有音频素材。</p>
+                      <div class="wb-sheet-actions">
+                        <button
+                          type="button"
+                          class="wb-mini-btn is-accent"
+                          :disabled="!recordingCanOperate"
+                          @click="startNativeRecording"
+                        >
+                          重新录音
+                        </button>
+                      </div>
+                    </template>
+
+                    <template v-else-if="recordingPhase === 'stopped' && !recordingHasTake">
+                      <p class="wb-sheet-note">录音已结束，但没有生成可保存的录音文件，请重录。</p>
+                      <div class="wb-sheet-actions">
+                        <button
+                          type="button"
+                          class="wb-mini-btn is-accent"
+                          :disabled="!recordingCanOperate"
+                          @click="startNativeRecording"
+                        >
+                          重新录音
+                        </button>
+                      </div>
+                    </template>
+
+                    <template v-else-if="recordingPhase === 'interrupted' && !recordingHasTake">
+                      <p class="wb-sheet-note">
+                        录音被系统中断，未生成可用录音。可重新录音，或使用「配音」/添加已有音频素材。
+                      </p>
+                      <div class="wb-sheet-actions">
+                        <button
+                          type="button"
+                          class="wb-mini-btn is-accent"
+                          :disabled="!recordingCanOperate"
+                          @click="startNativeRecording"
+                        >
+                          重新录音
+                        </button>
+                      </div>
+                    </template>
+
+                    <template v-if="recordingHasTake">
+                      <p class="wb-rec-meta">
+                        时长 {{ formatClock(recordingElapsedMs) }} · {{ formatBytes(recordingSizeBytes) }} ·
+                        已就绪，可试听后保存
+                      </p>
+                      <audio
+                        v-if="recordingPreviewSrc"
+                        class="wb-rec-audio"
+                        controls
+                        preload="metadata"
+                        :src="recordingPreviewSrc"
+                      ></audio>
+                      <label class="wb-field-label">录音名称</label>
+                      <input
+                        v-model="recordingName"
+                        class="wb-input"
+                        type="text"
+                        maxlength="100"
+                        placeholder="输入录音名称"
+                        :disabled="recordingSaving"
+                      />
+                      <div class="wb-sheet-actions">
+                        <button
+                          type="button"
+                          class="wb-mini-btn is-accent"
+                          :disabled="!recordingCanSave"
+                          @click="saveRecordingAndInsert"
+                        >
+                          {{ recordingSaving ? '保存中…' : '保存并插入音频轨' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="wb-mini-btn"
+                          :disabled="!recordingCanOperate || recordingSaving"
+                          @click="rerecordNative"
+                        >
+                          重录
+                        </button>
+                      </div>
+                      <p class="wb-sheet-note">
+                        保存后会在当前播放头位置（{{ formatClock(recordingStartMs) }}）插入音频轨。
+                      </p>
+                    </template>
+                  </div>
+                </template>
+              </template>
+
+              <template v-else-if="activeSheet === 'tts'">
+                <p class="wb-sheet-note">
+                  生成的配音会保存为项目音频素材，并插入到音频轨起点 {{ formatClock(ttsStartMs) }}。需先在「设置 →
+                  模型服务」配置 TTS 模型（MiMo mimo-v2.5-tts 与 API Key）。
+                </p>
+                <p v-if="editLocked" class="wb-rec-warn">{{ lockMessage || '当前已锁定，暂时无法生成配音' }}</p>
+                <label class="wb-field-label">朗读文字（{{ ttsText.length }}/{{ TTS_TEXT_MAX }}）</label>
+                <textarea
+                  v-model="ttsText"
+                  class="wb-textarea"
+                  rows="4"
+                  :maxlength="TTS_TEXT_MAX"
+                  placeholder="输入要朗读的文字，最多 2000 字"
+                  :disabled="ttsBusy"
+                ></textarea>
+                <label class="wb-field-label">音色</label>
+                <div class="wb-chip-row wb-tts-voices">
+                  <button
+                    v-for="voice in TTS_VOICES"
+                    :key="voice.value"
+                    type="button"
+                    class="wb-chip"
+                    :class="{ 'is-active': ttsVoice === voice.value }"
+                    :disabled="ttsBusy"
+                    @click="ttsVoice = voice.value"
+                  >
+                    {{ voice.label }}
+                  </button>
+                </div>
+                <label class="wb-field-label">风格（可选，{{ ttsStyle.length }}/{{ TTS_STYLE_MAX }}）</label>
+                <input
+                  v-model="ttsStyle"
+                  class="wb-input"
+                  type="text"
+                  :maxlength="TTS_STYLE_MAX"
+                  placeholder="如「温柔」「开心」可选风格"
+                  :disabled="ttsBusy"
+                />
+                <p v-if="ttsFromTextItemId" class="wb-sheet-note">
+                  已按所选文字预填内容，插入位置为文字起点 {{ formatClock(ttsStartMs) }}。
+                </p>
+                <p v-if="ttsError" class="wb-sheet-error">{{ ttsError }}</p>
+                <div class="wb-sheet-actions">
+                  <button
+                    type="button"
+                    class="wb-mini-btn is-accent"
+                    :disabled="!canEditNow || ttsBusy || !ttsText.trim()"
+                    @click="generateTts"
+                  >
+                    {{ ttsBusy ? '配音生成中…' : '生成配音并插入' }}
+                  </button>
+                  <button v-if="ttsNeedsSettings" type="button" class="wb-mini-btn" @click="openSettingsFromTts">
+                    去设置
+                  </button>
+                  <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
+                </div>
+                <p v-if="ttsBusy" class="wb-sheet-note">正在请求 TTS 服务，通常需要数秒，请耐心等待…</p>
               </template>
 
               <template v-else-if="activeSheet === 'text'">
@@ -9448,6 +10212,118 @@ onBeforeUnmount(() => {
 .wb-sheet-warn {
   color: #ffd28a;
 }
+
+/* P16 recording & TTS sheets */
+.wb-rec-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.wb-rec-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wb-rec-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #6f6a61;
+}
+
+.wb-rec-dot.is-live {
+  background: #ff7b6f;
+  box-shadow: 0 0 0 3px rgba(255, 123, 111, 0.22);
+}
+
+.wb-rec-status {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.wb-rec-timer {
+  margin-left: auto;
+  font-size: 18px;
+  font-weight: 700;
+  color: #f4d6a4;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.wb-rec-meter {
+  margin-top: 10px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(232, 176, 92, 0.16);
+  overflow: hidden;
+}
+
+.wb-rec-level {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e8b05c, #ffcf70);
+  transition: width 0.08s linear;
+}
+
+.wb-rec-wave {
+  margin-top: 8px;
+  height: 54px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.wb-rec-bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffcf70, #e8b05c);
+  transition: height 0.08s linear;
+}
+
+.wb-rec-meta {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #b7b2a8;
+}
+
+.wb-rec-warn {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #ffd28a;
+}
+
+.wb-rec-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #ffb3ab;
+}
+
+.wb-rec-audio {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+}
+
+.wb-tts-voices {
+  margin-top: 0;
+}
+
+.wb-tts-voices .wb-chip {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
 
 @media (orientation: landscape) {
   .workbench {

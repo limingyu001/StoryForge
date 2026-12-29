@@ -255,6 +255,12 @@ object EditingDocuments {
         val existingId = existing?.strVal("id")?.takeIf { ASSET_ID_PATTERN.matches(it) }
         val id = existingId ?: assetIdForMedia(info.mediaId)
         val createdAt = existing?.strVal("created_at") ?: now
+        // Generated audio (recording/TTS) has no analysis run; keep the duration registered at save
+        // time (or the previous probe/analysis duration) instead of resetting it to null on later syncs.
+        val existingProbe = existing?.objVal("source")?.objVal("probe")
+        val existingAnalysis = existing?.objVal("analysis")
+        val probeDurationMs = info.durationMs ?: existingProbe?.intVal("duration_ms")
+        val analysisDurationMs = info.durationMs ?: existingAnalysis?.intVal("duration_ms")
         val candidate = buildJsonObject {
             put("id", id)
             put("name", info.fileName.take(255))
@@ -266,7 +272,7 @@ object EditingDocuments {
                 put("sha256", info.sha256?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("size_bytes", info.fileSize)
                 put("probe", buildJsonObject {
-                    put("duration_ms", info.durationMs?.let { JsonPrimitive(it) } ?: JsonNull)
+                    put("duration_ms", probeDurationMs?.let { JsonPrimitive(it) } ?: JsonNull)
                     put("width", JsonNull)
                     put("height", JsonNull)
                     put("rotation", 0)
@@ -278,7 +284,7 @@ object EditingDocuments {
             put("analysis", buildJsonObject {
                 put("status", info.analysisStatus)
                 put("run_id", info.analysisRunId?.let { JsonPrimitive(it) } ?: JsonNull)
-                put("duration_ms", info.durationMs?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("duration_ms", analysisDurationMs?.let { JsonPrimitive(it) } ?: JsonNull)
             })
             put("tags", existing?.arrVal("tags") ?: JsonArray(emptyList()))
             put("marked_ranges", existing?.arrVal("marked_ranges") ?: JsonArray(emptyList()))
@@ -344,6 +350,21 @@ object EditingDocuments {
                 val mergedSource = existing.objVal("source")?.withKeys(core.objVal("source") ?: JsonObject(emptyMap()))
                 if (mergedSource != null && core.objVal("source") != null) {
                     core = core.withKey("source", mergedSource)
+                }
+                // Keep previously probed fields (e.g. audio duration registered at recording/TTS save,
+                // width/height from earlier runs) when the incoming snapshot has no value for them.
+                val existingProbe = existing.objVal("source")?.objVal("probe")
+                val coreProbe = core.objVal("source")?.objVal("probe")
+                if (existingProbe != null && coreProbe != null) {
+                    var mergedProbe: JsonObject = coreProbe
+                    for ((key, value) in existingProbe) {
+                        val current = coreProbe[key]
+                        if (current == null || (current is JsonNull && value !is JsonNull)) {
+                            mergedProbe = mergedProbe.withKey(key, value)
+                        }
+                    }
+                    val coreSource: JsonObject = core.objVal("source") ?: JsonObject(emptyMap())
+                    core = core.withKey("source", coreSource.withKey("probe", mergedProbe))
                 }
             }
             val next = if (existing != null) existing.withKeys(core) else core

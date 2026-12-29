@@ -353,7 +353,7 @@ function formatTime(value?: string | null): string {
             </label>
 
             <p v-if="purpose.kind === 'tts'" class="android-note">
-              Android 轻量版暂不包含 TTS；保留该用途仅用于保持与 PC 设置结构兼容。
+              用于工作台「配音」：默认使用 MiMo mimo-v2.5-tts，支持 9 种内置音色与可选风格描述；需要填写 MiMo API Key（也可在上方快速配置中填写）。
             </p>
             <p v-else-if="purpose.purpose === 'embedding'" class="android-note">
               向量固定 {{ settings?.embedding_dim_locked }} 维；默认 DashScope 原生协议，base_url 填兼容模式地址也会自动转换。
@@ -371,7 +371,7 @@ function formatTime(value?: string | null): string {
               <button
                 type="button"
                 class="android-btn android-btn--sm"
-                :disabled="busy[purpose.purpose] || purpose.kind === 'tts'"
+                :disabled="busy[purpose.purpose]"
                 @click="testPurpose(purpose)"
               >
                 测试连接

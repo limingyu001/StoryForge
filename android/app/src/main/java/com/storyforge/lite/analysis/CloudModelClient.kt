@@ -1,6 +1,7 @@
 package com.storyforge.lite.analysis
 
 import android.util.Base64
+import com.storyforge.lite.editing.AudioStudioSupport
 import com.storyforge.lite.settings.ModelCatalog
 import com.storyforge.lite.settings.ModelSettingsStore
 import com.storyforge.lite.settings.PurposeConfig
@@ -225,6 +226,47 @@ class CloudModelClient(private val settings: ModelSettingsStore) {
             if (attempt < attempts) sleepBeforeRetry(attempt)
         }
         throw lastError ?: ModelCallException("语音识别请求失败，请稍后重试")
+    }
+
+    /**
+     * MiMo TTS (P16): POST /chat/completions with messages [optional style user, assistant text] and
+     * audio {format:"wav", voice}. Returns decoded WAV bytes; parse/audio errors surface as
+     * non-retryable ModelCallException with sanitized messages (API key never included).
+     */
+    fun synthesizeTts(text: String, voice: String? = null, style: String? = null): ByteArray {
+        val target = requirePurpose("tts")
+        val url = target.baseUrl.trimEnd('/') + "/chat/completions"
+        val payload = AudioStudioSupport.buildMimoTtsPayload(target.model, text, voice, style)
+        val attempts = max(1, defaultRetries("tts"))
+        var attempt = 0
+        var lastError: ModelCallException? = null
+        while (attempt < attempts) {
+            attempt += 1
+            try {
+                val response = post(target, url, payload)
+                if (response.code in 200..299) {
+                    return try {
+                        AudioStudioSupport.parseMimoTtsResponse(response.body)
+                    } catch (error: AudioStudioSupport.TtsResponseException) {
+                        throw ModelCallException(sanitize(error.message.orEmpty(), target.apiKey).take(260))
+                    }
+                }
+                val message = upstreamMessage(response.body)
+                if (response.code == 401 || response.code == 403) throw failureFor(target, response.code, message)
+                if (isRetryableStatus(response.code)) {
+                    lastError = failureFor(target, response.code, message)
+                } else {
+                    throw failureFor(target, response.code, message)
+                }
+            } catch (error: IOException) {
+                lastError = networkFailure(target, error)
+            } catch (error: ModelCallException) {
+                if (!error.retryable) throw error
+                lastError = error
+            }
+            if (attempt < attempts) sleepBeforeRetry(attempt)
+        }
+        throw lastError ?: ModelCallException("语音合成请求失败，请稍后重试")
     }
 
     private fun asrPayload(model: String, audioBytes: ByteArray, language: String, style: String, mime: String): JsonObject {

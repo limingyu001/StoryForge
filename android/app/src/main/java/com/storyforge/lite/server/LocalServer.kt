@@ -13,6 +13,8 @@ import com.storyforge.lite.agent.AgentRead
 import com.storyforge.lite.agent.AgentValidationException
 import com.storyforge.lite.analysis.ModelNotConfiguredException
 import com.storyforge.lite.core.TextSafety
+import com.storyforge.lite.editing.AudioStudioException
+import com.storyforge.lite.editing.AudioStudioNotFoundException
 import com.storyforge.lite.editing.boolVal
 import com.storyforge.lite.editing.intVal
 import com.storyforge.lite.editing.EditingException
@@ -541,6 +543,76 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                         call.respondError(HttpStatusCode.UnprocessableEntity, error.code, error.message)
                     } catch (error: IllegalArgumentException) {
                         call.respondError(HttpStatusCode.UnprocessableEntity, "EDITING_VALIDATION_FAILED", error.message ?: "操作参数非法")
+                    }
+                }
+
+                // --- P16: local recording save + TTS synthesis ---
+                post("/{projectId}/editing/recordings") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val body = call.parseJsonBody()
+                    if (body == null) {
+                        call.respondError(HttpStatusCode.BadRequest, "INVALID_JSON", "请求体不是合法 JSON")
+                        return@post
+                    }
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            container.audioStudio.saveRecording(
+                                projectId,
+                                body.strVal("recording_id").orEmpty(),
+                                body.strVal("name"),
+                            )
+                        }
+                        call.respondJson(result, HttpStatusCode.Created)
+                    } catch (error: WorkbenchNotFoundException) {
+                        call.respondError(HttpStatusCode.NotFound, "PROJECT_NOT_FOUND", error.message ?: "项目不存在")
+                    } catch (error: WorkbenchLockedException) {
+                        call.respondError(HttpStatusCode.Conflict, "EDITING_LOCKED_AGENT_RUNNING", error.message ?: "AI 任务运行中，手动编辑已锁定")
+                    } catch (error: AudioStudioNotFoundException) {
+                        call.respondError(HttpStatusCode.NotFound, "RECORDING_NOT_FOUND", error.message ?: "录音文件不存在或已过期")
+                    } catch (error: AudioStudioException) {
+                        call.respondError(HttpStatusCode.fromValue(error.httpStatus), error.code, error.message)
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Save recording failed", error)
+                        call.respondError(HttpStatusCode.InternalServerError, "RECORDING_SAVE_FAILED", "保存录音失败，请重试")
+                    }
+                }
+
+                post("/{projectId}/editing/tts") {
+                    if (!call.authorize(token)) return@post
+                    val projectId = call.parameters["projectId"].orEmpty()
+                    val body = call.parseJsonBody()
+                    if (body == null) {
+                        call.respondError(HttpStatusCode.BadRequest, "INVALID_JSON", "请求体不是合法 JSON")
+                        return@post
+                    }
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            container.audioStudio.synthesizeTts(
+                                projectId,
+                                body.strVal("text").orEmpty(),
+                                body.strVal("voice"),
+                                body.strVal("style"),
+                            )
+                        }
+                        call.respondJson(result, HttpStatusCode.Created)
+                    } catch (error: WorkbenchNotFoundException) {
+                        call.respondError(HttpStatusCode.NotFound, "PROJECT_NOT_FOUND", error.message ?: "项目不存在")
+                    } catch (error: WorkbenchLockedException) {
+                        call.respondError(HttpStatusCode.Conflict, "EDITING_LOCKED_AGENT_RUNNING", error.message ?: "AI 任务运行中，手动编辑已锁定")
+                    } catch (error: ModelNotConfiguredException) {
+                        call.respondError(
+                            HttpStatusCode.ServiceUnavailable,
+                            "TTS_NOT_CONFIGURED",
+                            error.message ?: "未配置「语音合成」模型：请到「设置 → 模型服务」填写 API Key 后重试",
+                        )
+                    } catch (error: ModelCallException) {
+                        call.respondError(HttpStatusCode.BadGateway, "TTS_FAILED", "TTS 合成失败：" + (error.message ?: "请稍后重试"))
+                    } catch (error: AudioStudioException) {
+                        call.respondError(HttpStatusCode.fromValue(error.httpStatus), error.code, error.message)
+                    } catch (error: Exception) {
+                        Log.e(TAG, "TTS synthesis failed", error)
+                        call.respondError(HttpStatusCode.InternalServerError, "TTS_FAILED", "TTS 合成失败，请稍后重试")
                     }
                 }
 
@@ -1087,6 +1159,19 @@ fun Application.androidLiteModule(container: AppContainer, token: String, genera
                             put("supported", result.supported)
                         })
                     }
+                }
+
+                get("/recordings/{recordingId}/file") {
+                    if (!call.authorize(token)) return@get
+                    val recordingId = call.parameters["recordingId"].orEmpty()
+                    val file = withContext(Dispatchers.IO) { container.audioStudio.recordingTempFile(recordingId) }
+                    if (file == null) {
+                        call.respondError(HttpStatusCode.NotFound, "RECORDING_NOT_FOUND", "录音文件不存在或已过期")
+                        return@get
+                    }
+                    call.response.header(HttpHeaders.CacheControl, "no-store")
+                    call.response.header(HttpHeaders.ContentType, "audio/wav")
+                    call.respondFile(file)
                 }
             }
 

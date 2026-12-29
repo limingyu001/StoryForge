@@ -220,6 +220,60 @@ class ProjectRepository(
         return media
     }
 
+    /**
+     * Inserts a generated media row (recording / TTS audio). Unlike [addUploadedMedia] this never
+     * overwrites the project status; only projects.updated_at is touched.
+     */
+    @Synchronized
+    fun addGeneratedMedia(
+        project: ProjectRecord,
+        fileName: String,
+        relativePath: String,
+        fileType: String,
+        fileSize: Long,
+        sha256: String,
+    ): MediaRecord {
+        val now = TimeUtil.nowIso()
+        val media = MediaRecord(
+            id = Ids.media(),
+            projectId = project.id,
+            fileName = fileName,
+            filePath = relativePath,
+            fileType = fileType,
+            fileSize = fileSize,
+            contentSha256 = sha256,
+            createdAt = now,
+        )
+        val db = database.writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertOrThrow(
+                "media_files",
+                null,
+                ContentValues().apply {
+                    put("id", media.id)
+                    put("project_id", project.id)
+                    put("file_name", media.fileName)
+                    put("file_path", media.filePath)
+                    put("file_type", media.fileType)
+                    put("file_size", media.fileSize)
+                    put("content_sha256", media.contentSha256)
+                    put("created_at", media.createdAt)
+                },
+            )
+            db.update(
+                "projects",
+                ContentValues().apply { put("updated_at", now) },
+                "id = ?",
+                arrayOf(project.id),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return media
+    }
+
     private fun Cursor.toProject(): ProjectRecord = ProjectRecord(
         id = getString(0),
         name = getString(1),

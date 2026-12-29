@@ -1,8 +1,10 @@
 package com.storyforge.lite.editing
 
+import com.storyforge.lite.BuildConfig
 import com.storyforge.lite.agent.AgentRepository
 import com.storyforge.lite.analysis.AnalysisJson
 import com.storyforge.lite.core.TimeUtil
+import com.storyforge.lite.data.MediaRecord
 import com.storyforge.lite.data.ProjectRecord
 import com.storyforge.lite.data.ProjectRepository
 import com.storyforge.lite.data.StoryForgePaths
@@ -63,6 +65,37 @@ class EditingWorkbenchService(
                 "marker_colors" to markerColorsJson(),
             ),
         )
+    }
+
+    /** Throws WorkbenchLockedException while an agent turn is queued/running; 404 style otherwise. */
+    fun ensureEditable(projectId: String) {
+        synchronized(lock) {
+            projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+            if (runCatching { agents.hasActiveJobForProject(projectId) }.getOrDefault(false)) {
+                throw WorkbenchLockedException("AI 导演/剪辑正在执行，手动编辑已锁定")
+            }
+        }
+    }
+
+    /**
+     * Registers a generated audio asset (recording/TTS) into the active draft or the committed document
+     * so it can be referenced by add_audio. Deliberately creates no history entry: the asset stays
+     * available even when an earlier timeline operation is undone.
+     */
+    fun registerGeneratedAudioAsset(projectId: String, media: MediaRecord, durationMs: Int): JsonObject = synchronized(lock) {
+        val project = projects.getProject(projectId) ?: throw WorkbenchNotFoundException("项目不存在")
+        if (runCatching { agents.hasActiveJobForProject(projectId) }.getOrDefault(false)) {
+            throw WorkbenchLockedException("AI 导演/剪辑正在执行，手动编辑已锁定")
+        }
+        val (draftId, currentDoc) = loadCurrent(projectId, null)
+        val assets = docs.assetSyncInfo(projectId, mapOf(media.id to durationMs))
+        val now = TimeUtil.nowIso()
+        val synced = EditingDocuments.syncDocument(currentDoc, project, assets, now, BuildConfig.VERSION_NAME)
+        if (synced !== currentDoc) {
+            if (draftId != null) docs.saveDraft(projectId, draftId, synced) else docs.saveCommitted(projectId, synced)
+        }
+        findAssetInDoc(synced, EditingDocuments.assetIdForMedia(media.id))
+            ?: throw EditingException("EDITING_ASSET_NOT_FOUND", "无法登记生成的音频素材")
     }
 
     fun applyOp(projectId: String, draftIdOverride: String?, body: JsonObject): JsonObject = synchronized(lock) {
@@ -546,6 +579,17 @@ class EditingWorkbenchService(
                     }
                 }
                 working.updateItem(itemId, payload, "user")
+            }
+            "add_audio" -> {
+                val assetId = body.strVal("asset_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 asset_id")
+                val startMs = optionalIntField(body, "start_ms") ?: optionalIntField(body, "timeline_start_ms") ?: 0
+                val durationMs = optionalIntField(body, "duration_ms")
+                working.addAudioToFreeTrack(
+                    assetId = assetId,
+                    timelineStartMs = startMs,
+                    durationMs = durationMs,
+                    createdBy = "user",
+                )
             }
             "add_media" -> {
                 val assetId = body.strVal("asset_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 asset_id")

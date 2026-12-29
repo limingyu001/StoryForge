@@ -1,16 +1,22 @@
-import json
+import array
+import base64
 import hashlib
+import io
+import json
 import math
 import os
 import re
 import sys
 import time
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG_PATH = os.path.join(os.environ.get('TEMP', '.'), 'sf_mock_cloud.log')
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8089
 #: Optional artificial latency per request (seconds) for foreground-service / interruption tests.
 MOCK_DELAY = float(os.environ.get('SF_MOCK_DELAY', '0') or '0')
+#: Cached base64 WAV payloads for mock MiMo TTS responses (keyed by duration).
+TTS_CACHE = {}
 
 
 def log(entry):
@@ -19,6 +25,55 @@ def log(entry):
             handle.write(json.dumps(entry, ensure_ascii=False) + '\n')
     except OSError:
         pass
+
+
+def mock_tts_wav_base64():
+    """Deterministic 48 kHz 16-bit mono PCM WAV (440 Hz sine, amplitude ~0.3) for mock TTS."""
+    raw_seconds = os.environ.get('SF_MOCK_TTS_SECONDS', '1.0') or '1.0'
+    try:
+        seconds = max(0.05, min(float(raw_seconds), 10.0))
+    except ValueError:
+        seconds = 1.0
+    cache_key = round(seconds, 3)
+    cached = TTS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    sample_rate = 48000
+    frames = max(1, int(sample_rate * seconds))
+    amplitude = 0.3 * 32767.0
+    samples = array.array(
+        'h',
+        (int(round(amplitude * math.sin(2.0 * math.pi * 440.0 * index / sample_rate))) for index in range(frames)),
+    )
+    if sys.byteorder != 'little':
+        samples.byteswap()
+    buffer = io.BytesIO()
+    with wave.open(buffer, 'wb') as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(sample_rate)
+        writer.writeframes(samples.tobytes())
+    encoded = base64.b64encode(buffer.getvalue()).decode('ascii')
+    TTS_CACHE[cache_key] = encoded
+    return encoded
+
+
+def tts_response(body):
+    return {
+        'id': 'mock-tts-1',
+        'object': 'chat.completion',
+        'created': int(time.time()),
+        'model': body.get('model', 'mock-tts'),
+        'choices': [{
+            'index': 0,
+            'message': {
+                'role': 'assistant',
+                'content': '',
+                'audio': {'data': mock_tts_wav_base64()},
+            },
+            'finish_reason': 'stop',
+        }],
+    }
 
 
 def deterministic_vector(text):
@@ -469,6 +524,11 @@ class Handler(BaseHTTPRequestHandler):
         log({'path': path, 'model': body.get('model'), 'bytes': len(raw)})
         if MOCK_DELAY > 0:
             time.sleep(MOCK_DELAY)
+        if isinstance(body, dict) and (
+            isinstance(body.get('audio'), dict) or 'tts' in str(body.get('model') or '').lower()
+        ):
+            self._send(200, tts_response(body))
+            return
         if path.endswith('/embeddings') or path.endswith('/text-embedding/text-embedding'):
             native = path.endswith('/text-embedding/text-embedding')
             raw_input = body.get('input') or []

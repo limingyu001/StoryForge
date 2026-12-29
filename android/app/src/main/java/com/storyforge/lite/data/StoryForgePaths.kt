@@ -13,6 +13,8 @@ class StoryForgePaths(context: Context) {
     val projectsDir: File = File(dataDir, "projects").apply { mkdirs() }
     val dbFile: File = File(dataDir, "storyforge.db")
     val modelSettingsFile: File = File(dataDir, "model_settings.enc")
+    /** Temporary WAV takes written by the native recorder; the local server reads `<id>.wav` from here. */
+    val recordingsTmpDir: File = File(File(dataDir, "tmp"), "recordings").apply { mkdirs() }
 
     fun projectDir(projectId: String): File = File(projectsDir, projectId)
 

@@ -547,6 +547,196 @@ class WorkbenchEditingTest {
         assertEquals(40, limited.size)
         assertEquals(listOf(d0), EditHistory.push(emptyList(), d0))
     }
+
+    // --- P16: add_audio / generated audio assets -------------------------------------------
+
+    private fun trackContaining(doc: JsonObject, itemId: String): JsonObject? =
+        tracksOf(doc).firstOrNull { track ->
+            (track.arrVal("items") ?: JsonArray(emptyList())).any { (it as? JsonObject)?.strVal("id") == itemId }
+        }
+
+    @Test
+    fun addAudioPlacesOnFreeTrackAndOverflowsToNewAudioTrack() {
+        val timeline = WorkingTimeline(project.id, initialDoc(includeAudio = true))
+        val a1Id = tracksOf(timeline.doc).first { it.strVal("type") == "audio" }.strVal("id")!!
+
+        val first = timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = 0, createdBy = "user")
+        assertEquals(8000, EditingDocuments.itemDurationMs(first))
+        assertEquals(8000, first.objVal("source")?.intVal("out_ms"))
+        assertEquals(0, first.objVal("source")?.intVal("in_ms"))
+        assertEquals("user", first.objVal("provenance")?.strVal("created_by"))
+        assertEquals(a1Id, trackContaining(timeline.doc, first.strVal("id")!!)?.strVal("id"))
+
+        // Overlapping range cannot fit on A1 -> a second audio track (A2) is created.
+        val second = timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = 4000, createdBy = "user")
+        val audioTracks = tracksOf(timeline.doc).filter { it.strVal("type") == "audio" }
+        assertEquals(2, audioTracks.size)
+        val a2 = audioTracks.first { it.strVal("id") != a1Id }
+        assertEquals("A2", a2.strVal("name"))
+        assertEquals(a2.strVal("id"), trackContaining(timeline.doc, second.strVal("id")!!)?.strVal("id"))
+        assertEquals(12000, second.intVal("timeline_start_ms")!! + EditingDocuments.itemDurationMs(second))
+
+        // Adjacent placement (A1 ends at 8000) fits A1 again without creating A3.
+        val third = timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = 8000, createdBy = "user")
+        assertEquals(2, tracksOf(timeline.doc).count { it.strVal("type") == "audio" })
+        assertEquals(a1Id, trackContaining(timeline.doc, third.strVal("id")!!)?.strVal("id"))
+        assertEquals(2, itemsOfTrack(timeline.doc, "audio").count { trackContaining(timeline.doc, it.strVal("id")!!)?.strVal("id") == a1Id })
+        assertEquals(16000, EditingDocuments.sequenceDurationMs(timeline.doc))
+        val issues = EditingDocuments.validate(timeline.doc)
+        assertTrue(issues.joinToString("；"), issues.isEmpty())
+    }
+
+    @Test
+    fun addAudioSkipsLockedTrackClampsDurationAndRejectsInvalidInput() {
+        val timeline = WorkingTimeline(project.id, initialDoc(includeAudio = true))
+        val a1Id = tracksOf(timeline.doc).first { it.strVal("type") == "audio" }.strVal("id")!!
+        timeline.setTrackState(a1Id, buildJsonObject { put("locked", true) })
+
+        val clip = timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = 1000, durationMs = 999_999, createdBy = "user")
+        assertEquals(8000, EditingDocuments.itemDurationMs(clip)) // clamped to asset duration
+        val audioTracks = tracksOf(timeline.doc).filter { it.strVal("type") == "audio" }
+        assertEquals(2, audioTracks.size)
+        val createdTrackId = trackContaining(timeline.doc, clip.strVal("id")!!)?.strVal("id")
+        assertTrue(createdTrackId != a1Id)
+        assertTrue(EditingDocuments.validate(timeline.doc).isEmpty())
+
+        // Explicit shorter duration is honoured.
+        val shortClip = timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = 20000, durationMs = 3000, createdBy = "user")
+        assertEquals(3000, EditingDocuments.itemDurationMs(shortClip))
+        assertEquals(3000, shortClip.objVal("source")?.intVal("out_ms"))
+
+        // Muted/hidden tracks are still valid targets; only locked tracks are skipped.
+        timeline.setTrackState(createdTrackId!!, buildJsonObject { put("muted", true); put("hidden", true) })
+        val placed = timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = 30000, durationMs = 1000, createdBy = "user")
+        assertEquals(createdTrackId, trackContaining(timeline.doc, placed.strVal("id")!!)?.strVal("id"))
+        assertTrue(EditingDocuments.validate(timeline.doc).isEmpty())
+
+        expectEditingError("EDITING_VALIDATION_FAILED") {
+            timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = -1)
+        }
+        expectEditingError("EDITING_VALIDATION_FAILED") {
+            timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = 0, durationMs = 0)
+        }
+        expectEditingError("EDITING_OP_INVALID") { timeline.addAudioToFreeTrack(assetId, timelineStartMs = 0) }
+        expectEditingError("EDITING_ASSET_NOT_FOUND") { timeline.addAudioToFreeTrack("ast_000000000000", timelineStartMs = 0) }
+    }
+
+    @Test
+    fun addAudioRejectsUnknownAssetDuration() {
+        val base = EditingDocuments.initialDocument(project, listOf(videoInfo, audioInfo.copy(durationMs = null)), now, "test")
+        val timeline = WorkingTimeline(project.id, base)
+        expectEditingError("EDITING_ASSET_DURATION_UNKNOWN") {
+            timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = 0)
+        }
+    }
+
+    @Test
+    fun addAudioUndoRedoRestoresAudioTracksAndClips() {
+        val timeline = WorkingTimeline(project.id, initialDoc(includeAudio = true))
+        val before = timeline.doc
+        timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = 0, createdBy = "user")
+        timeline.addAudioToFreeTrack(audioAssetId, timelineStartMs = 4000, createdBy = "user")
+        val after = timeline.doc
+        assertEquals(2, tracksOf(after).count { it.strVal("type") == "audio" })
+        assertEquals(
+            2,
+            tracksOf(after).filter { it.strVal("type") == "audio" }
+                .sumOf { track -> (track.arrVal("items") ?: JsonArray(emptyList())).size },
+        )
+
+        val undo = EditHistory.push(emptyList(), before)
+        val back = EditHistory.undo(undo, emptyList(), after)!!
+        assertEquals(1, tracksOf(back.restored).count { it.strVal("type") == "audio" })
+        assertTrue(itemsOfTrack(back.restored, "audio").isEmpty())
+
+        val fwd = EditHistory.redo(back.undo, back.redo, back.restored)!!
+        assertEquals(2, tracksOf(fwd.restored).count { it.strVal("type") == "audio" })
+        assertEquals(
+            2,
+            tracksOf(fwd.restored).filter { it.strVal("type") == "audio" }
+                .sumOf { track -> (track.arrVal("items") ?: JsonArray(emptyList())).size },
+        )
+        assertTrue(EditingDocuments.validate(fwd.restored).isEmpty())
+    }
+
+    @Test
+    fun syncDocumentPreservesAudioDurationWhenIncomingAnalysisIsMissing() {
+        val base = initialDoc(includeAudio = true)
+        val audioAssetBefore = base.objVal("assets")!!.arrVal("items")!!
+            .mapNotNull { it as? JsonObject }.first { it.strVal("id") == audioAssetId }
+        assertEquals(8000, audioAssetBefore.objVal("source")?.objVal("probe")?.intVal("duration_ms"))
+        assertEquals(8000, audioAssetBefore.objVal("analysis")?.intVal("duration_ms"))
+
+        val incoming = listOf(videoInfo, audioInfo.copy(durationMs = null))
+        val renamed = project.copy(name = "重命名")
+        val synced = EditingDocuments.syncDocument(base, renamed, incoming, "2026-12-28T04:05:00.000Z", "test")
+        val audioAsset = synced.objVal("assets")!!.arrVal("items")!!
+            .mapNotNull { it as? JsonObject }.first { it.strVal("id") == audioAssetId }
+        assertEquals(8000, audioAsset.objVal("source")?.objVal("probe")?.intVal("duration_ms"))
+        assertEquals(8000, audioAsset.objVal("analysis")?.intVal("duration_ms"))
+        assertEquals("missing", audioAsset.objVal("analysis")?.strVal("status"))
+
+        // Unknown asset fields survive the merge and the duration is kept.
+        val baseAssets = base.objVal("assets")!!
+        val markedItems = baseAssets.arrVal("items")!!.map { element ->
+            val obj = element as JsonObject
+            if (obj.strVal("id") == audioAssetId) obj.withKey("custom_audio", JsonPrimitive("keep-audio")) else obj
+        }
+        val customDoc = base.withKey("assets", baseAssets.withKey("items", JsonArray(markedItems)))
+        val merged = EditingDocuments.syncDocument(customDoc, project, incoming, "2026-12-28T04:05:00.000Z", "test")
+        val mergedAudio = merged.objVal("assets")!!.arrVal("items")!!
+            .mapNotNull { it as? JsonObject }.first { it.strVal("id") == audioAssetId }
+        assertEquals("keep-audio", mergedAudio.strVal("custom_audio"))
+        assertEquals(8000, mergedAudio.objVal("source")?.objVal("probe")?.intVal("duration_ms"))
+
+        // A second sync with the same null incoming duration is a no-op (no assets revision bump).
+        val again = EditingDocuments.syncDocument(synced, renamed, incoming, "2026-12-28T04:06:00.000Z", "test")
+        assertTrue(again === synced)
+    }
+
+    @Test
+    fun generatedAudioAssetWithDurationSupportsAddAudio() {
+        val generatedMediaId = "media_eeeeeeeeeeee"
+        val generatedAssetId = EditingDocuments.assetIdForMedia(generatedMediaId)
+        val generatedInfo = AssetSyncInfo(
+            mediaId = generatedMediaId,
+            fileName = "配音-你好.wav",
+            fileType = "audio",
+            fileSize = 4096,
+            relativePath = "assets/audio/配音-你好.wav",
+            sha256 = "ghi",
+            durationMs = 1500,
+            analysisStatus = "missing",
+            analysisRunId = null,
+        )
+        // Mirrors registerGeneratedAudioAsset: duration override synced while analysisStatus stays missing.
+        val doc = EditingDocuments.syncDocument(
+            initialDoc(includeAudio = true),
+            project,
+            listOf(videoInfo, audioInfo, generatedInfo),
+            "2026-12-28T04:06:00.000Z",
+            "test",
+        )
+        val asset = doc.objVal("assets")!!.arrVal("items")!!
+            .mapNotNull { it as? JsonObject }.first { it.strVal("id") == generatedAssetId }
+        assertEquals("audio", asset.strVal("type"))
+        assertEquals(1500, asset.objVal("source")?.objVal("probe")?.intVal("duration_ms"))
+        assertEquals(1500, asset.objVal("analysis")?.intVal("duration_ms"))
+        assertEquals("missing", asset.objVal("analysis")?.strVal("status"))
+        assertEquals(2, doc.objVal("assets")!!.intVal("revision"))
+
+        val projection = EditingDocuments.projection(doc, null, false)
+        val projectedAsset = (projection.arrVal("assets") ?: JsonArray(emptyList()))
+            .mapNotNull { it as? JsonObject }.first { it.strVal("asset_id") == generatedAssetId }
+        assertEquals(1500, projectedAsset.intVal("duration_ms"))
+
+        val timeline = WorkingTimeline(project.id, doc)
+        val clip = timeline.addAudioToFreeTrack(generatedAssetId, timelineStartMs = 0, createdBy = "user")
+        assertEquals(1500, EditingDocuments.itemDurationMs(clip))
+        assertEquals("配音-你好.wav", clip.strVal("name"))
+        val issues = EditingDocuments.validate(timeline.doc)
+        assertTrue(issues.joinToString("；"), issues.isEmpty())
+    }
 }
 
 private fun JsonObject.withTextKey(key: String, value: String): JsonObject =

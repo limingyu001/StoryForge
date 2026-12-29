@@ -1,6 +1,7 @@
 package com.storyforge.lite.settings
 
 import android.util.Base64
+import com.storyforge.lite.editing.AudioStudioSupport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -38,9 +39,6 @@ class ModelProbeClient {
     suspend fun probe(target: PurposeConfig): ProbeResult = withContext(Dispatchers.IO) {
         val meta = ModelCatalog.byKey[target.purpose]
             ?: return@withContext ProbeResult(false, "未知用途：${target.purpose}", 0, supported = false)
-        if (meta.kind == "tts") {
-            return@withContext ProbeResult(false, "Android 轻量版暂不包含 TTS，配置已保留", 0, supported = false)
-        }
         if (target.apiKey.isBlank()) {
             return@withContext ProbeResult(false, "请先填写并保存 API Key", 0)
         }
@@ -56,6 +54,7 @@ class ModelProbeClient {
                 "chat" -> probeChat(target)
                 "embedding" -> probeEmbedding(target)
                 "asr" -> probeAsr(target)
+                "tts" -> probeTts(target)
                 else -> ProbeResult(false, "暂不支持测试该用途", 0, supported = false)
             }
             result.copy(latencyMs = (System.nanoTime() - started) / 1_000_000)
@@ -149,6 +148,28 @@ class ModelProbeClient {
         val parsed = execute(target, url, body) ?: return lastFailure
         if (parsed["choices"] !is JsonArray) {
             return ProbeResult(false, "响应中没有 choices，请确认 ASR 接口兼容 MiMo input_audio", 0)
+        }
+        return ProbeResult(true, "连接成功 · " + target.model, 0)
+    }
+
+    /** P16 TTS probe: synthesize "你好" and verify the response audio decodes to a RIFF/WAVE payload. */
+    private fun probeTts(target: PurposeConfig): ProbeResult {
+        val url = target.baseUrl.trimEnd('/') + "/chat/completions"
+        // PurposeConfig carries no params on Android; always fall back to the MiMo default voice.
+        val body = AudioStudioSupport.buildMimoTtsPayload(
+            model = target.model,
+            text = "你好",
+            voice = AudioStudioSupport.DEFAULT_TTS_VOICE,
+            style = null,
+        )
+        val parsed = execute(target, url, body) ?: return lastFailure
+        val bytes = try {
+            AudioStudioSupport.parseMimoTtsResponse(parsed)
+        } catch (error: Exception) {
+            return ProbeResult(false, (error.message ?: "响应中没有可用的音频数据").take(220), 0)
+        }
+        if (!AudioStudioSupport.isRiffWave(bytes)) {
+            return ProbeResult(false, "响应音频不是合法 WAV（缺少 RIFF/WAVE 头）", 0)
         }
         return ProbeResult(true, "连接成功 · " + target.model, 0)
     }

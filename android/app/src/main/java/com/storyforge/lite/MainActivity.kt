@@ -2,6 +2,7 @@ package com.storyforge.lite
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -9,6 +10,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -30,15 +33,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
+import com.storyforge.lite.audio.RecordingController
+import com.storyforge.lite.audio.RecordingService
 import com.storyforge.lite.render.WorkbenchPreviewController
 import com.storyforge.lite.server.LocalServerManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * P1 shell: waits for the process-scoped loopback Ktor server, then loads its one-time bootstrap
@@ -60,6 +68,12 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
+
+    private val recordingPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onRecordingPermissionResult(granted)
+    }
 
     private val mediaPicker = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(10),
@@ -126,6 +140,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         val app = application as StoryForgeApp
         app.container.serverManager.onResume()
+        runCatching { refreshRecordingPermission() }
         if (activeBootstrapUrl != null && webView != null && errorView.visibility != View.VISIBLE) {
             webView?.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('storyforge:resume'))",
@@ -150,6 +165,92 @@ class MainActivity : ComponentActivity() {
             runCatching { current.destroy() }
         }
         super.onDestroy()
+    }
+
+    // --- P16 native recording -----------------------------------------------------------------
+
+    private fun recordingController(): RecordingController =
+        (application as StoryForgeApp).container.recordingController
+
+    /**
+     * Live RECORD_AUDIO permission plus whether a system request can still be shown. Android
+     * reports shouldShowRequestPermissionRationale() == false both before the first request and
+     * after a permanent denial, so we remember whether we ever asked in prefs.
+     */
+    private fun readRecordingPermission(): Pair<Boolean, Boolean> {
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) return true to true
+        val askedBefore = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(KEY_RECORDING_PERM_ASKED, false)
+        val canAskAgain = if (askedBefore) {
+            shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+        } else {
+            true
+        }
+        return false to canAskAgain
+    }
+
+    private fun refreshRecordingPermission() {
+        val (granted, canAskAgain) = readRecordingPermission()
+        recordingController().updatePermission(granted, canAskAgain)
+    }
+
+    /** Safe to call from the WebView bridge thread; hops to the UI thread for the rationale check. */
+    internal fun readRecordingPermissionForBridge(): Pair<Boolean, Boolean> {
+        if (Looper.myLooper() == Looper.getMainLooper()) return readRecordingPermission()
+        var result: Pair<Boolean, Boolean>? = null
+        val latch = CountDownLatch(1)
+        runOnUiThread {
+            try {
+                result = runCatching { readRecordingPermission() }.getOrNull()
+            } finally {
+                latch.countDown()
+            }
+        }
+        val completed = try {
+            latch.await(2, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (completed) {
+            result?.let { return it }
+        }
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        return if (granted) true to true else false to true
+    }
+
+    private fun onRecordingPermissionResult(granted: Boolean) {
+        if (!::root.isInitialized) return
+        val controller = recordingController()
+        if (granted) {
+            controller.updatePermission(granted = true, canAskAgain = true)
+            controller.markStartRequested()
+            if (!RecordingService.start(this)) {
+                controller.onServiceStartFailed("无法启动录音服务，请重试")
+            }
+        } else {
+            val canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+            controller.onPermissionDenied(canAskAgain)
+            RecordingService.stop(this)
+        }
+    }
+
+    /** Must run on the UI thread (ActivityResultLauncher.launch requirement). */
+    private fun launchRecordingPermissionRequest() {
+        val controller = recordingController()
+        try {
+            recordingPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_RECORDING_PERM_ASKED, true)
+                .apply()
+        } catch (_: RuntimeException) {
+            controller.onPermissionRequestFailed("无法请求麦克风权限，请重试")
+            RecordingService.stop(this)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -358,6 +459,97 @@ class MainActivity : ComponentActivity() {
             )
             return result
         }
+
+        // --- P16 native recording bridge ---------------------------------------------------
+
+        @JavascriptInterface
+        fun startRecording(): String {
+            val controller = (activity.application as StoryForgeApp).container.recordingController
+            val (granted, canAskAgain) = activity.readRecordingPermissionForBridge()
+            if (granted) {
+                controller.updatePermission(granted = true, canAskAgain = true)
+                val state = controller.currentState()
+                if (state == RecordingController.STATE_RECORDING || state == RecordingController.STATE_STARTING) {
+                    return controller.getStateJson()
+                }
+                controller.markStartRequested()
+                if (!RecordingService.start(activity)) {
+                    controller.onServiceStartFailed("无法启动录音服务，请重试")
+                }
+                return controller.getStateJson()
+            }
+            controller.updatePermission(granted = false, canAskAgain = canAskAgain)
+            val state = controller.currentState()
+            if (state == RecordingController.STATE_RECORDING || state == RecordingController.STATE_STARTING) {
+                // Permission was revoked while a take was active: stop cleanly and surface the denial.
+                controller.stop()
+                RecordingService.stop(activity)
+                controller.onPermissionDenied(canAskAgain)
+                return controller.getStateJson()
+            }
+            if (!canAskAgain) {
+                controller.onPermissionDenied(canAskAgain = false)
+                return controller.getStateJson()
+            }
+            if (state == RecordingController.STATE_REQUESTING_PERMISSION) {
+                return controller.getStateJson()
+            }
+            controller.onPermissionRequesting()
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    controller.onPermissionRequestFailed("无法请求麦克风权限，请重试")
+                } else {
+                    activity.launchRecordingPermissionRequest()
+                }
+            }
+            return controller.getStateJson()
+        }
+
+        @JavascriptInterface
+        fun stopRecording(): String {
+            val controller = (activity.application as StoryForgeApp).container.recordingController
+            val state = controller.currentState()
+            if (state == RecordingController.STATE_RECORDING || state == RecordingController.STATE_STARTING) {
+                controller.stop()
+            }
+            val after = controller.currentState()
+            if (after != RecordingController.STATE_RECORDING && after != RecordingController.STATE_STARTING) {
+                RecordingService.stop(activity)
+            }
+            return controller.getStateJson()
+        }
+
+        @JavascriptInterface
+        fun cancelRecording(recordingId: String): String {
+            val controller = (activity.application as StoryForgeApp).container.recordingController
+            val cleaned = recordingId.trim()
+            if (cleaned.isNotEmpty() && !RecordingController.isValidRecordingId(cleaned)) {
+                return controller.getStateJson()
+            }
+            controller.cancel(cleaned)
+            val after = controller.currentState()
+            if (after != RecordingController.STATE_RECORDING && after != RecordingController.STATE_STARTING) {
+                RecordingService.stop(activity)
+            }
+            return controller.getStateJson()
+        }
+
+        @JavascriptInterface
+        fun getRecordingState(): String =
+            (activity.application as StoryForgeApp).container.recordingController.getStateJson()
+
+        @JavascriptInterface
+        fun openAppSettings() {
+            activity.runOnUiThread {
+                runCatching {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", activity.packageName, null),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    activity.startActivity(intent)
+                }
+            }
+        }
     }
 
     /** Dispatches a P11 preview transform gesture (detail JSON) to the workbench page. */
@@ -498,4 +690,9 @@ class MainActivity : ComponentActivity() {
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+
+    private companion object {
+        const val PREFS_NAME = "sf_prefs"
+        const val KEY_RECORDING_PERM_ASKED = "recording_perm_asked"
+    }
 }
