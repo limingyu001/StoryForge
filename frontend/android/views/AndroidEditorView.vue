@@ -183,6 +183,16 @@ interface WorkbenchTrack {
   items: WorkbenchItem[]
 }
 
+interface WorkbenchMarker {
+  id: string
+  time_ms: number
+  name: string
+  color: string
+  note?: string | null
+  item_id?: string | null
+  created_at?: string
+}
+
 interface WorkbenchAsset {
   asset_id: string
   media_id?: string | null
@@ -274,6 +284,7 @@ interface WorkbenchState {
     duration_ms: number
     locked: boolean
     tracks: WorkbenchTrack[]
+    markers?: WorkbenchMarker[]
     storyboard?: any
     format?: any
     transitions?: WorkbenchTransition[]
@@ -440,7 +451,24 @@ interface KeyframeDragState {
   moved: boolean
 }
 
-type SheetName = 'ai' | 'export' | 'media' | 'music' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | null
+type SheetName = 'ai' | 'export' | 'media' | 'music' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | 'track' | 'markers' | 'item' | null
+
+type MarkerColor = 'yellow' | 'green' | 'blue' | 'red' | 'purple'
+type TrackStateKey = 'muted' | 'solo' | 'hidden' | 'locked'
+
+interface MarkerDraftForm {
+  name: string
+  color: MarkerColor
+  note: string
+  timeSec: number | string
+}
+
+interface ItemEditDraft {
+  startSec: number | string
+  inSec: number | string
+  outSec: number | string
+  durationSec: number | string
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -502,6 +530,16 @@ const duckReleaseDraft = ref(400)
 const duckingBusy = ref(false)
 const duckWarning = ref('')
 const editingItemId = ref('')
+const trackSheetId = ref<string | null>(null)
+const markerDraft = ref<MarkerDraftForm>({ name: '', color: 'yellow', note: '', timeSec: 0 })
+const markerEditId = ref<string | null>(null)
+const markerEditDraft = ref<MarkerDraftForm>({ name: '', color: 'yellow', note: '', timeSec: 0 })
+const copiedItemId = ref<string | null>(null)
+const copiedItemLabel = ref('')
+const deleteMode = ref<'ripple' | 'lift'>('ripple')
+const rippleScope = ref<'track' | 'all'>('track')
+const itemDraft = ref<ItemEditDraft>({ startSec: 0, inSec: 0, outSec: 0, durationSec: 0 })
+const moveTargetTrackId = ref('')
 const filterDraft = ref<Record<string, Record<string, number>>>({})
 const textStyleEdit = ref<{ itemId: string; presetId: string | null; draft: TextStyleDraft }>({
   itemId: '',
@@ -637,7 +675,13 @@ const durationMs = computed(() => Math.max(0, wb.value?.duration_ms ?? 0))
 const timelineMs = computed(() => Math.max(1000, durationMs.value))
 const pxPerMs = computed(() => pxPerSec.value / 1000)
 const sidePad = computed(() => viewportWidth.value / 2)
-const contentWidthPx = computed(() => viewportWidth.value + timelineMs.value * pxPerMs.value)
+const contentWidthPx = computed(() => {
+  const markerMaxMs = (wb.value?.sequence?.markers ?? []).reduce(
+    (max, marker) => Math.max(max, Number(marker?.time_ms) || 0),
+    0,
+  )
+  return viewportWidth.value + Math.max(timelineMs.value, markerMaxMs) * pxPerMs.value
+})
 const visibleStartMs = computed(() => Math.max(0, (scrollLeft.value - sidePad.value) / pxPerMs.value))
 const visibleEndMs = computed(() => Math.min(timelineMs.value, (scrollLeft.value + viewportWidth.value - sidePad.value) / pxPerMs.value))
 const TICK_STEPS = [100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000]
@@ -776,6 +820,12 @@ const sheetTitle = computed(() => {
       return '变换'
     case 'transition':
       return '转场'
+    case 'track':
+      return '轨道状态'
+    case 'markers':
+      return '时间线标记'
+    case 'item':
+      return '条目操作'
     default:
       return ''
   }
@@ -1443,21 +1493,558 @@ async function doSplit() {
   await applyOp('split', { item_id: item.id, at_ms: Math.round(currentMs.value) })
 }
 
-async function doDelete() {
-  const item = activeItem()
+// --- P15 basic editing long tail: track state, markers, copy/paste, precise move/trim/delete ---
+
+const MARKER_COLORS: { value: MarkerColor; label: string }[] = [
+  { value: 'yellow', label: '黄' },
+  { value: 'green', label: '绿' },
+  { value: 'blue', label: '蓝' },
+  { value: 'red', label: '红' },
+  { value: 'purple', label: '紫' },
+]
+const TRACK_STATE_OPTIONS: { key: TrackStateKey; label: string; hint: string }[] = [
+  { key: 'muted', label: '静音', hint: '静音后该轨条目在时间线上暗显。' },
+  { key: 'solo', label: '独奏', hint: '存在独奏音频轨时，仅独奏且未静音的音频轨可听。' },
+  { key: 'hidden', label: '隐藏', hint: '隐藏后该轨条目在时间线上暗显。' },
+  { key: 'locked', label: '锁定', hint: '锁定后该轨条目不可编辑或移动，可随时在此解锁。' },
+]
+const DELETE_MODE_OPTIONS: { value: 'ripple' | 'lift'; label: string }[] = [
+  { value: 'ripple', label: '波纹删除' },
+  { value: 'lift', label: '留空删除' },
+]
+const RIPPLE_SCOPE_OPTIONS: { value: 'track' | 'all'; label: string }[] = [
+  { value: 'track', label: '本轨' },
+  { value: 'all', label: '全部轨' },
+]
+
+function trackTypeLabel(type: string): string {
+  if (type === 'video') return '视频'
+  if (type === 'audio') return '音频'
+  if (type === 'subtitle') return '字幕'
+  if (type === 'overlay') return '叠加'
+  return type || '轨道'
+}
+
+function trackStateBadges(track: WorkbenchTrack): { key: TrackStateKey; label: string }[] {
+  const state = track.state ?? {}
+  const badges: { key: TrackStateKey; label: string }[] = []
+  if (state.muted) badges.push({ key: 'muted', label: '静' })
+  if (state.solo) badges.push({ key: 'solo', label: '独' })
+  if (state.hidden) badges.push({ key: 'hidden', label: '隐' })
+  if (state.locked) badges.push({ key: 'locked', label: '锁' })
+  return badges
+}
+
+const audioSoloActive = computed(() => tracks.value.some((track) => track.type === 'audio' && !!track.state?.solo))
+
+function isTrackDimmed(track: WorkbenchTrack): boolean {
+  const state = track.state ?? {}
+  if (state.muted || state.hidden) return true
+  if (audioSoloActive.value && track.type === 'audio' && !state.solo) return true
+  return false
+}
+
+const trackSheetTrack = computed<WorkbenchTrack | null>(
+  () => tracks.value.find((track) => track.id === trackSheetId.value) ?? null,
+)
+
+function openTrackSheet(track: WorkbenchTrack) {
+  trackSheetId.value = track.id
+  actionError.value = ''
+  openSheet('track')
+}
+
+async function toggleTrackState(key: TrackStateKey) {
+  const track = trackSheetTrack.value
+  if (!track || !canEditNow.value) return
+  actionError.value = ''
+  const current = Boolean(track.state?.[key])
+  const ok = await applyOp('track_state', { track_id: track.id, [key]: !current })
+  if (ok) {
+    const label = TRACK_STATE_OPTIONS.find((opt) => opt.key === key)?.label ?? key
+    showNotice(`${track.name || trackShortLabel(track)}：${label}已${current ? '关闭' : '开启'}`)
+  }
+}
+
+// --- markers ------------------------------------------------------------------------------
+
+const markers = computed<WorkbenchMarker[]>(() =>
+  [...(wb.value?.sequence?.markers ?? [])].sort((a, b) => (Number(a.time_ms) || 0) - (Number(b.time_ms) || 0)),
+)
+
+function normalizeMarkerColor(value: unknown): MarkerColor {
+  return MARKER_COLORS.some((opt) => opt.value === value) ? (value as MarkerColor) : 'yellow'
+}
+
+function markerLeftPx(marker: WorkbenchMarker): number {
+  return sidePad.value + Math.max(0, Number(marker.time_ms) || 0) * pxPerMs.value
+}
+
+function markerTimeLabel(ms: number): string {
+  const safe = Math.max(0, Number(ms) || 0)
+  return `${formatClock(safe)} · ${(safe / 1000).toFixed(2)}s`
+}
+
+function parseSecondsInput(value: unknown, label: string, allowZero = true): number | null {
+  if (value === null || value === undefined) {
+    actionError.value = `请输入${label}`
+    return null
+  }
+  const raw = String(value).trim()
+  if (raw === '') {
+    actionError.value = `请输入${label}`
+    return null
+  }
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed)) {
+    actionError.value = `${label}必须是有效数字`
+    return null
+  }
+  if (parsed < 0) {
+    actionError.value = `${label}不能小于 0`
+    return null
+  }
+  if (!allowZero && parsed <= 0) {
+    actionError.value = `${label}必须大于 0`
+    return null
+  }
+  return Math.round(parsed * 1000)
+}
+
+function validateMarkerName(raw: string, required: boolean): string | null {
+  const name = String(raw || '').trim()
+  if (required && !name) {
+    actionError.value = '标记名称不能为空'
+    return null
+  }
+  if (name.length > 80) {
+    actionError.value = '标记名称不能超过 80 个字'
+    return null
+  }
+  return name
+}
+
+function openMarkersSheet() {
+  markerDraft.value = {
+    name: '',
+    color: 'yellow',
+    note: '',
+    timeSec: Math.round(currentMs.value) / 1000,
+  }
+  markerEditId.value = null
+  actionError.value = ''
+  openSheet('markers')
+}
+
+function jumpToMarker(marker: WorkbenchMarker) {
+  const target = clampTime(Number(marker.time_ms) || 0)
+  if (activeSheet.value) closeSheet()
+  if (playing.value) pausePlayback(false)
+  setPlayhead(target, true)
+  scheduleScrub(target)
+  endScrubSoon()
+  void nextTick(() => alignScrollTo(target))
+  showNotice(`已跳转到标记「${marker.name || '标记'}」`)
+}
+
+function markerAddPayload(timeMs: number, name: string): Record<string, any> {
+  const payload: Record<string, any> = {
+    time_ms: timeMs,
+    color: normalizeMarkerColor(markerDraft.value.color),
+  }
+  if (name) payload.name = name
+  const note = markerDraft.value.note.trim()
+  if (note) payload.note = note
+  return payload
+}
+
+async function addMarkerAtPlayhead() {
+  if (!canEditNow.value) return
+  actionError.value = ''
+  const name = validateMarkerName(markerDraft.value.name, false)
+  if (name === null) return
+  const ok = await applyOp('add_marker', markerAddPayload(Math.round(currentMs.value), name))
+  if (ok) {
+    markerDraft.value = {
+      name: '',
+      color: markerDraft.value.color,
+      note: '',
+      timeSec: Math.round(currentMs.value) / 1000,
+    }
+    showNotice('已在播放头添加标记')
+  }
+}
+
+async function addMarkerAtTime() {
+  if (!canEditNow.value) return
+  actionError.value = ''
+  const name = validateMarkerName(markerDraft.value.name, false)
+  if (name === null) return
+  const timeMs = parseSecondsInput(markerDraft.value.timeSec, '标记时间', true)
+  if (timeMs === null) return
+  const ok = await applyOp('add_marker', markerAddPayload(timeMs, name))
+  if (ok) showNotice(`已添加标记 ${formatClock(timeMs)}`)
+}
+
+function startEditMarker(marker: WorkbenchMarker) {
+  markerEditId.value = marker.id
+  markerEditDraft.value = {
+    name: marker.name || '',
+    color: normalizeMarkerColor(marker.color),
+    note: marker.note || '',
+    timeSec: Math.round(Number(marker.time_ms) || 0) / 1000,
+  }
+  actionError.value = ''
+}
+
+function cancelEditMarker() {
+  markerEditId.value = null
+  actionError.value = ''
+}
+
+async function saveEditMarker(marker: WorkbenchMarker) {
+  if (!canEditNow.value) return
+  actionError.value = ''
+  const name = validateMarkerName(markerEditDraft.value.name, true)
+  if (!name) return
+  const timeMs = parseSecondsInput(markerEditDraft.value.timeSec, '标记时间', true)
+  if (timeMs === null) return
+  const note = markerEditDraft.value.note.trim()
+  const ok = await applyOp('update_marker', {
+    marker_id: marker.id,
+    name,
+    color: normalizeMarkerColor(markerEditDraft.value.color),
+    note: note ? note : null,
+    time_ms: timeMs,
+  })
+  if (ok) {
+    markerEditId.value = null
+    showNotice('已更新标记')
+  }
+}
+
+async function removeMarker(marker: WorkbenchMarker) {
+  if (!canEditNow.value) return
+  actionError.value = ''
+  const ok = await applyOp('remove_marker', { marker_id: marker.id })
+  if (ok) {
+    if (markerEditId.value === marker.id) markerEditId.value = null
+    showNotice('已删除标记')
+  }
+}
+
+// --- item actions: copy/paste, precise time, trim, cross-track move, ripple delete --------
+
+function itemDisplayLabel(item: WorkbenchItem): string {
+  if (item.asset_name) return item.asset_name
+  if (item.name) return item.name
+  if (item.content) return item.content
+  if (item.kind === 'text') return '文字'
+  if (item.kind === 'overlay') return '贴纸'
+  if (item.kind === 'clip' && item.track_type === 'audio') return '音频'
+  return '片段'
+}
+
+function itemKindLabel(item: WorkbenchItem): string {
+  if (item.kind === 'clip') return item.track_type === 'audio' || item.asset_type === 'audio' ? '音频片段' : '视频片段'
+  if (item.kind === 'text') return '文字'
+  if (item.kind === 'overlay') return '贴纸'
+  return item.kind || '条目'
+}
+
+function itemTrackOf(item: WorkbenchItem): WorkbenchTrack | null {
+  return tracks.value.find((track) => track.id === item.track_id) ?? null
+}
+
+function itemTrackLabel(item: WorkbenchItem): string {
+  const track = itemTrackOf(item)
+  return track ? track.name || trackShortLabel(track) : item.track_id
+}
+
+const itemSheetItem = computed<WorkbenchItem | null>(() => {
+  const id = editingItemId.value || selectedId.value || ''
+  if (!id) return null
+  return allItems.value.find((item) => item.id === id) ?? null
+})
+const itemSheetLabel = computed(() => (itemSheetItem.value ? itemDisplayLabel(itemSheetItem.value) : ''))
+const itemSheetKindLabel = computed(() => (itemSheetItem.value ? itemKindLabel(itemSheetItem.value) : ''))
+const itemSheetTrackLabel = computed(() => (itemSheetItem.value ? itemTrackLabel(itemSheetItem.value) : ''))
+const itemSheetTrackTypeLabel = computed(() => {
+  const item = itemSheetItem.value
+  if (!item) return ''
+  return trackTypeLabel(item.track_type || itemTrackOf(item)?.type || '')
+})
+const itemTrackLocked = computed(() => {
+  const item = itemSheetItem.value
+  return !!item && !!itemTrackOf(item)?.state?.locked
+})
+
+function compatibleMoveTrackTypes(item: WorkbenchItem): string[] {
+  if (item.kind === 'clip') {
+    const source = item.asset_type || item.track_type || ''
+    return [source === 'audio' ? 'audio' : 'video']
+  }
+  if (item.kind === 'text') return ['subtitle', 'overlay']
+  if (item.kind === 'overlay') return ['overlay']
+  return []
+}
+
+function firstVisibleVideoTrackId(): string {
+  return (
+    [...tracks.value]
+      .filter((track) => track.type === 'video' && !track.state?.hidden)
+      .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))[0]?.id ?? ''
+  )
+}
+
+function compatibleMoveTracks(item: WorkbenchItem | null): WorkbenchTrack[] {
+  if (!item) return []
+  const types = compatibleMoveTrackTypes(item)
+  const isVideoClip = item.kind === 'clip' && (item.asset_type || item.track_type || 'video') !== 'audio'
+  const firstVideoId = isVideoClip ? firstVisibleVideoTrackId() : ''
+  return tracks.value.filter((track) => {
+    if (!types.includes(track.type) || track.id === item.track_id) return false
+    if (isVideoClip) return track.id === firstVideoId
+    return true
+  })
+}
+
+const itemMoveTracks = computed(() => compatibleMoveTracks(itemSheetItem.value))
+const itemIsVideoClip = computed(() => {
+  const item = itemSheetItem.value
+  return !!item && item.kind === 'clip' && (item.asset_type || item.track_type || 'video') !== 'audio'
+})
+
+function newTrackTypeForItem(item: WorkbenchItem): 'video' | 'audio' | 'subtitle' | 'overlay' {
+  if (item.kind === 'clip') return (item.asset_type || item.track_type) === 'audio' ? 'audio' : 'video'
+  if (item.kind === 'text') return 'subtitle'
+  return 'overlay'
+}
+
+const itemNewTrackType = computed<'video' | 'audio' | 'subtitle' | 'overlay'>(() => {
+  const item = itemSheetItem.value
+  return item ? newTrackTypeForItem(item) : 'video'
+})
+
+function syncItemDraft(item: WorkbenchItem | null = itemSheetItem.value) {
   if (!item) return
-  const ok = await applyOp('delete', { item_id: item.id, mode: 'ripple' })
-  if (ok) selectedId.value = null
+  const sec = (ms: number | undefined | null) => Math.round(Number(ms) || 0) / 1000
+  itemDraft.value = {
+    startSec: sec(item.timeline_start_ms),
+    inSec: sec(item.source_in_ms ?? 0),
+    outSec: sec(item.source_out_ms ?? (item.source_in_ms ?? 0) + (item.duration_ms ?? 0)),
+    durationSec: sec(item.duration_ms),
+  }
+  const targets = compatibleMoveTracks(item)
+  moveTargetTrackId.value = targets[0]?.id ?? ''
+}
+
+function openItemSheet(item: WorkbenchItem | null = selectedItem.value) {
+  if (!item) return
+  editingItemId.value = item.id
+  actionError.value = ''
+  syncItemDraft(item)
+  openSheet('item')
+}
+
+function copyItemToClipboard(item: WorkbenchItem | null = selectedItem.value) {
+  if (!item) return
+  copiedItemId.value = item.id
+  copiedItemLabel.value = itemDisplayLabel(item)
+  showNotice(`已复制「${copiedItemLabel.value}」，可粘贴到播放头`)
+}
+
+async function pasteAtPlayhead() {
+  if (!canEditNow.value) return
+  const sourceId = copiedItemId.value
+  if (!sourceId) {
+    actionError.value = '剪贴板为空，请先复制一个条目'
+    return
+  }
+  if (!allItems.value.some((item) => item.id === sourceId)) {
+    actionError.value = '已复制的条目已不存在，请重新复制'
+    copiedItemId.value = null
+    copiedItemLabel.value = ''
+    return
+  }
+  actionError.value = ''
+  const before = new Set(allItems.value.map((item) => item.id))
+  const ok = await applyOp('paste', {
+    source_item_id: sourceId,
+    placement: 'at',
+    timeline_start_ms: Math.round(currentMs.value),
+  })
+  if (!ok) return
+  const added = allItems.value.find((item) => !before.has(item.id))
+  if (added) {
+    selectedId.value = added.id
+    if (activeSheet.value === 'item') {
+      editingItemId.value = added.id
+      syncItemDraft(added)
+    }
+  }
+  showNotice(`已粘贴到播放头 ${formatClock(currentMs.value)}`)
+}
+
+async function duplicateItem(placement: 'after' | 'end', item: WorkbenchItem | null) {
+  if (!item || !canEditNow.value) return
+  actionError.value = ''
+  const before = new Set(allItems.value.map((entry) => entry.id))
+  const ok = await applyOp('duplicate', { item_id: item.id, placement })
+  if (!ok) return
+  const added = allItems.value.find((entry) => !before.has(entry.id))
+  if (added) {
+    selectedId.value = added.id
+    if (activeSheet.value === 'item') {
+      editingItemId.value = added.id
+      syncItemDraft(added)
+    }
+  }
+  showNotice(placement === 'end' ? '已复制到末尾' : '已复制到后')
 }
 
 async function doDuplicate() {
-  const item = activeItem()
-  if (!item) return
-  const before = new Set(allItems.value.map((i) => i.id))
-  const ok = await applyOp('duplicate', { item_id: item.id })
+  const item = activeSheet.value === 'item' ? itemSheetItem.value : selectedItem.value
+  await duplicateItem('after', item)
+}
+
+async function duplicateToEnd() {
+  await duplicateItem('end', itemSheetItem.value)
+}
+
+function currentActionItem(): WorkbenchItem | null {
+  return activeSheet.value === 'item' ? itemSheetItem.value : selectedItem.value
+}
+
+async function doDelete() {
+  const item = currentActionItem()
+  if (!item || !canEditNow.value) return
+  actionError.value = ''
+  const ok = await applyOp('delete', {
+    item_id: item.id,
+    mode: deleteMode.value,
+    ripple_scope: rippleScope.value,
+  })
   if (ok) {
-    const added = allItems.value.find((i) => !before.has(i.id))
-    if (added) selectedId.value = added.id
+    selectedId.value = null
+    if (activeSheet.value === 'item') closeSheet()
+  }
+}
+
+async function applyItemStartTime() {
+  const item = itemSheetItem.value
+  if (!item || !canEditNow.value) return
+  actionError.value = ''
+  const startMs = parseSecondsInput(itemDraft.value.startSec, '起始时间', true)
+  if (startMs === null) return
+  const ok = await applyOp('move', { item_id: item.id, timeline_start_ms: startMs })
+  if (ok) {
+    syncItemDraft()
+    showNotice('已更新起始时间')
+  }
+}
+
+async function applyItemTrim() {
+  const item = itemSheetItem.value
+  if (!item || item.kind !== 'clip' || !canEditNow.value) return
+  actionError.value = ''
+  const inMs = parseSecondsInput(itemDraft.value.inSec, '源入点', true)
+  if (inMs === null) return
+  const outMs = parseSecondsInput(itemDraft.value.outSec, '源出点', true)
+  if (outMs === null) return
+  if (outMs <= inMs) {
+    actionError.value = '源出点必须大于源入点'
+    return
+  }
+  const assetDuration = Number(item.asset_duration_ms)
+  if (Number.isFinite(assetDuration) && assetDuration > 0) {
+    if (inMs >= assetDuration) {
+      actionError.value = '源入点必须小于素材时长'
+      return
+    }
+    if (outMs > assetDuration) {
+      actionError.value = '源出点不能超过素材时长'
+      return
+    }
+  }
+  const origIn = Math.round(item.source_in_ms ?? 0)
+  const origOut = Math.round(item.source_out_ms ?? (item.source_in_ms ?? 0) + (item.duration_ms ?? 0))
+  const inChanged = inMs !== origIn
+  const outChanged = outMs !== origOut
+  if (!inChanged && !outChanged) {
+    showNotice('源入点/源出点未修改')
+    return
+  }
+  let payload: Record<string, any>
+  if (inChanged && outChanged) payload = { item_id: item.id, in_ms: inMs, out_ms: outMs }
+  else if (inChanged) payload = { item_id: item.id, in_ms: inMs, edge: 'left' }
+  else payload = { item_id: item.id, out_ms: outMs, edge: 'right' }
+  const ok = await applyOp('trim', payload)
+  if (ok) {
+    syncItemDraft()
+    showNotice('已更新裁剪入出点')
+  }
+}
+
+async function applyItemDuration() {
+  const item = itemSheetItem.value
+  if (!item || (item.kind !== 'text' && item.kind !== 'overlay') || !canEditNow.value) return
+  actionError.value = ''
+  const durationMs = parseSecondsInput(itemDraft.value.durationSec, '时长', false)
+  if (durationMs === null) return
+  if (durationMs < 100) {
+    actionError.value = '时长至少 0.1 秒（100ms）'
+    return
+  }
+  const ok =
+    item.kind === 'text'
+      ? await applyOp('update_text', { item_id: item.id, duration_ms: durationMs })
+      : await applyOp('update_overlay', { item_id: item.id, duration_ms: durationMs })
+  if (ok) {
+    syncItemDraft()
+    showNotice(item.kind === 'text' ? '已更新文字时长' : '已更新贴纸时长')
+  }
+}
+
+async function moveItemToTrack() {
+  const item = itemSheetItem.value
+  if (!item || !canEditNow.value) return
+  actionError.value = ''
+  const targetId = moveTargetTrackId.value
+  if (!targetId || !itemMoveTracks.value.some((track) => track.id === targetId)) {
+    actionError.value = '请选择兼容的目标轨道'
+    return
+  }
+  const ok = await applyOp('move', { item_id: item.id, track_id: targetId })
+  if (ok) {
+    syncItemDraft()
+    showNotice('已移动到目标轨道')
+  }
+}
+
+async function createTrackAndMove() {
+  const item = itemSheetItem.value
+  if (!item || !canEditNow.value) return
+  actionError.value = ''
+  const type = newTrackTypeForItem(item)
+  const beforeIds = new Set(tracks.value.map((track) => track.id))
+  const added = await applyOp('add_track', { type })
+  if (!added) return
+  const newTrack =
+    tracks.value.find((track) => !beforeIds.has(track.id) && track.type === type) ??
+    [...tracks.value].reverse().find((track) => !beforeIds.has(track.id)) ??
+    null
+  if (!newTrack) {
+    actionError.value = '已新建轨道，但未能定位新轨道，请刷新后重试'
+    return
+  }
+  const moved = await applyOp('move', { item_id: item.id, track_id: newTrack.id })
+  if (moved) {
+    syncItemDraft()
+    showNotice(`已新建${trackTypeLabel(newTrack.type)}轨道并移动条目`)
+  } else {
+    const detail = actionError.value || '请检查轨道锁定或冲突'
+    actionError.value = `已新建${trackTypeLabel(newTrack.type)}轨道，但移动条目失败：${detail}`
   }
 }
 
@@ -4571,6 +5158,8 @@ onBeforeUnmount(() => {
         <div class="wb-timeline-head">
           <span class="wb-timeline-title">时间线</span>
           <span class="wb-timeline-hint">双指缩放 · 长按片段拖动排序</span>
+          <span v-if="audioSoloActive" class="wb-timeline-solo-hint">独奏中</span>
+          <button type="button" class="wb-timeline-markers-btn" @click="openMarkersSheet">标记{{ markers.length ? `(${markers.length})` : '' }}</button>
           <div class="wb-zoom">
             <button type="button" class="wb-zoom-btn" aria-label="缩小" @click="zoomBy(0.8)">−</button>
             <span class="wb-zoom-val">{{ Math.round(pxPerSec) }}px/s</span>
@@ -4594,10 +5183,46 @@ onBeforeUnmount(() => {
                 >
                   <span class="wb-tick-label">{{ tick.label }}</span>
                 </div>
+                <button
+                  v-for="marker in markers"
+                  :key="marker.id"
+                  type="button"
+                  class="wb-marker-flag"
+                  :class="'is-marker-' + normalizeMarkerColor(marker.color)"
+                  :style="{ left: markerLeftPx(marker) + 'px' }"
+                  :title="`${marker.name || '标记'} · ${markerTimeLabel(marker.time_ms)}`"
+                  :aria-label="`跳转到标记 ${marker.name || '标记'}`"
+                  @click.stop="jumpToMarker(marker)"
+                ></button>
               </div>
 
               <div v-for="track in orderedTracks" :key="track.id" class="wb-track-row" :class="'is-' + track.type">
-                <div class="wb-track-label" :title="track.name">{{ trackShortLabel(track) }}</div>
+                <div
+                  class="wb-track-label"
+                  :class="{
+                    'is-locked': !!track.state?.locked,
+                    'is-muted': !!track.state?.muted,
+                    'is-solo': !!track.state?.solo,
+                    'is-hidden': !!track.state?.hidden,
+                  }"
+                  role="button"
+                  tabindex="0"
+                  :title="`${track.name || trackShortLabel(track)} · 点击设置轨道状态`"
+                  :aria-label="`轨道 ${track.name || trackShortLabel(track)} 状态设置`"
+                  @click.stop="openTrackSheet(track)"
+                  @keydown.enter.prevent="openTrackSheet(track)"
+                  @keydown.space.prevent="openTrackSheet(track)"
+                >
+                  <span class="wb-track-label-text">{{ trackShortLabel(track) }}</span>
+                  <span v-if="trackStateBadges(track).length" class="wb-track-label-badges">
+                    <span
+                      v-for="badge in trackStateBadges(track)"
+                      :key="badge.key"
+                      class="wb-track-label-badge"
+                      :class="'is-' + badge.key"
+                    >{{ badge.label }}</span>
+                  </span>
+                </div>
                 <div class="wb-track-lane" :class="{ 'is-reordering': !!reorderingId }">
                   <template v-for="item in track.items" :key="item.id">
                     <div
@@ -4605,7 +5230,7 @@ onBeforeUnmount(() => {
                       class="wb-clip wb-video-clip"
                       :class="{
                         'is-selected': selectedId === item.id,
-                        'is-dim': !item.enabled,
+                        'is-dim': !item.enabled || isTrackDimmed(track),
                         'is-reordering': reorderingId === item.id,
                         'is-trimming': trimState?.itemId === item.id,
                       }"
@@ -4642,7 +5267,7 @@ onBeforeUnmount(() => {
                     <div
                       v-else-if="item.kind === 'text'"
                       class="wb-text-item"
-                      :class="{ 'is-selected': selectedId === item.id, 'is-title': item.role === 'title' }"
+                      :class="{ 'is-selected': selectedId === item.id, 'is-title': item.role === 'title', 'is-dim': isTrackDimmed(track) }"
                       :style="itemStyle(item)"
                       @click.stop="onItemClick(item)"
                     >
@@ -4657,7 +5282,7 @@ onBeforeUnmount(() => {
                     <div
                       v-else-if="item.kind === 'overlay'"
                       class="wb-overlay-item"
-                      :class="{ 'is-selected': selectedId === item.id, 'is-dim': !item.enabled }"
+                      :class="{ 'is-selected': selectedId === item.id, 'is-dim': !item.enabled || isTrackDimmed(track) }"
                       :style="itemStyle(item)"
                       @click.stop="onItemClick(item)"
                     >
@@ -4683,7 +5308,7 @@ onBeforeUnmount(() => {
                       class="wb-audio-clip"
                       :class="{
                         'is-selected': selectedId === item.id,
-                        'is-dim': item.muted || (item.volume ?? 1) <= 0.001,
+                        'is-dim': item.muted || (item.volume ?? 1) <= 0.001 || isTrackDimmed(track),
                         'is-trimming': trimState?.itemId === item.id,
                       }"
                       :style="itemStyle(item)"
@@ -4734,6 +5359,13 @@ onBeforeUnmount(() => {
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="addTextQuick">添加文字</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openStickerSheet">贴纸</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openMusicSheet">添加音乐</button>
+          <button
+            type="button"
+            class="wb-tool-btn"
+            :disabled="!canEditNow || !copiedItemId"
+            :title="copiedItemId ? `粘贴 ${copiedItemLabel || '条目'} 到播放头` : '先选中条目并点「复制」'"
+            @click="pasteAtPlayhead"
+          >粘贴到播放头</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_undo" @click="applyOp('undo')">撤销{{ wb.undo_count ? `(${wb.undo_count})` : '' }}</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !wb.can_redo" @click="applyOp('redo')">重做{{ wb.redo_count ? `(${wb.redo_count})` : '' }}</button>
         </template>
@@ -4741,25 +5373,33 @@ onBeforeUnmount(() => {
           <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openTextEdit(selectedItem)">编辑文字</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTextStyle(selectedItem)">样式</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransformSheet(selectedItem)">变换</button>
+          <button type="button" class="wb-tool-btn" @click="copyItemToClipboard(selectedItem)">复制</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !copiedItemId" @click="pasteAtPlayhead">粘贴到播放头</button>
+          <button type="button" class="wb-tool-btn" @click="openItemSheet(selectedItem)">操作</button>
           <button type="button" class="wb-tool-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除</button>
           <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
         </template>
         <template v-else-if="selectedItem.kind === 'overlay'">
           <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow" @click="openOverlaySheet(selectedItem)">编辑贴纸</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransformSheet(selectedItem)">变换</button>
-          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="doDuplicate">复制</button>
+          <button type="button" class="wb-tool-btn" @click="copyItemToClipboard(selectedItem)">复制</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !copiedItemId" @click="pasteAtPlayhead">粘贴到播放头</button>
+          <button type="button" class="wb-tool-btn" @click="openItemSheet(selectedItem)">操作</button>
           <button type="button" class="wb-tool-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除</button>
           <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
         </template>
         <template v-else>
           <button type="button" class="wb-tool-btn is-primary" :disabled="!canEditNow || !canSplitSelected" @click="doSplit">分割</button>
           <button type="button" class="wb-tool-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除</button>
-          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="doDuplicate">复制</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="doDuplicate">复制到后</button>
+          <button type="button" class="wb-tool-btn" @click="copyItemToClipboard(selectedItem)">复制</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow || !copiedItemId" @click="pasteAtPlayhead">粘贴到播放头</button>
           <button v-if="selectedItem.kind === 'clip' && selectedItem.track_type === 'video'" type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openFilterSheet(selectedItem)">滤镜{{ selectedFilterEffects.length ? '（' + selectedFilterEffects.length + '）' : '' }}</button>
           <button v-if="selectedItem.kind === 'clip' && selectedItem.track_type === 'video'" type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransformSheet(selectedItem)">变换</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openSpeed(selectedItem)">变速</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openVolume(selectedItem)">音频{{ selectedItem.muted ? '（静音）' : customEnvelopePoints(selectedItem) ? '（包络）' : '' }}</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransitionSheet(selectedItem)">转场{{ transitionCountForSelected ? '（' + transitionCountForSelected + '）' : '' }}</button>
+          <button type="button" class="wb-tool-btn" @click="openItemSheet(selectedItem)">操作</button>
           <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
         </template>
       </footer>
@@ -6081,6 +6721,311 @@ onBeforeUnmount(() => {
                   <p v-else-if="filterCatalog.length" class="wb-filter-empty">全部内置滤镜都已添加到该片段。</p>
                 </template>
               </template>
+
+              <template v-else-if="activeSheet === 'track'">
+                <p v-if="!trackSheetTrack" class="wb-sheet-empty">轨道已不存在，请关闭面板后重试。</p>
+                <template v-else>
+                  <p class="wb-sheet-note">
+                    轨道：{{ trackSheetTrack.name || trackShortLabel(trackSheetTrack) }} · 类型：{{ trackTypeLabel(trackSheetTrack.type) }} · 点击下方开关切换轨道状态
+                  </p>
+                  <p v-if="editLocked" class="wb-sheet-note wb-sheet-warn">{{ lockMessage }}</p>
+                  <p v-if="trackSheetTrack.state?.locked" class="wb-sheet-note">该轨道已锁定：轨道上的条目不可编辑或移动，可随时在这里解锁。</p>
+                  <p v-if="audioSoloActive" class="wb-sheet-note">当前有音频轨处于独奏：仅独奏且未静音的音频轨可听。</p>
+                  <p v-if="actionError" class="wb-sheet-error is-sticky">{{ actionError }}</p>
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">轨道开关</div>
+                    <div class="wb-chip-row">
+                      <button
+                        v-for="opt in TRACK_STATE_OPTIONS"
+                        :key="opt.key"
+                        type="button"
+                        class="wb-chip"
+                        :class="{ 'is-active': !!trackSheetTrack.state?.[opt.key] }"
+                        :disabled="!canEditNow"
+                        @click="toggleTrackState(opt.key)"
+                      >{{ opt.label }} · {{ trackSheetTrack.state?.[opt.key] ? '开' : '关' }}</button>
+                    </div>
+                    <p class="wb-sheet-note">静音/隐藏/独奏：存在独奏音频轨时，仅独奏且未静音的音频轨可听，其余音频轨条目暗显。锁定轨仍可在此解锁。</p>
+                  </div>
+                </template>
+              </template>
+
+              <template v-else-if="activeSheet === 'markers'">
+                <p class="wb-sheet-note">标记会按时间显示在时间线刻度尺上；点击小旗或列表「跳转」可定位播放头。</p>
+                <p v-if="actionError" class="wb-sheet-error is-sticky">{{ actionError }}</p>
+                <div class="wb-style-section">
+                  <div class="wb-style-section-title">添加标记</div>
+                  <label class="wb-field-label">名称（最多 80 字，留空默认「标记」）</label>
+                  <input
+                    v-model="markerDraft.name"
+                    class="wb-input"
+                    type="text"
+                    maxlength="80"
+                    placeholder="例如：片头 / 高光 / 待删"
+                    :disabled="!canEditNow"
+                  />
+                  <label class="wb-field-label">颜色</label>
+                  <div class="wb-chip-row">
+                    <button
+                      v-for="opt in MARKER_COLORS"
+                      :key="opt.value"
+                      type="button"
+                      class="wb-chip"
+                      :class="['is-marker-' + opt.value, { 'is-active': markerDraft.color === opt.value }]"
+                      :disabled="!canEditNow"
+                      @click="markerDraft.color = opt.value"
+                    >{{ opt.label }}</button>
+                  </div>
+                  <label class="wb-field-label">备注（可选）</label>
+                  <input
+                    v-model="markerDraft.note"
+                    class="wb-input"
+                    type="text"
+                    maxlength="200"
+                    placeholder="备注"
+                    :disabled="!canEditNow"
+                  />
+                  <div class="wb-field-row">
+                    <div>
+                      <label class="wb-field-label">精确时间（秒，播放头 {{ (Math.round(currentMs) / 1000).toFixed(2) }}s）</label>
+                      <input
+                        v-model.number="markerDraft.timeSec"
+                        class="wb-input"
+                        type="number"
+                        min="0"
+                        step="0.05"
+                        inputmode="decimal"
+                        :disabled="!canEditNow"
+                      />
+                    </div>
+                  </div>
+                  <div class="wb-sheet-actions">
+                    <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="addMarkerAtPlayhead">在播放头添加</button>
+                    <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="addMarkerAtTime">按时间添加</button>
+                  </div>
+                  <p class="wb-sheet-note">「在播放头添加」使用当前播放头时间（{{ formatClock(currentMs) }}）与上面的名称/颜色/备注；「按时间添加」使用精确时间输入框。</p>
+                </div>
+                <div class="wb-style-section">
+                  <div class="wb-style-section-title">已有标记（{{ markers.length }}）</div>
+                  <p v-if="!markers.length" class="wb-sheet-empty">还没有标记，点上方按钮在播放头添加。</p>
+                  <div v-else class="wb-marker-list">
+                    <div v-for="marker in markers" :key="marker.id" class="wb-marker-row">
+                      <div class="wb-marker-row-main">
+                        <span class="wb-marker-dot" :class="'is-marker-' + normalizeMarkerColor(marker.color)"></span>
+                        <div class="wb-marker-info">
+                          <div class="wb-marker-line">
+                            <strong class="wb-marker-name">{{ marker.name || '标记' }}</strong>
+                            <span class="wb-marker-time">{{ markerTimeLabel(marker.time_ms) }}</span>
+                          </div>
+                          <p v-if="marker.note" class="wb-marker-note">{{ marker.note }}</p>
+                        </div>
+                      </div>
+                      <div class="wb-marker-actions">
+                        <button type="button" class="wb-mini-btn" @click="jumpToMarker(marker)">跳转</button>
+                        <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="startEditMarker(marker)">编辑</button>
+                        <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow" @click="removeMarker(marker)">删除</button>
+                      </div>
+                      <div v-if="markerEditId === marker.id" class="wb-marker-edit">
+                        <label class="wb-field-label">名称</label>
+                        <input v-model="markerEditDraft.name" class="wb-input" type="text" maxlength="80" :disabled="!canEditNow" />
+                        <label class="wb-field-label">颜色</label>
+                        <div class="wb-chip-row">
+                          <button
+                            v-for="opt in MARKER_COLORS"
+                            :key="opt.value"
+                            type="button"
+                            class="wb-chip"
+                            :class="['is-marker-' + opt.value, { 'is-active': markerEditDraft.color === opt.value }]"
+                            :disabled="!canEditNow"
+                            @click="markerEditDraft.color = opt.value"
+                          >{{ opt.label }}</button>
+                        </div>
+                        <label class="wb-field-label">备注</label>
+                        <input v-model="markerEditDraft.note" class="wb-input" type="text" maxlength="200" placeholder="留空可清除备注" :disabled="!canEditNow" />
+                        <div class="wb-field-row">
+                          <div>
+                            <label class="wb-field-label">时间（秒）</label>
+                            <input
+                              v-model.number="markerEditDraft.timeSec"
+                              class="wb-input"
+                              type="number"
+                              min="0"
+                              step="0.05"
+                              inputmode="decimal"
+                              :disabled="!canEditNow"
+                            />
+                          </div>
+                        </div>
+                        <div class="wb-sheet-actions">
+                          <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="saveEditMarker(marker)">保存</button>
+                          <button type="button" class="wb-mini-btn" @click="cancelEditMarker">取消</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </template>
+
+              <template v-else-if="activeSheet === 'item'">
+                <p v-if="!itemSheetItem" class="wb-sheet-empty">条目已不存在，请关闭面板后重新选择。</p>
+                <template v-else>
+                  <p class="wb-sheet-note">
+                    已选：{{ itemSheetLabel }} · {{ itemSheetKindLabel }} · 当前轨：{{ itemSheetTrackLabel }}（{{ itemSheetTrackTypeLabel }}）
+                  </p>
+                  <p v-if="itemTrackLocked" class="wb-sheet-note wb-sheet-warn">当前轨道已锁定：移动/裁剪等操作可能被后端拒绝，请先在轨道设置解锁。</p>
+                  <p v-if="editLocked" class="wb-sheet-note wb-sheet-warn">{{ lockMessage }}</p>
+                  <p v-if="actionError" class="wb-sheet-error is-sticky">{{ actionError }}</p>
+
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">复制与粘贴</div>
+                    <p class="wb-sheet-note">
+                      剪贴板：{{ copiedItemId ? (copiedItemLabel || '条目') + '（粘贴到播放头 ' + formatClock(currentMs) + '）' : '为空，先点「复制」' }}
+                    </p>
+                    <div class="wb-sheet-actions">
+                      <button type="button" class="wb-mini-btn" @click="copyItemToClipboard(itemSheetItem)">复制</button>
+                      <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || !copiedItemId" @click="pasteAtPlayhead">粘贴到播放头</button>
+                      <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="doDuplicate">复制到后</button>
+                      <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="duplicateToEnd">复制到末尾</button>
+                    </div>
+                    <p class="wb-sheet-note">复制：只保存该条目到本地剪贴板；粘贴到播放头：放到当前播放头时间；复制到后：插入到当前条目之后并顺延后续片段；复制到末尾：放到兼容轨末尾。</p>
+                  </div>
+
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">精确时间</div>
+                    <div class="wb-field-row">
+                      <div>
+                        <label class="wb-field-label">起始时间（秒）</label>
+                        <input
+                          v-model.number="itemDraft.startSec"
+                          class="wb-input"
+                          type="number"
+                          min="0"
+                          step="0.05"
+                          inputmode="decimal"
+                          :disabled="!canEditNow"
+                        />
+                      </div>
+                    </div>
+                    <div class="wb-sheet-actions">
+                      <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="applyItemStartTime">应用时间</button>
+                    </div>
+                    <template v-if="itemSheetItem.kind === 'clip'">
+                      <div class="wb-field-row">
+                        <div>
+                          <label class="wb-field-label">源入点（秒）</label>
+                          <input
+                            v-model.number="itemDraft.inSec"
+                            class="wb-input"
+                            type="number"
+                            min="0"
+                            step="0.05"
+                            inputmode="decimal"
+                            :disabled="!canEditNow"
+                          />
+                        </div>
+                        <div>
+                          <label class="wb-field-label">源出点（秒）</label>
+                          <input
+                            v-model.number="itemDraft.outSec"
+                            class="wb-input"
+                            type="number"
+                            min="0"
+                            step="0.05"
+                            inputmode="decimal"
+                            :disabled="!canEditNow"
+                          />
+                        </div>
+                      </div>
+                      <div class="wb-sheet-actions">
+                        <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="applyItemTrim">应用裁剪</button>
+                      </div>
+                      <p class="wb-sheet-note">源入点/源出点仅对片段生效：可只改入点或只改出点，也可同时修改一次提交；源出点必须大于源入点且不超过素材时长。</p>
+                    </template>
+                    <template v-else-if="itemSheetItem.kind === 'text' || itemSheetItem.kind === 'overlay'">
+                      <div class="wb-field-row">
+                        <div>
+                          <label class="wb-field-label">时长（秒）</label>
+                          <input
+                            v-model.number="itemDraft.durationSec"
+                            class="wb-input"
+                            type="number"
+                            min="0.1"
+                            step="0.1"
+                            inputmode="decimal"
+                            :disabled="!canEditNow"
+                          />
+                        </div>
+                      </div>
+                      <div class="wb-sheet-actions">
+                        <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow" @click="applyItemDuration">
+                          {{ itemSheetItem.kind === 'text' ? '更新文字时长' : '更新贴纸时长' }}
+                        </button>
+                      </div>
+                      <p class="wb-sheet-note">{{ itemSheetItem.kind === 'text' ? '文字' : '贴纸' }}时长最少 0.1 秒（100ms）。</p>
+                    </template>
+                  </div>
+
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">跨轨移动</div>
+                    <p class="wb-sheet-note">当前轨：{{ itemSheetTrackLabel }}（{{ itemSheetTrackTypeLabel }}）</p>
+                    <template v-if="itemMoveTracks.length">
+                      <div class="wb-chip-row">
+                        <button
+                          v-for="track in itemMoveTracks"
+                          :key="track.id"
+                          type="button"
+                          class="wb-chip"
+                          :class="{ 'is-active': moveTargetTrackId === track.id }"
+                          :disabled="!canEditNow"
+                          @click="moveTargetTrackId = track.id"
+                        >{{ track.name || trackShortLabel(track) }}{{ track.state?.locked ? ' · 锁' : '' }}{{ track.state?.hidden ? ' · 隐' : '' }}</button>
+                      </div>
+                      <div class="wb-sheet-actions">
+                        <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || !moveTargetTrackId" @click="moveItemToTrack">移动到该轨</button>
+                      </div>
+                    </template>
+                    <p v-else class="wb-sheet-note">{{ itemIsVideoClip ? '暂不支持多视频轨叠层合成（P19），视频/图片片段只能位于首个可见视频轨。' : '没有其他兼容的目标轨道，可新建一条轨道并移动。' }}</p>
+                    <div v-if="!itemIsVideoClip" class="wb-sheet-actions">
+                      <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="createTrackAndMove">
+                        新建{{ trackTypeLabel(itemNewTrackType) }}轨并移动
+                      </button>
+                    </div>
+                    <p class="wb-sheet-note">移动到锁定轨道会被后端拒绝并显示错误。</p>
+                  </div>
+
+                  <div class="wb-style-section">
+                    <div class="wb-style-section-title">删除选项</div>
+                    <div class="wb-chip-row">
+                      <button
+                        v-for="opt in DELETE_MODE_OPTIONS"
+                        :key="opt.value"
+                        type="button"
+                        class="wb-chip"
+                        :class="{ 'is-active': deleteMode === opt.value }"
+                        @click="deleteMode = opt.value"
+                      >{{ opt.label }}</button>
+                    </div>
+                    <div class="wb-chip-row">
+                      <button
+                        v-for="opt in RIPPLE_SCOPE_OPTIONS"
+                        :key="opt.value"
+                        type="button"
+                        class="wb-chip"
+                        :class="{ 'is-active': rippleScope === opt.value }"
+                        :disabled="deleteMode !== 'ripple'"
+                        @click="rippleScope = opt.value"
+                      >波纹范围 · {{ opt.label }}</button>
+                    </div>
+                    <p class="wb-sheet-note">
+                      {{ deleteMode === 'ripple' ? (rippleScope === 'all' ? '波纹删除：所有轨后续条目按被删时长前移，系统字幕由后端处理。' : '波纹删除：仅本轨后续条目按被删时长前移，系统字幕由后端处理。') : '留空删除：删除后保留空档，后续条目不前移。' }}
+                    </p>
+                    <div class="wb-sheet-actions">
+                      <button type="button" class="wb-mini-btn is-danger" :disabled="!canEditNow" @click="doDelete">删除条目</button>
+                    </div>
+                  </div>
+                </template>
+              </template>
+
           </div>
           <div v-if="activeSheet === 'ai'" class="wb-composer">
             <textarea
@@ -6546,17 +7491,27 @@ onBeforeUnmount(() => {
   left: 0;
   z-index: 8;
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 2px;
   width: 38px;
   height: 100%;
+  padding: 2px 0;
   font-size: 9px;
   font-weight: 700;
   color: #9b968c;
   background: rgba(23, 23, 26, 0.94);
   border-right: 1px solid rgba(255, 255, 255, 0.06);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
   box-sizing: border-box;
+}
+
+.wb-track-label:active {
+  background: rgba(232, 176, 92, 0.18);
 }
 
 .wb-track-lane {
@@ -8250,6 +9205,249 @@ onBeforeUnmount(() => {
   color: #ffd28a;
 }
 
+
+
+/* P15 basic editing long tail */
+.wb-track-label-text {
+  line-height: 1.1;
+  pointer-events: none;
+}
+
+.wb-track-label-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1px;
+  max-width: 36px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.wb-track-label-badge {
+  font-size: 7px;
+  line-height: 1.2;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #e0dcd3;
+}
+
+.wb-track-label-badge.is-muted {
+  background: rgba(143, 138, 128, 0.4);
+  color: #eeeae1;
+}
+
+.wb-track-label-badge.is-solo {
+  background: rgba(232, 176, 92, 0.4);
+  color: #ffe2b0;
+}
+
+.wb-track-label-badge.is-hidden {
+  background: rgba(106, 169, 255, 0.32);
+  color: #d5e6ff;
+}
+
+.wb-track-label-badge.is-locked {
+  background: rgba(255, 123, 111, 0.42);
+  color: #ffd7d2;
+}
+
+.wb-text-item.is-dim {
+  opacity: 0.45;
+}
+
+.wb-timeline-solo-hint {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(232, 176, 92, 0.2);
+  color: #f4c87d;
+  font-size: 9px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wb-timeline-markers-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1ece1;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.wb-timeline-markers-btn:active {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.is-marker-yellow {
+  --marker-color: #f2c94c;
+}
+
+.is-marker-green {
+  --marker-color: #6fcf97;
+}
+
+.is-marker-blue {
+  --marker-color: #6aa9ff;
+}
+
+.is-marker-red {
+  --marker-color: #ff7b6f;
+}
+
+.is-marker-purple {
+  --marker-color: #b58cff;
+}
+
+.wb-marker-flag {
+  position: absolute;
+  top: 1px;
+  width: 16px;
+  height: 20px;
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  z-index: 4;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.wb-marker-flag::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 1px;
+  width: 10px;
+  height: 11px;
+  border-radius: 2px 3px 3px 2px;
+  background: var(--marker-color, #f2c94c);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.wb-marker-flag::after {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  width: 2px;
+  height: 17px;
+  border-radius: 1px;
+  background: var(--marker-color, #f2c94c);
+  opacity: 0.85;
+}
+
+.wb-chip[class*='is-marker-']::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--marker-color, #f2c94c);
+  vertical-align: -1px;
+}
+
+.wb-marker-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--marker-color, #f2c94c);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.06);
+}
+
+.wb-marker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.wb-marker-row {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.wb-marker-row-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.wb-marker-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-marker-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-marker-name {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 650;
+  color: #f5f1e8;
+  overflow-wrap: anywhere;
+}
+
+.wb-marker-time {
+  flex: none;
+  font-size: 10px;
+  color: #b7b2a8;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-marker-note {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #b7b2a8;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.wb-marker-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-marker-edit {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.wb-sheet-error.is-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(126, 42, 35, 0.94);
+  color: #ffe1dd;
+}
+
+.wb-sheet-warn {
+  color: #ffd28a;
+}
 
 @media (orientation: landscape) {
   .workbench {

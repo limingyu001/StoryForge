@@ -902,14 +902,13 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                     next = normalizeAudio(next, trackType, actualDuration)
                 } else {
                     val known = assetDurationMs(asset)
-                        ?: fail("EDITING_ASSET_DURATION_UNKNOWN", "素材时长未知：${asset.strVal("name")}")
                     if (wantsLeft) {
                         val requestedIn = sourceInMs
                             ?: if (timelineDurationMs != null) oldOut - ceil(timelineDurationMs * effectiveSpeed).toInt() else null
                             ?: fail("EDITING_OP_INVALID", "左侧裁剪缺少 in_ms")
                         if (requestedIn < 0) fail("EDITING_SOURCE_RANGE", "source_in_ms 不能为负")
                         if (requestedIn >= oldOut) fail("EDITING_SOURCE_RANGE", "裁剪后片段时长必须大于 0")
-                        if (oldOut > known) fail("EDITING_SOURCE_RANGE", "源出点 ${oldOut} ms 超过素材时长 $known ms")
+                        if (known != null && oldOut > known) fail("EDITING_SOURCE_RANGE", "源出点 ${oldOut} ms 超过素材时长 $known ms")
                         val newIn = requestedIn
                         val newDur = itemDurationFrom(newIn, oldOut, speed, curveElement)
                         val desiredStart = oldEnd - newDur
@@ -953,7 +952,7 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                             ?: if (timelineDurationMs != null) oldIn + ceil(timelineDurationMs * effectiveSpeed).toInt() else null
                             ?: fail("EDITING_OP_INVALID", "右侧裁剪缺少 out_ms")
                         if (requestedOut <= oldIn) fail("EDITING_SOURCE_RANGE", "source_out_ms 必须大于 source_in_ms")
-                        if (requestedOut > known) fail("EDITING_SOURCE_RANGE", "源出点 $requestedOut ms 超过素材时长 $known ms")
+                        if (known != null && requestedOut > known) fail("EDITING_SOURCE_RANGE", "源出点 $requestedOut ms 超过素材时长 $known ms")
                         val newOut = requestedOut
                         val newDur = itemDurationFrom(oldIn, newOut, speed, curveElement)
                         val delta = newDur - oldDuration
@@ -1469,58 +1468,165 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
         return result!!
     }
 
-    /** Duplicates an item right after itself; following items on the track shift to make room. */
-    fun duplicateItem(itemId: String, updatedBy: String = "user"): JsonObject {
+    private fun firstVisibleVideoTrackId(tracks: List<JsonObject>): String? =
+        tracks.filter { it.strVal("type") == "video" && it.objVal("state")?.boolVal("hidden") != true }
+            .sortedBy { it.intVal("index") ?: 0 }
+            .firstOrNull()?.strVal("id")
+
+    private fun ensureRenderableVideoTarget(item: JsonObject, tracks: List<JsonObject>, targetTrackId: String) {
+        if ((item.strVal("kind") ?: "clip") != "clip") return
+        val assetType = findAsset(item.objVal("source")?.strVal("asset_id") ?: "")?.strVal("type") ?: "video"
+        if (assetType == "audio") return
+        if (firstVisibleVideoTrackId(tracks) != targetTrackId) {
+            fail(
+                "EDITING_OPERATION_UNSUPPORTED",
+                "暂不支持多视频轨叠层合成（P19），视频/图片片段只能位于首个可见视频轨",
+            )
+        }
+    }
+
+    private fun trackCompatibilityError(item: JsonObject, targetType: String): String? {
+        val kind = item.strVal("kind") ?: "clip"
+        return when (kind) {
+            "text" -> if (targetType != "subtitle" && targetType != "overlay") "文字只能移动到字幕/叠加轨" else null
+            "overlay" -> if (targetType != "overlay") "叠加只能移动到叠加轨" else null
+            else -> {
+                val assetId = item.objVal("source")?.strVal("asset_id") ?: ""
+                val assetType = findAsset(assetId)?.strVal("type") ?: "video"
+                if (assetType == "audio" && targetType != "audio") "音频素材只能移动到音频轨"
+                else if (assetType != "audio" && targetType != "video") "视频/图片素材只能移动到视频轨"
+                else null
+            }
+        }
+    }
+
+    /**
+     * Duplicates an item preserving unknown fields with fresh item/effect ids.
+     * placement: after (existing: insert after itself, shift following), end (append at target track end),
+     * at (place at timelineStartMs on target track). Target defaults to the source track.
+     */
+    fun duplicateItem(
+        itemId: String,
+        updatedBy: String = "user",
+        placement: String = "after",
+        targetTrackId: String? = null,
+        timelineStartMs: Int? = null,
+    ): JsonObject {
+        val normalizedPlacement = when (placement) {
+            "after", "end", "at" -> placement
+            else -> fail("EDITING_OP_INVALID", "placement 必须为 after / end / at")
+        }
         val nowIso = TimeUtil.nowIso()
         var result: JsonObject? = null
         mutate { seq ->
             val tracks = tracksOf(seq)
-            var handled = false
+            var sourceIndex = -1
+            var sourceItemIndex = -1
+            var original: JsonObject? = null
             for (ti in tracks.indices) {
-                val track = tracks[ti]
-                val items = (track.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+                val items = tracks[ti].arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()
                 val idx = items.indexOfFirst { it.strVal("id") == itemId }
-                if (idx < 0) continue
-                if (track.objVal("state")?.boolVal("locked") == true) fail("EDITING_TRACK_LOCKED", "轨道已锁定")
-                val original = items[idx]
-                val duration = EditingDocuments.itemDurationMs(original)
-                val start = original.intVal("timeline_start_ms") ?: 0
-                val oldEnd = start + duration
-                val replacement = items.toMutableList()
-                for (j in idx + 1 until replacement.size) {
-                    val other = replacement[j]
-                    val otherStart = other.intVal("timeline_start_ms") ?: 0
-                    if (otherStart >= oldEnd) {
-                        replacement[j] = other.withInt("timeline_start_ms", otherStart + duration)
+                if (idx >= 0) {
+                    sourceIndex = ti
+                    sourceItemIndex = idx
+                    original = items[idx]
+                    break
+                }
+            }
+            val foundItem = original ?: fail("EDITING_ITEM_NOT_FOUND", "条目不存在：$itemId")
+            val sourceTrack = tracks[sourceIndex]
+            if (sourceTrack.objVal("state")?.boolVal("locked") == true) fail("EDITING_TRACK_LOCKED", "轨道已锁定")
+            val sourceTrackId = sourceTrack.strVal("id") ?: ""
+            val sourceItems = (sourceTrack.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+            val duration = EditingDocuments.itemDurationMs(foundItem)
+            val oldStart = foundItem.intVal("timeline_start_ms") ?: 0
+            val oldEnd = oldStart + duration
+            val targetId = targetTrackId ?: sourceTrackId
+            if (normalizedPlacement == "after" && targetId != sourceTrackId) {
+                fail("EDITING_OP_INVALID", "复制到后仅支持原轨道")
+            }
+            val targetIndex = tracks.indexOfFirst { it.strVal("id") == targetId }
+            if (targetIndex < 0) fail("EDITING_TRACK_NOT_FOUND", "轨道不存在：$targetId")
+            val targetTrack = tracks[targetIndex]
+            if (normalizedPlacement != "after" && targetTrack.objVal("state")?.boolVal("locked") == true) {
+                fail("EDITING_TRACK_LOCKED", "目标轨道已锁定")
+            }
+            if (normalizedPlacement != "after" && targetId != sourceTrackId) {
+                val compatibility = trackCompatibilityError(foundItem, targetTrack.strVal("type") ?: "")
+                if (compatibility != null) fail("EDITING_TRACK_TYPE_MISMATCH", compatibility)
+                ensureRenderableVideoTarget(foundItem, tracks, targetId)
+            }
+            val newStart: Int
+            var replacement = sourceItems.toMutableList()
+            when (normalizedPlacement) {
+                "after" -> {
+                    newStart = oldEnd
+                    for (j in sourceItemIndex + 1 until replacement.size) {
+                        val other = replacement[j]
+                        val otherStart = other.intVal("timeline_start_ms") ?: 0
+                        if (otherStart >= oldEnd) {
+                            replacement[j] = other.withInt("timeline_start_ms", otherStart + duration)
+                        }
                     }
                 }
-                val newId = EditingIds.item()
-                val copy = original.withKeys(
-                    mapOf(
-                        "id" to JsonPrimitive(newId),
-                        "timeline_start_ms" to JsonPrimitive(oldEnd),
-                        "created_at" to JsonPrimitive(nowIso),
-                        "updated_at" to JsonPrimitive(nowIso),
-                        "provenance" to provenanceForUser(original.objVal("provenance"), updatedBy),
-                    ),
-                )
-                val trackType = track.strVal("type") ?: ""
-                val normalized = normalizeAudio(rewriteEffectIds(copy), trackType, duration)
-                replacement.add(idx + 1, normalized)
-                replacement.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
-                tracks[ti] = track.withKey("items", JsonArray(replacement))
-                if (trackType == "video") {
-                    syncSubtitleTrackAfterEdit(tracks, ti, oldEnd, oldEnd, duration, oldEnd + duration)
+                "end" -> {
+                    val targetItems = if (targetIndex == sourceIndex) sourceItems else {
+                        targetTrack.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                    }
+                    newStart = targetItems.maxOfOrNull { (it.intVal("timeline_start_ms") ?: 0) + EditingDocuments.itemDurationMs(it) } ?: 0
+                    ensureNoOverlap(targetTrack, newStart, newStart + duration)
                 }
-                result = normalized
-                handled = true
-                break
+                else -> {
+                    val explicitStart = timelineStartMs ?: fail("EDITING_OP_INVALID", "placement=at 需要 timeline_start_ms")
+                    if (explicitStart < 0) fail("EDITING_VALIDATION_FAILED", "timeline_start_ms 不能为负")
+                    newStart = explicitStart
+                    ensureNoOverlap(targetTrack, newStart, newStart + duration)
+                }
             }
-            if (!handled) fail("EDITING_ITEM_NOT_FOUND", "条目不存在：$itemId")
+            val newId = EditingIds.item()
+            val copy = foundItem.withKeys(
+                mapOf(
+                    "id" to JsonPrimitive(newId),
+                    "timeline_start_ms" to JsonPrimitive(newStart),
+                    "created_at" to JsonPrimitive(nowIso),
+                    "updated_at" to JsonPrimitive(nowIso),
+                    "provenance" to provenanceForUser(foundItem.objVal("provenance"), updatedBy),
+                ),
+            )
+            val targetType = targetTrack.strVal("type") ?: ""
+            val normalized = normalizeAudio(rewriteEffectIds(copy), targetType, duration)
+            if (normalizedPlacement == "after") {
+                replacement.add(sourceItemIndex + 1, normalized)
+                replacement.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
+                tracks[sourceIndex] = sourceTrack.withKey("items", JsonArray(replacement))
+                val trackType = sourceTrack.strVal("type") ?: ""
+                if (trackType == "video") {
+                    syncSubtitleTrackAfterEdit(tracks, sourceIndex, oldEnd, oldEnd, duration, oldEnd + duration)
+                }
+            } else if (targetIndex == sourceIndex) {
+                replacement.add(normalized)
+                replacement.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
+                tracks[sourceIndex] = sourceTrack.withKey("items", JsonArray(replacement))
+            } else {
+                val targetItems = (tracks[targetIndex].arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+                targetItems.add(normalized)
+                targetItems.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
+                tracks[targetIndex] = tracks[targetIndex].withKey("items", JsonArray(targetItems))
+            }
+            result = normalized
             withTracks(seq, tracks)
         }
         return result!!
     }
+
+    /** Pastes a copied item into the timeline (default: at the requested start on the source/target track). */
+    fun pasteItem(
+        sourceItemId: String,
+        updatedBy: String = "user",
+        placement: String = "at",
+        targetTrackId: String? = null,
+        timelineStartMs: Int? = null,
+    ): JsonObject = duplicateItem(sourceItemId, updatedBy, placement, targetTrackId, timelineStartMs)
 
     /** Reorders all items of the main video track sequentially from 0. */
     fun reorderMainTrack(orderedIds: List<String>, updatedBy: String = "user"): JsonObject {
@@ -1681,8 +1787,9 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
         return next
     }
 
-    fun deleteItem(itemId: String, mode: String = "lift"): JsonObject {
+    fun deleteItem(itemId: String, mode: String = "lift", rippleScope: String = "track"): JsonObject {
         val normalizedMode = if (mode == "ripple") "ripple" else "lift"
+        val normalizedScope = if (rippleScope == "all") "all" else "track"
         var info: JsonObject? = null
         mutate { seq ->
             val tracks = tracksOf(seq)
@@ -1698,6 +1805,7 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                 val removed = items.removeAt(index)
                 val duration = EditingDocuments.itemDurationMs(removed)
                 val removedStart = removed.intVal("timeline_start_ms") ?: 0
+                val removedEnd = removedStart + duration
                 if (normalizedMode == "ripple") {
                     for (j in index until items.size) {
                         val shifted = (items[j].intVal("timeline_start_ms") ?: 0) - duration
@@ -1706,33 +1814,52 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                     }
                 }
                 tracks[trackIndex] = track.withKey("items", JsonArray(items))
-                if (normalizedMode == "ripple" && (track.strVal("type") ?: "") == "video") {
-                    val removedEnd = removedStart + duration
+                if (normalizedMode == "ripple") {
+                    val sourceType = track.strVal("type") ?: ""
                     for (ti in tracks.indices) {
                         if (ti == trackIndex) continue
                         val other = tracks[ti]
-                        if (other.strVal("type") != "subtitle") continue
-                        val otherItems = other.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()
-                        val adjusted = ArrayList<JsonObject>()
-                        for (item in otherItems) {
-                            if (item.objVal("provenance")?.strVal("created_by") == "system") {
+                        val otherType = other.strVal("type") ?: ""
+                        if (normalizedScope == "all") {
+                            val otherItems = other.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                            val adjusted = ArrayList<JsonObject>()
+                            for (item in otherItems) {
+                                val isSystemSubtitle = otherType == "subtitle" &&
+                                    item.objVal("provenance")?.strVal("created_by") == "system"
                                 val s = item.intVal("timeline_start_ms") ?: 0
                                 val e = s + EditingDocuments.itemDurationMs(item)
-                                if (s < removedEnd && e > removedStart) continue
+                                if (isSystemSubtitle && s < removedEnd && e > removedStart) continue
                                 if (s >= removedEnd) {
                                     adjusted.add(item.withInt("timeline_start_ms", max(0, s - duration)))
-                                    continue
+                                } else {
+                                    adjusted.add(item)
                                 }
                             }
-                            adjusted.add(item)
+                            tracks[ti] = other.withKey("items", JsonArray(adjusted))
+                        } else if (sourceType == "video" && otherType == "subtitle") {
+                            val otherItems = other.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()
+                            val adjusted = ArrayList<JsonObject>()
+                            for (item in otherItems) {
+                                if (item.objVal("provenance")?.strVal("created_by") == "system") {
+                                    val s = item.intVal("timeline_start_ms") ?: 0
+                                    val e = s + EditingDocuments.itemDurationMs(item)
+                                    if (s < removedEnd && e > removedStart) continue
+                                    if (s >= removedEnd) {
+                                        adjusted.add(item.withInt("timeline_start_ms", max(0, s - duration)))
+                                        continue
+                                    }
+                                }
+                                adjusted.add(item)
+                            }
+                            tracks[ti] = other.withKey("items", JsonArray(adjusted))
                         }
-                        tracks[ti] = other.withKey("items", JsonArray(adjusted))
                     }
                 }
                 info = buildJsonObject {
                     put("deleted_item_id", itemId)
                     put("track_id", track.strVal("id") ?: "")
                     put("mode", normalizedMode)
+                    put("ripple_scope", normalizedScope)
                     put("duration_ms", duration)
                     put("timeline_start_ms", removedStart)
                 }
@@ -1745,13 +1872,19 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
         return info!!
     }
 
-    fun moveItemToTrack(itemId: String, targetTrackId: String, timelineStartMs: Int? = null): JsonObject {
+    fun moveItemToTrack(
+        itemId: String,
+        targetTrackId: String,
+        timelineStartMs: Int? = null,
+        updatedBy: String = "user",
+    ): JsonObject {
         val nowIso = TimeUtil.nowIso()
         var moved: JsonObject? = null
         mutate { seq ->
             val tracks = tracksOf(seq)
-            val targetTrack = tracks.firstOrNull { it.strVal("id") == targetTrackId }
-                ?: fail("EDITING_TRACK_NOT_FOUND", "轨道不存在：$targetTrackId")
+            val targetIndex = tracks.indexOfFirst { it.strVal("id") == targetTrackId }
+            if (targetIndex < 0) fail("EDITING_TRACK_NOT_FOUND", "轨道不存在：$targetTrackId")
+            val targetTrack = tracks[targetIndex]
             if (targetTrack.objVal("state")?.boolVal("locked") == true) fail("EDITING_TRACK_LOCKED", "目标轨道已锁定")
             var sourceIndex = -1
             var itemIndex = -1
@@ -1769,34 +1902,188 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
             val foundItem = item ?: fail("EDITING_ITEM_NOT_FOUND", "条目不存在：$itemId")
             val sourceTrack = tracks[sourceIndex]
             if (sourceTrack.objVal("state")?.boolVal("locked") == true) fail("EDITING_TRACK_LOCKED", "源轨道已锁定")
-            val kind = foundItem.strVal("kind") ?: "clip"
-            val targetType = targetTrack.strVal("type") ?: ""
-            if (kind == "text") {
-                if (targetType != "subtitle" && targetType != "overlay") fail("EDITING_TRACK_TYPE_MISMATCH", "文字只能移动到字幕/叠加轨")
-            } else if (kind == "overlay") {
-                if (targetType != "overlay") fail("EDITING_TRACK_TYPE_MISMATCH", "叠加只能移动到叠加轨")
-            } else {
-                val assetId = foundItem.objVal("source")?.strVal("asset_id") ?: ""
-                val assetType = findAsset(assetId)?.strVal("type") ?: "video"
-                if (assetType == "audio" && targetType != "audio") fail("EDITING_TRACK_TYPE_MISMATCH", "音频素材只能移动到音频轨")
-                if (assetType != "audio" && targetType != "video") fail("EDITING_TRACK_TYPE_MISMATCH", "视频/图片素材只能移动到视频轨")
-            }
+            val compatibility = trackCompatibilityError(foundItem, targetTrack.strVal("type") ?: "")
+            if (compatibility != null) fail("EDITING_TRACK_TYPE_MISMATCH", compatibility)
             val start = timelineStartMs ?: (foundItem.intVal("timeline_start_ms") ?: 0)
             if (start < 0) fail("EDITING_VALIDATION_FAILED", "timeline_start_ms 不能为负")
             val duration = EditingDocuments.itemDurationMs(foundItem)
-            ensureNoOverlap(targetTrack, start, start + duration)
-            val sourceItems = (sourceTrack.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
-            val movedItem = sourceItems.removeAt(itemIndex).withInt("timeline_start_ms", start).withText("updated_at", nowIso)
-            tracks[sourceIndex] = sourceTrack.withKey("items", JsonArray(sourceItems))
-            val targetIndex = tracks.indexOfFirst { it.strVal("id") == targetTrackId }
-            val targetItems = (tracks[targetIndex].arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
-            targetItems.add(movedItem)
-            targetItems.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
-            tracks[targetIndex] = tracks[targetIndex].withKey("items", JsonArray(targetItems))
+            val sameTrack = sourceIndex == targetIndex
+            if (!sameTrack) ensureRenderableVideoTarget(foundItem, tracks, targetTrackId)
+            val targetCheck = if (sameTrack) {
+                val others = (sourceTrack.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList())
+                    .filter { it.strVal("id") != itemId }
+                targetTrack.withKey("items", JsonArray(others))
+            } else targetTrack
+            ensureNoOverlap(targetCheck, start, start + duration)
+            val movedItem = foundItem.withKeys(
+                mapOf(
+                    "timeline_start_ms" to JsonPrimitive(start),
+                    "updated_at" to JsonPrimitive(nowIso),
+                    "provenance" to provenanceForUser(foundItem.objVal("provenance"), updatedBy),
+                ),
+            )
+            if (sameTrack) {
+                val items = (sourceTrack.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+                items[itemIndex] = movedItem
+                items.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
+                tracks[sourceIndex] = sourceTrack.withKey("items", JsonArray(items))
+            } else {
+                val sourceItems = (sourceTrack.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+                sourceItems.removeAt(itemIndex)
+                tracks[sourceIndex] = sourceTrack.withKey("items", JsonArray(sourceItems))
+                val targetItems = (targetTrack.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+                targetItems.add(movedItem)
+                targetItems.sortWith(compareBy<JsonObject>({ it.intVal("timeline_start_ms") ?: 0 }, { it.strVal("id") ?: "" }))
+                tracks[targetIndex] = targetTrack.withKey("items", JsonArray(targetItems))
+            }
             moved = movedItem
             withTracks(seq, tracks)
         }
         return moved!!
+    }
+
+    /** Patches track state booleans while preserving unknown state keys; allows unlocking a locked track. */
+    fun setTrackState(trackId: String, patch: JsonObject): JsonObject {
+        val keys = listOf("locked", "muted", "solo", "hidden")
+        if (keys.none { patch.containsKey(it) }) fail("EDITING_OP_INVALID", "缺少轨道状态字段")
+        for (key in keys) {
+            if (!patch.containsKey(key)) continue
+            val value = patch[key]
+            if (value !is JsonPrimitive || value.isString || value.content.toBooleanStrictOrNull() == null) {
+                fail("EDITING_OP_INVALID", "$key 必须为布尔值")
+            }
+        }
+        var nextState: JsonObject? = null
+        mutate { seq ->
+            val tracks = tracksOf(seq)
+            val index = tracks.indexOfFirst { it.strVal("id") == trackId }
+            if (index < 0) fail("EDITING_TRACK_NOT_FOUND", "轨道不存在：$trackId")
+            var state = TrackStateSupport.normalize(tracks[index].objVal("state"))
+            for (key in keys) {
+                if (patch.containsKey(key)) {
+                    state = state.withKey(key, JsonPrimitive(patch.boolVal(key) == true))
+                }
+            }
+            tracks[index] = tracks[index].withKey("state", state)
+            nextState = state
+            withTracks(seq, tracks)
+        }
+        return nextState!!
+    }
+
+    private fun markerColorOrFail(color: String?): String {
+        val normalized = (color?.trim()?.lowercase()?.ifEmpty { null }) ?: "yellow"
+        if (normalized !in EditingDocuments.MARKER_COLORS) fail("EDITING_VALIDATION_FAILED", "标记颜色非法：$normalized")
+        return normalized
+    }
+
+    private fun normalizeMarkerName(name: String): String {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) fail("EDITING_VALIDATION_FAILED", "标记名称不能为空")
+        if (trimmed.length > 80) fail("EDITING_VALIDATION_FAILED", "标记名称最多 80 个字符")
+        return trimmed
+    }
+
+    private fun normalizeMarkerItemId(itemId: String?): String? {
+        val trimmed = itemId?.trim()?.ifEmpty { null } ?: return null
+        if (!EditingDocuments.ITEM_ID_PATTERN.matches(trimmed)) fail("EDITING_VALIDATION_FAILED", "item_id 非法：$trimmed")
+        if (findItem(trimmed) == null) fail("EDITING_ITEM_NOT_FOUND", "条目不存在：$trimmed")
+        return trimmed
+    }
+
+    private fun sortedMarkers(markers: List<JsonObject>): List<JsonObject> =
+        markers.sortedWith(compareBy<JsonObject>({ it.intVal("time_ms") ?: 0 }, { it.strVal("id") ?: "" }))
+
+    fun addMarker(
+        timeMs: Int,
+        name: String? = null,
+        color: String? = null,
+        note: String? = null,
+        itemId: String? = null,
+    ): JsonObject {
+        if (timeMs < 0) fail("EDITING_VALIDATION_FAILED", "标记时间不能为负")
+        val markerName = normalizeMarkerName(name?.takeIf { it.isNotBlank() } ?: "标记")
+        val markerColor = markerColorOrFail(color)
+        val markerItemId = normalizeMarkerItemId(itemId)
+        val markerNote = note?.trim()?.ifEmpty { null }
+        val nowIso = TimeUtil.nowIso()
+        var created: JsonObject? = null
+        mutate { seq ->
+            val markers = (seq.arrVal("markers")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+            val marker = buildJsonObject {
+                put("id", EditingIds.marker())
+                put("time_ms", timeMs)
+                put("name", markerName)
+                put("color", markerColor)
+                put("note", markerNote?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("item_id", markerItemId?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("created_at", nowIso)
+            }
+            markers.add(marker)
+            created = marker
+            seq.withKey("markers", JsonArray(sortedMarkers(markers)))
+        }
+        return created!!
+    }
+
+    fun updateMarker(markerId: String, payload: JsonObject): JsonObject {
+        var updated: JsonObject? = null
+        mutate { seq ->
+            val markers = (seq.arrVal("markers")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+            val index = markers.indexOfFirst { it.strVal("id") == markerId }
+            if (index < 0) fail("EDITING_MARKER_NOT_FOUND", "标记不存在：$markerId")
+            var next = markers[index]
+            if (payload.containsKey("name")) {
+                val rawName = payload.strVal("name") ?: fail("EDITING_OP_INVALID", "name 必须为字符串")
+                next = next.withText("name", normalizeMarkerName(rawName))
+            }
+            if (payload.containsKey("color")) {
+                val rawColor = payload.strVal("color") ?: fail("EDITING_OP_INVALID", "color 必须为字符串")
+                next = next.withText("color", markerColorOrFail(rawColor))
+            }
+            if (payload.containsKey("time_ms")) {
+                val timeMs = payload.intVal("time_ms") ?: fail("EDITING_OP_INVALID", "time_ms 必须为整数")
+                if (timeMs < 0) fail("EDITING_VALIDATION_FAILED", "标记时间不能为负")
+                next = next.withInt("time_ms", timeMs)
+            }
+            if (payload.containsKey("note")) {
+                when (val noteElement = payload["note"]) {
+                    null, is JsonNull -> next = next.withKey("note", JsonNull)
+                    is JsonPrimitive -> {
+                        if (!noteElement.isString) fail("EDITING_OP_INVALID", "note 必须为字符串或 null")
+                        next = next.withKey("note", JsonPrimitive(noteElement.content))
+                    }
+                    else -> fail("EDITING_OP_INVALID", "note 必须为字符串或 null")
+                }
+            }
+            if (payload.containsKey("item_id")) {
+                when (val itemElement = payload["item_id"]) {
+                    null, is JsonNull -> next = next.withKey("item_id", JsonNull)
+                    is JsonPrimitive -> {
+                        if (!itemElement.isString) fail("EDITING_OP_INVALID", "item_id 必须为字符串或 null")
+                        val normalized: JsonElement = normalizeMarkerItemId(itemElement.content)?.let { JsonPrimitive(it) } ?: JsonNull
+                        next = next.withKey("item_id", normalized)
+                    }
+                    else -> fail("EDITING_OP_INVALID", "item_id 必须为字符串或 null")
+                }
+            }
+            markers[index] = next
+            updated = next
+            seq.withKey("markers", JsonArray(sortedMarkers(markers)))
+        }
+        return updated!!
+    }
+
+    fun removeMarker(markerId: String): JsonObject {
+        var removed: JsonObject? = null
+        mutate { seq ->
+            val markers = (seq.arrVal("markers")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
+            val index = markers.indexOfFirst { it.strVal("id") == markerId }
+            if (index < 0) fail("EDITING_MARKER_NOT_FOUND", "标记不存在：$markerId")
+            removed = markers.removeAt(index)
+            seq.withKey("markers", JsonArray(markers))
+        }
+        return removed!!
     }
 
     fun addText(payload: JsonObject, createdBy: String = "agent", allowOverlap: Boolean = false): JsonObject {

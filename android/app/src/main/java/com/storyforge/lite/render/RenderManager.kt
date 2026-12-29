@@ -274,7 +274,6 @@ class RenderManager(
             startedAt = TimeUtil.nowIso(),
         )
         store.save(job)
-        AnalysisForegroundService.acquire(context, HOLDER, "视频导出中", "准备导出…", 0)
         val project = projects.getProject(projectId)
         if (project == null) {
             failLocal(projectId, job, "PROJECT_NOT_FOUND", "项目不存在")
@@ -347,6 +346,9 @@ class RenderManager(
             return
         }
         activeTransformer = transformer
+        // Only start the foreground service once the composition and encoder are ready: a fast
+        // validation failure (e.g. hidden video track) must not start then immediately stop it.
+        AnalysisForegroundService.acquire(context, HOLDER, "视频导出中", "准备导出…", 0)
         try {
             transformer.start(built.composition, outputFile.absolutePath)
         } catch (e: Exception) {

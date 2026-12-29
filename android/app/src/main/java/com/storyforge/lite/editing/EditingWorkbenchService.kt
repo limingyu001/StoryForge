@@ -60,6 +60,7 @@ class EditingWorkbenchService(
                 "overlay_catalog" to overlayCatalogJson(),
                 "transform_catalog" to TransformSupport.catalogJson(),
                 "transition_catalog" to TransitionSupport.catalogJson(),
+                "marker_colors" to markerColorsJson(),
             ),
         )
     }
@@ -104,13 +105,25 @@ class EditingWorkbenchService(
             }
             "trim" -> {
                 val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
-                working.trimClip(
-                    itemId = itemId,
-                    sourceInMs = body.intVal("in_ms"),
-                    sourceOutMs = body.intVal("out_ms"),
-                    edge = body.strVal("edge"),
-                    timelineDurationMs = body.intVal("duration_ms"),
-                )
+                fun strictInt(key: String): Int? {
+                    if (!body.containsKey(key) || body[key] is JsonNull) return null
+                    return body.intVal(key) ?: throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                }
+                val inMs = strictInt("in_ms")
+                val outMs = strictInt("out_ms")
+                val edge = body.strVal("edge")
+                if (edge == null && inMs != null && outMs != null) {
+                    working.trimClip(itemId = itemId, sourceInMs = inMs, edge = "left")
+                    working.trimClip(itemId = itemId, sourceOutMs = outMs, edge = "right")
+                } else {
+                    working.trimClip(
+                        itemId = itemId,
+                        sourceInMs = inMs,
+                        sourceOutMs = outMs,
+                        edge = edge,
+                        timelineDurationMs = strictInt("duration_ms"),
+                    )
+                }
             }
             "speed", "speed_curve" -> {
                 val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
@@ -268,11 +281,123 @@ class EditingWorkbenchService(
             }
             "delete" -> {
                 val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
-                working.deleteItem(itemId, body.strVal("mode") ?: "ripple")
+                val scopeRaw = body.strVal("ripple_scope")
+                if (scopeRaw != null && scopeRaw !in setOf("track", "all", "linked")) {
+                    throw EditingException("EDITING_OP_INVALID", "ripple_scope 必须为 track 或 all")
+                }
+                working.deleteItem(
+                    itemId = itemId,
+                    mode = body.strVal("mode") ?: "ripple",
+                    rippleScope = if (scopeRaw == "all") "all" else "track",
+                )
             }
             "duplicate" -> {
                 val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
-                working.duplicateItem(itemId)
+                val placement = body.strVal("placement") ?: "after"
+                val trackId = body.strVal("track_id")
+                val startMs = optionalIntField(body, "timeline_start_ms") ?: optionalIntField(body, "start_ms")
+                working.duplicateItem(
+                    itemId = itemId,
+                    placement = placement,
+                    targetTrackId = trackId,
+                    timelineStartMs = startMs,
+                )
+            }
+            "paste" -> {
+                val sourceItemId = body.strVal("source_item_id") ?: body.strVal("item_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 source_item_id")
+                val placement = body.strVal("placement") ?: "at"
+                val trackId = body.strVal("track_id")
+                val startMs = optionalIntField(body, "timeline_start_ms") ?: optionalIntField(body, "start_ms")
+                working.pasteItem(
+                    sourceItemId = sourceItemId,
+                    placement = placement,
+                    targetTrackId = trackId,
+                    timelineStartMs = startMs,
+                )
+            }
+            "move", "move_item_to_track" -> {
+                val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
+                val requestedTrackId = optionalStringField(body, "track_id")
+                val hasStart = body.containsKey("timeline_start_ms") || body.containsKey("start_ms")
+                if (requestedTrackId == null && !hasStart) {
+                    throw EditingException("EDITING_OP_INVALID", "缺少 track_id 或 timeline_start_ms")
+                }
+                val startMs = optionalIntField(body, "timeline_start_ms") ?: optionalIntField(body, "start_ms")
+                val current = working.findItem(itemId)
+                    ?: throw EditingException("EDITING_ITEM_NOT_FOUND", "条目不存在：$itemId")
+                val targetTrackId = requestedTrackId ?: current.strVal("track_id")
+                    ?: throw EditingException("EDITING_OP_INVALID", "无法确定目标轨道")
+                working.moveItemToTrack(itemId, targetTrackId, startMs)
+            }
+            "add_track" -> {
+                val type = body.strVal("type") ?: throw EditingException("EDITING_OP_INVALID", "缺少 type")
+                val name = optionalStringField(body, "name")
+                val index = optionalIntField(body, "index")
+                working.addTrack(type, name, index)
+            }
+            "track_state" -> {
+                val trackId = body.strVal("track_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 track_id")
+                val patch = buildJsonObject {
+                    for (key in listOf("locked", "muted", "solo", "hidden")) {
+                        if (!body.containsKey(key)) continue
+                        val value = optionalBoolField(body, key)
+                            ?: throw EditingException("EDITING_OP_INVALID", "$key 必须为布尔值")
+                        put(key, value)
+                    }
+                }
+                if (patch.isEmpty()) throw EditingException("EDITING_OP_INVALID", "缺少轨道状态字段")
+                working.setTrackState(trackId, patch)
+            }
+            "add_marker" -> {
+                val timeMs = optionalIntField(body, "time_ms")
+                    ?: throw EditingException("EDITING_OP_INVALID", "缺少 time_ms")
+                working.addMarker(
+                    timeMs = timeMs,
+                    name = optionalStringField(body, "name"),
+                    color = optionalStringField(body, "color"),
+                    note = optionalStringField(body, "note"),
+                    itemId = optionalStringField(body, "item_id"),
+                )
+            }
+            "update_marker" -> {
+                val markerId = body.strVal("marker_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 marker_id")
+                val payload = buildJsonObject {
+                    if (body.containsKey("name")) {
+                        put("name", optionalStringField(body, "name")
+                            ?: throw EditingException("EDITING_OP_INVALID", "name 必须为字符串"))
+                    }
+                    if (body.containsKey("color")) {
+                        put("color", optionalStringField(body, "color")
+                            ?: throw EditingException("EDITING_OP_INVALID", "color 必须为字符串"))
+                    }
+                    if (body.containsKey("time_ms")) {
+                        put("time_ms", optionalIntField(body, "time_ms")
+                            ?: throw EditingException("EDITING_OP_INVALID", "time_ms 必须为整数"))
+                    }
+                    if (body.containsKey("note")) {
+                        when (val element = body["note"]) {
+                            null, is JsonNull -> put("note", JsonNull)
+                            is JsonPrimitive -> if (element.isString) put("note", element.content)
+                                else throw EditingException("EDITING_OP_INVALID", "note 必须为字符串或 null")
+                            else -> throw EditingException("EDITING_OP_INVALID", "note 必须为字符串或 null")
+                        }
+                    }
+                    if (body.containsKey("item_id")) {
+                        when (val element = body["item_id"]) {
+                            null, is JsonNull -> put("item_id", JsonNull)
+                            is JsonPrimitive -> if (element.isString) put("item_id", element.content)
+                                else throw EditingException("EDITING_OP_INVALID", "item_id 必须为字符串或 null")
+                            else -> throw EditingException("EDITING_OP_INVALID", "item_id 必须为字符串或 null")
+                        }
+                    }
+                }
+                if (payload.isEmpty()) throw EditingException("EDITING_OP_INVALID", "缺少要修改的标记字段")
+                working.updateMarker(markerId, payload)
+            }
+            "remove_marker" -> {
+                val markerId = body.strVal("marker_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 marker_id")
+                working.removeMarker(markerId)
             }
             "reorder" -> {
                 val ids = (body.arrVal("ordered_ids") ?: throw EditingException("EDITING_OP_INVALID", "缺少 ordered_ids"))
@@ -507,6 +632,56 @@ class EditingWorkbenchService(
         state(projectId, savedDraftId)
     }
 
+
+    private fun optionalStringField(body: JsonObject, key: String): String? {
+        if (!body.containsKey(key)) return null
+        return when (val element = body[key]) {
+            null, is JsonNull -> null
+            is JsonPrimitive -> if (element.isString) element.content
+                else throw EditingException("EDITING_OP_INVALID", "$key 必须为字符串")
+            else -> throw EditingException("EDITING_OP_INVALID", "$key 必须为字符串")
+        }
+    }
+
+    private fun optionalIntField(body: JsonObject, key: String): Int? {
+        if (!body.containsKey(key)) return null
+        return when (val element = body[key]) {
+            null, is JsonNull -> null
+            is JsonPrimitive -> {
+                if (element.isString) throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                element.content.toIntOrNull() ?: throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+            }
+            else -> throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+        }
+    }
+
+    private fun optionalBoolField(body: JsonObject, key: String): Boolean? {
+        if (!body.containsKey(key)) return null
+        return when (val element = body[key]) {
+            null, is JsonNull -> null
+            is JsonPrimitive -> {
+                if (element.isString) throw EditingException("EDITING_OP_INVALID", "$key 必须为布尔值")
+                element.content.toBooleanStrictOrNull()
+                    ?: throw EditingException("EDITING_OP_INVALID", "$key 必须为布尔值")
+            }
+            else -> throw EditingException("EDITING_OP_INVALID", "$key 必须为布尔值")
+        }
+    }
+
+    private fun markerColorsJson(): JsonArray = JsonArray(
+        listOf(
+            "yellow" to "黄",
+            "green" to "绿",
+            "blue" to "蓝",
+            "red" to "红",
+            "purple" to "紫",
+        ).map { (value, label) ->
+            buildJsonObject {
+                put("value", value)
+                put("label", label)
+            }
+        },
+    )
 
     private fun overlayCatalogJson(): JsonObject = buildJsonObject {
         fun option(value: String, label: String): JsonObject = buildJsonObject {

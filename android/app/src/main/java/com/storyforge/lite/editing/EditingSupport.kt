@@ -59,6 +59,7 @@ object EditingIds {
     fun transaction(): String = random("txn_")
     fun shotList(): String = random("shl_")
     fun transition(): String = random("trn_")
+    fun marker(): String = random("mkr_")
 }
 
 /** Snapshot of one project media file with its latest analysis state. */
@@ -92,6 +93,8 @@ object EditingDocuments {
     val TRACK_TYPES = setOf("video", "audio", "subtitle", "overlay")
     val ASSET_TYPES = setOf("video", "audio", "image", "art_text")
     val TEXT_ROLES = setOf("subtitle", "title", "lower_third", "caption", "note")
+    val MARKER_COLORS = setOf("yellow", "green", "blue", "red", "purple")
+    val MARKER_ID_PATTERN = Regex("^mkr_[a-f0-9]{12}$")
 
     fun assetIdForMedia(mediaId: String): String = "ast_" + AnalysisJson.sha256Hex("asset:$mediaId").take(12)
     fun sequenceIdForProject(projectId: String): String = "seq_" + AnalysisJson.sha256Hex("sequence:$projectId").take(12)
@@ -419,6 +422,27 @@ object EditingDocuments {
         return tracks.mapNotNull { it as? JsonObject }.firstOrNull { it.strVal("type") == "video" }
     }
 
+    /** Normalized marker view for the workbench projection, preserving unknown marker fields. */
+    fun markerView(marker: JsonObject): JsonObject = buildJsonObject {
+        for ((key, value) in marker) {
+            if (key !in setOf("id", "time_ms", "name", "color", "note", "item_id", "created_at")) {
+                put(key, value)
+            }
+        }
+        put("id", marker.strVal("id") ?: "")
+        put("time_ms", marker.intVal("time_ms") ?: 0)
+        put("name", marker.strVal("name") ?: "标记")
+        put("color", marker.strVal("color") ?: "yellow")
+        put("note", marker.strVal("note")?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("item_id", marker.strVal("item_id")?.let { JsonPrimitive(it) } ?: JsonNull)
+        marker.strVal("created_at")?.let { put("created_at", it) }
+    }
+
+    fun markersOfSequence(seq: JsonObject): List<JsonObject> =
+        (seq.arrVal("markers") ?: JsonArray(emptyList()))
+            .mapNotNull { it as? JsonObject }
+            .sortedWith(compareBy<JsonObject>({ it.intVal("time_ms") ?: 0 }, { it.strVal("id") ?: "" }))
+
     // --- read models ---------------------------------------------------------
 
     fun storyboardSummary(storyboard: JsonObject?): JsonObject? {
@@ -572,7 +596,7 @@ object EditingDocuments {
                 put("type", trackType)
                 put("name", track.strVal("name") ?: "")
                 put("index", track.intVal("index") ?: 0)
-                put("state", track.objVal("state") ?: defaultTrackState())
+                put("state", TrackStateSupport.normalize(track.objVal("state")))
                 put("item_count", items.size)
                 put("items", JsonArray(items))
             })
@@ -593,6 +617,7 @@ object EditingDocuments {
             }
             put("tracks", JsonArray(trackViews))
             put("transitions", JsonArray(seq.arrVal("transitions") ?: JsonArray(emptyList())))
+            put("markers", JsonArray(markersOfSequence(seq).map { markerView(it) }))
         }
 
         return buildJsonObject {
@@ -649,13 +674,15 @@ object EditingDocuments {
             val trackType = track.strVal("type") ?: "video"
             val trackName = track.strVal("name") ?: ""
             val trackItems = track.arrVal("items") ?: JsonArray(emptyList())
+            val normalizedTrackState = TrackStateSupport.normalize(track.objVal("state"))
             trackViews.add(buildJsonObject {
                 put("id", trackId)
                 put("type", trackType)
                 put("name", trackName)
                 put("index", track.intVal("index") ?: 0)
                 put("item_count", trackItems.size)
-                put("locked", track.objVal("state")?.boolVal("locked") ?: false)
+                put("locked", normalizedTrackState.boolVal("locked") ?: false)
+                put("state", normalizedTrackState)
             })
             for (itemElement in trackItems) {
                 val item = itemElement as? JsonObject ?: continue
@@ -868,6 +895,7 @@ object EditingDocuments {
                 if (type !in TRACK_TYPES) issues.add("track type 非法：$trackId -> $type")
                 if (track.strVal("name").isNullOrBlank()) issues.add("track 缺少 name：$trackId")
                 if ((track.intVal("index") ?: -1) < 0) issues.add("track.index 非法：$trackId")
+                issues.addAll(TrackStateSupport.validateState(track["state"], "track[$trackId].state"))
                 val items = track.arrVal("items") ?: JsonArray(emptyList())
                 val spans = ArrayList<IntArray>()
                 for (itemElement in items) {
@@ -995,6 +1023,48 @@ object EditingDocuments {
                     transitionItems,
                 ),
             )
+            val markerIds = HashSet<String>()
+            when (val markersElement = sequence["markers"]) {
+                null, is JsonNull -> Unit
+                !is JsonArray -> issues.add("sequence.markers 必须是数组")
+                else -> for (markerElement in markersElement) {
+                    val marker = markerElement as? JsonObject
+                    if (marker == null) {
+                        issues.add("sequence.markers 含非对象项")
+                        continue
+                    }
+                    val markerId = marker.strVal("id") ?: ""
+                    if (!MARKER_ID_PATTERN.matches(markerId)) issues.add("marker id 非法：$markerId")
+                    if (!markerIds.add(markerId)) issues.add("marker id 重复：$markerId")
+                    val markerTime = marker.intVal("time_ms")
+                    if (markerTime == null || markerTime < 0) issues.add("标记时间非法：$markerId")
+                    val markerName = marker.strVal("name")
+                    if (markerName == null || markerName.isBlank() || markerName.length > 80) {
+                        issues.add("标记 name 必须为 1–80 个字符：$markerId")
+                    }
+                    val colorElement = marker["color"]
+                    if (colorElement != null && colorElement !is JsonNull) {
+                        val color = marker.strVal("color")
+                        if (color == null || color !in MARKER_COLORS) {
+                            issues.add("标记 color 非法：$markerId -> ${color ?: colorElement}")
+                        }
+                    }
+                    val noteElement = marker["note"]
+                    if (noteElement != null && noteElement !is JsonNull && marker.strVal("note") == null) {
+                        issues.add("标记 note 必须为字符串或 null：$markerId")
+                    }
+                    val itemRefElement = marker["item_id"]
+                    if (itemRefElement != null && itemRefElement !is JsonNull) {
+                        val ref = marker.strVal("item_id")
+                        if (ref == null || !ITEM_ID_PATTERN.matches(ref)) {
+                            issues.add("标记 item_id 非法：$markerId")
+                        }
+                    }
+                    if (marker.strVal("created_at").isNullOrBlank()) {
+                        issues.add("标记缺少 created_at：$markerId")
+                    }
+                }
+            }
         }
         return issues
     }

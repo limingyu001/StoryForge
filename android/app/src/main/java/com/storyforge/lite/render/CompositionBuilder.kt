@@ -20,6 +20,7 @@ import com.storyforge.lite.editing.EditingDocuments
 import com.storyforge.lite.editing.OverlaySupport
 import com.storyforge.lite.editing.SpeedCurveSupport
 import com.storyforge.lite.editing.TextStyleSupport
+import com.storyforge.lite.editing.TrackStateSupport
 import com.storyforge.lite.editing.TransformSupport
 import com.storyforge.lite.editing.TransitionSupport
 import com.storyforge.lite.editing.arrVal
@@ -36,6 +37,10 @@ import kotlin.math.max
 
 /** Built Media3 Composition plus metadata for preview/export. */
 private data class ClipHandles(var leftMs: Int = 0, var rightMs: Int = 0)
+private data class AudioTrackBuild(
+    val builders: List<Pair<EditedMediaItemSequence.Builder, Int>>,
+    val clipCount: Int,
+)
 private data class VideoTransitionWindow(
     val id: String,
     val fromItemId: String,
@@ -183,7 +188,11 @@ object CompositionBuilder {
         val assetList = (doc.objVal("assets")?.arrVal("items") ?: JsonArray(emptyList()))
             .mapNotNull { it as? JsonObject }
         val assetById = assetList.associateBy { it.strVal("id") ?: "" }
-        val videoTrack = EditingDocuments.videoTrack(doc)
+        val sequenceObj = EditingDocuments.firstSequence(doc)
+        val videoTrack = TrackStateSupport.visibleTracks(sequenceObj, "video").firstOrNull()
+        if (videoTrack == null && TrackStateSupport.hasVideoTracks(sequenceObj)) {
+            throw IllegalArgumentException("视频轨已隐藏，无法预览/导出")
+        }
         val clips = (videoTrack?.arrVal("items") ?: JsonArray(emptyList()))
             .mapNotNull { it as? JsonObject }
             .filter { it.strVal("kind") == "clip" && it.boolVal("enabled") != false }
@@ -192,7 +201,6 @@ object CompositionBuilder {
             throw IllegalArgumentException("时间线为空，请先用 AI 生成或保留时间线后再预览/导出")
         }
         var warmLutLoaded = false
-        val sequenceObj = EditingDocuments.firstSequence(doc)
         val videoTrackId = videoTrack?.strVal("id") ?: ""
         val parsedTransitions =
             if (renderTransitions) TransitionSupport.parseList(sequenceObj) else emptyList()
@@ -452,76 +460,75 @@ object CompositionBuilder {
             }
         }
         val sequences = ArrayList<EditedMediaItemSequence>()
-        var audioSequence: EditedMediaItemSequence? = null
         var audioEndMs = 0
         var legacyBgmSequence: EditedMediaItemSequence? = null
 
-        // A1 audio track clips (e.g. bundled BGM asset) become a single audio-only sequence.
-        val audioTrack = EditingDocuments.firstSequence(doc)?.arrVal("tracks")
-            ?.mapNotNull { it as? JsonObject }
-            ?.firstOrNull { it.strVal("type") == "audio" }
-        val audioClips = (audioTrack?.arrVal("items") ?: JsonArray(emptyList()))
-            .mapNotNull { it as? JsonObject }
-            .filter { it.strVal("kind") == "clip" && it.boolVal("enabled") != false }
-            .sortedBy { it.intVal("timeline_start_ms") ?: 0 }
-        val audioTrackId = audioTrack?.strVal("id") ?: ""
-        val audioClipById = audioClips.associateBy { it.strVal("id") ?: "" }
-        val audioTransitions = parsedTransitions.filter {
-            it.type == TransitionSupport.AUDIO_CROSSFADE.type && it.trackId == audioTrackId
-        }
-        val useAudioTransitions = renderTransitions && audioTransitions.isNotEmpty()
-        val audioHandles = HashMap<String, ClipHandles>()
-        val audioGainsByClip = HashMap<String, MutableList<AudioSupport.TransitionGain>>()
-        if (useAudioTransitions) {
-            for (transition in audioTransitions) {
-                val fromClip = audioClipById[transition.fromItemId] ?: continue
-                val toClip = audioClipById[transition.toItemId] ?: continue
-                val fromAsset = assetById[fromClip.objVal("source")?.strVal("asset_id") ?: ""]
-                val toAsset = assetById[toClip.objVal("source")?.strVal("asset_id") ?: ""]
-                val fromStart = max(0, fromClip.intVal("timeline_start_ms") ?: 0)
-                val fromDuration = max(1, EditingDocuments.itemDurationMs(fromClip))
-                val fromEnd = fromStart + fromDuration
-                val toStart = max(0, toClip.intVal("timeline_start_ms") ?: 0)
-                if (fromEnd != toStart) {
-                    warnings.add("音频转场切点不连续，已跳过：${transition.id}")
-                    continue
-                }
-                val (winStart, winEnd) = TransitionSupport.window(transition, toStart)
-                val desiredLeft = minOf(max(0, toStart - winStart), toStart)
-                val desiredRight = max(0, winEnd - toStart)
-                val fromOutMs = fromClip.objVal("source")?.intVal("out_ms") ?: 0
-                val fromAvailOut = assetDurationOf(fromAsset)?.let { max(0, it - fromOutMs) } ?: desiredRight
-                val toInMs = toClip.objVal("source")?.intVal("in_ms") ?: 0
-                val toAvailIn = minOf(toInMs, toStart)
-                val effRight = minOf(desiredRight, fromAvailOut)
-                val effLeft = minOf(desiredLeft, toAvailIn)
-                if (effRight < desiredRight || effLeft < desiredLeft) {
-                    warnings.add(
-                        "音频转场素材余量不足，已按可用余量处理：${transition.fromItemId} → ${transition.toItemId}",
-                    )
-                }
-                val fromHandles = audioHandles.getOrPut(transition.fromItemId) { ClipHandles() }
-                fromHandles.rightMs = max(fromHandles.rightMs, effRight)
-                val toHandles = audioHandles.getOrPut(transition.toItemId) { ClipHandles() }
-                toHandles.leftMs = max(toHandles.leftMs, effLeft)
-                val overlapMs = effLeft + effRight
-                if (overlapMs > 0) {
-                    val windowStart = (toStart - effLeft).toDouble()
-                    val windowEnd = (toStart + effRight).toDouble()
-                    audioGainsByClip.getOrPut(transition.fromItemId) { ArrayList() }.add(
-                        AudioSupport.TransitionGain(windowStart, windowEnd, incoming = false, curve = transition.curve),
-                    )
-                    audioGainsByClip.getOrPut(transition.toItemId) { ArrayList() }.add(
-                        AudioSupport.TransitionGain(windowStart, windowEnd, incoming = true, curve = transition.curve),
-                    )
-                } else {
-                    warnings.add("音频转场窗口无可用素材余量，将保持硬切：${transition.id}")
+        // Builds the audio-only sequences for one audible audio track: clip speed providers,
+        // envelopes/fades/gain, P12 audio crossfades and per-clip warnings. The returned builders
+        // are padded to the final composition length by the caller.
+        fun buildAudioTrackSequences(audioTrack: JsonObject): AudioTrackBuild {
+            val audioClips = (audioTrack.arrVal("items") ?: JsonArray(emptyList()))
+                .mapNotNull { it as? JsonObject }
+                .filter { it.strVal("kind") == "clip" && it.boolVal("enabled") != false }
+                .sortedBy { it.intVal("timeline_start_ms") ?: 0 }
+            if (audioClips.isEmpty()) return AudioTrackBuild(emptyList(), 0)
+            val audioTrackId = audioTrack.strVal("id") ?: ""
+            val audioClipById = audioClips.associateBy { it.strVal("id") ?: "" }
+            val audioTransitions = parsedTransitions.filter {
+                it.type == TransitionSupport.AUDIO_CROSSFADE.type && it.trackId == audioTrackId
+            }
+            val useAudioTransitions = renderTransitions && audioTransitions.isNotEmpty()
+            val audioHandles = HashMap<String, ClipHandles>()
+            val audioGainsByClip = HashMap<String, MutableList<AudioSupport.TransitionGain>>()
+            if (useAudioTransitions) {
+                for (transition in audioTransitions) {
+                    val fromClip = audioClipById[transition.fromItemId] ?: continue
+                    val toClip = audioClipById[transition.toItemId] ?: continue
+                    val fromAsset = assetById[fromClip.objVal("source")?.strVal("asset_id") ?: ""]
+                    val toAsset = assetById[toClip.objVal("source")?.strVal("asset_id") ?: ""]
+                    val fromStart = max(0, fromClip.intVal("timeline_start_ms") ?: 0)
+                    val fromDuration = max(1, EditingDocuments.itemDurationMs(fromClip))
+                    val fromEnd = fromStart + fromDuration
+                    val toStart = max(0, toClip.intVal("timeline_start_ms") ?: 0)
+                    if (fromEnd != toStart) {
+                        warnings.add("音频转场切点不连续，已跳过：${transition.id}")
+                        continue
+                    }
+                    val (winStart, winEnd) = TransitionSupport.window(transition, toStart)
+                    val desiredLeft = minOf(max(0, toStart - winStart), toStart)
+                    val desiredRight = max(0, winEnd - toStart)
+                    val fromOutMs = fromClip.objVal("source")?.intVal("out_ms") ?: 0
+                    val fromAvailOut = assetDurationOf(fromAsset)?.let { max(0, it - fromOutMs) } ?: desiredRight
+                    val toInMs = toClip.objVal("source")?.intVal("in_ms") ?: 0
+                    val toAvailIn = minOf(toInMs, toStart)
+                    val effRight = minOf(desiredRight, fromAvailOut)
+                    val effLeft = minOf(desiredLeft, toAvailIn)
+                    if (effRight < desiredRight || effLeft < desiredLeft) {
+                        warnings.add(
+                            "音频转场素材余量不足，已按可用余量处理：${transition.fromItemId} → ${transition.toItemId}",
+                        )
+                    }
+                    val fromHandles = audioHandles.getOrPut(transition.fromItemId) { ClipHandles() }
+                    fromHandles.rightMs = max(fromHandles.rightMs, effRight)
+                    val toHandles = audioHandles.getOrPut(transition.toItemId) { ClipHandles() }
+                    toHandles.leftMs = max(toHandles.leftMs, effLeft)
+                    val overlapMs = effLeft + effRight
+                    if (overlapMs > 0) {
+                        val windowStart = (toStart - effLeft).toDouble()
+                        val windowEnd = (toStart + effRight).toDouble()
+                        audioGainsByClip.getOrPut(transition.fromItemId) { ArrayList() }.add(
+                            AudioSupport.TransitionGain(windowStart, windowEnd, incoming = false, curve = transition.curve),
+                        )
+                        audioGainsByClip.getOrPut(transition.toItemId) { ArrayList() }.add(
+                            AudioSupport.TransitionGain(windowStart, windowEnd, incoming = true, curve = transition.curve),
+                        )
+                    } else {
+                        warnings.add("音频转场窗口无可用素材余量，将保持硬切：${transition.id}")
+                    }
                 }
             }
-        }
-        var audioClipCount = 0
-        val splitAudioBuilders = ArrayList<Pair<EditedMediaItemSequence.Builder, Int>>()
-        if (audioClips.isNotEmpty()) {
+            var trackClipCount = 0
+            val builtSequences = ArrayList<Pair<EditedMediaItemSequence.Builder, Int>>()
             val audioSeqBuilder = if (useAudioTransitions) null else EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
             var audioCursorMs = 0
             for (clip in audioClips) {
@@ -573,7 +580,7 @@ object CompositionBuilder {
                         audioSeqBuilder!!.addGap(itemDurationMs.toLong() * 1000L)
                         audioCursorMs = max(audioCursorMs, startMs) + itemDurationMs
                     }
-                    audioClipCount += 1
+                    trackClipCount += 1
                     continue
                 }
                 val item = MediaItem.Builder()
@@ -613,19 +620,31 @@ object CompositionBuilder {
                     val seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
                     if (placedStart > 0) seq.addGap(placedStart.toLong() * 1000L)
                     seq.addItem(builder.build())
-                    splitAudioBuilders.add(seq to (placedStart + extendedDurationMs))
-                    audioEndMs = max(audioEndMs, placedStart + extendedDurationMs)
+                    builtSequences.add(seq to (placedStart + extendedDurationMs))
                 } else {
                     audioSeqBuilder!!.addItem(builder.build())
                     audioCursorMs = max(audioCursorMs, startMs) + itemDurationMs
                 }
-                audioClipCount += 1
+                trackClipCount += 1
             }
-            if (audioClipCount > 0 && !useAudioTransitions) {
-                val total = max(cursorMs, audioCursorMs)
-                if (total > audioCursorMs) audioSeqBuilder!!.addGap((total - audioCursorMs).toLong() * 1000L)
-                audioSequence = audioSeqBuilder!!.build()
-                audioEndMs = total
+            if (trackClipCount > 0 && !useAudioTransitions) {
+                builtSequences.add(audioSeqBuilder!! to audioCursorMs)
+            }
+            return AudioTrackBuild(builtSequences, trackClipCount)
+        }
+
+        // Each audible audio track (visible, not muted, solo-filtered) becomes its own audio-only
+        // sequence (or several when P12 audio crossfades are rendered); hidden/muted tracks stay silent.
+        val audioBuilders = ArrayList<Pair<EditedMediaItemSequence.Builder, Int>>()
+        var audioClipCount = 0
+        if (TrackStateSupport.hasAudioTracks(sequenceObj)) {
+            for (audioTrack in TrackStateSupport.audibleAudioTracks(sequenceObj)) {
+                val built = buildAudioTrackSequences(audioTrack)
+                audioClipCount += built.clipCount
+                audioBuilders.addAll(built.builders)
+                for ((_, endMs) in built.builders) {
+                    audioEndMs = max(audioEndMs, endMs)
+                }
             }
             if (bgmEnabled) {
                 warnings.add("音频轨已存在，已忽略旧版内置 BGM 开关")
@@ -650,12 +669,9 @@ object CompositionBuilder {
         // Secondary video sequences sit beneath the primary V1 sequence and only carry transition
         // overlap windows (leading gap + incoming clip); the primary fades out over them.
         sequences.addAll(transitionSecondaryBuilders)
-        audioSequence?.let { sequences.add(it) }
-        if (useAudioTransitions) {
-            for ((builder, endMs) in splitAudioBuilders) {
-                if (totalEndMs > endMs) builder.addGap((totalEndMs - endMs).toLong() * 1000L)
-                sequences.add(builder.build())
-            }
+        for ((builder, endMs) in audioBuilders) {
+            if (totalEndMs > endMs) builder.addGap((totalEndMs - endMs).toLong() * 1000L)
+            sequences.add(builder.build())
         }
         legacyBgmSequence?.let { sequences.add(it) }
         val overlayEntries = collectTextEntries(doc)
@@ -694,7 +710,7 @@ object CompositionBuilder {
         val sequence = EditingDocuments.firstSequence(doc) ?: return result
         val tracks = (sequence.arrVal("tracks") ?: JsonArray(emptyList()))
             .mapNotNull { it as? JsonObject }
-            .filter { it.strVal("type") == "overlay" && it.objVal("state")?.boolVal("hidden") != true }
+            .filter { it.strVal("type") == "overlay" && !TrackStateSupport.isHidden(it) }
             .sortedBy { it.intVal("index") ?: 0 }
         for (track in tracks) {
             val items = (track.arrVal("items") ?: JsonArray(emptyList()))
@@ -775,6 +791,7 @@ object CompositionBuilder {
             val track = trackElement as? JsonObject ?: continue
             val trackType = track.strVal("type") ?: ""
             if (trackType != "subtitle" && trackType != "overlay") continue
+            if (TrackStateSupport.isHidden(track)) continue
             val items = track.arrVal("items") ?: continue
             for (itemElement in items) {
                 val item = itemElement as? JsonObject ?: continue
