@@ -143,7 +143,7 @@ function goEditor() {
       <button type="button" class="android-back" @click="goProjects">← 项目</button>
       <div>
         <h1 class="android-title">{{ project?.name || '项目素材' }}</h1>
-        <p class="android-subtitle">本地 SQLite 项目 · 相册导入视频/图片 · P11 新增变换关键帧（位置/缩放/旋转/透明度、4 种缓动、关键帧时间条与预览手势），沿用贴纸/图片叠加（O1 轨、fit/静态变换/时长裁剪与 4 种混合模式）、可编辑工作台、AI 剪辑、滤镜、文字样式、变速曲线、音频增强、预览与 720p 导出</p>
+        <p class="android-subtitle">本地 SQLite 项目 · 相册导入视频/图片 · P12 新增转场（视频交叉叠化与音频交叉淡化数据/校验/导出，预览保持硬切），沿用变换关键帧、贴纸/图片叠加、可编辑工作台、AI 剪辑、滤镜、文字样式、变速曲线、音频增强、预览与 720p 导出</p>
       </div>
     </div>
 

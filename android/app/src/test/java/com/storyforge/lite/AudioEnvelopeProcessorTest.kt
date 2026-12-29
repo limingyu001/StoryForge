@@ -82,6 +82,22 @@ class AudioEnvelopeProcessorTest {
     }
 
     @Test
+    fun resetLocalOnFlushIgnoresGapOffsetForTransitionedSequences() {
+        // P12 transitioned audio items are placed with a leading gap; their processor timeline is
+        // item-local (0 = item start) and transition windows use the explicit placeMs offset.
+        val p = AudioEnvelopeProcessor(100, 10, 0, emptyList(), 1f, resetLocalOnFlush = true)
+        p.configure(format)
+        p.flush(AudioProcessor.StreamMetadata(5_000_000L)) // would be 5000ms if honored
+        val input = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+        input.putShort(1000); input.putShort(1000); input.flip()
+        p.queueInput(input)
+        val out = readOutput(p, 2)
+        // local ms 0 (fade 0) then 1 (fade 0.1), not fully faded in.
+        assertEquals(0, out[0].toInt())
+        assertEquals(100, out[1].toInt())
+    }
+
+    @Test
     fun floatEncodingAndEndOfStream() {
         val p = AudioEnvelopeProcessor(100, 0, 0, emptyList(), 0.25f)
         val floatFormat = AudioProcessor.AudioFormat(1000, 1, C.ENCODING_PCM_FLOAT)

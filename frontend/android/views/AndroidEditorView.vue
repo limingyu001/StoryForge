@@ -182,6 +182,57 @@ interface WorkbenchAsset {
   analysis_status?: string
 }
 
+interface WorkbenchTransition {
+  id: string
+  track_id: string
+  from_item_id: string
+  to_item_id: string
+  type: string
+  duration_ms: number
+  alignment?: string
+  params?: { curve?: string }
+  created_at?: string
+}
+
+interface TransitionCatalogOption {
+  value: string
+  label: string
+}
+
+interface TransitionCatalogParam {
+  name: string
+  label?: string
+  type: string
+  default?: string
+  options?: TransitionCatalogOption[]
+}
+
+interface TransitionCatalogType {
+  type: string
+  label: string
+  track_types?: string[]
+  default_duration_ms: number
+  min_duration_ms: number
+  max_duration_ms: number
+  default_alignment?: string
+  alignments?: string[]
+  params?: TransitionCatalogParam[]
+}
+
+interface TransitionCatalog {
+  types?: TransitionCatalogType[]
+}
+
+interface TransitionCut {
+  key: string
+  role: 'in' | 'out'
+  from: WorkbenchItem
+  to: WorkbenchItem
+  existing: WorkbenchTransition | null
+  spec: TransitionCatalogType | null
+  type: string
+}
+
 interface WorkbenchState {
   project_id: string
   name: string
@@ -205,6 +256,7 @@ interface WorkbenchState {
   speed_curve_presets?: SpeedPreset[]
   overlay_catalog?: OverlayCatalog
   transform_catalog?: TransformCatalog
+  transition_catalog?: TransitionCatalog
   sequence: {
     id: string
     name: string
@@ -214,6 +266,7 @@ interface WorkbenchState {
     tracks: WorkbenchTrack[]
     storyboard?: any
     format?: any
+    transitions?: WorkbenchTransition[]
   } | null
   assets: WorkbenchAsset[]
   counts: { video_clips: number; audio_clips: number; text_items: number; overlay_items?: number; items: number }
@@ -367,7 +420,7 @@ interface KeyframeDragState {
   moved: boolean
 }
 
-type SheetName = 'ai' | 'export' | 'media' | 'music' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | null
+type SheetName = 'ai' | 'export' | 'media' | 'music' | 'text' | 'text-style' | 'speed' | 'volume' | 'filter' | 'sticker' | 'overlay' | 'transform' | 'transition' | null
 
 const route = useRoute()
 const router = useRouter()
@@ -447,6 +500,7 @@ const transformDraft = ref<TransformDraft>(identityTransform())
 const transformActiveProp = ref<TransformProperty>('x')
 const selectedKeyframeAt = ref<number | null>(null)
 const transformEasing = ref<KeyframeEasing>('linear')
+const transitionDrafts = ref<Record<string, { duration_ms: number; curve: string }>>({})
 const kfTrackRef = ref<HTMLElement | null>(null)
 const kfDragMs = ref<number | null>(null)
 const kfDragIndex = ref<number | null>(null)
@@ -625,6 +679,8 @@ const sheetTitle = computed(() => {
       return '编辑贴纸'
     case 'transform':
       return '变换'
+    case 'transition':
+      return '转场'
     default:
       return ''
   }
@@ -656,7 +712,8 @@ const sheetStyle = computed(() => {
     activeSheet.value === 'volume' ||
     activeSheet.value === 'sticker' ||
     activeSheet.value === 'overlay' ||
-    activeSheet.value === 'transform'
+    activeSheet.value === 'transform' ||
+    activeSheet.value === 'transition'
   return {
     // Filter/style/speed sheets stay below the preview host so the live native preview remains visible above them.
     maxHeight: Math.round(isCompact ? Math.min(vh * 0.42, 380) : Math.min(vh * 0.82, 680)) + 'px',
@@ -722,6 +779,7 @@ function applyWorkbench(next: WorkbenchState) {
     selectedId.value = null
   }
   if (activeSheet.value === 'filter') syncFilterDraft()
+  if (activeSheet.value === 'transition') syncTransitionDrafts()
   const max = Math.max(0, next.duration_ms)
   if (currentMs.value > max) currentMs.value = max
   void nextTick(() => {
@@ -927,7 +985,8 @@ function sheetBlocksPreview(): boolean {
     activeSheet.value !== 'volume' &&
     activeSheet.value !== 'sticker' &&
     activeSheet.value !== 'overlay' &&
-    activeSheet.value !== 'transform'
+    activeSheet.value !== 'transform' &&
+    activeSheet.value !== 'transition'
   )
 }
 
@@ -2410,6 +2469,170 @@ const transformEditingItem = computed<WorkbenchItem | null>(() => {
   if (!id) return null
   return allItems.value.find((item) => item.id === id) ?? null
 })
+
+// --- transitions (P12) -------------------------------------------------------------------
+
+const transitionTypes = computed<TransitionCatalogType[]>(() => wb.value?.transition_catalog?.types ?? [])
+const transitionSelectedClip = computed<WorkbenchItem | null>(() => {
+  const item = selectedItem.value
+  return item && item.kind === 'clip' ? item : null
+})
+
+function transitionSpecOf(type: string): TransitionCatalogType | null {
+  return transitionTypes.value.find((spec) => spec.type === type) ?? null
+}
+
+function transitionDefaultType(trackType?: string): string {
+  return trackType === 'audio' ? 'audio_crossfade' : 'cross_dissolve'
+}
+
+function transitionDefaultCurve(type: string): string {
+  const spec = transitionSpecOf(type)
+  const param = spec?.params?.find((p) => p.name === 'curve')
+  return param?.default ?? (type === 'audio_crossfade' ? 'equal_power' : 'linear')
+}
+
+function transitionCurveOptions(type: string): TransitionCatalogOption[] {
+  const spec = transitionSpecOf(type)
+  const param = spec?.params?.find((p) => p.name === 'curve')
+  if (param?.options?.length) return param.options
+  return type === 'audio_crossfade'
+    ? [{ value: 'linear', label: '线性' }, { value: 'equal_power', label: '等功率' }]
+    : [{ value: 'linear', label: '线性' }, { value: 'ease_in_out', label: '缓入缓出' }]
+}
+
+const transitionCuts = computed<TransitionCut[]>(() => {
+  const item = transitionSelectedClip.value
+  if (!item) return []
+  const tracks = wb.value?.sequence?.tracks ?? []
+  const track = tracks.find((t) => t.id === item.track_id) ?? tracks.find((t) => t.type === item.track_type)
+  if (!track) return []
+  const siblings = track.items
+    .filter((other) => other.kind === 'clip')
+    .slice()
+    .sort((a, b) => a.timeline_start_ms - b.timeline_start_ms)
+  const transitions = wb.value?.sequence?.transitions ?? []
+  const cuts: TransitionCut[] = []
+  const type = transitionDefaultType(item.track_type)
+  const prev = siblings.find((other) => other.id !== item.id && other.timeline_start_ms + other.duration_ms === item.timeline_start_ms)
+  if (prev) {
+    const existing = transitions.find((t) => t.from_item_id === prev.id && t.to_item_id === item.id) ?? null
+    cuts.push({
+      key: prev.id + '->' + item.id,
+      role: 'in',
+      from: prev,
+      to: item,
+      existing,
+      spec: transitionSpecOf(existing?.type ?? type),
+      type: existing?.type ?? type,
+    })
+  }
+  const next = siblings.find((other) => other.id !== item.id && other.timeline_start_ms === item.timeline_start_ms + item.duration_ms)
+  if (next) {
+    const existing = transitions.find((t) => t.from_item_id === item.id && t.to_item_id === next.id) ?? null
+    cuts.push({
+      key: item.id + '->' + next.id,
+      role: 'out',
+      from: item,
+      to: next,
+      existing,
+      spec: transitionSpecOf(existing?.type ?? type),
+      type: existing?.type ?? type,
+    })
+  }
+  return cuts
+})
+
+const transitionCountForSelected = computed(() => {
+  const item = selectedItem.value
+  if (!item) return 0
+  return (wb.value?.sequence?.transitions ?? []).filter(
+    (t) => t.from_item_id === item.id || t.to_item_id === item.id,
+  ).length
+})
+
+function transitionInto(item: WorkbenchItem): WorkbenchTransition | null {
+  return (wb.value?.sequence?.transitions ?? []).find((t) => t.to_item_id === item.id) ?? null
+}
+
+function syncTransitionDrafts(): void {
+  const drafts: Record<string, { duration_ms: number; curve: string }> = {}
+  for (const cut of transitionCuts.value) {
+    const spec = cut.spec
+    const type = cut.type
+    drafts[cut.key] = {
+      duration_ms: cut.existing?.duration_ms ?? spec?.default_duration_ms ?? (type === 'audio_crossfade' ? 250 : 500),
+      curve: cut.existing?.params?.curve ?? spec?.params?.find((p) => p.name === 'curve')?.default ?? transitionDefaultCurve(type),
+    }
+  }
+  transitionDrafts.value = drafts
+}
+
+function openTransitionSheet(item: WorkbenchItem | null): void {
+  if (!item || item.kind !== 'clip' || !canEditNow.value) return
+  editingItemId.value = item.id
+  actionError.value = ''
+  syncTransitionDrafts()
+  openSheet('transition')
+}
+
+function onTransitionDurationInput(key: string, event: Event): void {
+  const value = Number((event.target as HTMLInputElement | null)?.value)
+  const draft = transitionDrafts.value[key]
+  if (!draft || !Number.isFinite(value)) return
+  draft.duration_ms = Math.round(value)
+}
+
+function onTransitionCurveChange(key: string, event: Event): void {
+  const value = (event.target as HTMLSelectElement | null)?.value
+  const draft = transitionDrafts.value[key]
+  if (!draft || !value) return
+  draft.curve = value
+}
+
+async function addTransitionForCut(cut: TransitionCut): Promise<void> {
+  if (!canEditNow.value) return
+  const draft = transitionDrafts.value[cut.key]
+  const duration = Math.round(Number(draft?.duration_ms ?? cut.spec?.default_duration_ms ?? 500))
+  const curve = draft?.curve ?? cut.spec?.params?.find((p) => p.name === 'curve')?.default ?? transitionDefaultCurve(cut.type)
+  const ok = await applyOp('add_transition', {
+    from_item_id: cut.from.id,
+    to_item_id: cut.to.id,
+    type: cut.type,
+    duration_ms: duration,
+    alignment: cut.spec?.default_alignment ?? 'center',
+    params: { curve },
+  })
+  if (ok) {
+    syncTransitionDrafts()
+    showNotice('已添加转场')
+  }
+}
+
+async function updateTransitionForCut(cut: TransitionCut): Promise<void> {
+  if (!canEditNow.value || !cut.existing) return
+  const draft = transitionDrafts.value[cut.key]
+  const duration = Math.round(Number(draft?.duration_ms ?? cut.existing.duration_ms))
+  const curve = draft?.curve ?? cut.existing.params?.curve ?? transitionDefaultCurve(cut.existing.type)
+  const ok = await applyOp('update_transition', {
+    transition_id: cut.existing.id,
+    duration_ms: duration,
+    params: { curve },
+  })
+  if (ok) {
+    syncTransitionDrafts()
+    showNotice('已更新转场')
+  }
+}
+
+async function removeTransitionForCut(cut: TransitionCut): Promise<void> {
+  if (!canEditNow.value || !cut.existing) return
+  const ok = await applyOp('remove_transition', { transition_id: cut.existing.id })
+  if (ok) {
+    syncTransitionDrafts()
+    showNotice('已删除转场')
+  }
+}
 
 const transformCatalog = computed<TransformCatalog | null>(() => wb.value?.transform_catalog ?? null)
 const maxTransformKeyframes = computed(() => {
@@ -4096,6 +4319,7 @@ onBeforeUnmount(() => {
                         <span v-else-if="(item.volume ?? 1) < 0.999" class="wb-badge">{{ Math.round((item.volume ?? 1) * 100) }}%</span>
                         <span v-if="itemHasAudioGain(item)" class="wb-badge">增益 {{ item.audio_gain_db }}dB</span>
                         <span v-if="itemHasTransformKeyframes(item)" class="wb-badge">关键帧</span>
+                        <span v-if="transitionInto(item)" class="wb-badge">转场 {{ transitionInto(item)?.duration_ms }}ms</span>
                       </div>
                       <template v-if="selectedId === item.id && canEditNow">
                         <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
@@ -4173,6 +4397,7 @@ onBeforeUnmount(() => {
                         <span v-if="item.muted" class="wb-badge">静音</span>
                         <span v-else-if="!customEnvelopePoints(item)" class="wb-badge">{{ Math.round((item.volume ?? 1) * 100) + '%' }}</span>
                         <span v-if="itemHasAudioGain(item)" class="wb-badge">增益 {{ item.audio_gain_db }}dB</span>
+                        <span v-if="transitionInto(item)" class="wb-badge">转场 {{ transitionInto(item)?.duration_ms }}ms</span>
                       </div>
                       <template v-if="selectedId === item.id && canEditNow">
                         <div class="wb-trim-handle is-left" data-trim-handle @pointerdown.stop.prevent="startTrim($event, item, 'left')"></div>
@@ -4222,6 +4447,7 @@ onBeforeUnmount(() => {
           <button v-if="selectedItem.kind === 'clip' && selectedItem.track_type === 'video'" type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransformSheet(selectedItem)">变换</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openSpeed(selectedItem)">变速</button>
           <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openVolume(selectedItem)">音频{{ selectedItem.muted ? '（静音）' : customEnvelopePoints(selectedItem) ? '（包络）' : '' }}</button>
+          <button type="button" class="wb-tool-btn" :disabled="!canEditNow" @click="openTransitionSheet(selectedItem)">转场{{ transitionCountForSelected ? '（' + transitionCountForSelected + '）' : '' }}</button>
           <button type="button" class="wb-tool-btn" @click="clearSelection">取消选择</button>
         </template>
       </footer>
@@ -4632,6 +4858,72 @@ onBeforeUnmount(() => {
                     <button type="button" class="wb-mini-btn" :disabled="!canEditNow" @click="resetTransformDraft">重置</button>
                     <button type="button" class="wb-mini-btn" @click="closeSheet">取消</button>
                     <button type="button" class="wb-mini-btn is-accent" :disabled="!canEditNow || opBusy" @click="applyTransform">应用</button>
+                  </div>
+                </template>
+              </template>
+
+              <template v-else-if="activeSheet === 'transition'">
+                <p v-if="!transitionSelectedClip" class="wb-sheet-empty">请先在时间线选择一个视频或音频片段。</p>
+                <template v-else>
+                  <p class="wb-sheet-note">
+                    已选：{{ transitionSelectedClip.asset_name || transitionSelectedClip.name || '片段' }} · 视频叠化仅导出生效，预览保持硬切；音频交叉淡化在导出混音中生效。
+                  </p>
+                  <p v-if="!transitionCuts.length" class="wb-sheet-empty">该片段所在轨道没有首尾相接的相邻片段。</p>
+                  <div v-for="cut in transitionCuts" :key="cut.key" class="wb-style-section">
+                    <div class="wb-style-section-title">
+                      {{ cut.role === 'in' ? '前切点' : '后切点' }} · {{ cut.from.asset_name || cut.from.name || '片段' }} → {{ cut.to.asset_name || cut.to.name || '片段' }}
+                    </div>
+                    <p v-if="!cut.spec" class="wb-sheet-note">缺少转场目录，无法编辑。</p>
+                    <template v-else>
+                      <p class="wb-sheet-note">
+                        {{ cut.spec.label }} · {{ cut.existing ? '已有转场 ' + cut.existing.duration_ms + ' ms' : '尚未添加' }} · 允许 {{ cut.spec.min_duration_ms }}–{{ cut.spec.max_duration_ms }} ms
+                      </p>
+                      <div class="wb-kf-editor-row">
+                        <span class="wb-kf-editor-label">时长 ms</span>
+                        <input
+                          class="wb-transform-number wb-kf-number"
+                          type="number"
+                          :min="cut.spec.min_duration_ms"
+                          :max="cut.spec.max_duration_ms"
+                          step="10"
+                          :value="transitionDrafts[cut.key]?.duration_ms ?? cut.spec.default_duration_ms"
+                          :disabled="!canEditNow"
+                          @input="onTransitionDurationInput(cut.key, $event)"
+                        />
+                        <span class="wb-kf-editor-label">曲线</span>
+                        <select
+                          class="wb-transform-number wb-kf-number"
+                          :value="transitionDrafts[cut.key]?.curve ?? transitionDefaultCurve(cut.type)"
+                          :disabled="!canEditNow"
+                          @change="onTransitionCurveChange(cut.key, $event)"
+                        >
+                          <option v-for="opt in transitionCurveOptions(cut.type)" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                        </select>
+                      </div>
+                      <div class="wb-sheet-actions">
+                        <button
+                          v-if="!cut.existing"
+                          type="button"
+                          class="wb-mini-btn is-accent"
+                          :disabled="!canEditNow"
+                          @click="addTransitionForCut(cut)"
+                        >添加转场</button>
+                        <template v-else>
+                          <button
+                            type="button"
+                            class="wb-mini-btn is-accent"
+                            :disabled="!canEditNow"
+                            @click="updateTransitionForCut(cut)"
+                          >应用修改</button>
+                          <button
+                            type="button"
+                            class="wb-mini-btn is-danger"
+                            :disabled="!canEditNow"
+                            @click="removeTransitionForCut(cut)"
+                          >删除转场</button>
+                        </template>
+                      </div>
+                    </template>
                   </div>
                 </template>
               </template>

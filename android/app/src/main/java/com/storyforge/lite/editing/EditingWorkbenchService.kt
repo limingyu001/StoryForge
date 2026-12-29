@@ -59,6 +59,7 @@ class EditingWorkbenchService(
                 "speed_curve_presets" to SpeedCurveSupport.presetCatalogJson(),
                 "overlay_catalog" to overlayCatalogJson(),
                 "transform_catalog" to TransformSupport.catalogJson(),
+                "transition_catalog" to TransitionSupport.catalogJson(),
             ),
         )
     }
@@ -205,6 +206,65 @@ class EditingWorkbenchService(
                 val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
                 val effectId = body.strVal("effect_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 effect_id")
                 working.removeFilter(itemId, effectId)
+            }
+            "add_transition", "update_transition", "remove_transition" -> {
+                fun optionalString(key: String): String? {
+                    if (!body.containsKey(key)) return null
+                    val element = body[key]
+                    if (element is JsonNull) return null
+                    return (element as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        ?: throw EditingException("EDITING_OP_INVALID", "$key 必须为字符串")
+                }
+                fun optionalInt(key: String): Int? {
+                    if (!body.containsKey(key)) return null
+                    val element = body[key]
+                    if (element is JsonNull) return null
+                    return body.intVal(key) ?: throw EditingException("EDITING_OP_INVALID", "$key 必须为整数")
+                }
+                fun optionalParams(): JsonObject? {
+                    if (!body.containsKey("params")) return null
+                    val element = body["params"]
+                    if (element is JsonNull) throw EditingException("EDITING_OP_INVALID", "params 必须为对象")
+                    return element as? JsonObject
+                        ?: throw EditingException("EDITING_OP_INVALID", "params 必须为对象")
+                }
+                if (op == "add_transition") {
+                    val fromItemId = optionalString("from_item_id")
+                        ?: throw EditingException("EDITING_OP_INVALID", "缺少 from_item_id")
+                    val toItemId = optionalString("to_item_id")
+                        ?: throw EditingException("EDITING_OP_INVALID", "缺少 to_item_id")
+                    working.addTransition(
+                        fromItemId = fromItemId,
+                        toItemId = toItemId,
+                        type = optionalString("type"),
+                        durationMs = optionalInt("duration_ms"),
+                        alignment = optionalString("alignment"),
+                        params = optionalParams(),
+                        trackId = optionalString("track_id"),
+                    )
+                } else if (op == "update_transition") {
+                    val transitionId = optionalString("transition_id")
+                        ?: throw EditingException("EDITING_OP_INVALID", "缺少 transition_id")
+                    if (
+                        !body.containsKey("type") &&
+                        !body.containsKey("duration_ms") &&
+                        !body.containsKey("alignment") &&
+                        !body.containsKey("params")
+                    ) {
+                        throw EditingException("EDITING_OP_INVALID", "缺少要修改的转场字段")
+                    }
+                    working.updateTransition(
+                        transitionId = transitionId,
+                        type = optionalString("type"),
+                        durationMs = optionalInt("duration_ms"),
+                        alignment = optionalString("alignment"),
+                        params = optionalParams(),
+                    )
+                } else {
+                    val transitionId = optionalString("transition_id")
+                        ?: throw EditingException("EDITING_OP_INVALID", "缺少 transition_id")
+                    working.removeTransition(transitionId)
+                }
             }
             "delete" -> {
                 val itemId = body.strVal("item_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 item_id")
@@ -364,8 +424,29 @@ class EditingWorkbenchService(
             }
             "add_media" -> {
                 val assetId = body.strVal("asset_id") ?: throw EditingException("EDITING_OP_INVALID", "缺少 asset_id")
+                val asset = findAssetInDoc(baseDoc, assetId)
+                val assetType = asset?.strVal("type") ?: "video"
+                val knownDuration = asset?.objVal("source")?.objVal("probe")?.intVal("duration_ms")
+                    ?: asset?.objVal("analysis")?.intVal("duration_ms")
+                val explicitDuration = body.intVal("duration_ms")
+                val explicitOut = body.intVal("out_ms")
+                val explicitIn = body.intVal("in_ms")
+                val defaultOut = when {
+                    explicitOut != null || explicitDuration != null || explicitIn != null -> null
+                    assetType == "image" -> null
+                    else -> knownDuration
+                }
+                val defaultDuration = when {
+                    explicitOut != null || explicitDuration != null -> explicitDuration
+                    explicitIn != null -> null
+                    assetType == "image" -> 5000
+                    else -> null
+                }
                 working.addClip(
                     assetId = assetId,
+                    sourceInMs = explicitIn,
+                    sourceOutMs = explicitOut ?: defaultOut,
+                    durationMs = defaultDuration,
                     trackId = body.strVal("track_id"),
                     timelineStartMs = body.intVal("start_ms") ?: body.intVal("timeline_start_ms"),
                     createdBy = "user",

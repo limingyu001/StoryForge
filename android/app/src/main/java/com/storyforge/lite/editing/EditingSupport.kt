@@ -58,6 +58,7 @@ object EditingIds {
     fun artifact(): String = random("art_")
     fun transaction(): String = random("txn_")
     fun shotList(): String = random("shl_")
+    fun transition(): String = random("trn_")
 }
 
 /** Snapshot of one project media file with its latest analysis state. */
@@ -591,6 +592,7 @@ object EditingDocuments {
                 put("storyboard", JsonNull)
             }
             put("tracks", JsonArray(trackViews))
+            put("transitions", JsonArray(seq.arrVal("transitions") ?: JsonArray(emptyList())))
         }
 
         return buildJsonObject {
@@ -853,11 +855,14 @@ object EditingDocuments {
             val trackIds = HashSet<String>()
             val itemIds = HashSet<String>()
             val effectIds = HashSet<String>()
+            val transitionTrackTypes = HashMap<String, String>()
+            val transitionItems = HashMap<String, TransitionSupport.ItemRef>()
             val tracks = sequence.arrVal("tracks") ?: JsonArray(emptyList())
             for (trackElement in tracks) {
                 val track = trackElement as? JsonObject ?: continue
                 val trackId = track.strVal("id") ?: ""
                 if (!TRACK_ID_PATTERN.matches(trackId)) issues.add("track id 非法：$trackId")
+                transitionTrackTypes[trackId] = track.strVal("type") ?: ""
                 if (!trackIds.add(trackId)) issues.add("track id 重复：$trackId")
                 val type = track.strVal("type") ?: ""
                 if (type !in TRACK_TYPES) issues.add("track type 非法：$trackId -> $type")
@@ -875,6 +880,15 @@ object EditingDocuments {
                     if (start == null || start < 0) issues.add("item 缺少合法 timeline_start_ms：$itemId")
                     val duration = itemDurationMs(item)
                     if (duration <= 0) issues.add("item 时长必须 > 0：$itemId")
+                    if (start != null && start >= 0 && duration > 0) {
+                        transitionItems[itemId] = TransitionSupport.ItemRef(
+                            id = itemId,
+                            trackId = trackId,
+                            kind = kind,
+                            startMs = start,
+                            endMs = start + duration,
+                        )
+                    }
                     issues.addAll(
                         TransformSupport.validateTransform(
                             item["transform"],
@@ -974,6 +988,13 @@ object EditingDocuments {
                     }
                 }
             }
+            issues.addAll(
+                TransitionSupport.validateList(
+                    sequence["transitions"],
+                    transitionTrackTypes,
+                    transitionItems,
+                ),
+            )
         }
         return issues
     }

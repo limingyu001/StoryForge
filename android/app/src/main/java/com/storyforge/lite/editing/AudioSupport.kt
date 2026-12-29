@@ -28,6 +28,27 @@ object AudioSupport {
         val easing: String = "linear",
     )
 
+    /** P12 audio_crossfade gain window on the absolute timeline (ms). */
+    data class TransitionGain(
+        val windowStartMs: Double,
+        val windowEndMs: Double,
+        val incoming: Boolean,
+        val curve: String,
+    )
+
+    /** PC audio_mix transition factor on top of static gain / fade / envelope / audio_gain. */
+    fun transitionGainFactor(absMs: Double, gains: List<TransitionGain>): Double {
+        if (gains.isEmpty()) return 1.0
+        var factor = 1.0
+        for (gain in gains) {
+            if (gain.windowEndMs <= gain.windowStartMs) continue
+            if (absMs < gain.windowStartMs || absMs >= gain.windowEndMs) continue
+            val progress = (absMs - gain.windowStartMs) / (gain.windowEndMs - gain.windowStartMs)
+            factor *= TransitionSupport.audioCrossfadeFactor(gain.curve, progress, gain.incoming)
+        }
+        return factor.coerceIn(0.0, 1.0)
+    }
+
     fun isValidEasing(easing: String): Boolean = easing in EASINGS
 
     fun easeProgress(progress: Double, easing: String): Double {

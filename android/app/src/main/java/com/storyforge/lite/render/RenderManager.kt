@@ -217,7 +217,7 @@ class RenderManager(
             return
         }
         val built = try {
-            CompositionBuilder.buildProjectComposition(paths, assets, project, doc, bgmEnabled, subtitlesEnabled)
+            CompositionBuilder.buildProjectComposition(paths, assets, project, doc, bgmEnabled, subtitlesEnabled, renderTransitions = true)
         } catch (e: Exception) {
             failLocal(projectId, job, "RENDER_TIMELINE_INVALID", e.message ?: "时间线无法生成合成")
             return

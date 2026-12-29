@@ -21,6 +21,10 @@ class AudioEnvelopeProcessor(
     private val fadeOutMs: Int,
     private val points: List<AudioSupport.EnvelopePoint>,
     private val staticGain: Float,
+    private val placeMs: Double = 0.0,
+    private val itemStartMs: Double = 0.0,
+    private val transitionGains: List<AudioSupport.TransitionGain> = emptyList(),
+    private val resetLocalOnFlush: Boolean = false,
 ) : BaseAudioProcessor() {
 
     private var readFrames = 0L
@@ -30,6 +34,7 @@ class AudioEnvelopeProcessor(
             staticGain > 1.0001f ||
             fadeInMs > 0 ||
             fadeOutMs > 0 ||
+            transitionGains.isNotEmpty() ||
             points.any { kotlin.math.abs(it.gainDb) > 0.0001 }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -46,6 +51,10 @@ class AudioEnvelopeProcessor(
     override fun isActive(): Boolean = super.isActive() && shouldProcess
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        if (resetLocalOnFlush) {
+            readFrames = 0L
+            return
+        }
         val positionUs = streamMetadata.positionOffsetUs
         val rate = inputAudioFormat.sampleRate.coerceAtLeast(1)
         readFrames = if (positionUs <= 0L) 0L else (positionUs / 1_000_000.0 * rate).toLong()
@@ -56,10 +65,13 @@ class AudioEnvelopeProcessor(
     }
 
     fun gainAt(localMs: Double): Float {
-        val fade = AudioSupport.fadeFactor(localMs, durationMs, fadeInMs, fadeOutMs)
-        val env = if (points.isEmpty()) 1.0 else AudioSupport.envelopeFactor(localMs, points)
+        val absMs = placeMs + localMs
+        val itemLocalMs = absMs - itemStartMs
+        val fade = AudioSupport.fadeFactor(itemLocalMs, durationMs, fadeInMs, fadeOutMs)
+        val env = if (points.isEmpty()) 1.0 else AudioSupport.envelopeFactor(itemLocalMs, points)
+        val transition = AudioSupport.transitionGainFactor(absMs, transitionGains)
         val base = staticGain.toDouble().coerceIn(0.0, 1.0)
-        return (base * fade * env).coerceIn(0.0, 1.0).toFloat()
+        return (base * fade * env * transition).coerceIn(0.0, 1.0).toFloat()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {

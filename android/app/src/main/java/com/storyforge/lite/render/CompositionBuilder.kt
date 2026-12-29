@@ -21,6 +21,7 @@ import com.storyforge.lite.editing.OverlaySupport
 import com.storyforge.lite.editing.SpeedCurveSupport
 import com.storyforge.lite.editing.TextStyleSupport
 import com.storyforge.lite.editing.TransformSupport
+import com.storyforge.lite.editing.TransitionSupport
 import com.storyforge.lite.editing.arrVal
 import com.storyforge.lite.editing.boolVal
 import com.storyforge.lite.editing.doubleVal
@@ -34,6 +35,16 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /** Built Media3 Composition plus metadata for preview/export. */
+private data class ClipHandles(var leftMs: Int = 0, var rightMs: Int = 0)
+private data class VideoTransitionWindow(
+    val id: String,
+    val fromItemId: String,
+    val toItemId: String,
+    val winStartMs: Int,
+    val winEndMs: Int,
+    val curve: String,
+)
+
 data class BuiltComposition(
     val composition: Composition,
     val width: Int,
@@ -124,6 +135,10 @@ object CompositionBuilder {
         volume: Double,
         muted: Boolean,
         allowEnvelope: Boolean,
+        placeMs: Double = 0.0,
+        itemStartMs: Double = 0.0,
+        transitionGains: List<AudioSupport.TransitionGain> = emptyList(),
+        resetLocalOnFlush: Boolean = false,
     ): List<AudioProcessor> {
         val points = if (allowEnvelope) AudioSupport.envelopePointsFromItem(clip) else null
         val fadeIn = if (allowEnvelope) (clip.intVal("fade_in_ms") ?: 0).coerceAtLeast(0) else 0
@@ -142,6 +157,10 @@ object CompositionBuilder {
             fadeOutMs = fadeOut,
             points = points ?: emptyList(),
             staticGain = staticGain,
+            placeMs = placeMs,
+            itemStartMs = itemStartMs,
+            transitionGains = transitionGains,
+            resetLocalOnFlush = resetLocalOnFlush,
         )
         return if (processor.shouldProcess) listOf(processor) else emptyList()
     }
@@ -153,6 +172,7 @@ object CompositionBuilder {
         doc: JsonObject,
         bgmEnabled: Boolean,
         subtitlesEnabled: Boolean,
+        renderTransitions: Boolean = false,
     ): BuiltComposition {
         val (width, height) = targetSize(project)
         val warnings = ArrayList<String>()
@@ -168,6 +188,77 @@ object CompositionBuilder {
             throw IllegalArgumentException("时间线为空，请先用 AI 生成或保留时间线后再预览/导出")
         }
         var warmLutLoaded = false
+        val sequenceObj = EditingDocuments.firstSequence(doc)
+        val videoTrackId = videoTrack?.strVal("id") ?: ""
+        val parsedTransitions =
+            if (renderTransitions) TransitionSupport.parseList(sequenceObj) else emptyList()
+        val videoTransitions = parsedTransitions.filter {
+            it.type == TransitionSupport.CROSS_DISSOLVE.type && it.trackId == videoTrackId
+        }
+        val useVideoTransitions = renderTransitions && videoTransitions.isNotEmpty()
+        fun assetDurationOf(asset: JsonObject?): Int? =
+            asset?.objVal("source")?.objVal("probe")?.intVal("duration_ms")
+                ?: asset?.objVal("analysis")?.intVal("duration_ms")
+        val clipById = clips.associateBy { it.strVal("id") ?: "" }
+        val videoIncomingRight = HashMap<String, Int>()
+        val videoOutgoingWindow = HashMap<String, VideoTransitionWindow>()
+        val videoWindows = ArrayList<VideoTransitionWindow>()
+        if (useVideoTransitions) {
+            for (transition in videoTransitions) {
+                val fromClip = clipById[transition.fromItemId] ?: continue
+                val toClip = clipById[transition.toItemId] ?: continue
+                val fromAsset = assetById[fromClip.objVal("source")?.strVal("asset_id") ?: ""]
+                val toAsset = assetById[toClip.objVal("source")?.strVal("asset_id") ?: ""]
+                val fromStart = max(0, fromClip.intVal("timeline_start_ms") ?: 0)
+                val fromDuration = max(1, EditingDocuments.itemDurationMs(fromClip))
+                val fromEnd = fromStart + fromDuration
+                val toStart = max(0, toClip.intVal("timeline_start_ms") ?: 0)
+                val toDuration = max(1, EditingDocuments.itemDurationMs(toClip))
+                if (fromEnd != toStart) {
+                    warnings.add("转场切点不连续，已跳过：${transition.id}")
+                    continue
+                }
+                val (winStart, winEnd) = TransitionSupport.window(transition, toStart)
+                val desiredLeft = minOf(max(0, toStart - winStart), toStart)
+                val desiredRight = max(0, winEnd - toStart)
+                val fromAssetType = fromAsset?.strVal("type") ?: "video"
+                val toAssetType = toAsset?.strVal("type") ?: "video"
+                val fromOutMs = fromClip.objVal("source")?.intVal("out_ms") ?: 0
+                val fromAvailOut = if (fromAssetType == "image") {
+                    desiredRight
+                } else {
+                    assetDurationOf(fromAsset)?.let { max(0, it - fromOutMs) } ?: desiredRight
+                }
+                val toInMs = toClip.objVal("source")?.intVal("in_ms") ?: 0
+                val toAvailIn = if (toAssetType == "image") desiredLeft else minOf(toInMs, toStart)
+                val effRight = minOf(desiredRight, fromAvailOut)
+                val effLeft = minOf(desiredLeft, toAvailIn)
+                if (effRight < desiredRight || effLeft < desiredLeft) {
+                    warnings.add(
+                        "转场素材余量不足，已按可用余量处理：${transition.fromItemId} → ${transition.toItemId}",
+                    )
+                }
+                val overlapMs = effLeft + effRight
+                if (overlapMs > 0) {
+                    val win = VideoTransitionWindow(
+                        id = transition.id,
+                        fromItemId = transition.fromItemId,
+                        toItemId = transition.toItemId,
+                        winStartMs = toStart - effLeft,
+                        winEndMs = toStart + effRight,
+                        curve = transition.curve,
+                    )
+                    videoWindows.add(win)
+                    videoOutgoingWindow[transition.fromItemId] = win
+                    videoIncomingRight[transition.toItemId] = max(
+                        videoIncomingRight[transition.toItemId] ?: 0,
+                        effRight,
+                    )
+                } else {
+                    warnings.add("转场窗口无可用素材余量，将保持硬切：${transition.id}")
+                }
+            }
+        }
         var warmLut: ColorFilterPipeline.CubeLut? = null
         val warmLutProvider: () -> ColorFilterPipeline.CubeLut? = {
             if (!warmLutLoaded) {
@@ -179,7 +270,76 @@ object CompositionBuilder {
         val format = EditingDocuments.firstSequence(doc)?.objVal("format")
         val formatWidth = format?.intVal("width") ?: 1920
         val formatHeight = format?.intVal("height") ?: 1080
+        fun buildV1Edited(
+            clip: JsonObject,
+            asset: JsonObject,
+            file: File,
+            assetType: String,
+            sourceInMs: Int,
+            sourceOutMs: Int,
+            outputDurationMs: Int,
+            removeAudio: Boolean,
+            dissolve: CrossDissolveEffect?,
+        ): EditedMediaItem {
+            val source = clip.objVal("source")
+            val inMs = max(0, source?.intVal("in_ms") ?: 0)
+            val outMs = source?.intVal("out_ms") ?: inMs
+            val speed = (clip.doubleVal("speed") ?: 1.0).takeIf { it > 0.0 } ?: 1.0
+            val filterEffects = ColorFilterPipeline.buildEffects(clip, warmLutProvider, warnings)
+            val clipTransformSpec = TransformSupport.parse(clip.objVal("transform"))
+            val clipVideoEffects = ArrayList<Effect>(filterEffects)
+            if (!clipTransformSpec.isNeutral()) {
+                clipVideoEffects.add(ClipTransformEffect(clipTransformSpec, formatWidth, formatHeight))
+            }
+            if (dissolve != null) clipVideoEffects.add(dissolve)
+            if (assetType == "image") {
+                val item = MediaItem.Builder()
+                    .setUri(Uri.fromFile(file))
+                    .setImageDurationMs(outputDurationMs.toLong())
+                    .build()
+                val builder = EditedMediaItem.Builder(item)
+                    .setDurationUs(outputDurationMs.toLong() * 1000L)
+                    .setRemoveAudio(true)
+                    .setFrameRate(30)
+                if (clipVideoEffects.isNotEmpty()) {
+                    builder.setEffects(Effects(emptyList<AudioProcessor>(), clipVideoEffects))
+                }
+                return builder.build()
+            }
+            val item = MediaItem.Builder()
+                .setUri(Uri.fromFile(file))
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(sourceInMs.toLong())
+                        .setEndPositionMs(sourceOutMs.toLong())
+                        .build(),
+                )
+                .build()
+            // Media3 expects the source duration BEFORE clipping here; clipped duration is derived internally.
+            val fullSourceMs = max(
+                sourceOutMs,
+                assetDurationOf(asset) ?: outMs,
+            )
+            val builder = EditedMediaItem.Builder(item)
+                .setDurationUs(fullSourceMs.toLong() * 1000L)
+            val sourceDurationForSpeed = max(1, sourceOutMs - sourceInMs)
+            speedProviderFor(clip, speed, sourceDurationForSpeed)?.let { builder.setSpeed(it) }
+            if (hasSpeedCurve(clip)) builder.setFrameRate(30)
+            val (volume, muted) = EditingDocuments.audioState(clip)
+            val effective = if (muted) 0.0 else volume
+            val audioProcessors = ArrayList<AudioProcessor>()
+            if (removeAudio || muted || effective <= 0.0001) {
+                builder.setRemoveAudio(true)
+            } else {
+                audioProcessors.addAll(audioProcessorsFor(clip, outputDurationMs, effective, false, allowEnvelope = false))
+            }
+            if (audioProcessors.isNotEmpty() || clipVideoEffects.isNotEmpty()) {
+                builder.setEffects(Effects(audioProcessors, clipVideoEffects))
+            }
+            return builder.build()
+        }
         val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO))
+        val transitionSecondaryBuilders = ArrayList<EditedMediaItemSequence>()
         var cursorMs = 0
         var clipCount = 0
         for (clip in clips) {
@@ -201,77 +361,91 @@ object CompositionBuilder {
                 warnings.add("跳过不支持的素材类型 $assetType：${asset.strVal("name") ?: assetId}")
                 continue
             }
+            val clipId = clip.strVal("id") ?: ""
             val startMs = max(0, clip.intVal("timeline_start_ms") ?: 0)
             val inMs = max(0, source.intVal("in_ms") ?: 0)
             val outMs = source.intVal("out_ms") ?: inMs
             val sourceDurationMs = max(1, outMs - inMs)
             val speed = (clip.doubleVal("speed") ?: 1.0).takeIf { it > 0.0 } ?: 1.0
             val itemDurationMs = max(1, SpeedCurveSupport.durationMs(inMs, outMs, speed, clip["speed_curve"]))
-            if (startMs > cursorMs) {
-                seqBuilder.addGap((startMs - cursorMs).toLong() * 1000L)
-                cursorMs = startMs
-            } else if (startMs < cursorMs) {
+            val outgoingWin = if (useVideoTransitions) videoOutgoingWindow[clipId] else null
+            val inRight = if (useVideoTransitions) videoIncomingRight[clipId] ?: 0 else 0
+            val outRight = if (outgoingWin != null) max(0, outgoingWin.winEndMs - (startMs + itemDurationMs)) else 0
+            val primaryStart = startMs + inRight
+            val primaryDuration = itemDurationMs + outRight - inRight
+            if (primaryDuration <= 0) {
+                warnings.add("转场窗口重叠，已跳过片段：${asset.strVal("name") ?: assetId}")
+                continue
+            }
+            val primarySourceIn = inMs + inRight
+            val primarySourceOut = outMs + outRight
+            if (primaryStart > cursorMs) {
+                seqBuilder.addGap((primaryStart - cursorMs).toLong() * 1000L)
+                cursorMs = primaryStart
+            } else if (primaryStart < cursorMs) {
                 warnings.add("片段存在重叠，已顺延处理：${asset.strVal("name") ?: assetId}")
             }
-            val filterEffects = ColorFilterPipeline.buildEffects(clip, warmLutProvider, warnings)
-            val clipTransformSpec = TransformSupport.parse(clip.objVal("transform"))
-            val clipVideoEffects = ArrayList<Effect>(filterEffects)
-            if (!clipTransformSpec.isNeutral()) {
-                clipVideoEffects.add(ClipTransformEffect(clipTransformSpec, formatWidth, formatHeight))
-            }
-            val edited = if (assetType == "image") {
-                val item = MediaItem.Builder()
-                    .setUri(Uri.fromFile(file))
-                    .setImageDurationMs(itemDurationMs.toLong())
-                    .build()
-                val builder = EditedMediaItem.Builder(item)
-                    .setDurationUs(itemDurationMs.toLong() * 1000L)
-                    .setRemoveAudio(true)
-                    .setFrameRate(30)
-                if (clipVideoEffects.isNotEmpty()) {
-                    builder.setEffects(Effects(emptyList<AudioProcessor>(), clipVideoEffects))
-                }
-                builder.build()
-            } else {
-                val item = MediaItem.Builder()
-                    .setUri(Uri.fromFile(file))
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(inMs.toLong())
-                            .setEndPositionMs((inMs + sourceDurationMs).toLong())
-                            .build(),
-                    )
-                    .build()
-                // Media3 expects the source duration BEFORE clipping here; clipped duration is derived internally.
-                val fullSourceMs = max(
-                    outMs,
-                    asset.objVal("source")?.objVal("probe")?.intVal("duration_ms")
-                        ?: asset.objVal("analysis")?.intVal("duration_ms")
-                        ?: outMs,
+            val dissolve = outgoingWin?.let { win ->
+                CrossDissolveEffect(
+                    startLocalMs = (win.winStartMs - primaryStart).toDouble(),
+                    windowDurationMs = win.winEndMs - win.winStartMs,
+                    curve = win.curve,
+                    outgoing = true,
                 )
-                val builder = EditedMediaItem.Builder(item)
-                    .setDurationUs(fullSourceMs.toLong() * 1000L)
-                speedProviderFor(clip, speed, sourceDurationMs)?.let { builder.setSpeed(it) }
-                if (hasSpeedCurve(clip)) builder.setFrameRate(30)
-                val (volume, muted) = EditingDocuments.audioState(clip)
-                val effective = if (muted) 0.0 else volume
-                val audioProcessors = ArrayList<AudioProcessor>()
-                if (muted || effective <= 0.0001) {
-                    builder.setRemoveAudio(true)
-                } else {
-                    audioProcessors.addAll(audioProcessorsFor(clip, itemDurationMs, effective, false, allowEnvelope = false))
-                }
-                if (audioProcessors.isNotEmpty() || clipVideoEffects.isNotEmpty()) {
-                    builder.setEffects(Effects(audioProcessors, clipVideoEffects))
-                }
-                builder.build()
             }
+            val edited = buildV1Edited(
+                clip = clip,
+                asset = asset,
+                file = file,
+                assetType = assetType,
+                sourceInMs = primarySourceIn,
+                sourceOutMs = primarySourceOut,
+                outputDurationMs = primaryDuration,
+                removeAudio = false,
+                dissolve = dissolve,
+            )
             seqBuilder.addItem(edited)
-            cursorMs = max(cursorMs, startMs) + itemDurationMs
+            cursorMs = max(cursorMs, primaryStart) + primaryDuration
             clipCount += 1
         }
         if (clipCount == 0) {
             throw IllegalArgumentException("时间线没有可用的视频/图片片段（素材可能缺失或尚未同步）")
+        }
+        if (useVideoTransitions) {
+            for (win in videoWindows) {
+                val toClip = clipById[win.toItemId] ?: continue
+                val toAssetId = toClip.objVal("source")?.strVal("asset_id") ?: continue
+                val toAsset = assetById[toAssetId] ?: continue
+                val relativePath = toAsset.objVal("source")?.strVal("relative_path")
+                val toFile = relativePath?.let { paths.resolveProjectFile(project.id, it) }?.takeIf { it.isFile }
+                if (toFile == null) continue
+                val toAssetType = toAsset.strVal("type") ?: "video"
+                if (toAssetType != "video" && toAssetType != "image") continue
+                val toStart = max(0, toClip.intVal("timeline_start_ms") ?: 0)
+                val toIn = max(0, toClip.objVal("source")?.intVal("in_ms") ?: 0)
+                val effLeft = max(0, toStart - win.winStartMs)
+                val effRight = max(0, win.winEndMs - toStart)
+                val windowDuration = win.winEndMs - win.winStartMs
+                if (windowDuration <= 0) continue
+                val secondaryIn = max(0, toIn - effLeft)
+                val secondaryOut = toIn + effRight
+                if (secondaryOut <= secondaryIn) continue
+                val secondaryEdited = buildV1Edited(
+                    clip = toClip,
+                    asset = toAsset,
+                    file = toFile,
+                    assetType = toAssetType,
+                    sourceInMs = secondaryIn,
+                    sourceOutMs = secondaryOut,
+                    outputDurationMs = windowDuration,
+                    removeAudio = true,
+                    dissolve = null,
+                )
+                val secondaryBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                if (win.winStartMs > 0) secondaryBuilder.addGap(win.winStartMs.toLong() * 1000L)
+                secondaryBuilder.addItem(secondaryEdited)
+                transitionSecondaryBuilders.add(secondaryBuilder.build())
+            }
         }
         val sequences = ArrayList<EditedMediaItemSequence>()
         var audioSequence: EditedMediaItemSequence? = null
@@ -286,9 +460,65 @@ object CompositionBuilder {
             .mapNotNull { it as? JsonObject }
             .filter { it.strVal("kind") == "clip" && it.boolVal("enabled") != false }
             .sortedBy { it.intVal("timeline_start_ms") ?: 0 }
+        val audioTrackId = audioTrack?.strVal("id") ?: ""
+        val audioClipById = audioClips.associateBy { it.strVal("id") ?: "" }
+        val audioTransitions = parsedTransitions.filter {
+            it.type == TransitionSupport.AUDIO_CROSSFADE.type && it.trackId == audioTrackId
+        }
+        val useAudioTransitions = renderTransitions && audioTransitions.isNotEmpty()
+        val audioHandles = HashMap<String, ClipHandles>()
+        val audioGainsByClip = HashMap<String, MutableList<AudioSupport.TransitionGain>>()
+        if (useAudioTransitions) {
+            for (transition in audioTransitions) {
+                val fromClip = audioClipById[transition.fromItemId] ?: continue
+                val toClip = audioClipById[transition.toItemId] ?: continue
+                val fromAsset = assetById[fromClip.objVal("source")?.strVal("asset_id") ?: ""]
+                val toAsset = assetById[toClip.objVal("source")?.strVal("asset_id") ?: ""]
+                val fromStart = max(0, fromClip.intVal("timeline_start_ms") ?: 0)
+                val fromDuration = max(1, EditingDocuments.itemDurationMs(fromClip))
+                val fromEnd = fromStart + fromDuration
+                val toStart = max(0, toClip.intVal("timeline_start_ms") ?: 0)
+                if (fromEnd != toStart) {
+                    warnings.add("音频转场切点不连续，已跳过：${transition.id}")
+                    continue
+                }
+                val (winStart, winEnd) = TransitionSupport.window(transition, toStart)
+                val desiredLeft = minOf(max(0, toStart - winStart), toStart)
+                val desiredRight = max(0, winEnd - toStart)
+                val fromOutMs = fromClip.objVal("source")?.intVal("out_ms") ?: 0
+                val fromAvailOut = assetDurationOf(fromAsset)?.let { max(0, it - fromOutMs) } ?: desiredRight
+                val toInMs = toClip.objVal("source")?.intVal("in_ms") ?: 0
+                val toAvailIn = minOf(toInMs, toStart)
+                val effRight = minOf(desiredRight, fromAvailOut)
+                val effLeft = minOf(desiredLeft, toAvailIn)
+                if (effRight < desiredRight || effLeft < desiredLeft) {
+                    warnings.add(
+                        "音频转场素材余量不足，已按可用余量处理：${transition.fromItemId} → ${transition.toItemId}",
+                    )
+                }
+                val fromHandles = audioHandles.getOrPut(transition.fromItemId) { ClipHandles() }
+                fromHandles.rightMs = max(fromHandles.rightMs, effRight)
+                val toHandles = audioHandles.getOrPut(transition.toItemId) { ClipHandles() }
+                toHandles.leftMs = max(toHandles.leftMs, effLeft)
+                val overlapMs = effLeft + effRight
+                if (overlapMs > 0) {
+                    val windowStart = (toStart - effLeft).toDouble()
+                    val windowEnd = (toStart + effRight).toDouble()
+                    audioGainsByClip.getOrPut(transition.fromItemId) { ArrayList() }.add(
+                        AudioSupport.TransitionGain(windowStart, windowEnd, incoming = false, curve = transition.curve),
+                    )
+                    audioGainsByClip.getOrPut(transition.toItemId) { ArrayList() }.add(
+                        AudioSupport.TransitionGain(windowStart, windowEnd, incoming = true, curve = transition.curve),
+                    )
+                } else {
+                    warnings.add("音频转场窗口无可用素材余量，将保持硬切：${transition.id}")
+                }
+            }
+        }
         var audioClipCount = 0
+        val splitAudioBuilders = ArrayList<Pair<EditedMediaItemSequence.Builder, Int>>()
         if (audioClips.isNotEmpty()) {
-            val audioSeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+            val audioSeqBuilder = if (useAudioTransitions) null else EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
             var audioCursorMs = 0
             for (clip in audioClips) {
                 val source = clip.objVal("source") ?: continue
@@ -308,24 +538,37 @@ object CompositionBuilder {
                     warnings.add("跳过音频：素材文件缺失 ${asset.strVal("name") ?: assetId}")
                     continue
                 }
+                val clipId = clip.strVal("id") ?: ""
                 val startMs = max(0, clip.intVal("timeline_start_ms") ?: 0)
                 val inMs = max(0, source.intVal("in_ms") ?: 0)
                 val outMs = source.intVal("out_ms") ?: inMs
                 val sourceDurationMs = max(1, outMs - inMs)
                 val speed = (clip.doubleVal("speed") ?: 1.0).takeIf { it > 0.0 } ?: 1.0
                 val itemDurationMs = max(1, SpeedCurveSupport.durationMs(inMs, outMs, speed, clip["speed_curve"]))
-                if (startMs > audioCursorMs) {
-                    audioSeqBuilder.addGap((startMs - audioCursorMs).toLong() * 1000L)
-                    audioCursorMs = startMs
-                } else if (startMs < audioCursorMs) {
-                    warnings.add("音频片段存在重叠，已顺延处理：${asset.strVal("name") ?: assetId}")
+                val handles = if (useAudioTransitions) audioHandles[clipId] else null
+                val leftHandle = handles?.leftMs ?: 0
+                val rightHandle = handles?.rightMs ?: 0
+                val placedStart = startMs - leftHandle
+                val extendedDurationMs = leftHandle + itemDurationMs + rightHandle
+                val sourceInEff = max(0, inMs - leftHandle)
+                val sourceOutEff = outMs + rightHandle
+                val sourceDurationEff = max(1, sourceOutEff - sourceInEff)
+                if (!useAudioTransitions) {
+                    if (startMs > audioCursorMs) {
+                        audioSeqBuilder!!.addGap((startMs - audioCursorMs).toLong() * 1000L)
+                        audioCursorMs = startMs
+                    } else if (startMs < audioCursorMs) {
+                        warnings.add("音频片段存在重叠，已顺延处理：${asset.strVal("name") ?: assetId}")
+                    }
                 }
                 val (volume, muted) = EditingDocuments.audioState(clip)
                 val envPoints = AudioSupport.envelopePointsFromItem(clip)
                 val effective = if (muted) 0.0 else volume
                 if (muted || (envPoints == null && effective <= 0.0001)) {
-                    audioSeqBuilder.addGap(itemDurationMs.toLong() * 1000L)
-                    audioCursorMs = max(audioCursorMs, startMs) + itemDurationMs
+                    if (!useAudioTransitions) {
+                        audioSeqBuilder!!.addGap(itemDurationMs.toLong() * 1000L)
+                        audioCursorMs = max(audioCursorMs, startMs) + itemDurationMs
+                    }
                     audioClipCount += 1
                     continue
                 }
@@ -333,13 +576,13 @@ object CompositionBuilder {
                     .setUri(Uri.fromFile(file))
                     .setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(inMs.toLong())
-                            .setEndPositionMs((inMs + sourceDurationMs).toLong())
+                            .setStartPositionMs(sourceInEff.toLong())
+                            .setEndPositionMs(sourceOutEff.toLong())
                             .build(),
                     )
                     .build()
                 val fullSourceMs = max(
-                    outMs,
+                    sourceOutEff,
                     asset.objVal("source")?.objVal("probe")?.intVal("duration_ms")
                         ?: asset.objVal("analysis")?.intVal("duration_ms")
                         ?: outMs,
@@ -347,19 +590,37 @@ object CompositionBuilder {
                 val builder = EditedMediaItem.Builder(item)
                     .setDurationUs(fullSourceMs.toLong() * 1000L)
                     .setRemoveVideo(true)
-                speedProviderFor(clip, speed, sourceDurationMs)?.let { builder.setSpeed(it) }
-                val processors = audioProcessorsFor(clip, itemDurationMs, effective, muted, allowEnvelope = true)
+                speedProviderFor(clip, speed, if (useAudioTransitions) sourceDurationEff else sourceDurationMs)?.let { builder.setSpeed(it) }
+                val processors = audioProcessorsFor(
+                    clip = clip,
+                    durationMs = itemDurationMs,
+                    volume = effective,
+                    muted = muted,
+                    allowEnvelope = true,
+                    placeMs = if (useAudioTransitions) placedStart.toDouble() else 0.0,
+                    itemStartMs = if (useAudioTransitions) startMs.toDouble() else 0.0,
+                    transitionGains = if (useAudioTransitions) audioGainsByClip[clipId] ?: emptyList() else emptyList(),
+                    resetLocalOnFlush = useAudioTransitions,
+                )
                 if (processors.isNotEmpty()) {
                     builder.setEffects(Effects(processors, emptyList()))
                 }
-                audioSeqBuilder.addItem(builder.build())
-                audioCursorMs = max(audioCursorMs, startMs) + itemDurationMs
+                if (useAudioTransitions) {
+                    val seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                    if (placedStart > 0) seq.addGap(placedStart.toLong() * 1000L)
+                    seq.addItem(builder.build())
+                    splitAudioBuilders.add(seq to (placedStart + extendedDurationMs))
+                    audioEndMs = max(audioEndMs, placedStart + extendedDurationMs)
+                } else {
+                    audioSeqBuilder!!.addItem(builder.build())
+                    audioCursorMs = max(audioCursorMs, startMs) + itemDurationMs
+                }
                 audioClipCount += 1
             }
-            if (audioClipCount > 0) {
+            if (audioClipCount > 0 && !useAudioTransitions) {
                 val total = max(cursorMs, audioCursorMs)
-                if (total > audioCursorMs) audioSeqBuilder.addGap((total - audioCursorMs).toLong() * 1000L)
-                audioSequence = audioSeqBuilder.build()
+                if (total > audioCursorMs) audioSeqBuilder!!.addGap((total - audioCursorMs).toLong() * 1000L)
+                audioSequence = audioSeqBuilder!!.build()
                 audioEndMs = total
             }
             if (bgmEnabled) {
@@ -382,7 +643,16 @@ object CompositionBuilder {
             seqBuilder.addGap((totalEndMs - cursorMs).toLong() * 1000L)
         }
         sequences.add(seqBuilder.build())
+        // Secondary video sequences sit beneath the primary V1 sequence and only carry transition
+        // overlap windows (leading gap + incoming clip); the primary fades out over them.
+        sequences.addAll(transitionSecondaryBuilders)
         audioSequence?.let { sequences.add(it) }
+        if (useAudioTransitions) {
+            for ((builder, endMs) in splitAudioBuilders) {
+                if (totalEndMs > endMs) builder.addGap((totalEndMs - endMs).toLong() * 1000L)
+                sequences.add(builder.build())
+            }
+        }
         legacyBgmSequence?.let { sequences.add(it) }
         val overlayEntries = collectTextEntries(doc)
         val videoEffects = ArrayList<Effect>()

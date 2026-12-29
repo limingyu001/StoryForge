@@ -50,7 +50,7 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
     private fun mutate(transform: (JsonObject) -> JsonObject) {
         val nowIso = TimeUtil.nowIso()
         val seq = requireSequence()
-        val next = transform(seq)
+        val next = TransitionSupport.reconcile(transform(seq))
         val bumped = next.withKeys(
             mapOf(
                 "revision" to JsonPrimitive(max(1, next.intVal("revision") ?: 1) + 1),
@@ -610,6 +610,7 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
         mutate { seq ->
             val tracks = tracksOf(seq)
             var handled = false
+            var splitRightId: String? = null
             for (ti in tracks.indices) {
                 val track = tracks[ti]
                 val items = (track.arrVal("items")?.mapNotNull { it as? JsonObject } ?: emptyList()).toMutableList()
@@ -665,6 +666,7 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                     )
                 }
                 val rightId = EditingIds.item()
+                splitRightId = rightId
                 var right = original.withKeys(
                     mapOf(
                         "id" to JsonPrimitive(rightId),
@@ -731,7 +733,16 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
                 break
             }
             if (!handled) fail("EDITING_ITEM_NOT_FOUND", "条目不存在：$itemId")
-            withTracks(seq, tracks)
+            val newRightId = splitRightId ?: itemId
+            val remapped = (seq.arrVal("transitions") ?: JsonArray(emptyList())).mapNotNull { element ->
+                val transition = element as? JsonObject ?: return@mapNotNull null
+                if (transition.strVal("from_item_id") == itemId) {
+                    transition.withText("from_item_id", newRightId)
+                } else {
+                    transition
+                }
+            }
+            withTracks(seq.withKey("transitions", JsonArray(remapped)), tracks)
         }
         return leftResult!!
     }
@@ -1145,6 +1156,195 @@ class WorkingTimeline(private val projectId: String, initial: JsonObject) {
     }
 
     /** Adds a P6 color filter to a clip as a static item.effects[] entry with catalog defaults. */
+    // --- P12 transitions ---------------------------------------------------------------------
+
+    private fun locateItem(tracks: List<JsonObject>, itemId: String): Pair<Int, JsonObject>? {
+        for ((index, track) in tracks.withIndex()) {
+            val item = (track.arrVal("items") ?: JsonArray(emptyList()))
+                .mapNotNull { it as? JsonObject }
+                .firstOrNull { it.strVal("id") == itemId }
+            if (item != null) return index to item
+        }
+        return null
+    }
+
+    private fun validateTransitionCandidate(
+        seq: JsonObject,
+        tracks: List<JsonObject>,
+        candidate: JsonObject,
+        ignoreId: String? = null,
+    ) {
+        val issues = ArrayList<String>(TransitionSupport.validateShape(candidate, "transition"))
+        val trackId = candidate.strVal("track_id") ?: ""
+        val track = tracks.firstOrNull { it.strVal("id") == trackId }
+        if (track == null) {
+            issues.add("转场引用的轨道不存在：$trackId")
+        }
+        val fromLocated = locateItem(tracks, candidate.strVal("from_item_id") ?: "")
+        val toLocated = locateItem(tracks, candidate.strVal("to_item_id") ?: "")
+        if (fromLocated == null || toLocated == null) {
+            issues.add("转场引用的片段不存在")
+        } else {
+            val fromTrack = tracks[fromLocated.first]
+            val toTrack = tracks[toLocated.first]
+            val from = fromLocated.second
+            val to = toLocated.second
+            if ((from.strVal("kind") ?: "clip") != "clip" || (to.strVal("kind") ?: "clip") != "clip") {
+                issues.add("转场两端必须是片段")
+            }
+            if (fromTrack.strVal("id") != toTrack.strVal("id") || fromTrack.strVal("id") != trackId) {
+                issues.add("转场两端必须在同一轨道")
+            }
+            val fromStart = from.intVal("timeline_start_ms") ?: 0
+            val fromDuration = EditingDocuments.itemDurationMs(from)
+            val fromEnd = fromStart + fromDuration
+            val toStart = to.intVal("timeline_start_ms") ?: 0
+            val toDuration = EditingDocuments.itemDurationMs(to)
+            if (fromEnd != toStart) issues.add("转场两端必须首尾相接")
+            val duration = candidate.intVal("duration_ms") ?: 0
+            if (duration > fromDuration || duration > toDuration) {
+                issues.add("转场时长不能超过相邻片段时长")
+            }
+            for (element in seq.arrVal("transitions") ?: JsonArray(emptyList())) {
+                val existing = element as? JsonObject ?: continue
+                if (existing.strVal("id") == ignoreId) continue
+                if (
+                    existing.strVal("from_item_id") == candidate.strVal("from_item_id") &&
+                    existing.strVal("to_item_id") == candidate.strVal("to_item_id")
+                ) {
+                    issues.add("同一对切点只能有一个转场")
+                    break
+                }
+            }
+        }
+        if (issues.isNotEmpty()) fail("EDITING_VALIDATION_FAILED", issues.joinToString("；").take(400))
+    }
+
+    fun addTransition(
+        fromItemId: String,
+        toItemId: String,
+        type: String? = null,
+        durationMs: Int? = null,
+        alignment: String? = null,
+        params: JsonObject? = null,
+        trackId: String? = null,
+        updatedBy: String = "user",
+    ): JsonObject {
+        val nowIso = TimeUtil.nowIso()
+        var created: JsonObject? = null
+        mutate { seq ->
+            val tracks = tracksOf(seq)
+            val fromLocated = locateItem(tracks, fromItemId) ?: fail("EDITING_ITEM_NOT_FOUND", "条目不存在：$fromItemId")
+            val toLocated = locateItem(tracks, toItemId) ?: fail("EDITING_ITEM_NOT_FOUND", "条目不存在：$toItemId")
+            if (fromLocated.first != toLocated.first) fail("EDITING_VALIDATION_FAILED", "转场两端必须在同一轨道")
+            val track = tracks[fromLocated.first]
+            if (track.strVal("id") != (trackId ?: track.strVal("id"))) {
+                fail("EDITING_VALIDATION_FAILED", "转场两端必须在同一轨道")
+            }
+            if (track.objVal("state")?.boolVal("locked") == true) fail("EDITING_TRACK_LOCKED", "轨道已锁定")
+            val trackType = track.strVal("type") ?: ""
+            val resolvedType = type ?: TransitionSupport.defaultTypeForTrack(trackType)
+            val spec = TransitionSupport.specFor(resolvedType)
+                ?: fail("EDITING_VALIDATION_FAILED", "不支持的转场类型：$resolvedType")
+            if (trackType !in spec.trackTypes) {
+                fail("EDITING_VALIDATION_FAILED", "转场 $resolvedType 不能用在 $trackType 轨")
+            }
+            val resolvedDuration = durationMs ?: spec.defaultDurationMs
+            val resolvedAlignment = alignment ?: spec.defaultAlignment
+            if (params != null) {
+                val paramIssues = ArrayList<String>()
+                TransitionSupport.validateShape(
+                    buildJsonObject {
+                        put("id", "trn_000000000000")
+                        put("track_id", track.strVal("id") ?: "")
+                        put("from_item_id", fromItemId)
+                        put("to_item_id", toItemId)
+                        put("type", resolvedType)
+                        put("duration_ms", resolvedDuration)
+                        put("alignment", resolvedAlignment)
+                        put("params", params)
+                        put("created_at", nowIso)
+                    },
+                    "transition",
+                ).forEach { issue -> if (issue.contains("params")) paramIssues.add(issue) }
+                if (paramIssues.isNotEmpty()) fail("EDITING_VALIDATION_FAILED", paramIssues.joinToString("；").take(400))
+            }
+            val candidate = buildJsonObject {
+                put("id", EditingIds.transition())
+                put("track_id", track.strVal("id") ?: "")
+                put("from_item_id", fromItemId)
+                put("to_item_id", toItemId)
+                put("type", resolvedType)
+                put("duration_ms", resolvedDuration)
+                put("alignment", resolvedAlignment)
+                put("params", TransitionSupport.normalizeParams(resolvedType, params))
+                put("created_at", nowIso)
+            }
+            validateTransitionCandidate(seq, tracks, candidate)
+            val list = (seq.arrVal("transitions") ?: JsonArray(emptyList())).toMutableList()
+            list.add(candidate)
+            created = candidate
+            seq.withKey("transitions", JsonArray(list))
+        }
+        return created!!
+    }
+
+    fun updateTransition(
+        transitionId: String,
+        type: String? = null,
+        durationMs: Int? = null,
+        alignment: String? = null,
+        params: JsonObject? = null,
+        updatedBy: String = "user",
+    ): JsonObject {
+        var updated: JsonObject? = null
+        mutate { seq ->
+            val tracks = tracksOf(seq)
+            val list = (seq.arrVal("transitions") ?: JsonArray(emptyList())).toMutableList()
+            val index = list.indexOfFirst { (it as? JsonObject)?.strVal("id") == transitionId }
+            if (index < 0) fail("EDITING_TRANSITION_NOT_FOUND", "转场不存在：$transitionId")
+            val existing = list[index] as JsonObject
+            val track = tracks.firstOrNull { it.strVal("id") == existing.strVal("track_id") }
+            if (track?.objVal("state")?.boolVal("locked") == true) fail("EDITING_TRACK_LOCKED", "轨道已锁定")
+            val resolvedType = type ?: existing.strVal("type") ?: ""
+            val spec = TransitionSupport.specFor(resolvedType)
+                ?: fail("EDITING_VALIDATION_FAILED", "不支持的转场类型：$resolvedType")
+            val resolvedDuration = durationMs ?: existing.intVal("duration_ms") ?: spec.defaultDurationMs
+            val resolvedAlignment = alignment ?: existing.strVal("alignment") ?: spec.defaultAlignment
+            val existingParams = existing.objVal("params") ?: JsonObject(emptyMap())
+            val rawParams = when {
+                params != null -> params
+                type != null && type != existing.strVal("type") -> JsonObject(emptyMap())
+                else -> existingParams
+            }
+            val candidate = existing.withKeys(
+                mapOf(
+                    "type" to JsonPrimitive(resolvedType),
+                    "duration_ms" to JsonPrimitive(resolvedDuration),
+                    "alignment" to JsonPrimitive(resolvedAlignment),
+                    "params" to TransitionSupport.normalizeParams(resolvedType, rawParams),
+                ),
+            )
+            validateTransitionCandidate(seq, tracks, candidate, ignoreId = transitionId)
+            list[index] = candidate
+            updated = candidate
+            seq.withKey("transitions", JsonArray(list))
+        }
+        return updated!!
+    }
+
+    fun removeTransition(transitionId: String): JsonObject {
+        var removed: JsonObject? = null
+        mutate { seq ->
+            val list = (seq.arrVal("transitions") ?: JsonArray(emptyList())).toMutableList()
+            val index = list.indexOfFirst { (it as? JsonObject)?.strVal("id") == transitionId }
+            if (index < 0) fail("EDITING_TRANSITION_NOT_FOUND", "转场不存在：$transitionId")
+            removed = list.removeAt(index) as JsonObject
+            seq.withKey("transitions", JsonArray(list))
+        }
+        return removed!!
+    }
+
     fun addFilter(itemId: String, type: String, updatedBy: String = "user"): JsonObject {
         val spec = FilterCatalog.colorFilter(type)
             ?: fail("EDITING_FILTER_UNSUPPORTED", "不支持的滤镜：$type")
