@@ -59,6 +59,7 @@ class SpaceRenderer(
     private var cache: MediaTextureCache? = null
     private var overlayLayer: OverlayLayer? = null
     private var videoBridge: VideoTextureBridge? = null
+    private var glView: GLSurfaceView? = null
 
     @Volatile
     private var pendingRecenter = false
@@ -120,6 +121,30 @@ class SpaceRenderer(
         gaze.setWall(wallRects, pageIndices, pageIndex, pageCount)
     }
 
+    /** 绑定 GLSurfaceView，用于把延迟删除旧 OES 纹理的任务投递回 GL 线程。 */
+    fun attachGlView(view: GLSurfaceView) {
+        glView = view
+    }
+
+    /** Activity 销毁时在 GL 线程释放纹理桥与各图层 GL 资源（播放器由 Activity 先释放）。 */
+    fun release() {
+        currentHeroIsVideo = false
+        videoBridge?.release()
+        videoBridge = null
+        cache?.releaseGl()
+        cache = null
+        overlayLayer?.release()
+        overlayLayer = null
+        mediaLayer = null
+        envLayer?.release()
+        envLayer = null
+        atmosphere?.release()
+        atmosphere = null
+        res?.release()
+        res = null
+        glView = null
+    }
+
     /** 音量键长按：回正（同时在舞台态先返回墙面）。 */
     fun requestRecenter() {
         pendingRecenter = true
@@ -165,7 +190,8 @@ class SpaceRenderer(
 
     private fun layoutPage(indices: List<Int>): List<PhotoRect> {
         if (indices.isEmpty()) return emptyList()
-        return WallLayout.layoutSingleWall(indices.map { aspects[it] })
+        val raw = WallLayout.layoutSingleWall(indices.map { aspects[it] })
+        return WallLayout.limitCardSize(raw, RoomSpec.WALL_CARD_MAX_WIDTH, RoomSpec.WALL_CARD_MAX_HEIGHT)
     }
 
     private fun applyPage(newIndex: Int) {
@@ -209,7 +235,10 @@ class SpaceRenderer(
             it.onSurfaceCreated()
         }
         overlayLayer = OverlayLayer(r).also { it.onSurfaceCreated() }
-        videoBridge = VideoTextureBridge(videoPlayer).also { it.onSurfaceCreated() }
+        // EGL 上下文重建：旧纹理桥只做 Java 侧释放，旧 GL 纹理 id 随旧上下文失效。
+        videoBridge?.releaseForContextLoss()
+        videoBridge = VideoTextureBridge(videoPlayer) { block -> glView?.queueEvent(block) }
+            .also { it.onSurfaceCreated() }
         GlUtil.requireNoError("SpaceRenderer.onSurfaceCreated")
     }
 
@@ -562,8 +591,9 @@ class SpaceRenderer(
         val item = media.getOrNull(index)
         if (item != null && item.fileType == "video" && item.sourcePath.isNotBlank()) {
             currentHeroIsVideo = true
-            videoBridge?.clearFrame()
-            videoPlayer?.playMedia(item.sourcePath)
+            // 每次视频会话都换全新 SurfaceTexture/Surface，并把旧会话的释放排在旧播放器释放之后。
+            val handoff = videoBridge?.beginNewVideo()
+            videoPlayer?.playMedia(item.sourcePath, handoff)
             Log.d(TAG, "hero video start key=" + item.key + " file=" + item.fileName)
         } else {
             stopHeroVideo()
@@ -735,7 +765,7 @@ class SpaceRenderer(
         val cal = calibration
         val fovYRad = Math.toRadians(cal.fovYDeg.toDouble()).toFloat()
         val aspect = viewportW.toFloat() / viewportH.toFloat()
-        // 竖持单屏时保持约 72° 水平视野，避免只能看到素材墙中间两三张卡
+        // 竖持单屏时保持约 76° 水平视野，避免只能看到素材墙中间两三张卡并容纳右侧分析牌预留区
         val tanHalf = if (aspect < 1f) {
             max(tan(fovYRad * 0.5f), HANDHELD_MIN_TAN_HALF_X / aspect)
         } else {
@@ -879,8 +909,8 @@ class SpaceRenderer(
         private const val EXIT_FADE_MS = 360f
         private const val DRAG_SENS = 0.0032f
         private const val MAX_PITCH = 1.15f
-        /** 手持竖屏最小水平半视场：约 72° 水平视场（tan 36°）。 */
-        private const val HANDHELD_MIN_TAN_HALF_X = 0.7265f
+        /** 手持竖屏最小水平半视场：约 76° 水平视场（tan 38°）。 */
+        private const val HANDHELD_MIN_TAN_HALF_X = 0.7813f
 
         private fun buildPeers(media: List<SpaceMedia>): List<List<Int>> {
             val byProject = HashMap<String, MutableList<Int>>()

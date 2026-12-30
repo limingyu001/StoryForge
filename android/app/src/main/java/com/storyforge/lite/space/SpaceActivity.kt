@@ -136,6 +136,7 @@ class SpaceActivity : Activity() {
             isFocusable = true
             requestFocus()
         }
+        spaceRenderer.attachGlView(view)
         if (mode == SpaceMode.HANDHELD) {
             installDragToLook(view)
         }
@@ -183,6 +184,11 @@ class SpaceActivity : Activity() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    val upDx = event.x - lastX
+                    val upDy = event.y - lastY
+                    if (moved || abs(upDx) + abs(upDy) > 3f) {
+                        renderer?.addLookDelta(upDx, upDy)
+                    }
                     if (!moved && event.eventTime - downTime < 350L) {
                         renderer?.requestTap()
                     }
@@ -229,9 +235,14 @@ class SpaceActivity : Activity() {
 
     override fun onDestroy() {
         cancelVolumeLongPress()
-        videoPlayer.release()
+        val currentView = glView
+        val currentRenderer = renderer
         renderer = null
         glView = null
+        videoPlayer.release()
+        if (currentView != null && currentRenderer != null) {
+            runCatching { currentView.queueEvent { currentRenderer.release() } }
+        }
         super.onDestroy()
     }
 

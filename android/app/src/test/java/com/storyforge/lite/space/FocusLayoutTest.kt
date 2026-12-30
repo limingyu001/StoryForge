@@ -117,15 +117,29 @@ class FocusLayoutTest {
     }
 
     @Test
-    fun orbitTiles_ring0StaysClearOfHoloPanelSector() {
-        val aspects = List(40) { 1f }
-        val tiles = FocusLayout.orbitTiles(aspects, 0)
-        val holoLeft = FocusLayout.HOLO_CENTER_U - FocusLayout.HOLO_WIDTH / 2f
-        val maxAllowedU = FocusLayout.RING_RX[0] *
-            kotlin.math.cos(Math.toRadians(FocusLayout.INNER_ARC_START_DEG.toDouble())).toFloat()
-        for (t in tiles.filter { it.ring == 0 }) {
-            assertTrue("ring0 tile should stay left of holo panel: u=" + t.u, t.u + t.width * 0.5f <= holoLeft + eps)
-            assertTrue("ring0 tile within inner arc sector: u=" + t.u, t.u <= maxAllowedU + eps)
+    fun orbitTiles_allRingsStayClearOfAnalysisZoneAndInsideView() {
+        val zoneLeft = FocusLayout.ANALYSIS_ZONE_U - FocusLayout.ANALYSIS_ZONE_HALF_W
+        val maxHalfHorizontalTan = 0.7813f // 手持竖屏约 38° 水平半视场
+        val maxVerticalDeg = 37.5f
+        for (n in listOf(1, 2, 3, 5, 10, 15, 16, 17, 24, 31, 40, 41, 47)) {
+            val aspects = List(n + 1) { i ->
+                when (i % 3) {
+                    0 -> 9f / 16f
+                    1 -> 16f / 9f
+                    else -> 1f
+                }
+            }
+            val tiles = FocusLayout.orbitTiles(aspects, 0)
+            assertEquals(n, tiles.size)
+            for (t in tiles) {
+                val rightEdge = t.u + t.width * 0.5f
+                assertTrue("tile crosses analysis reserved zone for N=" + n + ": right=" + rightEdge + " zoneLeft=" + zoneLeft, rightEdge <= zoneLeft - 0.01f)
+                val lateral = abs(t.u) + t.width * 0.5f
+                assertTrue("tile lateral angle out of handheld FOV for N=" + n, atan((lateral / FocusLayout.STAGE_DISTANCE).toDouble()) <= atan(maxHalfHorizontalTan.toDouble()))
+                val vertical = abs(t.v) + t.height * 0.5f
+                val verticalDeg = Math.toDegrees(atan((vertical / FocusLayout.STAGE_DISTANCE).toDouble()).toDouble()).toFloat()
+                assertTrue("tile vertical angle " + verticalDeg + " out of FOV for N=" + n, verticalDeg < maxVerticalDeg)
+            }
         }
     }
 
@@ -150,68 +164,95 @@ class FocusLayoutTest {
     }
 
     @Test
-    fun stageGeometry_holoPanelAndBackButtonClearOfHeroAndRings() {
-        // 全息面板在英雄照片右侧，与最大英雄宽度留有空隙
-        val holoLeft = FocusLayout.HOLO_CENTER_U - FocusLayout.HOLO_WIDTH / 2f
-        assertTrue(holoLeft > FocusLayout.HERO_MAX_WIDTH / 2f + 0.04f)
-        // 返回按钮在英雄照片下方
+    fun stageGeometry_heroOrbitButtonsAndAnalysisZoneDoNotOverlap() {
+        val heroHalfW = FocusLayout.HERO_MAX_WIDTH / 2f
+        val heroHalfH = FocusLayout.HERO_MAX_HEIGHT / 2f
+        val heroTop = FocusLayout.HERO_CENTER_UP + heroHalfH
+        val heroBottom = FocusLayout.HERO_CENTER_UP - heroHalfH
+        val zoneLeft = FocusLayout.ANALYSIS_ZONE_U - FocusLayout.ANALYSIS_ZONE_HALF_W
+        // 英雄大屏不进入右侧分析牌预留区
+        assertTrue("hero should clear analysis zone", heroHalfW < zoneLeft - 0.04f)
+        // 内圈缩略图内缘在英雄四周之外
+        val innerTopInner = FocusLayout.RING_RY[0] - FocusLayout.RING_MAX_TILE[0] / 2f
+        val innerBottomInner = -FocusLayout.RING_RY[0] + FocusLayout.RING_MAX_TILE[0] / 2f
+        val innerLeftInner = -FocusLayout.RING_RX[0] + FocusLayout.RING_MAX_TILE[0] / 2f
+        assertTrue("inner ring top should clear hero top", innerTopInner > heroTop + 0.02f)
+        assertTrue("inner ring bottom should clear hero bottom", innerBottomInner < heroBottom - 0.02f)
+        assertTrue("inner ring left should clear hero left", innerLeftInner < -heroHalfW - 0.02f)
+        // 按钮牌在英雄与全部轨道下方
         val backTop = FocusLayout.BACK_CENTER_V + FocusLayout.BACK_BUTTON_HEIGHT / 2f
-        assertTrue(backTop < -FocusLayout.HERO_MAX_HEIGHT / 2f - 0.15f)
-        // 内圈最大缩略图的下缘仍在返回按钮上方
-        val innerRingBottom = -FocusLayout.RING_RY[0] - FocusLayout.RING_MAX_TILE[0] / 2f
-        assertTrue(innerRingBottom > backTop)
-        // 三条轨道按半径递增且向墙内错开
+        assertTrue("buttons should clear hero bottom", backTop < heroBottom - 0.1f)
+        for (ring in 0..2) {
+            val ringBottom = -FocusLayout.RING_RY[ring] - FocusLayout.RING_MAX_TILE[ring] / 2f
+            assertTrue("ring " + ring + " bottom should clear buttons", backTop < ringBottom - 0.02f)
+        }
+        // 三条轨道半径递增且向墙内错开
         for (i in 1 until 3) {
             assertTrue(FocusLayout.RING_RX[i] > FocusLayout.RING_RX[i - 1])
             assertTrue(FocusLayout.RING_RY[i] > FocusLayout.RING_RY[i - 1])
             assertTrue(FocusLayout.RING_DEPTH[i] > FocusLayout.RING_DEPTH[i - 1])
         }
-        // 整个展台（最外圈 + 全息面板 + 返回按钮）都在舒适视野内（最小垂直半视场 37.5°）
-        val maxHalfFov = 37.5f
-        val outerRight = FocusLayout.RING_RX[2] + FocusLayout.RING_MAX_TILE[2] / 2f
-        val holoRight = FocusLayout.HOLO_CENTER_U + FocusLayout.HOLO_WIDTH / 2f
-        val outerTop = FocusLayout.RING_RY[2] + FocusLayout.RING_MAX_TILE[2] / 2f
-        val backBottom = abs(FocusLayout.BACK_CENTER_V) + FocusLayout.BACK_BUTTON_HEIGHT / 2f
-        for ((label, lateral, vertical) in listOf(
-            Triple("ring-right", outerRight, 0f),
-            Triple("holo-right", holoRight, 0f),
-            Triple("ring-top", 0f, outerTop),
-            Triple("back-bottom", 0f, backBottom)
-        )) {
-            val angle = Math.toDegrees(atan(hypot(lateral.toDouble(), vertical.toDouble()) / FocusLayout.STAGE_DISTANCE).toDouble()).toFloat()
-            assertTrue(label + " angle " + angle + " should stay inside half FOV", angle < maxHalfFov)
+        // 所有环绕轨道（260° 弧端点最大 u）都在分析牌预留区左侧
+        val cosStart = kotlin.math.cos(Math.toRadians(FocusLayout.INNER_ARC_START_DEG.toDouble())).toFloat()
+        for (ring in 0..2) {
+            val ringRight = FocusLayout.RING_RX[ring] * cosStart + FocusLayout.RING_MAX_TILE[ring] / 2f
+            assertTrue("ring " + ring + " right edge " + ringRight + " should clear analysis zone " + zoneLeft, ringRight < zoneLeft - 0.02f)
         }
+        // 整个展台（英雄、轨道、按钮、分析牌预留区）不超出头显/手持的最小视野
+        val maxHorizontalDeg = 38f
+        val maxVerticalDeg = 37.5f
+        val analysisRight = FocusLayout.ANALYSIS_ZONE_U + FocusLayout.ANALYSIS_ZONE_HALF_W
+        val maxLateral = maxOf(
+            FocusLayout.RING_RX[2] + FocusLayout.RING_MAX_TILE[2] / 2f,
+            heroHalfW,
+            analysisRight,
+            FocusLayout.BACK_BUTTON_CENTER_U * -1f + FocusLayout.BACK_BUTTON_WIDTH / 2f
+        )
+        val lateralDeg = Math.toDegrees(atan((maxLateral / FocusLayout.STAGE_DISTANCE).toDouble()).toDouble()).toFloat()
+        assertTrue("lateral angle " + lateralDeg + " should stay inside " + maxHorizontalDeg, lateralDeg < maxHorizontalDeg)
+        val maxVertical = maxOf(
+            FocusLayout.RING_RY[2] + FocusLayout.RING_MAX_TILE[2] / 2f,
+            heroTop,
+            abs(FocusLayout.BACK_CENTER_V) + FocusLayout.BACK_BUTTON_HEIGHT / 2f,
+            abs(FocusLayout.ANALYSIS_ZONE_V) + FocusLayout.ANALYSIS_ZONE_HALF_H
+        )
+        val verticalDeg = Math.toDegrees(atan((maxVertical / FocusLayout.STAGE_DISTANCE).toDouble()).toDouble()).toFloat()
+        assertTrue("vertical angle " + verticalDeg + " should stay inside " + maxVerticalDeg, verticalDeg < maxVerticalDeg)
     }
 
     @Test
-    fun holoLockPanels_areMirroredSideHuds_withLargeAreaClearingHero() {
-        // 左右镜像头锁定 HUD：固定距离 1.50m、左右各偏 0.675m、上移 0.017m，半宽高 0.225×0.28125m（宽高比 0.8）
-        assertEquals(1.50f, FocusLayout.HOLO_LOCK_DISTANCE, eps)
-        assertEquals(-FocusLayout.HOLO_LOCK_U, FocusLayout.HOLO_LOCK_LEFT_U, eps)
-        assertEquals(FocusLayout.HOLO_LOCK_U, FocusLayout.HOLO_LOCK_RIGHT_U, eps)
-        assertTrue(FocusLayout.HOLO_LOCK_U > FocusLayout.HOLO_LOCK_HALF_W) // 两块面板都在中线两侧，不跨过视野中心
-        assertEquals(0.8f, FocusLayout.HOLO_LOCK_HALF_W / FocusLayout.HOLO_LOCK_HALF_H, 0.002f) // 640:800 设计比例
-        // 面板内缘在英雄照片左右两缘之外并留出间距（正对展台时不遮挡英雄照片）
-        val inner = FocusLayout.HOLO_LOCK_U - FocusLayout.HOLO_LOCK_HALF_W
-        val outer = FocusLayout.HOLO_LOCK_U + FocusLayout.HOLO_LOCK_HALF_W
-        val heroHalfAtHudDistance = (FocusLayout.HERO_MAX_WIDTH / 2f) * (FocusLayout.HOLO_LOCK_DISTANCE / FocusLayout.STAGE_DISTANCE)
-        assertTrue("hud inner " + inner + " should clear hero half " + heroHalfAtHudDistance, inner > heroHalfAtHudDistance + 0.03f)
-        // 内缘约 16.7°、外缘约 31.0°，仍在 37.5° 最小半视场内；外上角（最远角）也在 37.5° 内
-        val d = FocusLayout.HOLO_LOCK_DISTANCE
-        val innerDeg = Math.toDegrees(atan((inner / d).toDouble()).toDouble()).toFloat()
-        val outerDeg = Math.toDegrees(atan((outer / d).toDouble()).toDouble()).toFloat()
-        val topDeg = Math.toDegrees(atan(((FocusLayout.HOLO_LOCK_V + FocusLayout.HOLO_LOCK_HALF_H) / d).toDouble()).toDouble()).toFloat()
-        val cornerDeg = Math.toDegrees(
-            atan(hypot((outer / d).toDouble(), ((FocusLayout.HOLO_LOCK_V + FocusLayout.HOLO_LOCK_HALF_H) / d).toDouble())).toDouble()
-        ).toFloat()
-        assertTrue("hud inner angle " + innerDeg, innerDeg > 16f)
-        assertTrue("hud outer angle " + outerDeg, outerDeg < 32f)
-        assertTrue("hud top angle " + topDeg, topDeg < 12f)
-        assertTrue("holo HUD outer corner angle " + cornerDeg, cornerDeg < 37.5f)
-        // 左右两块面板总宽 0.90m（单块 0.45m×0.5625m），显示面积约为旧单栏 0.414m×0.544m 的 2.25 倍
-        val totalArea = 2f * (2f * FocusLayout.HOLO_LOCK_HALF_W) * (2f * FocusLayout.HOLO_LOCK_HALF_H)
-        val oldLockArea = 0.414f * 0.544f
-        assertTrue("two-panel area " + totalArea, totalArea > oldLockArea * 2.2f)
+    fun heroIsClearlyLargerThanCappedWallCardOnScreen() {
+        val wallDist = RoomSpec.WALL_HALF - RoomSpec.CARD_OFFSET
+        val heroDist = FocusLayout.STAGE_DISTANCE
+        fun angularDeg(size: Float, dist: Float): Float =
+            (2.0 * Math.toDegrees(atan((size * 0.5 / dist).toDouble()))).toFloat()
+        // 横屏 16:9：稀疏页墙面卡片会被限制到 1.60m 宽 @2.46m，中央大屏 1.42m @1.55m 视角明显更大
+        val wallLand = WallLayout.limitCardSize(
+            WallLayout.layoutSingleWall(listOf(16f / 9f)),
+            RoomSpec.WALL_CARD_MAX_WIDTH, RoomSpec.WALL_CARD_MAX_HEIGHT,
+        ).single()
+        assertTrue(wallLand.width <= RoomSpec.WALL_CARD_MAX_WIDTH + eps)
+        assertTrue(wallLand.height <= RoomSpec.WALL_CARD_MAX_HEIGHT + eps)
+        val heroLand = FocusLayout.heroSize(16f / 9f)
+        val heroLandDeg = angularDeg(heroLand[0], heroDist)
+        val wallLandDeg = angularDeg(wallLand.width, wallDist)
+        assertTrue("hero landscape $heroLandDeg° should clearly exceed wall $wallLandDeg°", heroLandDeg > wallLandDeg + 8f)
+        // 竖屏 9:16：墙面上限 1.20m 高 @2.46m，中央大屏 1.26m 高 @1.55m 视角明显更大
+        val wallPort = WallLayout.limitCardSize(
+            WallLayout.layoutSingleWall(listOf(9f / 16f)),
+            RoomSpec.WALL_CARD_MAX_WIDTH, RoomSpec.WALL_CARD_MAX_HEIGHT,
+        ).single()
+        val heroPort = FocusLayout.heroSize(9f / 16f)
+        val heroPortDeg = angularDeg(heroPort[1], heroDist)
+        val wallPortDeg = angularDeg(wallPort.height, wallDist)
+        assertTrue("hero portrait $heroPortDeg° should clearly exceed wall $wallPortDeg°", heroPortDeg > wallPortDeg + 10f)
+        // 12 项满页卡片不会被上限误缩
+        val wallPage = WallLayout.limitCardSize(
+            WallLayout.layoutSingleWall(List(12) { 16f / 9f }),
+            RoomSpec.WALL_CARD_MAX_WIDTH, RoomSpec.WALL_CARD_MAX_HEIGHT,
+        )
+        assertEquals(12, wallPage.size)
+        assertTrue(wallPage.all { it.width < 1.5f && it.height < 1f })
     }
 
     @Test

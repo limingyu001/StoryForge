@@ -5,17 +5,20 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Surface
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
 
 /**
  * 视频外部纹理桥（只在 GL 线程调用公开方法）：
- * 把 ExoPlayer 输出到 SurfaceTexture 的 OES 帧每帧拷进一张 1024×1024 2D FBO 纹理，
- * 供现有 photoProgram（2D 纹理 + 翻 V 采样）直接绘制到中央大屏。
+ * - 每个视频会话创建全新的 OES 纹理 + SurfaceTexture + Surface（由 SpaceVideoPlayer 在新播放器接管前释放旧会话），
+ *   旧 OES 纹理在旧 SurfaceTexture 释放后通过 GL 事件队列删除，避免连续切换时旧缓冲/旧纹理残留；
+ * - 把 ExoPlayer 输出到 SurfaceTexture 的 OES 帧每帧拷进一张 1024×1024 2D FBO 纹理，
+ *   供现有 photoProgram（2D 纹理 + 翻 V 采样）直接绘制到中央大屏。
  */
-class VideoTextureBridge(private val videoPlayer: SpaceVideoPlayer?) {
+class VideoTextureBridge(
+    private val videoPlayer: SpaceVideoPlayer?,
+    private val postGl: ((() -> Unit) -> Unit)? = null,
+) {
     private var oesTex = 0
     private var surfaceTexture: SurfaceTexture? = null
     private var surface: Surface? = null
@@ -23,44 +26,43 @@ class VideoTextureBridge(private val videoPlayer: SpaceVideoPlayer?) {
     private var fboTex = 0
     private var program = 0
     private var texMatrixLoc = -1
-    private val quad = QuadVao()
+    private var texUniformLoc = -1
+    private var quad = QuadVao()
     private val texMatrix = FloatArray(16)
     private val stMatrixScratch = FloatArray(16)
 
     @Volatile
     private var frameAvailable = false
     private var glReady = false
+    private var glSession = 0
+    private var framesInSession = 0
 
     var hasFrame: Boolean = false
         private set
 
     fun onSurfaceCreated() {
-        releaseGl()
-        val ids = IntArray(1)
-        GLES30.glGenTextures(1, ids, 0)
-        oesTex = ids[0]
-        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
-        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+        // EGL 上下文可能已重建：旧 GL 纹理 id 不可再删除，只释放旧 Java SurfaceTexture/Surface 并摘除播放器。
+        releaseCurrentSurfaceOnly()
+        glSession++
+        program = 0
+        fboId = 0
+        fboTex = 0
+        oesTex = 0
+        quad = QuadVao()
+        framesInSession = 0
 
-        val oldSt = surfaceTexture
-        val oldSurface = surface
-        val st = SurfaceTexture(oesTex)
+        val newOes = createOesTexture()
+        oesTex = newOes
+        val st = SurfaceTexture(newOes)
         st.setOnFrameAvailableListener { frameAvailable = true }
-        surfaceTexture = st
         val s = Surface(st)
+        surfaceTexture = st
         surface = s
+        frameAvailable = false
+        hasFrame = false
         videoPlayer?.setSurface(s)
-        if (oldSurface != null || oldSt != null) {
-            Handler(Looper.getMainLooper()).post {
-                runCatching { oldSurface?.release() }
-                runCatching { oldSt?.release() }
-            }
-        }
 
+        val ids = IntArray(1)
         GLES30.glGenFramebuffers(1, ids, 0)
         fboId = ids[0]
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
@@ -83,10 +85,68 @@ class VideoTextureBridge(private val videoPlayer: SpaceVideoPlayer?) {
 
         program = GlUtil.createProgram(OES_VS, OES_FS)
         texMatrixLoc = GLES30.glGetUniformLocation(program, "uTexMatrix")
+        texUniformLoc = GLES30.glGetUniformLocation(program, "uTex")
         quad.create()
         glReady = true
+        Log.d(TAG, "onSurfaceCreated session=" + glSession + " oes=" + newOes)
+    }
+
+    private fun createOesTexture(): Int {
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, ids[0])
+        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+        return ids[0]
+    }
+
+    /**
+     * 新视频会话：创建新的 OES 纹理、SurfaceTexture 与 Surface；旧会话在 [VideoSurfaceHandoff] 中交还主线程，
+     * 等旧播放器释放后再释放旧 SurfaceTexture/Surface，并在 GL 线程删除旧 OES 纹理。
+     */
+    fun beginNewVideo(): VideoSurfaceHandoff? {
+        if (!glReady) return null
+        val oldSt = surfaceTexture
+        val oldSurface = surface
+        val oldOes = oesTex
+        oldSt?.setOnFrameAvailableListener(null)
+
+        val newOes = createOesTexture()
+        val st = SurfaceTexture(newOes)
+        st.setOnFrameAvailableListener { frameAvailable = true }
+        val s = Surface(st)
+        oesTex = newOes
+        surfaceTexture = st
+        surface = s
         frameAvailable = false
         hasFrame = false
+        framesInSession = 0
+        val sess = glSession
+        Log.d(TAG, "beginNewVideo oes=" + newOes + " oldOes=" + oldOes + " session=" + glSession)
+        return VideoSurfaceHandoff(
+            newSurface = s,
+            releasePrevious = {
+                runCatching { oldSurface?.release() }
+                runCatching { oldSt?.release() }
+            },
+            onPreviousReleased = {
+                if (oldOes != 0) {
+                    val delete = {
+                        if (sess == glSession) {
+                            runCatching { GlUtil.deleteTexture(oldOes) }
+                        }
+                    }
+                    if (postGl != null) {
+                        runCatching { postGl(delete) }
+                    } else {
+                        delete()
+                    }
+                }
+            },
+        )
     }
 
     /** 每帧调用：有新帧则更新外部纹理并拷入 FBO；返回当前是否有可用视频帧。 */
@@ -97,12 +157,15 @@ class VideoTextureBridge(private val videoPlayer: SpaceVideoPlayer?) {
             try {
                 st.updateTexImage()
                 st.getTransformMatrix(stMatrixScratch)
-                java.lang.System.arraycopy(stMatrixScratch, 0, texMatrix, 0, 16)
+                System.arraycopy(stMatrixScratch, 0, texMatrix, 0, 16)
                 frameAvailable = false
                 blit()
                 hasFrame = true
-            } catch (_: Exception) {
+                if (framesInSession == 0) Log.d(TAG, "firstGlFrame oes=" + oesTex)
+                framesInSession++
+            } catch (t: Throwable) {
                 frameAvailable = false
+                Log.w(TAG, "updateFrame failed", t)
             }
         }
         return hasFrame
@@ -119,7 +182,7 @@ class VideoTextureBridge(private val videoPlayer: SpaceVideoPlayer?) {
         GLES30.glUseProgram(program)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uTex"), 0)
+        GLES30.glUniform1i(texUniformLoc, 0)
         GLES30.glUniformMatrix4fv(texMatrixLoc, 1, false, texMatrix, 0)
         quad.draw()
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
@@ -130,12 +193,38 @@ class VideoTextureBridge(private val videoPlayer: SpaceVideoPlayer?) {
     fun clearFrame() {
         hasFrame = false
         frameAvailable = false
+        framesInSession = 0
     }
 
     fun frameTextureId(): Int = if (hasFrame) fboTex else 0
 
-    private fun releaseGl() {
+    /** 摘除当前 SurfaceTexture/Surface（先让播放器 detach，再在主线程释放），不触碰 GL 资源。 */
+    private fun releaseCurrentSurfaceOnly() {
         glReady = false
+        hasFrame = false
+        frameAvailable = false
+        framesInSession = 0
+        val oldSt = surfaceTexture
+        val oldSurface = surface
+        surfaceTexture = null
+        surface = null
+        oldSt?.setOnFrameAvailableListener(null)
+        if (oldSt != null || oldSurface != null) {
+            videoPlayer?.setSurface(null)
+            Handler(Looper.getMainLooper()).post {
+                runCatching { oldSurface?.release() }
+                runCatching { oldSt?.release() }
+            }
+        }
+    }
+
+    /** EGL 上下文重建：旧 GL 纹理 id 已失效，只做 Java 侧清理。 */
+    fun releaseForContextLoss() {
+        releaseCurrentSurfaceOnly()
+    }
+
+    private fun releaseGl() {
+        releaseCurrentSurfaceOnly()
         if (program != 0) {
             GLES30.glDeleteProgram(program)
             program = 0
@@ -153,19 +242,8 @@ class VideoTextureBridge(private val videoPlayer: SpaceVideoPlayer?) {
             oesTex = 0
         }
         quad.release()
-        hasFrame = false
-        frameAvailable = false
-        val oldSt = surfaceTexture
-        val oldSurface = surface
-        surfaceTexture = null
-        surface = null
-        videoPlayer?.setSurface(null)
-        if (oldSurface != null || oldSt != null) {
-            Handler(Looper.getMainLooper()).post {
-                runCatching { oldSurface?.release() }
-                runCatching { oldSt?.release() }
-            }
-        }
+        glReady = false
+        Log.d(TAG, "releaseGl session=" + glSession)
     }
 
     fun release() {
@@ -173,6 +251,7 @@ class VideoTextureBridge(private val videoPlayer: SpaceVideoPlayer?) {
     }
 
     companion object {
+        private const val TAG = "VideoTextureBridge"
         private const val FBO_SIZE = 1024
 
         private const val OES_VS = """#version 300 es

@@ -23,48 +23,29 @@ data class OrbitTile(
 )
 
 /**
- * 注视选中照片后的“全息展台”布局（纯 Kotlin，可 JVM 单测）：
- * - 英雄照片居中放大（最大 0.94m × 0.64m）；
- * - 其余照片缩小后按 1–3 条椭圆轨道环绕在英雄照片周围；
- *   内圈只铺在左侧 260° 圆弧（v1.2 为右侧展台空间面板预留，保留以错开内外圈起始角），外两圈 360° 并交错起始角；
- * - 全息信息显示为左右两块镜像的头锁定 HUD（[HOLO_LOCK_LEFT_U] / [HOLO_LOCK_RIGHT_U]），
- *   固定在视角两侧、始终面向观察者、无透视倾斜：左栏显示档案标题与示例文本，右栏显示分辨率/画幅/序号，
- *   单块面板比旧单栏更宽且每栏内容更少，可以用更大字号排布；
- * - 返回按钮位于下方（v = -0.62m）。
- *
- * 展台平面放在触发时视线前 [STAGE_DISTANCE] 米，并整体上移 [HERO_CENTER_UP]，
- * 因此英雄照片中心 = forward * STAGE_DISTANCE + up * HERO_CENTER_UP。
- * 进入/退出展台时，每张照片从墙面矩形位置平滑插值到展台目标（英雄居中、其余入轨），
- * 使用 [morphProgress] 与 [orbitDelay] 实现错峰自然过渡。
+ * 中央大屏与舞台布局（纯 Kotlin，可 JVM 单测）：
+ * - 英雄素材居中放大（最大 1.42m × 1.26m，展台距离 1.55m；横屏 16:9 约 49° 宽、竖屏 9:16 约 44° 高，
+ *   相对墙面卡片上限 1.60m × 1.20m @ 2.46m 明显更大）；
+ * - 其余素材按 1–3 条椭圆轨道环绕，三条轨道都只铺在左侧 260° 圆弧（50°..310°），
+ *   右侧留出分析牌预留区 [ANALYSIS_ZONE_*]，所有轨道、按钮牌与英雄大屏均不得遮挡；
+ * - 返回素材墙 / 播放暂停按钮牌并排在英雄下方（v = -1.02m），位于全部轨道下方；
+ * - 舞台平面放在触发时视线前 [STAGE_DISTANCE] 米并上移 [HERO_CENTER_UP]。
  */
 object FocusLayout {
-    const val STAGE_DISTANCE = 1.74f
+    const val STAGE_DISTANCE = 1.55f
     const val HERO_CENTER_UP = 0.02f
-    const val HERO_MAX_WIDTH = 0.94f
-    const val HERO_MAX_HEIGHT = 0.64f
+    const val HERO_MAX_WIDTH = 1.42f
+    const val HERO_MAX_HEIGHT = 1.26f
 
-    // v1.2 展台空间内单块面板的历史位置/尺寸：保留用于环绕轨道避让与角度校验，实际渲染已改用下方左右头锁定 HUD。
-    const val HOLO_CENTER_U = 0.78f
-    const val HOLO_CENTER_V = 0.0f
-    const val HOLO_WIDTH = 0.48f
-    const val HOLO_HEIGHT = 0.63f
+    /** 后续期次分析牌预留区（P20 不渲染分析信息，但英雄/轨道/按钮必须保持避让）。 */
+    const val ANALYSIS_ZONE_U = 0.96f
+    const val ANALYSIS_ZONE_V = 0.0f
+    const val ANALYSIS_ZONE_HALF_W = 0.18f
+    const val ANALYSIS_ZONE_HALF_H = 0.30f
 
-    // 全息 UI 层为左右两块镜像的头锁定 HUD：位于视角前方 HOLO_LOCK_DISTANCE 米，始终平行于视平面（面向观察者、无透视倾斜）。
-    // 单块视尺寸 0.450m × 0.5625m（设计坐标 640×800，宽高比 0.8），右栏中心 +HOLO_LOCK_U、左栏中心 -HOLO_LOCK_U：
-    // 内缘距中心 0.45m（约 16.7°，在英雄照片左右缘之外并留约 1.7° 间距），外缘距中心 0.90m（约 31.0°）。
-    // 相比旧单栏（0.414m × 0.544m）单块更宽，且两栏总显示面积约为旧单栏的 2.25 倍，字号可整体放大一倍左右。
-    const val HOLO_LOCK_DISTANCE = 1.50f
-    const val HOLO_LOCK_U = 0.675f
-    const val HOLO_LOCK_V = 0.017f
-    const val HOLO_LOCK_HALF_W = 0.225f
-    const val HOLO_LOCK_HALF_H = 0.28125f
-    const val HOLO_LOCK_LEFT_U = -HOLO_LOCK_U
-    const val HOLO_LOCK_RIGHT_U = HOLO_LOCK_U
-
-    // 展台进出场形变动画：英雄照片立即出发，其余照片按确定性小延迟错峰飞向/飞离环绕轨道。
     const val MORPH_HERO_DELAY = 0f
 
-    const val BACK_CENTER_V = -0.62f
+    const val BACK_CENTER_V = -1.02f
     const val BACK_BUTTON_WIDTH = 0.52f
     const val BACK_BUTTON_HEIGHT = 0.14f
     /** 舞台下方按钮牌：返回素材墙与播放/暂停左右并排。 */
@@ -74,12 +55,13 @@ object FocusLayout {
     const val PLAY_BUTTON_HEIGHT = 0.14f
 
     /** 三条环绕轨道：半长轴 rx、半短轴 ry、向墙内偏移 depth、容量与单张缩略图长边上限。 */
-    val RING_RX = floatArrayOf(0.66f, 0.90f, 1.13f)
-    val RING_RY = floatArrayOf(0.42f, 0.58f, 0.73f)
+    val RING_RX = floatArrayOf(0.88f, 0.97f, 1.04f)
+    val RING_RY = floatArrayOf(0.80f, 0.81f, 0.82f)
     val RING_DEPTH = floatArrayOf(0.020f, 0.034f, 0.048f)
     val RING_CAPACITY = intArrayOf(16, 24, 30)
-    val RING_MAX_TILE = floatArrayOf(0.24f, 0.19f, 0.16f)
+    val RING_MAX_TILE = floatArrayOf(0.22f, 0.19f, 0.16f)
 
+    /** 所有轨道统一铺在 50°..310° 圆弧，右侧 100° 区域留给分析牌预留区。 */
     const val INNER_ARC_START_DEG = 50f
     const val INNER_ARC_SWEEP_DEG = 260f
     private const val TILE_FILL = 0.74f
@@ -102,7 +84,7 @@ object FocusLayout {
         return ((l - d) / (1f - d)).coerceIn(0f, 1f)
     }
 
-    /** 英雄照片按宽高比等比适配到最大 0.94m × 0.64m，返回 [width, height]。 */
+    /** 英雄素材按宽高比等比适配到最大 [HERO_MAX_WIDTH] × [HERO_MAX_HEIGHT]，返回 [width, height]。 */
     fun heroSize(aspect: Float): FloatArray {
         val a = WallLayout.sanitizeAspect(aspect)
         val w: Float
@@ -125,48 +107,21 @@ object FocusLayout {
         if (heroIndex !in aspects.indices) return emptyList()
         val others = ArrayList<Int>(aspects.size)
         for (i in aspects.indices) if (i != heroIndex) others.add(i)
-        val n = others.size
-        if (n == 0) return emptyList()
-
-        val counts = ringCounts(n)
-        val result = ArrayList<OrbitTile>(n)
-        var cursor = 0
-        for (ring in 0 until RING_COUNT) {
-            val count = counts[ring]
-            if (count <= 0) continue
-            val sweep = if (ring == 0) INNER_ARC_SWEEP_DEG else 360f
-            val arcLen = ellipseArcLength(RING_RX[ring], RING_RY[ring], sweep)
-            val spacing = arcLen / count
-            val tileMax = max(MIN_TILE, min(RING_MAX_TILE[ring], spacing * TILE_FILL))
-            val startAngle = if (ring == 0) INNER_ARC_START_DEG else -90f + ring * 17f
-            for (k in 0 until count) {
-                val idx = others[cursor++]
-                val angleDeg = startAngle + sweep * (k + 0.5f) / count
-                val rad = Math.toRadians(angleDeg.toDouble())
-                val u = RING_RX[ring] * cos(rad).toFloat()
-                val v = RING_RY[ring] * sin(rad).toFloat()
-                val a = WallLayout.sanitizeAspect(aspects[idx])
-                val w: Float
-                val h: Float
-                if (a >= 1f) {
-                    w = tileMax
-                    h = tileMax / a
-                } else {
-                    h = tileMax
-                    w = tileMax * a
-                }
-                result.add(OrbitTile(idx, ring, u, v, w, h, RING_DEPTH[ring]))
-            }
-        }
-        return result
+        if (others.isEmpty()) return emptyList()
+        return buildOrbitTiles(aspects, others)
     }
 
     /**
      * 同项目其他素材的环绕布局：只把 [peers] 中列出的全局下标放入轨道，
-     * 每张缩略图按全局下标确定宽高比；输出与 [orbitTiles] 同规则（内圈 260° 弧、外两圈 360°）。
+     * 每张缩略图按全局下标确定宽高比；输出与 [orbitTiles] 同规则。
      */
     fun peerOrbitTiles(aspects: List<Float>, peers: List<Int>): List<OrbitTile> {
-        val n = peers.size
+        if (peers.isEmpty()) return emptyList()
+        return buildOrbitTiles(aspects, peers)
+    }
+
+    private fun buildOrbitTiles(aspects: List<Float>, indices: List<Int>): List<OrbitTile> {
+        val n = indices.size
         if (n == 0) return emptyList()
         val counts = ringCounts(n)
         val result = ArrayList<OrbitTile>(n)
@@ -174,13 +129,13 @@ object FocusLayout {
         for (ring in 0 until RING_COUNT) {
             val count = counts[ring]
             if (count <= 0) continue
-            val sweep = if (ring == 0) INNER_ARC_SWEEP_DEG else 360f
+            val sweep = INNER_ARC_SWEEP_DEG
             val arcLen = ellipseArcLength(RING_RX[ring], RING_RY[ring], sweep)
             val spacing = arcLen / count
             val tileMax = max(MIN_TILE, min(RING_MAX_TILE[ring], spacing * TILE_FILL))
-            val startAngle = if (ring == 0) INNER_ARC_START_DEG else -90f + ring * 17f
+            val startAngle = INNER_ARC_START_DEG
             for (k in 0 until count) {
-                val idx = peers[cursor++]
+                val idx = indices[cursor++]
                 val angleDeg = startAngle + sweep * (k + 0.5f) / count
                 val rad = Math.toRadians(angleDeg.toDouble())
                 val u = RING_RX[ring] * cos(rad).toFloat()

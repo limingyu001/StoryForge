@@ -264,7 +264,8 @@ class MediaLayer(
             return Pose(Vec3(0f, 0f, -RoomSpec.WALL_HALF), Vec3.RIGHT, Vec3.UP, Vec3(0f, 0f, 1f), 0.2f, 0.15f)
         }
         val indices = (start until end).toList()
-        val rects = WallLayout.layoutSingleWall(indices.map { aspects[it] })
+        val raw = WallLayout.layoutSingleWall(indices.map { aspects[it] })
+        val rects = WallLayout.limitCardSize(raw, RoomSpec.WALL_CARD_MAX_WIDTH, RoomSpec.WALL_CARD_MAX_HEIGHT)
         val r = rects[index - start]
         return Pose(
             center = RoomSpec.wallPoint(r.wall, r.u, r.v, RoomSpec.CARD_OFFSET),

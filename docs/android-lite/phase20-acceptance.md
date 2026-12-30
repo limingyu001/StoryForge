@@ -1,9 +1,9 @@
 # P20 进入空间 · 第一期空间壳真机验收清单（已完成；头显注视物理转动待人工复测）
 
 设备：Xiaomi 23117RK66C（manet），Android 16 / API 36（serial 11ada726，1440×3200）。验收临时创建的 `project_p20testa`（14 项）与 `project_p20testb`（8 项）及测试数据库已在验收后清理并恢复原始数据；`model_settings.enc` 未改动；最终应用已强停、logcat 已清、无 adb forward；`main` 未动、未 push。  
-执行状态：**2026-12-30 已在设备 11ada726 完成 A–H 全部可执行项；头显头部转动注视、手持物理转手机与校准 A/B 目视按第 I 节待人工补测**。
+执行状态：**2026-12-30 已在设备 11ada726 完成 A–H 全部可执行项；头显头部转动注视、手持物理转手机与校准 A/B 目视按第 I 节待人工补测；试用发现的两项问题（中央大屏偏小、连续切换视频卡住）已修复并完成 J 节真机复测**。
 
-最终验收 APK：`android/dist/StoryForge-Android-Lite-debug.apk`，57,355,699 bytes（54.70 MiB），SHA-256 `c009beb61db4f5954b09409f215ebf0616e8a1057ee7e7c769f444ee417bf702`，versionName `0.20.0-p20` / versionCode 21（`verify_apk.py ok:true`），已安装真机并确认启动。
+最终验收 APK（含试用问题修复）：`android/dist/StoryForge-Android-Lite-debug.apk`，57,372,083 bytes（54.71 MiB），SHA-256 `565d771a73f2990d005685ed93e3bc0aef46ecf0d654184961d2a69be572f96d`，versionName `0.20.0-p20` / versionCode 21（`verify_apk.py ok:true`），已安装真机复测（首轮验收构建 57,355,699 bytes / SHA-256 `c009beb61db4f5954b09409f215ebf0616e8a1057ee7e7c769f444ee417bf702`）。
 
 ## A. 入口与模式选择
 
@@ -55,14 +55,24 @@
 
 ## H. 构建、测试与清理
 
-1. 全量单测：319/319 通过（42 个测试类；space 110 项 = 移植 69 + 新增/重写 41），0 失败/错误/跳过。（通过）
-2. 两套 `vue-tsc` exit 0，`npm run build:android` 成功，干净构建 APK 与 `verify_apk.py ok:true`，真机版本 0.20.0-p20 / versionCode 21。（通过）
-3. 清理：恢复原始 SQLite DB（P19真机验收 + gqq口播，4 条 media 原样），删除 `project_p20testa`/`project_p20testb` 与临时文件/校准偏好/过时 1024 环境缓存；保留 512 环境缓存；应用强停、logcat 清空；`main` 未动、未 push。（通过）
+1. 全量单测：319/319 通过（42 个测试类；space 110 项 = 移植 69 + 新增/重写 41；第二轮修复后 `FocusLayoutTest` 仍 13 项但更新为放大/避让/命中几何），0 失败/错误/跳过。（通过）
+2. 两套 `vue-tsc` exit 0，`npm run build:android` 成功，干净构建 APK 与 `verify_apk.py ok:true`，真机版本 0.20.0-p20 / versionCode 21；最终修复 APK 57,372,083 bytes / SHA-256 `565d771a73f2990d005685ed93e3bc0aef46ecf0d654184961d2a69be572f96d`。（通过）
+3. 清理：恢复原始 SQLite DB（P19真机验收 + gqq口播，4 条 media 原样），删除 `project_p20testa`/`project_p20testb` 与临时文件/校准偏好/过时 1024 环境缓存；第二轮后又恢复原始 DB（SHA-256 `67d944cbf890288064e7c34f50682dae5a98e87594c9e00e85488cffa37cb826`）、删除 `project_p20vid`/竖屏临时素材/临时 DB/孤儿测试项目/校准偏好 `headset_calibration.xml` 并复核 `space load: media=2`；保留 512 环境缓存；应用强停、logcat 清空；`main` 未动、未 push。（通过）
+
+## J. 试用问题修复复测（2026-12-30 第二轮）
+
+1. 中央大屏放大：英雄上限 1.42×1.26m、展台距离 1.55m、墙卡上限 1.60×1.20m；16:9 中央大屏实测约 832×468px，6 项页 16:9 墙卡布局约 542×305px（中央 4:3 卡实测约 431×322px）；临时 9:16 测试视频中央约 421×749px vs 墙上竖屏卡约 181×322px；均明显更大。（通过，`fix_open_vid08_center.png`、`fix_portrait_wall_page2.png`、`fix_portrait_hero_hd.png`）
+2. 放大后环绕轨道、按钮牌、分析牌预留区不遮挡：截图确认环绕只铺 50°..310° 弧、右侧中部预留区留空、按钮牌位于轨道下方；点按环绕/播放暂停/返回均命中新区域（`OrbitItem`/`PlayPause`/`BackButton` 日志）。（通过）
+3. 连续切换视频：从 vid08 打开，15 步图片/视频交替切换（4 图 + 11 视频，含跨页 peers），再返回素材墙重开 vid09，共 13 次播放/12 个不同视频；每次 `playMedia→state=READY→firstFrame→firstGlFrame→isPlaying=true`，session 1..14 释放/创建配对，无 error/updateFrame failed，fps 60.1–60.2。（通过，`fix_video_results.json`、`fix_logcat_full.txt`）
+4. 暂停/恢复与返回墙面重开：暂停两帧时间码均 `00:00:01.467`、恢复后变化且运动差 13.90 vs 暂停 4.63（紧裁 19.90 vs 5.51）；返回墙面重开 vid09 运动差 12.91（紧裁 16.69）。（通过）
+5. 竖屏视频补测：临时 9:16 测试视频 `p20_vid_portrait.mp4` 日志全通过、运动差 4.92、中央 421×749px 明显大于墙卡 181×322px；测试后已清理。（通过）
+6. 退出回归：原始数据（media=2）打开用户视频，返回键先关舞台回墙、再返回退出 Activity，日志 `back consumed` 与 `SpaceVideoPlayer: release`，无 FATAL，焦点回 MainActivity。（通过）
+7. 构建与清理：单测 319/319、两套 `vue-tsc` 0、干净构建新 APK、`verify_apk.py ok:true`；设备恢复原始 DB 与项目（仅 2 个原始项目）、删除测试目录/临时文件/校准偏好，`space load: media=2`，应用强停、logcat 清空。（通过）
 
 ## I. 未验证/待补测
 
 - 头显佩戴后头部转动注视停留（打开/切换/返回/门退出/回正牌）与音量键长按回正。
 - 手持模式物理转动手机（传感器注册与静止零漂移已验证，`HandheldLookMathTest` 5 项覆盖增量数学；设备固定桌面无法物理转动）。
 - 校准参数修改后的头显画面 A/B 目视/像素对拍。
-- 视频音频听感/音画同步对拍、循环长时稳定性、后台/来电打断、暂停后自动续播（当前需手动播放）。
+- 视频音频听感/音画同步对拍、循环长时稳定性、后台/来电打断、onPause 后 onResume 自动续播（当前需手动播放；手动暂停/恢复已在 J 节真机通过）。
 - 大量素材（>48 项/多页频繁切换）性能与 LRU；环境动态层量化；其他机型/Android 14/横屏手持/折叠屏/高刷。

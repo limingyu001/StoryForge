@@ -59,6 +59,24 @@ object WallLayout {
         return result
     }
 
+    /**
+     * 在保持每张卡片中心与宽高比的前提下，按最大宽高等比缩小超出上限的墙面卡片。
+     * 用于稀疏页（1–2 张素材）避免墙面卡比进入后的中央大屏还大；命中矩形与渲染共用返回结果。
+     */
+    fun limitCardSize(rects: List<PhotoRect>, maxWidth: Float, maxHeight: Float): List<PhotoRect> {
+        if (rects.isEmpty()) return rects
+        val wCap = if (maxWidth > 0f && maxWidth.isFinite()) maxWidth else Float.POSITIVE_INFINITY
+        val hCap = if (maxHeight > 0f && maxHeight.isFinite()) maxHeight else Float.POSITIVE_INFINITY
+        return rects.map { r ->
+            if (r.width <= 0f || r.height <= 0f) {
+                r
+            } else {
+                val scale = minOf(1f, wCap / r.width, hCap / r.height)
+                if (scale < 0.9999f) r.copy(width = r.width * scale, height = r.height * scale) else r
+            }
+        }
+    }
+
     /** 把宽高比限制在 [0.2, 5.0]，非法值按 1.0；供展台排布等复用。 */
     fun sanitizeAspect(aspect: Float): Float = when {
         !aspect.isFinite() || aspect <= 0f -> 1f

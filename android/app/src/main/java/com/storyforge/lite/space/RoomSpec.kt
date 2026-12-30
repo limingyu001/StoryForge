@@ -29,6 +29,10 @@ object RoomSpec {
     const val GALLERY_SAFE_HEIGHT = 1.80f
     const val GALLERY_SAFE_CENTER_V = -0.42f
 
+    /** 墙面卡片显示尺寸上限：稀疏页也不至于大过中央大屏，同时保持安全区内居中与宽高比。 */
+    const val WALL_CARD_MAX_WIDTH = 1.60f
+    const val WALL_CARD_MAX_HEIGHT = 1.20f
+
     /** 回正牌：四面墙各一块，正面墙放在右上角给翻页控件让位，其余墙居中。 */
     const val PLAQUE_CENTER_V = 0.70f
     const val PLAQUE_HALF_W = 0.27f
