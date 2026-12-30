@@ -823,6 +823,7 @@ class OverlayLayer(private val res: GlResources) {
         private const val ICON_PAUSE = 5
         private const val ICON_BACK = 6
         private const val ICON_DOOR = 7
-        private const val CURSOR_TAN_HALF = 0.105f
+        /** 中央准星指示器视觉半角（tan）；仅影响绘制大小，命中仍按屏幕中心射线。 */
+        private const val CURSOR_TAN_HALF = 0.075f
     }
 }
