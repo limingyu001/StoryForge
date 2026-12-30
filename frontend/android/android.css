@@ -438,3 +438,29 @@ body {
     grid-template-columns: 1fr 1fr;
   }
 }
+
+
+.android-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.android-space-entry {
+  appearance: none;
+  padding: 6px 12px;
+  border: 1px solid rgba(232, 176, 92, 0.75);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(232, 176, 92, 0.96), rgba(200, 138, 61, 0.96));
+  color: #1b1712;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.android-space-entry:active {
+  transform: translateY(1px);
+  filter: brightness(0.94);
+}

@@ -31,6 +31,11 @@ function goTab(tab: (typeof tabs)[number]) {
   if (route.name !== tab.to.name) router.push(tab.to)
 }
 
+function openSpace() {
+  const bridge = (window as unknown as { SFNative?: { openSpaceChooser?: () => void } }).SFNative
+  bridge?.openSpaceChooser?.()
+}
+
 function handleResume() {
   // WebView timers can be throttled in background; re-fetch native state on every resume.
   void projectStore.loadProjects()
@@ -47,7 +52,17 @@ onBeforeUnmount(() => window.removeEventListener('storyforge:resume', handleResu
         <span class="android-brand-mark" aria-hidden="true">S</span>
         <span class="android-brand-name">StoryForge <em>轻剪</em></span>
       </div>
-      <span class="android-bar-stage">P19</span>
+      <div class="android-bar-right">
+        <button
+          v-if="route.name === 'home'"
+          type="button"
+          class="android-space-entry"
+          @click="openSpace"
+        >
+          进入空间
+        </button>
+        <span class="android-bar-stage">P20</span>
+      </div>
     </header>
 
     <main class="android-main">

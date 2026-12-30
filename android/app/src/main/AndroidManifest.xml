@@ -32,6 +32,18 @@
             android:exported="false"
             android:label="预览"
             android:theme="@style/Theme.StoryForgeLite" />
+        <activity
+            android:name=".space.SpaceActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:exported="false"
+            android:label="空间"
+            android:theme="@style/Theme.StoryForgeLite" />
+        <activity
+            android:name=".space.CalibrationActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:exported="false"
+            android:label="空间校准"
+            android:theme="@style/Theme.StoryForgeLite" />
         <service
             android:name=".analysis.AnalysisForegroundService"
             android:exported="false"

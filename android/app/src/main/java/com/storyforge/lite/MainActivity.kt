@@ -374,6 +374,46 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // --- P20 space entry: headset / handheld / calibration --------------------------------
+
+        @JavascriptInterface
+        fun openSpaceChooser() {
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                val options = arrayOf("头显模式（横屏双眼）", "手持模式（单屏）", "空间校准")
+                android.app.AlertDialog.Builder(activity)
+                    .setTitle("进入空间")
+                    .setItems(options) { _, which ->
+                        val launched = runCatching {
+                            when (which) {
+                                0 -> activity.startActivity(
+                                    com.storyforge.lite.space.SpaceActivity.intent(
+                                        activity, com.storyforge.lite.space.SpaceMode.HEADSET,
+                                    ),
+                                )
+                                1 -> activity.startActivity(
+                                    com.storyforge.lite.space.SpaceActivity.intent(
+                                        activity, com.storyforge.lite.space.SpaceMode.HANDHELD,
+                                    ),
+                                )
+                                else -> activity.startActivity(
+                                    Intent(activity, com.storyforge.lite.space.CalibrationActivity::class.java),
+                                )
+                            }
+                        }
+                        if (launched.isFailure) {
+                            android.widget.Toast.makeText(
+                                activity,
+                                "无法打开空间：" + (launched.exceptionOrNull()?.message ?: "未知错误"),
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+        }
+
         // --- P5 embedded workbench preview probe bridge -------------------------------------
 
         @JavascriptInterface
