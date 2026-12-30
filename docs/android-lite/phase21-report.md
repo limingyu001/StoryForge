@@ -3,7 +3,7 @@
 日期：2026-12-30  
 分支：`android-lite`（独立 worktree `E:\Project\claude\Storyforge\Storyforge-android-lite`，基线提交 `b3d6bbd`；`main` 未改动，未 push）  
 状态：**已实现并通过全量单元测试、类型检查、干净构建与 Android 16 真机手持模式验收；待补测项见第 7 节。** 版本：`0.21.0-p21` / versionCode 22。  
-最终 APK：`android/dist/StoryForge-Android-Lite-debug.apk`，**57,437,631 bytes / 54.78 MiB**，SHA-256 `d2f12d91363489b14e8b44684a43060ba86e40b1053e96e716479f5e5ac6f67d`，`verify_apk.py ok:true`（arm64-v8a、dex 1、契约资产 4 项、debug 签名）。
+最终 APK：`android/dist/StoryForge-Android-Lite-debug.apk`，**57,437,631 bytes / 54.78 MiB**，SHA-256 `028ee8020e5d0ee7d5671cccbbdd587c02af05aacbfd968c443eebe0a6e01117`，`verify_apk.py ok:true`（arm64-v8a、dex 1、契约资产 4 项、debug 签名）。
 
 ## 1. 范围
 
@@ -54,7 +54,7 @@
 
 - `:app:testDebugUnitTest`：**355/355 通过**（43 个测试类，0 失败/错误/跳过）；新增/更新空间测试：`SpaceStateTest` 29、`FocusLayoutTest` 16、`GazeControllerTest` 15；既有测试全部通过。
 - `npx vue-tsc --noEmit` 与 `npx vue-tsc --noEmit -p tsconfig.android.json` 均 exit 0；`npm run build:android` 成功。
-- 干净构建（`scripts/android/build_android.ps1 -Clean -Python ../main/backend/.venv/Scripts/python.exe`，含契约快照 `export_contracts.py --check`）通过；`verify_apk.py` 返回 `ok:true`；APK 57,437,631 bytes / 54.78 MiB，SHA-256 `d2f12d91363489b14e8b44684a43060ba86e40b1053e96e716479f5e5ac6f67d`，`versionName=0.21.0-p21`、`versionCode=22`；已安装真机并在恢复后的原始数据上冒烟通过（首页 P21、进入手持空间 `space load: media=5`、约 60fps）。
+- 干净构建（`scripts/android/build_android.ps1 -Clean -Python ../main/backend/.venv/Scripts/python.exe`，含契约快照 `export_contracts.py --check`）通过；`verify_apk.py` 返回 `ok:true`；APK 57,437,631 bytes / 54.78 MiB，SHA-256 `028ee8020e5d0ee7d5671cccbbdd587c02af05aacbfd968c443eebe0a6e01117`，`versionName=0.21.0-p21`、`versionCode=22`；已安装真机并在恢复后的原始数据上冒烟通过（首页 P21、进入手持空间 `space load: media=5`、约 60fps）。
 
 ## 5. 真机验收结果
 
@@ -78,6 +78,10 @@
 1. **状态板跳转后舞台未居中**：手持点按项目行后回正到正面墙，但旧实现 `openHero` 保留原舞台朝向，舞台偏在侧面；修复为 `openHero(..., reposition=true)` 按传入相机基重新放置舞台，渲染器比较完整 `StagePanel` 变化触发切换（复测 `jump_project_b_fixed.png`）。
 2. **跨项目跳转残留旧项目环绕素材**：从项目 A 舞台跳到项目 B 时，`MediaLayer.beginSwitch` 把原项目环绕素材送回墙面姿态但仍保留在舞台绘制列表，导致旧素材出现在新舞台边缘；修复为渲染器跨项目时改走 `layer.beginOpen(activePanel)`，复测仅显示项目 B 主素材与 B 项目环绕素材（`jump_cross_final.png`）。
 3. **中断文案**：将 PROCESS_INTERRUPTED 信息牌正文从「分析失败：PROCESS_INTERRUPTED」润色为「任务已中断，可重新分析。」（随最终干净构建打包；该新文案未在最终包中重新截图，状态字段「已中断」已在真机验证）。
+
+### 5.2 试用反馈：预览按钮文字可读性调整（2026-12-30 第三轮）
+
+试用反馈视频预览/舞台下方按钮文字看不清。调整：舞台按钮高度 0.115→0.145m（宽 0.42m 不变，仍 5 个一行、在视场内且避开环绕轨道），纹理 840×230→900×310，按钮主文案字号 50–58→104–118px 并移除「注视 / 点按」等小副标题；「查看成片」禁用态保留大号主文案 +「未导出」副标题（94/54px），播放态保留「播放中 · 点按返回」（86/34px）；右侧「开始分析」按钮由 0.32×0.09→0.34×0.105m、纹理 700×216、字号 86px 并移除小副标题，仍在分析牌预留区内。`FocusLayoutTest` 16 项与全量 355 项单测通过；真机手持打开视频素材复测 5 个按钮文字清晰可辨、无重叠/裁切（`bigbtn_stage.png`），`fps=60.1`。最终干净构建 APK 更新为 SHA-256 `028ee8020e5d0ee7d5671cccbbdd587c02af05aacbfd968c443eebe0a6e01117`。
 
 ## 6. 清理
 

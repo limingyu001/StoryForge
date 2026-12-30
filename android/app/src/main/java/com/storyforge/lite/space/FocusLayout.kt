@@ -50,15 +50,15 @@ object FocusLayout {
     const val ANALYSIS_CARD_HALF_H = 0.225f
     const val ANALYSIS_BUTTON_CENTER_U = ANALYSIS_ZONE_U
     const val ANALYSIS_BUTTON_CENTER_V = -0.245f
-    const val ANALYSIS_BUTTON_WIDTH = 0.32f
-    const val ANALYSIS_BUTTON_HEIGHT = 0.09f
+    const val ANALYSIS_BUTTON_WIDTH = 0.34f
+    const val ANALYSIS_BUTTON_HEIGHT = 0.105f
 
     const val MORPH_HERO_DELAY = 0f
 
     /** 舞台下方按钮牌：一行五个（返回素材墙 / 播放暂停 / 开始自动剪辑 / 查看成片 / 打开项目编辑）。 */
     const val STAGE_BUTTON_ROW_V = -1.02f
     const val STAGE_BUTTON_WIDTH = 0.42f
-    const val STAGE_BUTTON_HEIGHT = 0.115f
+    const val STAGE_BUTTON_HEIGHT = 0.145f
     const val BACK_BUTTON_CENTER_U = -0.88f
     const val PLAY_BUTTON_CENTER_U = -0.44f
     const val AUTO_CUT_BUTTON_CENTER_U = 0f

@@ -74,18 +74,18 @@ class OverlayLayer(private val res: GlResources) {
         recenterTex = createButtonTexture("视角回正", "注视 / 点按", gold, goldLight, 768, 256, ICON_ROTATE, 62f, 27f, 168f)
         pagePrevTex = createButtonTexture("上一页", "更早素材", teal, tealLight, 512, 272, ICON_PREV, 58f, 25f, 162f)
         pageNextTex = createButtonTexture("下一页", "更新素材", teal, tealLight, 512, 272, ICON_NEXT, 58f, 25f, 162f)
-        val stageW = 840
-        val stageH = 230
-        playTex = createButtonTexture("播放", "", gold, goldLight, stageW, stageH, ICON_PLAY, 58f, 23f, 176f)
-        pauseTex = createButtonTexture("暂停", "", gold, goldLight, stageW, stageH, ICON_PAUSE, 58f, 23f, 176f)
-        backTex = createButtonTexture("返回素材墙", "注视 / 点按", gold, goldLight, stageW, stageH, ICON_BACK, 54f, 23f, 176f)
-        autoCutTex = createButtonTexture("开始自动剪辑", "注视 / 点按", teal, tealLight, stageW, stageH, ICON_SCISSOR, 50f, 23f, 176f)
-        viewRenderTex = createButtonTexture("查看成片", "播放已导出成片", gold, goldLight, stageW, stageH, ICON_FILM, 54f, 23f, 176f)
+        val stageW = 900
+        val stageH = 310
+        playTex = createButtonTexture("播放", "", gold, goldLight, stageW, stageH, ICON_PLAY, 118f, 30f, 182f)
+        pauseTex = createButtonTexture("暂停", "", gold, goldLight, stageW, stageH, ICON_PAUSE, 118f, 30f, 182f)
+        backTex = createButtonTexture("返回素材墙", "", gold, goldLight, stageW, stageH, ICON_BACK, 108f, 30f, 182f)
+        autoCutTex = createButtonTexture("开始自动剪辑", "", teal, tealLight, stageW, stageH, ICON_SCISSOR, 104f, 30f, 182f)
+        viewRenderTex = createButtonTexture("查看成片", "", gold, goldLight, stageW, stageH, ICON_FILM, 118f, 30f, 182f)
         viewRenderDisabledTex = createButtonTexture(
-            "查看成片", "未导出", Color.rgb(132, 124, 116), Color.rgb(176, 168, 160), stageW, stageH, ICON_FILM, 54f, 23f, 176f,
+            "查看成片", "未导出", Color.rgb(132, 124, 116), Color.rgb(176, 168, 160), stageW, stageH, ICON_FILM, 94f, 54f, 182f,
         )
-        viewRenderActiveTex = createButtonTexture("查看成片", "播放中 · 点按返回", teal, tealLight, stageW, stageH, ICON_FILM, 52f, 22f, 176f)
-        editTex = createButtonTexture("打开项目编辑", "退出空间进入编辑页", gold, goldLight, stageW, stageH, ICON_EDIT, 50f, 22f, 176f)
+        viewRenderActiveTex = createButtonTexture("查看成片", "播放中 · 点按返回", teal, tealLight, stageW, stageH, ICON_FILM, 86f, 34f, 182f)
+        editTex = createButtonTexture("打开项目编辑", "", gold, goldLight, stageW, stageH, ICON_EDIT, 104f, 30f, 182f)
         doorSignTex = createButtonTexture("推门离开", "注视 1.3 秒 / 点按", coral, coralLight, 768, 240, ICON_DOOR, 58f, 26f, 176f)
         calibHintTex = createHintTexture()
         toastAutoTex = createToastTexture("视角已自动校准", goldLight, gold)
@@ -583,7 +583,7 @@ class OverlayLayer(private val res: GlResources) {
         val gold = Color.rgb(236, 178, 78)
         val goldLight = Color.rgb(255, 226, 150)
         analysisButtonTex = createButtonTexture(
-            safe, "注视 / 点按", gold, goldLight, 768, 216, ICON_ANALYSIS, 50f, 23f, 168f,
+            safe, "", gold, goldLight, 700, 216, ICON_ANALYSIS, 86f, 28f, 160f,
         )
         analysisButtonLabel = safe
     }

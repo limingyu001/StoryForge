@@ -2,7 +2,7 @@
 
 日期：2026-12-30  
 设备：Xiaomi 23117RK66C / Android 16 / API 36（serial `11ada726`）  
-版本：`0.21.0-p21` / versionCode 22；最终 APK `android/dist/StoryForge-Android-Lite-debug.apk`，57,437,631 bytes / 54.78 MiB，SHA-256 `d2f12d91363489b14e8b44684a43060ba86e40b1053e96e716479f5e5ac6f67d`，`verify_apk.py ok:true`。  
+版本：`0.21.0-p21` / versionCode 22；最终 APK `android/dist/StoryForge-Android-Lite-debug.apk`，57,437,631 bytes / 54.78 MiB，SHA-256 `028ee8020e5d0ee7d5671cccbbdd587c02af05aacbfd968c443eebe0a6e01117`，`verify_apk.py ok:true`。  
 说明：验收使用验收前备份的原始数据库与模型配置派生最小测试库；模型配置临时切到本地模拟延迟失败服务（已恢复），导出中行/进度刷新使用现有 `RenderJobStore` 格式种子 JSON（已清理）；证据截图/脚本在忽略目录 `android/dist/p21-test/`。详细结果见 `docs/android-lite/phase21-report.md` 第 5 节。
 
 ## A. 分析信息牌与开始分析
@@ -20,6 +20,7 @@
 - [x] B3 查看成片播放项目最新已导出且文件存在的成片 MP4：日志新会话播放 `renders/export_rnd_aaaaaaaaaaaa.mp4`，旧素材播放器先释放；同一时刻仅一个播放器/一个视频（`stage_render_playing.png`）。
 - [x] B4 播放/暂停控制当前活跃视频（成片暂停/恢复、素材视频暂停均通过）；再点查看成片或点环绕素材切回素材并停止成片（`render_paused.png`、`stage_unanalyzed.png`、日志 `pause/resume/stop path=...export...`）。
 - [x] B5 无导出成片的项目「查看成片」置灰并写明「未导出」（`jump_project_b_fixed.png`、`jump_cross_final.png`）。
+- [x] B7 试用反馈按钮可读性：5 个舞台按钮与「开始分析」按钮放大、主文案字号增大、移除小副标题（禁用成片保留大号「未导出」/播放态保留状态副标题）；真机复测文字清晰可读、无重叠裁切（`bigbtn_stage.png`），全量单测 355/355 与干净构建通过（最终 APK SHA-256 `028ee802…`）。
 - [x] B6 点按「打开项目编辑」退出空间，MainActivity 通过现有 hash 路由进入 `#/projects/<id>/editor` 现有剪辑工作台（`opened_editor.png`、日志 `action=OPEN_PROJECT_EDIT`）。
 
 ## C. 侧墙状态板
