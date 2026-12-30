@@ -15,7 +15,10 @@ enum class SpaceAction {
     START_AUTO_CUT,
     VIEW_RENDER,
     OPEN_PROJECT_EDIT,
-    JUMP_PROJECT
+    JUMP_PROJECT,
+    TOGGLE_VOICE,
+    CONFIRM_ACTION,
+    CANCEL_ACTION
 }
 
 sealed class GazeTarget {
@@ -32,7 +35,18 @@ sealed class GazeTarget {
     object ViewRenderButton : GazeTarget()
     object OpenEditButton : GazeTarget()
     data class StatusRow(val projectId: String) : GazeTarget()
+    object VoiceToggle : GazeTarget()
+    object ConfirmAction : GazeTarget()
+    object CancelAction : GazeTarget()
 }
+
+/** 确认卡所在平面：origin 为卡片中心，right/up 为卡片轴，normal 朝向观察者。 */
+data class ConfirmPanel(
+    val origin: Vec3,
+    val right: Vec3,
+    val up: Vec3,
+    val normal: Vec3,
+)
 
 /**
  * 舞台平面：中央大屏（origin 为英雄素材中心）与环绕轨道、下方按钮牌共用同一朝向观察者的基。
@@ -111,6 +125,37 @@ class GazeController(
     private var viewRenderAvailable = false
     private var statusRowProjects: List<String> = emptyList()
     private var suppressTarget: GazeTarget? = null
+
+    private var confirmPanel: ConfirmPanel? = null
+    private var confirmAwayTime = 0f
+    private var confirmShownAge = 0f
+
+    val hasConfirm: Boolean get() = confirmPanel != null
+    val confirmPanelState: ConfirmPanel? get() = confirmPanel
+
+    /** 干活确认卡：模态接管注视/点按，显示期间其他世界目标不参与命中。 */
+    fun openConfirm(dir: Vec3, right: Vec3, up: Vec3) {
+        val f = dir.normalized()
+        val r = right.normalized()
+        val u = up.normalized()
+        val normal = (r cross u).normalized()
+        confirmPanel = ConfirmPanel(f * FocusLayout.CONFIRM_DISTANCE, r, u, normal)
+        confirmAwayTime = 0f
+        confirmShownAge = 0f
+        dwellTarget = null
+        dwellTime = 0f
+        currentTarget = null
+        suppressTarget = null
+    }
+
+    fun closeConfirm() {
+        confirmPanel = null
+        confirmAwayTime = 0f
+        confirmShownAge = 0f
+        dwellTarget = null
+        dwellTime = 0f
+        currentTarget = null
+    }
 
     fun setWall(rects: List<PhotoRect>, itemIndices: List<Int>, pageIndex: Int, pageCount: Int) {
         wallRects = rects.toList()
@@ -212,6 +257,16 @@ class GazeController(
      * 手持模式点按：直接触发当前准星命中的目标；没有目标或锁定时返回 null。
      */
     fun tap(): SpaceAction? {
+        if (confirmPanel != null) {
+            val target = currentTarget
+            val action = when (target) {
+                GazeTarget.ConfirmAction -> SpaceAction.CONFIRM_ACTION
+                GazeTarget.CancelAction -> SpaceAction.CANCEL_ACTION
+                else -> SpaceAction.CANCEL_ACTION
+            }
+            closeConfirm()
+            return action
+        }
         if (inputLocked) return null
         val target = currentTarget ?: return null
         val action = fire(target, lastDir, lastRight, lastUp)
@@ -229,6 +284,68 @@ class GazeController(
         lastDir = dir
         lastRight = r
         lastUp = u
+
+        val confirm = confirmPanel
+        if (confirm != null) {
+            confirmShownAge += dt
+            var bestT = Float.MAX_VALUE
+            var bestTarget: GazeTarget? = null
+            val confirmCenter = confirm.origin + confirm.right * FocusLayout.CONFIRM_CONFIRM_U +
+                confirm.up * FocusLayout.CONFIRM_BUTTON_V
+            val confirmT = rayRectDistance(
+                dir.x, dir.y, dir.z,
+                confirmCenter, confirm.normal, confirm.right, confirm.up,
+                FocusLayout.CONFIRM_BUTTON_HALF_W, FocusLayout.CONFIRM_BUTTON_HALF_H
+            )
+            if (confirmT > 0f && confirmT < bestT) {
+                bestT = confirmT
+                bestTarget = GazeTarget.ConfirmAction
+            }
+            val cancelCenter = confirm.origin + confirm.right * FocusLayout.CONFIRM_CANCEL_U +
+                confirm.up * FocusLayout.CONFIRM_BUTTON_V
+            val cancelT = rayRectDistance(
+                dir.x, dir.y, dir.z,
+                cancelCenter, confirm.normal, confirm.right, confirm.up,
+                FocusLayout.CONFIRM_BUTTON_HALF_W, FocusLayout.CONFIRM_BUTTON_HALF_H
+            )
+            if (cancelT > 0f && cancelT < bestT) {
+                bestT = cancelT
+                bestTarget = GazeTarget.CancelAction
+            }
+            if (bestTarget == null) confirmAwayTime += dt else confirmAwayTime = 0f
+            if (dwellEnabled && confirmShownAge >= FocusLayout.CONFIRM_GRACE_SECONDS &&
+                confirmAwayTime >= FocusLayout.CONFIRM_AWAY_CANCEL_SECONDS
+            ) {
+                closeConfirm()
+                return GazeUpdate(null, 0f, FocusLayout.CONFIRM_DISTANCE, SpaceAction.CANCEL_ACTION)
+            }
+            if (bestTarget != null && dwellEnabled) {
+                if (bestTarget == dwellTarget) {
+                    dwellTime += dt
+                } else {
+                    dwellTarget = bestTarget
+                    dwellTime = dt
+                }
+                if (dwellTime >= dwellSeconds - FIRE_EPS) {
+                    val fired = if (bestTarget == GazeTarget.ConfirmAction) {
+                        SpaceAction.CONFIRM_ACTION
+                    } else {
+                        SpaceAction.CANCEL_ACTION
+                    }
+                    closeConfirm()
+                    return GazeUpdate(bestTarget, 1f, bestT, fired)
+                }
+                currentTarget = bestTarget
+                lastHitDistance = bestT
+                val progress = if (dwellSeconds > 0f) (dwellTime / dwellSeconds).coerceIn(0f, 1f) else 1f
+                return GazeUpdate(bestTarget, progress, bestT, null)
+            }
+            dwellTarget = bestTarget
+            dwellTime = 0f
+            currentTarget = bestTarget
+            lastHitDistance = if (bestTarget != null) bestT else FocusLayout.CONFIRM_DISTANCE
+            return GazeUpdate(bestTarget, 0f, lastHitDistance, null)
+        }
 
         if (inputLocked) {
             currentTarget = null
@@ -329,6 +446,19 @@ class GazeController(
                     bestTarget = GazeTarget.OpenEditButton
                 }
             }
+            run {
+                val c = panel.origin + panel.right * FocusLayout.VOICE_BUTTON_CENTER_U +
+                    panel.up * FocusLayout.VOICE_BUTTON_CENTER_V
+                val t = rayRectDistance(
+                    dir.x, dir.y, dir.z,
+                    c, panel.normal, panel.right, panel.up,
+                    FocusLayout.VOICE_BUTTON_WIDTH * 0.5f, FocusLayout.VOICE_BUTTON_HEIGHT * 0.5f
+                )
+                if (t > 0f && t < bestT) {
+                    bestT = t
+                    bestTarget = GazeTarget.VoiceToggle
+                }
+            }
 
             if (bestTarget != null) {
                 target = bestTarget
@@ -403,6 +533,16 @@ class GazeController(
             if (doorT > 0f && doorT < bestT) {
                 bestT = doorT
                 bestTarget = GazeTarget.Door
+            }
+
+            val voiceT = rayRectDistance(
+                dir.x, dir.y, dir.z,
+                RoomSpec.voicePlateCenter(), RoomSpec.wallNormals[0], RoomSpec.wallRights[0], RoomSpec.wallUps[0],
+                RoomSpec.VOICE_HALF_W, RoomSpec.VOICE_HALF_H
+            )
+            if (voiceT > 0f && voiceT < bestT) {
+                bestT = voiceT
+                bestTarget = GazeTarget.VoiceToggle
             }
 
             if (bestTarget != null) {
@@ -561,6 +701,12 @@ class GazeController(
             suppressTarget = target
             SpaceAction.JUMP_PROJECT
         }
+        GazeTarget.VoiceToggle -> {
+            suppressTarget = target
+            SpaceAction.TOGGLE_VOICE
+        }
+        GazeTarget.ConfirmAction -> SpaceAction.CONFIRM_ACTION
+        GazeTarget.CancelAction -> SpaceAction.CANCEL_ACTION
         GazeTarget.PagePrev -> SpaceAction.PAGE_PREV
         GazeTarget.PageNext -> SpaceAction.PAGE_NEXT
         is GazeTarget.Recenter -> SpaceAction.RECENTER

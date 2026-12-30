@@ -1,9 +1,11 @@
 package com.storyforge.lite.space
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
 import android.opengl.GLSurfaceView
@@ -57,6 +59,9 @@ class SpaceActivity : Activity() {
     private val stateReader = SpaceStateReader()
     @Volatile
     private var statePolling = false
+    private var voiceController: SpaceVoiceController? = null
+    private var currentHeroMedia: SpaceMedia? = null
+    private var micPermissionRequested = false
 
     private val pollStateRunnable: Runnable = object : Runnable {
         override fun run() {
@@ -111,6 +116,15 @@ class SpaceActivity : Activity() {
         headTracker = HeadTracker(this) { displayRotation() }
         if (mode == SpaceMode.HANDHELD) handheldLook = HandheldLookTracker(this)
         videoPlayer = SpaceVideoPlayer(this)
+        videoPlayer.onPlayingChanged = { playing ->
+            mainHandler.post { voiceController?.onVideoPlayingChanged(playing) }
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED &&
+            !micPermissionRequested
+        ) {
+            micPermissionRequested = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -163,8 +177,67 @@ class SpaceActivity : Activity() {
                     }
                 }
             },
+            onToggleVoice = {
+                mainHandler.post { voiceController?.onVoiceToggleRequested() }
+            },
+            onConfirmResult = { id, confirmed ->
+                mainHandler.post { voiceController?.onConfirmResult(id, confirmed) }
+            },
+            onHeroChanged = { item ->
+                mainHandler.post {
+                    currentHeroMedia = item
+                    voiceController?.setCurrentMedia(item)
+                }
+            },
         )
         renderer = spaceRenderer
+        val voice = SpaceVoiceController(
+            context = this,
+            container = container,
+            mainHandler = mainHandler,
+            callbacks = object : SpaceVoiceController.Callbacks {
+                override fun onVoiceUi(ui: SpaceVoiceUi) {
+                    spaceRenderer.updateVoiceUi(ui)
+                }
+
+                override fun onShowConfirm(request: SpaceConfirmRequest) {
+                    spaceRenderer.requestConfirmCard(request)
+                }
+
+                override fun onCancelConfirm() {
+                    spaceRenderer.cancelConfirmCard()
+                }
+
+                override fun onToast(message: String) {
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(this@SpaceActivity, message, Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                override fun onOpenSettings() {
+                    if (isFinishing || isDestroyed) return
+                    setResult(RESULT_OK, Intent().putExtra(EXTRA_OPEN_SETTINGS, true))
+                    finish()
+                }
+
+                override fun onRequestMicPermission() {
+                    handleVoiceMicRequest()
+                }
+
+                override fun onDuckVideo(duck: Boolean) {
+                    videoPlayer.setDucked(duck)
+                }
+
+                override fun onOpenProjectEdit(projectId: String) {
+                    openProjectEditor(projectId)
+                }
+
+                override fun switchMedia(next: Boolean?, targetName: String?): String =
+                    switchMediaFromVoice(next, targetName)
+            },
+        )
+        voiceController = voice
+        voice.setCurrentMedia(currentHeroMedia)
         val view = GLSurfaceView(this).apply {
             setEGLContextClientVersion(3)
             setEGLConfigChooser(8, 8, 8, 0, 16, 0)
@@ -186,12 +259,86 @@ class SpaceActivity : Activity() {
         )
         enterImmersive()
         startStatePolling()
+        voiceController?.activate(
+            micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+            canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO),
+        )
         val hint = if (mode == SpaceMode.HEADSET) {
-            "转动头部环视，注视素材 1.3 秒打开；注视身后的门离开"
+            "转动头部环视，注视素材 1.3 秒打开；可对光球说话；注视身后的门离开"
         } else {
-            "拖动或转动手机环视，点按选择目标；点按身后的门离开"
+            "拖动或转动手机环视，点按选择目标；可对光球说话；点按身后的门离开"
         }
         Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
+    }
+
+    private fun handleVoiceMicRequest() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            voiceController?.updateMicPermission(true, true)
+            return
+        }
+        val canAsk = !micPermissionRequested ||
+            shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+        if (canAsk) {
+            micPermissionRequested = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC)
+        } else {
+            Toast.makeText(this, "请到系统设置 → 应用权限中开启麦克风", Toast.LENGTH_LONG).show()
+            runCatching {
+                startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + packageName),
+                    )
+                )
+            }
+        }
+    }
+
+    private fun switchMediaFromVoice(next: Boolean?, targetName: String?): String {
+        val list = loadedMedia
+        if (list.isEmpty()) return "当前空间没有可切换的素材"
+        val heroIdx = renderer?.currentHeroIndex ?: -1
+        val targetIndex: Int
+        if (!targetName.isNullOrBlank()) {
+            val needle = targetName.trim().lowercase()
+            val exact = list.indexOfFirst {
+                it.fileName.lowercase() == needle ||
+                    it.fileName.substringBeforeLast('.').lowercase() == needle
+            }
+            val found = if (exact >= 0) {
+                exact
+            } else {
+                list.indexOfFirst {
+                    it.fileName.lowercase().contains(needle) || it.projectName.lowercase().contains(needle)
+                }
+            }
+            if (found < 0) return "没有找到名称包含「$targetName」的素材"
+            targetIndex = found
+        } else if (heroIdx !in list.indices) {
+            targetIndex = 0
+        } else {
+            val step = if (next == true) 1 else -1
+            targetIndex = ((heroIdx + step) % list.size + list.size) % list.size
+        }
+        renderer?.requestOpenMedia(targetIndex)
+        val item = list[targetIndex]
+        Log.d(TAG, "voice switch media index=" + targetIndex + " key=" + item.key)
+        return "已切换到素材：" + item.fileName
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_MIC) return
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        val canAskAgain = granted || shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+        mainHandler.post {
+            if (isFinishing || isDestroyed) return@post
+            voiceController?.updateMicPermission(granted, canAskAgain)
+        }
     }
 
     private fun startStatePolling() {
@@ -326,7 +473,13 @@ class SpaceActivity : Activity() {
     override fun onResume() {
         super.onResume()
         enterImmersive()
-        if (sceneShown) startStatePolling()
+        if (sceneShown) {
+            startStatePolling()
+            voiceController?.activate(
+                micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+                canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO),
+            )
+        }
         lastDisplayRotation = displayRotation()
         if (mode == SpaceMode.HEADSET) {
             headTracker.start(lastDisplayRotation)
@@ -349,6 +502,7 @@ class SpaceActivity : Activity() {
 
     override fun onPause() {
         cancelVolumeLongPress()
+        voiceController?.deactivate()
         stopStatePolling()
         unregisterDisplayListener()
         glView?.onPause()
@@ -360,6 +514,9 @@ class SpaceActivity : Activity() {
 
     override fun onDestroy() {
         cancelVolumeLongPress()
+        voiceController?.release()
+        voiceController = null
+        videoPlayer.onPlayingChanged = null
         stopStatePolling()
         stateExecutor.shutdownNow()
         val currentView = glView
@@ -479,7 +636,9 @@ class SpaceActivity : Activity() {
     companion object {
         const val EXTRA_MODE = "space_mode"
         const val EXTRA_OPEN_PROJECT_EDIT = "space_open_project_edit"
+        const val EXTRA_OPEN_SETTINGS = "space_open_settings"
         private const val TAG = "SpaceActivity"
+        private const val REQUEST_MIC = 2201
         private const val VOLUME_LONG_PRESS_MS = 500L
         private const val STATE_POLL_MS = 1000L
         private const val AUTO_CUT_PROMPT = "按分析结果剪一个 15 秒左右的成片，并加上字幕"

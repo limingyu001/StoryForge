@@ -49,6 +49,15 @@ class OverlayLayer(private val res: GlResources) {
     private var viewRenderDisabledTex = 0
     private var viewRenderActiveTex = 0
     private var editTex = 0
+    private var voiceTex = 0
+    private var voiceTexKey = ""
+    private var confirmCardTex = 0
+    private var confirmCardKey = ""
+    private var confirmYesTex = 0
+    private var confirmNoTex = 0
+    private var voiceHover = 0f
+    private var confirmYesHover = 0f
+    private var confirmNoHover = 0f
     private val model = FloatArray(16)
 
     private val recenterHover = FloatArray(4)
@@ -86,6 +95,12 @@ class OverlayLayer(private val res: GlResources) {
         )
         viewRenderActiveTex = createButtonTexture("查看成片", "播放中 · 点按返回", teal, tealLight, stageW, stageH, ICON_FILM, 86f, 34f, 182f)
         editTex = createButtonTexture("打开项目编辑", "", gold, goldLight, stageW, stageH, ICON_EDIT, 104f, 30f, 182f)
+        confirmYesTex = createChoiceTexture("确认", gold, goldLight, 520, 200)
+        confirmNoTex = createChoiceTexture("取消", coral, coralLight, 520, 200)
+        voiceTex = 0
+        voiceTexKey = ""
+        confirmCardTex = 0
+        confirmCardKey = ""
         doorSignTex = createButtonTexture("推门离开", "注视 1.3 秒 / 点按", coral, coralLight, 768, 240, ICON_DOOR, 58f, 26f, 176f)
         calibHintTex = createHintTexture()
         toastAutoTex = createToastTexture("视角已自动校准", goldLight, gold)
@@ -844,6 +859,197 @@ class OverlayLayer(private val res: GlResources) {
         return statusBoardTex
     }
 
+    private fun createChoiceTexture(label: String, accent: Int, accentLight: Int, width: Int, height: Int): Int {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.rgb(21, 14, 10))
+        val rect = RectF(5f, 5f, w - 5f, h - 5f)
+        val radius = h * 0.20f
+        val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                5f, 5f, w - 5f, h - 5f,
+                intArrayOf(Color.rgb(74, 52, 38), Color.rgb(46, 31, 22), Color.rgb(30, 20, 14)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(rect, radius, radius, panel)
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+            color = accent
+            alpha = 220
+        }
+        canvas.drawRoundRect(RectF(10f, 10f, w - 10f, h - 10f), radius - 4f, radius - 4f, border)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = h * 0.46f
+            color = accentLight
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText(label, w * 0.5f, h * 0.5f - (textPaint.ascent() + textPaint.descent()) * 0.5f, textPaint)
+        val tex = GlUtil.createTextureFromBitmap(bmp, mipmaps = true, anisotropy = true)
+        bmp.recycle()
+        return tex
+    }
+
+    private fun ensureVoiceTexture(voice: SpaceVoiceUi) {
+        val key = voice.toggleLabel + "|" + (if (voice.toggleWarning) "w" else "n") + "|" + (if (voice.enabled) "1" else "0")
+        if (voiceTex != 0 && key == voiceTexKey) return
+        val width = 816
+        val height = 240
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val accent = when {
+            voice.toggleWarning -> Color.rgb(232, 116, 92)
+            voice.enabled -> Color.rgb(104, 198, 188)
+            else -> Color.rgb(236, 178, 78)
+        }
+        val accentLight = when {
+            voice.toggleWarning -> Color.rgb(255, 196, 168)
+            voice.enabled -> Color.rgb(188, 242, 232)
+            else -> Color.rgb(255, 226, 150)
+        }
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.rgb(21, 14, 10))
+        val rect = RectF(5f, 5f, w - 5f, h - 5f)
+        val radius = h * 0.17f
+        val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                5f, 5f, w - 5f, h - 5f,
+                intArrayOf(Color.rgb(66, 46, 35), Color.rgb(43, 29, 21), Color.rgb(29, 19, 13)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(rect, radius, radius, panel)
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+            color = accent
+            alpha = 210
+        }
+        canvas.drawRoundRect(RectF(9f, 9f, w - 9f, h - 9f), radius - 3f, radius - 3f, border)
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 86f
+            color = accentLight
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        var label = voice.toggleLabel
+        while (label.length > 1 && labelPaint.measureText(label) > w - 70f) label = label.dropLast(2) + "…"
+        canvas.drawText(label, w * 0.5f, h * 0.5f - (labelPaint.ascent() + labelPaint.descent()) * 0.5f, labelPaint)
+        val tex = GlUtil.createTextureFromBitmap(bmp, mipmaps = true, anisotropy = true)
+        bmp.recycle()
+        if (voiceTex != 0) GlUtil.deleteTexture(voiceTex)
+        voiceTex = tex
+        voiceTexKey = key
+    }
+
+    private fun ensureConfirmCardTexture(request: SpaceConfirmRequest) {
+        val key = request.userText + "|" + request.actionText
+        if (confirmCardTex != 0 && key == confirmCardKey) return
+        val width = 1240
+        val height = 640
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.rgb(21, 14, 10))
+        val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                5f, 5f, w - 5f, h - 5f,
+                intArrayOf(Color.rgb(64, 45, 34), Color.rgb(42, 29, 21), Color.rgb(27, 18, 13)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(RectF(6f, 6f, w - 6f, h - 6f), 44f, 44f, panel)
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 7f
+            color = Color.rgb(236, 178, 78)
+            alpha = 220
+        }
+        canvas.drawRoundRect(RectF(12f, 12f, w - 12f, h - 12f), 38f, 38f, border)
+
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 58f
+            color = Color.rgb(255, 224, 150)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText("确认执行？", 56f, 88f, titlePaint)
+
+        val tagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 36f
+            color = Color.rgb(160, 220, 212)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 44f
+            color = Color.rgb(246, 238, 224)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+        }
+        val actionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 48f
+            color = Color.rgb(255, 214, 140)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText("识别到的话", 56f, 152f, tagPaint)
+        val userLines = wrapLines(request.userText, bodyPaint, w - 112f, 2)
+        var y = 210f
+        for (line in userLines) {
+            canvas.drawText(line, 56f, y, bodyPaint)
+            y += 56f
+        }
+        val actionTop = maxOf(y + 34f, 330f)
+        canvas.drawText("AI 理解要做的事", 56f, actionTop, tagPaint)
+        val actionLines = wrapLines(request.actionText, actionPaint, w - 112f, 2)
+        y = actionTop + 62f
+        for (line in actionLines) {
+            canvas.drawText(line, 56f, y, actionPaint)
+            y += 60f
+        }
+        val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 27f
+            color = Color.rgb(196, 184, 168)
+            textAlign = Paint.Align.RIGHT
+        }
+        canvas.drawText("注视确认 1.3 秒 / 移开放弃 · 手持点按", w - 56f, 82f, hintPaint)
+        val tex = GlUtil.createTextureFromBitmap(bmp, mipmaps = true, anisotropy = true)
+        bmp.recycle()
+        if (confirmCardTex != 0) GlUtil.deleteTexture(confirmCardTex)
+        confirmCardTex = tex
+        confirmCardKey = key
+    }
+
+    private fun wrapLines(text: String, paint: Paint, maxWidth: Float, maxLines: Int): List<String> {
+        val clean = text.trim().replace(Regex("\\s+"), " ")
+        if (clean.isEmpty()) return emptyList()
+        val result = ArrayList<String>()
+        var start = 0
+        while (start < clean.length && result.size < maxLines) {
+            var end = start + 1
+            var lastFit = start + 1
+            while (end <= clean.length) {
+                if (paint.measureText(clean.substring(start, end)) > maxWidth) break
+                lastFit = end
+                end += 1
+            }
+            lastFit = lastFit.coerceAtMost(clean.length)
+            var piece = clean.substring(start, lastFit).trim()
+            start = lastFit
+            while (start < clean.length && clean[start] == ' ') start += 1
+            if (result.size == maxLines - 1 && start < clean.length) {
+                while (piece.length > 1 && paint.measureText(piece + "…") > maxWidth) piece = piece.dropLast(1)
+                piece += "…"
+                start = clean.length
+            }
+            if (piece.isNotEmpty()) result.add(piece)
+        }
+        return result
+    }
+
     private fun darken(color: Int, factor: Float): Int = Color.rgb(
         (Color.red(color) * factor).toInt().coerceIn(0, 255),
         (Color.green(color) * factor).toInt().coerceIn(0, 255),
@@ -935,6 +1141,7 @@ class OverlayLayer(private val res: GlResources) {
         totalItems: Int,
         dt: Float,
         time: Float,
+        voice: SpaceVoiceUi,
     ) {
         val canPrev = hasItems && pageIndex > 0
         val canNext = hasItems && pageIndex < pageCount - 1
@@ -945,6 +1152,8 @@ class OverlayLayer(private val res: GlResources) {
         pagePrevHover = Fx.approach(pagePrevHover, if (target == GazeTarget.PagePrev && canPrev) 1f else 0f, 12f, dt)
         pageNextHover = Fx.approach(pageNextHover, if (target == GazeTarget.PageNext && canNext) 1f else 0f, 12f, dt)
         doorHover = Fx.approach(doorHover, if (target == GazeTarget.Door) 1f else 0f, 12f, dt)
+        voiceHover = Fx.approach(voiceHover, if (target == GazeTarget.VoiceToggle) 1f else 0f, 12f, dt)
+        ensureVoiceTexture(voice)
 
         // 高亮柔光
         for (wall in 0 until 4) {
@@ -982,6 +1191,14 @@ class OverlayLayer(private val res: GlResources) {
                 viewProj, c, RoomSpec.DOOR_RIGHT, RoomSpec.DOOR_UP, RoomSpec.DOOR_NORMAL,
                 RoomSpec.DOOR_HALF_WIDTH * 1.18f, RoomSpec.DOOR_HALF_HEIGHT * 1.06f,
                 1f, 0.70f, 0.36f, 0.36f * doorHover, 0.9f
+            )
+        }
+        if (voiceHover > 0.01f) {
+            val c = RoomSpec.voicePlateCenter() + RoomSpec.wallNormals[0] * 0.006f
+            drawAura(
+                viewProj, c, RoomSpec.wallRights[0], RoomSpec.wallUps[0], RoomSpec.wallNormals[0],
+                RoomSpec.VOICE_HALF_W * 1.55f, RoomSpec.VOICE_HALF_H * 1.85f,
+                0.55f, 0.85f, 0.78f, 0.40f * voiceHover, 1.8f
             )
         }
 
@@ -1028,6 +1245,16 @@ class OverlayLayer(private val res: GlResources) {
                 hover, 1f
             )
         }
+        run {
+            val hover = voiceHover
+            val s = 1f + 0.06f * hover
+            val c = RoomSpec.voicePlateCenter() + RoomSpec.wallNormals[0] * (0.012f * hover)
+            drawOverlayQuad(
+                voiceTex, c, RoomSpec.wallRights[0], RoomSpec.wallUps[0], RoomSpec.wallNormals[0],
+                RoomSpec.VOICE_HALF_W * s, RoomSpec.VOICE_HALF_H * s,
+                hover, 1f
+            )
+        }
         // 门牌：低位贴在门板上，作为门的一部分（不是独立退出牌）
         val doorSignCenter = Vec3(RoomSpec.DOOR_CENTER_X, 0.10f, RoomSpec.WALL_HALF - 0.032f)
         val doorS = 1f + 0.05f * doorHover
@@ -1058,10 +1285,12 @@ class OverlayLayer(private val res: GlResources) {
         time: Float,
         appear: Float,
         opacity: Float,
+        voice: SpaceVoiceUi = SpaceVoiceUi(),
     ) {
         val op = opacity.coerceIn(0f, 1f)
         if (op <= 0.002f) return
         val renderEnabled = renderAvailable || renderShowing
+        ensureVoiceTexture(voice)
         backHover = Fx.approach(backHover, if (target == GazeTarget.BackButton) 1f else 0f, 12f, dt)
         playHover = Fx.approach(playHover, if (target == GazeTarget.PlayPause && playAvailable) 1f else 0f, 12f, dt)
         analysisStartHover = Fx.approach(
@@ -1072,6 +1301,7 @@ class OverlayLayer(private val res: GlResources) {
             renderHover, if (target == GazeTarget.ViewRenderButton && renderEnabled) 1f else 0f, 12f, dt
         )
         editHover = Fx.approach(editHover, if (target == GazeTarget.OpenEditButton) 1f else 0f, 12f, dt)
+        voiceHover = Fx.approach(voiceHover, if (target == GazeTarget.VoiceToggle) 1f else 0f, 12f, dt)
 
         fun stagePoint(u: Float, v: Float, lift: Float): Vec3 =
             panel.origin + panel.right * u + panel.up * v + panel.normal * lift
@@ -1105,6 +1335,7 @@ class OverlayLayer(private val res: GlResources) {
             Pair(renderBase, if (renderEnabled) renderHover else 0f),
             Pair(editBase, editHover),
         )
+        val voiceBase = stagePoint(FocusLayout.VOICE_BUTTON_CENTER_U, FocusLayout.VOICE_BUTTON_CENTER_V, 0.012f)
         for ((center, hover) in buttons) {
             if (hover > 0.01f) {
                 drawAura(
@@ -1113,6 +1344,13 @@ class OverlayLayer(private val res: GlResources) {
                     1f, 0.72f, 0.34f, 0.42f * hover * op, 1.8f
                 )
             }
+        }
+        if (voiceHover > 0.01f) {
+            drawAura(
+                viewProj, voiceBase + panel.normal * 0.002f, panel.right, panel.up, panel.normal,
+                FocusLayout.VOICE_BUTTON_WIDTH * 0.5f * 1.55f, FocusLayout.VOICE_BUTTON_HEIGHT * 0.5f * 1.90f,
+                0.55f, 0.85f, 0.78f, 0.42f * voiceHover * op, 1.8f
+            )
         }
         beginOverlayBatch(viewProj, time)
         val appearClamped = appear.coerceIn(0f, 1f)
@@ -1165,6 +1403,13 @@ class OverlayLayer(private val res: GlResources) {
             editTex, editBase + panel.normal * (0.014f * editHover), panel.right, panel.up, panel.normal,
             bw * 0.5f * eScale, bh * 0.5f * eScale, editHover, op
         )
+        val vScale = (1f + 0.06f * voiceHover) * appearScale
+        drawOverlayQuad(
+            voiceTex, voiceBase + panel.normal * (0.014f * voiceHover), panel.right, panel.up, panel.normal,
+            FocusLayout.VOICE_BUTTON_WIDTH * 0.5f * vScale,
+            FocusLayout.VOICE_BUTTON_HEIGHT * 0.5f * vScale,
+            voiceHover, op
+        )
         endOverlayBatch()
     }
 
@@ -1203,6 +1448,62 @@ class OverlayLayer(private val res: GlResources) {
             tex, center, RoomSpec.wallRights[wall], RoomSpec.wallUps[wall], RoomSpec.wallNormals[wall],
             RoomSpec.STATUS_HALF_W, RoomSpec.STATUS_HALF_H,
             0f, 1f
+        )
+        endOverlayBatch()
+    }
+
+    /** 干活确认卡：识别到的话 + AI 理解要做的事 + 确认/取消按钮（注视进度条沿用 overlay 进度）。 */
+    fun drawConfirmCard(
+        viewProj: FloatArray,
+        panel: ConfirmPanel,
+        target: GazeTarget?,
+        progress: Float,
+        request: SpaceConfirmRequest,
+        dt: Float,
+        time: Float,
+    ) {
+        ensureConfirmCardTexture(request)
+        confirmYesHover = Fx.approach(confirmYesHover, if (target == GazeTarget.ConfirmAction) 1f else 0f, 12f, dt)
+        confirmNoHover = Fx.approach(confirmNoHover, if (target == GazeTarget.CancelAction) 1f else 0f, 12f, dt)
+
+        fun p(u: Float, v: Float, lift: Float): Vec3 =
+            panel.origin + panel.right * u + panel.up * v + panel.normal * lift
+
+        val yesCenter = p(FocusLayout.CONFIRM_CONFIRM_U, FocusLayout.CONFIRM_BUTTON_V, 0.010f)
+        val noCenter = p(FocusLayout.CONFIRM_CANCEL_U, FocusLayout.CONFIRM_BUTTON_V, 0.010f)
+        if (confirmYesHover > 0.01f) {
+            drawAura(
+                viewProj, yesCenter, panel.right, panel.up, panel.normal,
+                FocusLayout.CONFIRM_BUTTON_HALF_W * 1.35f, FocusLayout.CONFIRM_BUTTON_HALF_H * 1.65f,
+                1f, 0.78f, 0.40f, 0.46f * confirmYesHover, 1.8f
+            )
+        }
+        if (confirmNoHover > 0.01f) {
+            drawAura(
+                viewProj, noCenter, panel.right, panel.up, panel.normal,
+                FocusLayout.CONFIRM_BUTTON_HALF_W * 1.35f, FocusLayout.CONFIRM_BUTTON_HALF_H * 1.65f,
+                1f, 0.55f, 0.42f, 0.40f * confirmNoHover, 1.8f
+            )
+        }
+        beginOverlayBatch(viewProj, time)
+        drawOverlayQuad(
+            confirmCardTex, panel.origin, panel.right, panel.up, panel.normal,
+            FocusLayout.CONFIRM_CARD_HALF_W, FocusLayout.CONFIRM_CARD_HALF_H,
+            0f, 1f
+        )
+        val yesScale = 1f + 0.06f * confirmYesHover
+        drawOverlayQuad(
+            confirmYesTex, yesCenter, panel.right, panel.up, panel.normal,
+            FocusLayout.CONFIRM_BUTTON_HALF_W * yesScale, FocusLayout.CONFIRM_BUTTON_HALF_H * yesScale,
+            confirmYesHover, 1f,
+            if (target == GazeTarget.ConfirmAction) progress else -1f
+        )
+        val noScale = 1f + 0.06f * confirmNoHover
+        drawOverlayQuad(
+            confirmNoTex, noCenter, panel.right, panel.up, panel.normal,
+            FocusLayout.CONFIRM_BUTTON_HALF_W * noScale, FocusLayout.CONFIRM_BUTTON_HALF_H * noScale,
+            confirmNoHover, 1f,
+            if (target == GazeTarget.CancelAction) progress else -1f
         )
         endOverlayBatch()
     }
@@ -1321,7 +1622,8 @@ class OverlayLayer(private val res: GlResources) {
             recenterTex, pagePrevTex, pageNextTex, pageLabelTex, playTex, pauseTex,
             backTex, doorSignTex, calibHintTex, toastAutoTex, toastManualTex, emptyTex,
             autoCutTex, viewRenderTex, viewRenderDisabledTex, viewRenderActiveTex, editTex,
-            analysisButtonTex, analysisCardTex, statusBoardTex
+            analysisButtonTex, analysisCardTex, statusBoardTex,
+            voiceTex, confirmCardTex, confirmYesTex, confirmNoTex
         )
         for (t in textures) if (t != 0) GlUtil.deleteTexture(t)
         recenterTex = 0; pagePrevTex = 0; pageNextTex = 0; pageLabelTex = 0
@@ -1332,6 +1634,9 @@ class OverlayLayer(private val res: GlResources) {
         analysisButtonTex = 0; analysisButtonLabel = ""
         analysisCardTex = 0; analysisCardKey = ""
         statusBoardTex = 0; statusBoardKey = ""
+        voiceTex = 0; voiceTexKey = ""
+        confirmCardTex = 0; confirmCardKey = ""
+        confirmYesTex = 0; confirmNoTex = 0
     }
 
     companion object {

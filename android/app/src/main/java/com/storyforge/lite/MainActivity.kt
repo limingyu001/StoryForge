@@ -66,13 +66,18 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var activeBootstrapUrl: String? = null
     private var pendingProjectEditorId: String? = null
+    private var pendingSettings = false
 
     private val spaceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode == RESULT_OK) {
             val projectId = result.data?.getStringExtra(SpaceActivity.EXTRA_OPEN_PROJECT_EDIT)
-            if (!projectId.isNullOrBlank()) openProjectEditor(projectId)
+            if (!projectId.isNullOrBlank()) {
+                openProjectEditor(projectId)
+            } else if (result.data?.getBooleanExtra(SpaceActivity.EXTRA_OPEN_SETTINGS, false) == true) {
+                openSettingsPage()
+            }
         }
     }
 
@@ -669,7 +674,25 @@ class MainActivity : ComponentActivity() {
         if (pending != null && view != null) {
             pendingProjectEditorId = null
             view.post { navigateWebToProjectEditor(view, pending) }
+        } else if (pendingSettings && view != null) {
+            pendingSettings = false
+            view.post { navigateWebToSettings(view) }
         }
+    }
+
+    /** 空间语音缺模型 Key 提示去设置：回到现有设置页（hash 路由 #/settings）。 */
+    private fun openSettingsPage() {
+        val current = webView
+        if (current != null && activeBootstrapUrl != null && errorView.visibility != View.VISIBLE) {
+            navigateWebToSettings(current)
+        } else {
+            pendingSettings = true
+        }
+    }
+
+    private fun navigateWebToSettings(view: WebView) {
+        val quoted = org.json.JSONObject.quote("#/settings")
+        view.evaluateJavascript("window.location.hash = " + quoted, null)
     }
 
     /** 空间「打开项目编辑」返回后，用现有 hash 路由进入项目剪辑工作台。 */

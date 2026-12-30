@@ -44,6 +44,9 @@ class SpaceRenderer(
     private val onStartAutoCut: (SpaceMedia) -> Unit = {},
     private val onOpenProjectEdit: (String) -> Unit = {},
     private val onUserMessage: (String) -> Unit = {},
+    private val onToggleVoice: () -> Unit = {},
+    private val onConfirmResult: (String, Boolean) -> Unit = { _, _ -> },
+    private val onHeroChanged: (SpaceMedia?) -> Unit = {},
 ) : GLSurfaceView.Renderer {
 
     private val appContext = context.applicationContext
@@ -62,8 +65,32 @@ class SpaceRenderer(
     private var mediaLayer: MediaLayer? = null
     private var cache: MediaTextureCache? = null
     private var overlayLayer: OverlayLayer? = null
+    private var orbLayer: SpaceOrbLayer? = null
+    private var subtitleLayer: SpaceSubtitleLayer? = null
     private var videoBridge: VideoTextureBridge? = null
     private var glView: GLSurfaceView? = null
+
+    @Volatile
+    private var voiceUi: SpaceVoiceUi = SpaceVoiceUi()
+
+    @Volatile
+    private var pendingConfirmRequest: SpaceConfirmRequest? = null
+
+    @Volatile
+    private var pendingCancelConfirm = false
+
+    @Volatile
+    private var pendingOpenMediaIndex = -1
+
+    private var activeConfirmRequest: SpaceConfirmRequest? = null
+    @Volatile
+    private var confirmActiveFlag = false
+    private var lastNotifiedHeroKey: String? = null
+
+    /** 当前 CG 舞台英雄（-1 表示墙面态），供语音控制器切换素材/对话上下文使用。 */
+    @Volatile
+    var currentHeroIndex: Int = -1
+        private set
 
     @Volatile
     private var pendingRecenter = false
@@ -151,6 +178,12 @@ class SpaceRenderer(
         cache = null
         overlayLayer?.release()
         overlayLayer = null
+        subtitleLayer?.release()
+        subtitleLayer = null
+        orbLayer = null
+        pendingConfirmRequest = null
+        activeConfirmRequest = null
+        confirmActiveFlag = false
         mediaLayer = null
         envLayer?.release()
         envLayer = null
@@ -166,11 +199,34 @@ class SpaceRenderer(
         pendingRecenter = true
     }
 
-    /** 返回键：舞台态先返回素材墙并返回 true；墙面态返回 false 由 Activity 退出。 */
+    /** 返回键：确认卡优先取消；否则舞台态先返回素材墙；墙面态返回 false 由 Activity 退出。 */
     fun handleBackPressed(): Boolean {
+        if (confirmActiveFlag) {
+            pendingCancelConfirm = true
+            return true
+        }
         if (!isStageFlag) return false
         pendingCloseStage = true
         return true
+    }
+
+    /** 语音 UI 快照（光球状态/字幕/语音开关牌），主线程写入、GL 线程绘制。 */
+    fun updateVoiceUi(ui: SpaceVoiceUi) {
+        voiceUi = ui
+    }
+
+    /** 干活确认卡：下一帧按当前视线方向放在眼前并模态接管注视/点按。 */
+    fun requestConfirmCard(request: SpaceConfirmRequest) {
+        pendingConfirmRequest = request
+    }
+
+    fun cancelConfirmCard() {
+        pendingCancelConfirm = true
+    }
+
+    /** 语音确认后切换素材：下一帧在 GL 线程按当前相机方位打开对应素材。 */
+    fun requestOpenMedia(index: Int) {
+        pendingOpenMediaIndex = index
     }
 
     /** 手持模式点按：代替注视停留，直接触发准星当前目标。 */
@@ -257,6 +313,8 @@ class SpaceRenderer(
             it.onSurfaceCreated()
         }
         overlayLayer = OverlayLayer(r).also { it.onSurfaceCreated() }
+        orbLayer = SpaceOrbLayer(r)
+        subtitleLayer = SpaceSubtitleLayer(r)
         // EGL 上下文重建：旧纹理桥只做 Java 侧释放，旧 GL 纹理 id 随旧上下文失效。
         videoBridge?.releaseForContextLoss()
         videoBridge = VideoTextureBridge(videoPlayer) { block -> glView?.queueEvent(block) }
@@ -366,8 +424,26 @@ class SpaceRenderer(
         val atm = atmosphere ?: return
         val bridge = videoBridge
 
+        if (pendingCancelConfirm) {
+            pendingCancelConfirm = false
+            if (gaze.hasConfirm || activeConfirmRequest != null) {
+                val req = activeConfirmRequest
+                activeConfirmRequest = null
+                gaze.closeConfirm()
+                if (req != null) {
+                    Log.d(TAG, "confirm cancel request id=" + req.id)
+                    onConfirmResult(req.id, false)
+                }
+            }
+        }
         if (pendingRecenter) {
             pendingRecenter = false
+            if (gaze.hasConfirm || activeConfirmRequest != null) {
+                val req = activeConfirmRequest
+                activeConfirmRequest = null
+                gaze.closeConfirm()
+                if (req != null) onConfirmResult(req.id, false)
+            }
             gaze.forceCloseStage()
             resetLook()
             handheldLook?.reset()
@@ -478,6 +554,11 @@ class SpaceRenderer(
             }
         }
         val stageHero = gaze.stagePanel?.heroIndex?.let { media.getOrNull(it) }
+        currentHeroIndex = gaze.stagePanel?.heroIndex ?: -1
+        if (stageHero?.key != lastNotifiedHeroKey) {
+            lastNotifiedHeroKey = stageHero?.key
+            onHeroChanged(stageHero)
+        }
         if (stageHero != null) {
             val heroAnalysis = snapshot.analysisFor(stageHero.key)
             val hasRender = snapshot.renderFor(stageHero.projectId) != null || showingRender
@@ -486,7 +567,19 @@ class SpaceRenderer(
             gaze.setStageActions(false, false)
         }
 
-        // 3. 注视/点按状态机
+        // 3. 语音待处理请求：确认卡 / 切换素材，然后推进注视/点按状态机
+        val confirmReq = pendingConfirmRequest
+        if (confirmReq != null && !gaze.hasConfirm) {
+            pendingConfirmRequest = null
+            activeConfirmRequest = confirmReq
+            gaze.openConfirm(camForward, camRight, camUp)
+            Log.d(TAG, "confirm open id=" + confirmReq.id + " action=" + confirmReq.actionText)
+        }
+        val openIndex = pendingOpenMediaIndex
+        if (openIndex >= 0) {
+            pendingOpenMediaIndex = -1
+            openMediaFromVoice(openIndex, camForward, camRight, camUp)
+        }
         var gazeUpdate = gaze.update(camForward, camRight, camUp, dt, dwellEnabled = mode == SpaceMode.HEADSET)
         var firedAction = gazeUpdate.firedAction
         if (mode == SpaceMode.HANDHELD && pendingTap) {
@@ -647,6 +740,40 @@ class SpaceRenderer(
                 val projectId = (target as? GazeTarget.StatusRow)?.projectId ?: return
                 jumpToProject(projectId, camForward, camRight, camUp)
             }
+            SpaceAction.TOGGLE_VOICE -> onToggleVoice()
+            SpaceAction.CONFIRM_ACTION -> {
+                val req = activeConfirmRequest
+                activeConfirmRequest = null
+                if (req != null) {
+                    Log.d(TAG, "action=CONFIRM_ACTION id=" + req.id)
+                    onConfirmResult(req.id, true)
+                }
+            }
+            SpaceAction.CANCEL_ACTION -> {
+                val req = activeConfirmRequest
+                activeConfirmRequest = null
+                if (req != null) {
+                    Log.d(TAG, "action=CANCEL_ACTION id=" + req.id)
+                    onConfirmResult(req.id, false)
+                }
+            }
+        }
+    }
+
+    private fun openMediaFromVoice(index: Int, camForward: Vec3, camRight: Vec3, camUp: Vec3) {
+        val item = media.getOrNull(index) ?: return
+        headTracker.cancelAutoCalibration()
+        toastActive = false
+        if (mode == SpaceMode.HANDHELD) {
+            resetLook()
+            handheldLook?.reset()
+        }
+        applyPage(index / SpaceCatalog.PAGE_SIZE)
+        val dir = if (mode == SpaceMode.HANDHELD) Vec3.FORWARD else camForward
+        val right = if (mode == SpaceMode.HANDHELD) Vec3.RIGHT else camRight
+        val up = if (mode == SpaceMode.HANDHELD) Vec3.UP else camUp
+        if (gaze.openHero(index, dir, right, up, reposition = true)) {
+            Log.d(TAG, "voice open media key=" + item.key + " page=" + (pageIndex + 1))
         }
     }
 
@@ -1002,10 +1129,12 @@ class SpaceRenderer(
 
         atm.drawDust(r, viewProjMat, camRight, camUp, sceneTime, dustOpacity)
 
+        val voiceNow = voiceUi
+        orbLayer?.draw(viewProjMat, camForward, camRight, camUp, sceneTime, voiceNow, eyeDt)
         if (!morphActive) {
             overlay.drawPlaques(
                 viewProjMat, gazeUpdate.target, media.isNotEmpty(), pageIndex, pageCount, media.size,
-                eyeDt, sceneTime
+                eyeDt, sceneTime, voiceNow
             )
         } else {
             val panel = layer.stagePanel
@@ -1019,11 +1148,23 @@ class SpaceRenderer(
                     viewProjMat, panel, gazeUpdate.target, playIntent, playAvailable,
                     heroAnalysis, hero?.fileName ?: "", hero?.width ?: 0, hero?.height ?: 0,
                     renderInfo != null, showingRender,
-                    eyeDt, sceneTime, backAppear, backAppear
+                    eyeDt, sceneTime, backAppear, backAppear, voiceNow
                 )
             }
         }
         overlay.drawStatusBoard(viewProjMat, stateSnapshot, gazeUpdate.target, eyeDt, sceneTime)
+        confirmActiveFlag = gaze.hasConfirm
+        if (gaze.hasConfirm) {
+            val confirmPanel = gaze.confirmPanelState
+            val confirmReq = activeConfirmRequest
+            if (confirmPanel != null && confirmReq != null) {
+                overlay.drawConfirmCard(
+                    viewProjMat, confirmPanel, gazeUpdate.target, gazeUpdate.progress,
+                    confirmReq, eyeDt, sceneTime
+                )
+            }
+        }
+        subtitleLayer?.draw(viewProjMat, camForward, camRight, camUp, fitAspect, fitHalfY, voiceNow, sceneTime)
         if (mode == SpaceMode.HEADSET && headTracker.shouldShowCalibrationHint && !morphActive) {
             overlay.drawCalibrationHint(
                 viewProjMat, camForward, camRight, camUp, headTracker.calibrationHintProgress, sceneTime

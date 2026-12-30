@@ -46,6 +46,14 @@ object RoomSpec {
     fun recenterPlaqueCenter(wall: Int): Vec3 =
         wallPoint(wall, recenterU(wall), PLAQUE_CENTER_V, PLAQUE_OFFSET)
 
+    /** 正面墙语音开关牌：顶部翻页控件与右上回正牌之间。 */
+    const val VOICE_WALL_U = 0.45f
+    const val VOICE_WALL_CENTER_V = 0.70f
+    const val VOICE_HALF_W = 0.24f
+    const val VOICE_HALF_H = 0.07f
+
+    fun voicePlateCenter(): Vec3 = wallPoint(0, VOICE_WALL_U, VOICE_WALL_CENTER_V, PLAQUE_OFFSET)
+
     /** 正面素材墙顶部的翻页牌与页码牌。 */
     const val PAGE_CENTER_V = 0.70f
     const val PAGE_PREV_U = -1.63f

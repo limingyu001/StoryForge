@@ -61,11 +61,38 @@ class SpaceVideoPlayer(context: Context) {
     var lastError: String? = null
         private set
 
+    /** 播放状态变化回调（仅在真正变化时触发，主线程调用；用于语音防误触与打断）。 */
+    var onPlayingChanged: ((Boolean) -> Unit)? = null
+
+    @Volatile
+    private var ducked: Boolean = false
+
+    private fun updatePlaying(playing: Boolean) {
+        val changed = isPlaying != playing
+        isPlaying = playing
+        if (changed) {
+            val cb = onPlayingChanged
+            if (cb != null) {
+                runCatching { cb(playing) }.onFailure { Log.w(TAG, "onPlayingChanged failed: " + it.message) }
+            }
+        }
+    }
+
+    /** AI 说话时自动压低视频音量，结束后恢复；用户暂停/恢复不受影响。 */
+    fun setDucked(value: Boolean) {
+        runOnMain {
+            if (ducked == value) return@runOnMain
+            ducked = value
+            player?.volume = if (value) DUCK_VOLUME else 1f
+            Log.d(TAG, "duck=" + value + " path=" + currentPath)
+        }
+    }
+
     private fun attachListener(p: ExoPlayer) {
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (player !== p) return
-                isPlaying = playing
+                updatePlaying(playing)
                 Log.d(TAG, "isPlaying=" + playing + " path=" + currentPath)
             }
 
@@ -85,7 +112,7 @@ class SpaceVideoPlayer(context: Context) {
             override fun onPlayerError(error: PlaybackException) {
                 if (player !== p) return
                 lastError = error.errorCodeName + ": " + (error.message ?: error.javaClass.simpleName)
-                isPlaying = false
+                updatePlaying(false)
                 wantsPlay = false
                 hasMedia = false
                 Log.e(TAG, "error path=" + currentPath + " " + lastError, error)
@@ -96,6 +123,7 @@ class SpaceVideoPlayer(context: Context) {
     private fun ensurePlayerLocked(): ExoPlayer {
         val p = ExoPlayer.Builder(appContext).build()
         p.repeatMode = Player.REPEAT_MODE_ONE
+        p.volume = if (ducked) DUCK_VOLUME else 1f
         attachListener(p)
         player = p
         sessions++
@@ -116,7 +144,7 @@ class SpaceVideoPlayer(context: Context) {
             runCatching { old.release() }
             Log.d(TAG, "releasePlayer session=" + sessions + " path=" + oldPath)
         }
-        isPlaying = false
+        updatePlaying(false)
         hasMedia = false
         renderedFirstFrame = false
         playbackState = Player.STATE_IDLE
@@ -156,7 +184,7 @@ class SpaceVideoPlayer(context: Context) {
             renderedFirstFrame = false
             playbackState = Player.STATE_IDLE
             lastError = null
-            isPlaying = false
+            updatePlaying(false)
             val p = ensurePlayerLocked()
             p.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
             p.prepare()
@@ -170,7 +198,7 @@ class SpaceVideoPlayer(context: Context) {
         runOnMain {
             player?.let { it.playWhenReady = false }
             wantsPlay = false
-            isPlaying = false
+            updatePlaying(false)
             Log.d(TAG, "pause path=" + currentPath)
         }
     }
@@ -233,5 +261,6 @@ class SpaceVideoPlayer(context: Context) {
 
     companion object {
         private const val TAG = "SpaceVideoPlayer"
+        private const val DUCK_VOLUME = 0.16f
     }
 }

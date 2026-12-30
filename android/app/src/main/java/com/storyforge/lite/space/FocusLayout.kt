@@ -77,6 +77,24 @@ object FocusLayout {
     const val OPEN_EDIT_BUTTON_WIDTH = STAGE_BUTTON_WIDTH
     const val OPEN_EDIT_BUTTON_HEIGHT = STAGE_BUTTON_HEIGHT
 
+    /** 舞台右侧语音开关牌：位于分析牌预留列下方、按钮行上方，避让分析与环绕区。 */
+    const val VOICE_BUTTON_CENTER_U = ANALYSIS_ZONE_U
+    const val VOICE_BUTTON_CENTER_V = -0.62f
+    const val VOICE_BUTTON_WIDTH = 0.34f
+    const val VOICE_BUTTON_HEIGHT = 0.10f
+
+    /** 干活确认卡：显示在触发时视线前方，确认/取消按钮位于卡片下半部。 */
+    const val CONFIRM_DISTANCE = 1.35f
+    const val CONFIRM_CARD_HALF_W = 0.56f
+    const val CONFIRM_CARD_HALF_H = 0.30f
+    const val CONFIRM_BUTTON_HALF_W = 0.18f
+    const val CONFIRM_BUTTON_HALF_H = 0.075f
+    const val CONFIRM_CONFIRM_U = 0.26f
+    const val CONFIRM_CANCEL_U = -0.26f
+    const val CONFIRM_BUTTON_V = -0.17f
+    const val CONFIRM_GRACE_SECONDS = 0.8f
+    const val CONFIRM_AWAY_CANCEL_SECONDS = 0.45f
+
     /** 三条环绕轨道：半长轴 rx、半短轴 ry、向墙内偏移 depth、容量与单张缩略图长边上限。 */
     val RING_RX = floatArrayOf(0.88f, 0.97f, 1.04f)
     val RING_RY = floatArrayOf(0.80f, 0.81f, 0.82f)
