@@ -37,19 +37,19 @@ object FocusLayout {
     const val HERO_MAX_WIDTH = 1.42f
     const val HERO_MAX_HEIGHT = 1.26f
 
-    /** 右侧分析牌预留区：信息牌与「开始分析」按钮都必须落在区内，环绕轨道保持避让。 */
-    const val ANALYSIS_ZONE_U = 0.96f
-    const val ANALYSIS_ZONE_V = 0.0f
-    const val ANALYSIS_ZONE_HALF_W = 0.18f
-    const val ANALYSIS_ZONE_HALF_H = 0.30f
+    /** 右侧分析牌预留区：信息牌与「开始分析」按钮都必须落在区内，环绕轨道保持避让（左缘保持 0.78m）。 */
+    const val ANALYSIS_ZONE_U = 0.99f
+    const val ANALYSIS_ZONE_V = 0.05f
+    const val ANALYSIS_ZONE_HALF_W = 0.21f
+    const val ANALYSIS_ZONE_HALF_H = 0.37f
 
-    /** 分析简略信息牌（竖版）与下方「开始分析」按钮牌，均位于预留区内。 */
+    /** 分析简略信息牌（竖版 0.41×0.56m）与下方「开始分析」按钮牌，均位于预留区内。 */
     const val ANALYSIS_CARD_CENTER_U = ANALYSIS_ZONE_U
-    const val ANALYSIS_CARD_CENTER_V = 0.06f
-    const val ANALYSIS_CARD_HALF_W = 0.175f
-    const val ANALYSIS_CARD_HALF_H = 0.225f
+    const val ANALYSIS_CARD_CENTER_V = 0.12f
+    const val ANALYSIS_CARD_HALF_W = 0.205f
+    const val ANALYSIS_CARD_HALF_H = 0.28f
     const val ANALYSIS_BUTTON_CENTER_U = ANALYSIS_ZONE_U
-    const val ANALYSIS_BUTTON_CENTER_V = -0.245f
+    const val ANALYSIS_BUTTON_CENTER_V = -0.255f
     const val ANALYSIS_BUTTON_WIDTH = 0.34f
     const val ANALYSIS_BUTTON_HEIGHT = 0.105f
 

@@ -3,7 +3,7 @@
 日期：2026-12-30  
 分支：`android-lite`（独立 worktree `E:\Project\claude\Storyforge\Storyforge-android-lite`，基线提交 `b3d6bbd`；`main` 未改动，未 push）  
 状态：**已实现并通过全量单元测试、类型检查、干净构建与 Android 16 真机手持模式验收；待补测项见第 7 节。** 版本：`0.21.0-p21` / versionCode 22。  
-最终 APK：`android/dist/StoryForge-Android-Lite-debug.apk`，**57,437,631 bytes / 54.78 MiB**，SHA-256 `028ee8020e5d0ee7d5671cccbbdd587c02af05aacbfd968c443eebe0a6e01117`，`verify_apk.py ok:true`（arm64-v8a、dex 1、契约资产 4 项、debug 签名）。
+最终 APK：`android/dist/StoryForge-Android-Lite-debug.apk`，**57,437,631 bytes / 54.78 MiB**，SHA-256 `0551cad374b1eb6757d74a6a8d653fd3300eed45818acc067596c6cf8347fdf1`，`verify_apk.py ok:true`（arm64-v8a、dex 1、契约资产 4 项、debug 签名）。
 
 ## 1. 范围
 
@@ -54,7 +54,7 @@
 
 - `:app:testDebugUnitTest`：**355/355 通过**（43 个测试类，0 失败/错误/跳过）；新增/更新空间测试：`SpaceStateTest` 29、`FocusLayoutTest` 16、`GazeControllerTest` 15；既有测试全部通过。
 - `npx vue-tsc --noEmit` 与 `npx vue-tsc --noEmit -p tsconfig.android.json` 均 exit 0；`npm run build:android` 成功。
-- 干净构建（`scripts/android/build_android.ps1 -Clean -Python ../main/backend/.venv/Scripts/python.exe`，含契约快照 `export_contracts.py --check`）通过；`verify_apk.py` 返回 `ok:true`；APK 57,437,631 bytes / 54.78 MiB，SHA-256 `028ee8020e5d0ee7d5671cccbbdd587c02af05aacbfd968c443eebe0a6e01117`，`versionName=0.21.0-p21`、`versionCode=22`；已安装真机并在恢复后的原始数据上冒烟通过（首页 P21、进入手持空间 `space load: media=5`、约 60fps）。
+- 干净构建（`scripts/android/build_android.ps1 -Clean -Python ../main/backend/.venv/Scripts/python.exe`，含契约快照 `export_contracts.py --check`）通过；`verify_apk.py` 返回 `ok:true`；APK 57,437,631 bytes / 54.78 MiB，SHA-256 `0551cad374b1eb6757d74a6a8d653fd3300eed45818acc067596c6cf8347fdf1`，`versionName=0.21.0-p21`、`versionCode=22`；已安装真机并在恢复后的原始数据上冒烟通过（首页 P21、进入手持空间 `space load: media=5`、约 60fps）。
 
 ## 5. 真机验收结果
 
@@ -81,7 +81,11 @@
 
 ### 5.2 试用反馈：预览按钮文字可读性调整（2026-12-30 第三轮）
 
-试用反馈视频预览/舞台下方按钮文字看不清。调整：舞台按钮高度 0.115→0.145m（宽 0.42m 不变，仍 5 个一行、在视场内且避开环绕轨道），纹理 840×230→900×310，按钮主文案字号 50–58→104–118px 并移除「注视 / 点按」等小副标题；「查看成片」禁用态保留大号主文案 +「未导出」副标题（94/54px），播放态保留「播放中 · 点按返回」（86/34px）；右侧「开始分析」按钮由 0.32×0.09→0.34×0.105m、纹理 700×216、字号 86px 并移除小副标题，仍在分析牌预留区内。`FocusLayoutTest` 16 项与全量 355 项单测通过；真机手持打开视频素材复测 5 个按钮文字清晰可辨、无重叠/裁切（`bigbtn_stage.png`），`fps=60.1`。最终干净构建 APK 更新为 SHA-256 `028ee8020e5d0ee7d5671cccbbdd587c02af05aacbfd968c443eebe0a6e01117`。
+试用反馈视频预览/舞台下方按钮文字看不清。调整：舞台按钮高度 0.115→0.145m（宽 0.42m 不变，仍 5 个一行、在视场内且避开环绕轨道），纹理 840×230→900×310，按钮主文案字号 50–58→104–118px 并移除「注视 / 点按」等小副标题；「查看成片」禁用态保留大号主文案 +「未导出」副标题（94/54px），播放态保留「播放中 · 点按返回」（86/34px）；右侧「开始分析」按钮由 0.32×0.09→0.34×0.105m、纹理 700×216、字号 86px 并移除小副标题，仍在分析牌预留区内。`FocusLayoutTest` 16 项与全量 355 项单测通过；真机手持打开视频素材复测 5 个按钮文字清晰可辨、无重叠/裁切（`bigbtn_stage.png`），`fps=60.1`。最终干净构建 APK 更新为 SHA-256 `0551cad374b1eb6757d74a6a8d653fd3300eed45818acc067596c6cf8347fdf1`。
+
+### 5.3 试用反馈：分析信息牌放大（2026-12-30 第四轮）
+
+试用反馈分析结果卡片偏小。调整：分析牌预留区由 `u=0.96±0.18, v=±0.30` 调整为 `u=0.99±0.21, v=0.05±0.37`（左缘保持 0.78m，仍完全避让环绕轨道并在 38° 横向/37.5° 纵向视场内）；信息牌尺寸由 0.35×0.46m 放大到 0.41×0.56m（面积约 +43%），纹理 700×920→760×1040，标题 32→48px、状态 32→46px、字段标签 26→34px、字段值 30→42px、正文 28→46px（行高 52、最多 8 行，仍带省略号截断），进度条与错误/中断状态同步重排；「开始分析」按钮位置随预留区微调到 `v=-0.255`，尺寸保持 0.34×0.105m。`FocusLayoutTest` 16 项与全量 355 项单测通过；真机手持打开已分析视频复测：卡片四行/三行信息与摘要完整显示、无裁切，文字明显变大，不遮挡环绕素材/下方按钮（`bigcard_stage.png`），`fps=59.5–60.1`。最终干净构建 APK 更新为 SHA-256 `0551cad374b1eb6757d74a6a8d653fd3300eed45818acc067596c6cf8347fdf1`。
 
 ## 6. 清理
 

@@ -602,22 +602,22 @@ class OverlayLayer(private val res: GlResources) {
         ).joinToString("|")
         if (analysisCardTex != 0 && analysisCardKey == key) return
         if (analysisCardTex != 0) GlUtil.deleteTexture(analysisCardTex)
-        val W = 700
-        val H = 920
+        val W = 760
+        val H = 1040
         val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.rgb(21, 14, 10))
         val w = W.toFloat()
         val h = H.toFloat()
-        val radius = 46f
+        val radius = 52f
         val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
-                5f, 5f, w - 5f, h - 5f,
+                6f, 6f, w - 6f, h - 6f,
                 intArrayOf(Color.rgb(62, 44, 32), Color.rgb(40, 27, 19), Color.rgb(27, 18, 12)),
                 floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
             )
         }
-        canvas.drawRoundRect(RectF(5f, 5f, w - 5f, h - 5f), radius, radius, panelPaint)
+        canvas.drawRoundRect(RectF(6f, 6f, w - 6f, h - 6f), radius, radius, panelPaint)
         val accent = when (s.phase) {
             SpaceAnalysisPhase.READY -> Color.rgb(104, 198, 188)
             SpaceAnalysisPhase.FAILED, SpaceAnalysisPhase.INTERRUPTED, SpaceAnalysisPhase.INDEX_FAILED -> Color.rgb(232, 116, 92)
@@ -630,41 +630,41 @@ class OverlayLayer(private val res: GlResources) {
         }
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 5f
+            strokeWidth = 6f
             color = accent
-            alpha = 210
+            alpha = 215
         }
-        canvas.drawRoundRect(RectF(10f, 10f, w - 10f, h - 10f), radius - 5f, radius - 5f, border)
-        val pad = 40f
+        canvas.drawRoundRect(RectF(13f, 13f, w - 13f, h - 13f), radius - 7f, radius - 7f, border)
+        val pad = 44f
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = accentLight
-            textSize = 32f
+            textSize = 48f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText("分析信息", pad, 66f, titlePaint)
+        canvas.drawText("分析信息", pad, 84f, titlePaint)
         val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 32f
+            textSize = 46f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText(ellipsize(s.statusText, statusPaint, w - pad * 2f), pad, 118f, statusPaint)
+        canvas.drawText(ellipsize(s.statusText, statusPaint, w - pad * 2f), pad, 150f, statusPaint)
         val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(200, 184, 166)
-            textSize = 23f
+            color = Color.rgb(205, 190, 172)
+            textSize = 30f
         }
-        canvas.drawText(ellipsize(mediaName.ifBlank { "素材" }, namePaint, w - pad * 2f), pad, 158f, namePaint)
+        canvas.drawText(ellipsize(mediaName.ifBlank { "素材" }, namePaint, w - pad * 2f), pad, 198f, namePaint)
         val divider = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(70, 255, 226, 150)
-            strokeWidth = 2f
+            color = Color.argb(76, 255, 226, 150)
+            strokeWidth = 2.5f
         }
-        canvas.drawLine(pad, 184f, w - pad, 184f, divider)
+        canvas.drawLine(pad, 226f, w - pad, 226f, divider)
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(205, 188, 166)
-            textSize = 26f
+            color = Color.rgb(210, 194, 172)
+            textSize = 34f
         }
         val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 30f
+            textSize = 42f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
         }
@@ -673,18 +673,18 @@ class OverlayLayer(private val res: GlResources) {
             "分辨率" to if (width > 0 && height > 0) width.toString() + "×" + height.toString() else "—",
             "场景数" to (s.summary.sceneCount?.toString() ?: "—"),
         )
-        var y = 236f
+        var y = 292f
         for ((label, value) in rows) {
             canvas.drawText(label, pad, y, labelPaint)
             canvas.drawText(value, w - pad, y, valuePaint)
-            y += 50f
+            y += 60f
         }
-        canvas.drawLine(pad, y - 16f, w - pad, y - 16f, divider)
+        canvas.drawLine(pad, 446f, w - pad, 446f, divider)
         val sectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(205, 188, 166)
-            textSize = 25f
+            color = Color.rgb(210, 194, 172)
+            textSize = 32f
         }
-        canvas.drawText("识别到的人声 / 画面", pad, y + 28f, sectionPaint)
+        canvas.drawText("识别到的人声 / 画面", pad, 506f, sectionPaint)
         val bodyText = when (s.phase) {
             SpaceAnalysisPhase.READY -> s.summary.oneLine.ifBlank { "暂无摘要" }
             SpaceAnalysisPhase.NOT_ANALYZED -> "尚未分析，点下方按钮开始分析。"
@@ -700,21 +700,21 @@ class OverlayLayer(private val res: GlResources) {
             SpaceAnalysisPhase.INDEX_FAILED -> "分析已完成，但索引失败；可重新整理索引。"
         }
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(246, 238, 228)
-            textSize = 28f
+            color = Color.rgb(248, 241, 232)
+            textSize = 46f
         }
-        drawWrappedText(canvas, bodyText, bodyPaint, pad, y + 54f, w - pad * 2f, 9, 38f)
+        drawWrappedText(canvas, bodyText, bodyPaint, pad, 540f, w - pad * 2f, 8, 52f)
         if (s.phase == SpaceAnalysisPhase.QUEUED || s.phase == SpaceAnalysisPhase.RUNNING || s.phase == SpaceAnalysisPhase.INDEXING) {
             val barLeft = pad
             val barRight = w - pad
-            val barTop = 838f
-            val barBottom = 852f
+            val barTop = 982f
+            val barBottom = 1004f
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(58, 44, 34) }
-            canvas.drawRoundRect(RectF(barLeft, barTop, barRight, barBottom), 7f, 7f, bgPaint)
+            canvas.drawRoundRect(RectF(barLeft, barTop, barRight, barBottom), 10f, 10f, bgPaint)
             val fillRight = barLeft + (barRight - barLeft) * (s.progress.coerceIn(0, 100) / 100f)
             if (fillRight > barLeft + 1f) {
                 val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
-                canvas.drawRoundRect(RectF(barLeft, barTop, fillRight, barBottom), 7f, 7f, barPaint)
+                canvas.drawRoundRect(RectF(barLeft, barTop, fillRight, barBottom), 10f, 10f, barPaint)
             }
         }
         analysisCardTex = GlUtil.createTextureFromBitmap(bmp, mipmaps = true, anisotropy = true)
