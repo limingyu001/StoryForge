@@ -2900,8 +2900,15 @@ footer[id] {
   margin: 0;
 }
 
-.site-footer__top {
+.site-footer__meta {
+  display: flex;
+  align-items: center;
+  gap: 18px;
   margin-left: auto;
+}
+
+.site-footer__icp,
+.site-footer__top {
   color: rgba(246, 238, 221, 0.78);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -2909,8 +2916,11 @@ footer[id] {
   white-space: nowrap;
 }
 
+.site-footer__icp:hover,
 .site-footer__top:hover {
   color: #f0d58b;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* ---------- 大图查看 ---------- */
@@ -3230,7 +3240,15 @@ footer[id] {
     gap: 8px 14px;
   }
 
-  .site-footer__top {
+  .site-footer p {
+    flex-basis: 100%;
+  }
+
+  .site-footer__meta {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    width: 100%;
+    gap: 8px 14px;
     margin-left: 0;
   }
 }
