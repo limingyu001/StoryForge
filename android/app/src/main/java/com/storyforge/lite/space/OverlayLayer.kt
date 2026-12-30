@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.opengl.GLES30
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -37,6 +38,17 @@ class OverlayLayer(private val res: GlResources) {
     private var toastAutoTex = 0
     private var toastManualTex = 0
     private var emptyTex = 0
+    private var analysisButtonTex = 0
+    private var analysisButtonLabel = ""
+    private var analysisCardTex = 0
+    private var analysisCardKey = ""
+    private var statusBoardTex = 0
+    private var statusBoardKey = ""
+    private var autoCutTex = 0
+    private var viewRenderTex = 0
+    private var viewRenderDisabledTex = 0
+    private var viewRenderActiveTex = 0
+    private var editTex = 0
     private val model = FloatArray(16)
 
     private val recenterHover = FloatArray(4)
@@ -45,6 +57,11 @@ class OverlayLayer(private val res: GlResources) {
     private var backHover = 0f
     private var playHover = 0f
     private var doorHover = 0f
+    private var analysisStartHover = 0f
+    private var autoCutHover = 0f
+    private var renderHover = 0f
+    private var editHover = 0f
+    private val statusRowHover = FloatArray(6)
 
     fun onSurfaceCreated() {
         release()
@@ -57,14 +74,29 @@ class OverlayLayer(private val res: GlResources) {
         recenterTex = createButtonTexture("视角回正", "注视 / 点按", gold, goldLight, 768, 256, ICON_ROTATE, 62f, 27f, 168f)
         pagePrevTex = createButtonTexture("上一页", "更早素材", teal, tealLight, 512, 272, ICON_PREV, 58f, 25f, 162f)
         pageNextTex = createButtonTexture("下一页", "更新素材", teal, tealLight, 512, 272, ICON_NEXT, 58f, 25f, 162f)
-        playTex = createButtonTexture("播放", "", gold, goldLight, 840, 245, ICON_PLAY, 64f, 26f, 180f)
-        pauseTex = createButtonTexture("暂停", "", gold, goldLight, 840, 245, ICON_PAUSE, 64f, 26f, 180f)
-        backTex = createButtonTexture("返回素材墙", "注视 / 点按", gold, goldLight, 900, 242, ICON_BACK, 62f, 25f, 182f)
+        val stageW = 840
+        val stageH = 230
+        playTex = createButtonTexture("播放", "", gold, goldLight, stageW, stageH, ICON_PLAY, 58f, 23f, 176f)
+        pauseTex = createButtonTexture("暂停", "", gold, goldLight, stageW, stageH, ICON_PAUSE, 58f, 23f, 176f)
+        backTex = createButtonTexture("返回素材墙", "注视 / 点按", gold, goldLight, stageW, stageH, ICON_BACK, 54f, 23f, 176f)
+        autoCutTex = createButtonTexture("开始自动剪辑", "注视 / 点按", teal, tealLight, stageW, stageH, ICON_SCISSOR, 50f, 23f, 176f)
+        viewRenderTex = createButtonTexture("查看成片", "播放已导出成片", gold, goldLight, stageW, stageH, ICON_FILM, 54f, 23f, 176f)
+        viewRenderDisabledTex = createButtonTexture(
+            "查看成片", "未导出", Color.rgb(132, 124, 116), Color.rgb(176, 168, 160), stageW, stageH, ICON_FILM, 54f, 23f, 176f,
+        )
+        viewRenderActiveTex = createButtonTexture("查看成片", "播放中 · 点按返回", teal, tealLight, stageW, stageH, ICON_FILM, 52f, 22f, 176f)
+        editTex = createButtonTexture("打开项目编辑", "退出空间进入编辑页", gold, goldLight, stageW, stageH, ICON_EDIT, 50f, 22f, 176f)
         doorSignTex = createButtonTexture("推门离开", "注视 1.3 秒 / 点按", coral, coralLight, 768, 240, ICON_DOOR, 58f, 26f, 176f)
         calibHintTex = createHintTexture()
         toastAutoTex = createToastTexture("视角已自动校准", goldLight, gold)
         toastManualTex = createToastTexture("视角已回正", goldLight, gold)
         emptyTex = createEmptyTexture()
+        analysisButtonTex = 0
+        analysisButtonLabel = ""
+        analysisCardTex = 0
+        analysisCardKey = ""
+        statusBoardTex = 0
+        statusBoardKey = ""
         pageLabelTex = 0
         pageLabelPage = -1
         pageLabelCount = -1
@@ -232,6 +264,34 @@ class OverlayLayer(private val res: GlResources) {
                     l * 0.12f, l * 0.12f, paint
                 )
                 canvas.drawCircle(cx + l * 0.24f, cy, l * 0.12f, fill)
+            }
+            ICON_ANALYSIS -> {
+                val rr = r * 0.46f
+                canvas.drawCircle(cx - r * 0.12f, cy - r * 0.12f, rr, paint)
+                canvas.drawLine(cx + r * 0.28f, cy + r * 0.28f, cx + r * 0.75f, cy + r * 0.75f, paint)
+            }
+            ICON_SCISSOR -> {
+                val l = r * 0.62f
+                canvas.drawLine(cx - l * 0.75f, cy - l * 0.65f, cx + l * 0.65f, cy + l * 0.55f, paint)
+                canvas.drawLine(cx + l * 0.75f, cy - l * 0.65f, cx - l * 0.65f, cy + l * 0.55f, paint)
+                canvas.drawCircle(cx - l * 0.62f, cy + l * 0.58f, l * 0.24f, paint)
+                canvas.drawCircle(cx + l * 0.62f, cy + l * 0.58f, l * 0.24f, paint)
+            }
+            ICON_FILM -> {
+                val l = r * 0.72f
+                canvas.drawRoundRect(RectF(cx - l, cy - l * 0.66f, cx + l, cy + l * 0.66f), l * 0.16f, l * 0.16f, paint)
+                val path = Path()
+                path.moveTo(cx - l * 0.26f, cy - l * 0.36f)
+                path.lineTo(cx + l * 0.42f, cy)
+                path.lineTo(cx - l * 0.26f, cy + l * 0.36f)
+                path.close()
+                canvas.drawPath(path, fill)
+            }
+            ICON_EDIT -> {
+                val l = r * 0.68f
+                canvas.drawLine(cx - l * 0.75f, cy + l * 0.72f, cx + l * 0.62f, cy - l * 0.72f, paint)
+                canvas.drawLine(cx + l * 0.26f, cy - l * 0.78f, cx + l * 0.78f, cy - l * 0.26f, paint)
+                canvas.drawLine(cx - l * 0.82f, cy + l * 0.80f, cx - l * 0.36f, cy + l * 0.68f, paint)
             }
         }
     }
@@ -446,6 +506,344 @@ class OverlayLayer(private val res: GlResources) {
         return tex
     }
 
+    private fun drawWrappedText(
+        canvas: Canvas,
+        text: String,
+        paint: Paint,
+        x: Float,
+        top: Float,
+        maxWidth: Float,
+        maxLines: Int,
+        lineHeight: Float,
+    ): Float {
+        if (maxLines <= 0) return top
+        val lines = ArrayList<String>()
+        var truncated = false
+        val paragraphs = text.split('\n')
+        for (p in paragraphs) {
+            if (lines.size >= maxLines) {
+                truncated = true
+                break
+            }
+            val trimmed = p.trim()
+            if (trimmed.isEmpty()) {
+                lines.add("")
+                continue
+            }
+            var start = 0
+            while (start < trimmed.length) {
+                if (lines.size >= maxLines) {
+                    truncated = true
+                    break
+                }
+                var count = paint.breakText(trimmed, start, trimmed.length, true, maxWidth, null)
+                if (count <= 0) count = 1
+                if (count > 1 && start + count < trimmed.length && Character.isHighSurrogate(trimmed[start + count - 1])) count--
+                var end = start + count
+                if (end > trimmed.length) end = trimmed.length
+                lines.add(trimmed.substring(start, end))
+                start = end
+            }
+        }
+        if (truncated && lines.size == maxLines && lines.isNotEmpty()) {
+            var last = lines[lines.size - 1]
+            while (last.isNotEmpty() && paint.measureText(last + "…") > maxWidth) {
+                last = last.substring(0, last.length - 1)
+            }
+            lines[lines.size - 1] = last + "…"
+        }
+        val fm = paint.fontMetrics
+        var baseline = top - fm.ascent
+        for (line in lines) {
+            canvas.drawText(line, x, baseline, paint)
+            baseline += lineHeight
+        }
+        return baseline - lineHeight + fm.descent
+    }
+
+    private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
+        if (paint.measureText(text) <= maxWidth) return text
+        var end = text.length
+        while (end > 0 && paint.measureText(text.substring(0, end) + "…") > maxWidth) end--
+        return if (end <= 0) "…" else text.substring(0, end) + "…"
+    }
+
+    private fun formatDuration(ms: Int?): String {
+        if (ms == null || ms < 0) return "—"
+        val totalSeconds = ms / 1000
+        val minutes = totalSeconds / 60
+        val seconds = totalSeconds % 60
+        return String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+
+    private fun ensureAnalysisButtonTexture(label: String) {
+        val safe = label.ifBlank { "开始分析" }
+        if (analysisButtonTex != 0 && analysisButtonLabel == safe) return
+        if (analysisButtonTex != 0) GlUtil.deleteTexture(analysisButtonTex)
+        val gold = Color.rgb(236, 178, 78)
+        val goldLight = Color.rgb(255, 226, 150)
+        analysisButtonTex = createButtonTexture(
+            safe, "注视 / 点按", gold, goldLight, 768, 216, ICON_ANALYSIS, 50f, 23f, 168f,
+        )
+        analysisButtonLabel = safe
+    }
+
+    private fun ensureAnalysisCardTexture(
+        state: SpaceAnalysisState,
+        mediaName: String,
+        width: Int,
+        height: Int,
+    ) {
+        val s = state
+        val key = listOf(
+            s.phase.name, s.statusText, s.progress.toString(), s.canStart.toString(), s.startLabel,
+            s.summary.title, s.summary.oneLine, s.summary.durationMs?.toString() ?: "",
+            s.summary.sceneCount?.toString() ?: "", s.error, mediaName, width.toString(), height.toString(),
+        ).joinToString("|")
+        if (analysisCardTex != 0 && analysisCardKey == key) return
+        if (analysisCardTex != 0) GlUtil.deleteTexture(analysisCardTex)
+        val W = 700
+        val H = 920
+        val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.rgb(21, 14, 10))
+        val w = W.toFloat()
+        val h = H.toFloat()
+        val radius = 46f
+        val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                5f, 5f, w - 5f, h - 5f,
+                intArrayOf(Color.rgb(62, 44, 32), Color.rgb(40, 27, 19), Color.rgb(27, 18, 12)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(RectF(5f, 5f, w - 5f, h - 5f), radius, radius, panelPaint)
+        val accent = when (s.phase) {
+            SpaceAnalysisPhase.READY -> Color.rgb(104, 198, 188)
+            SpaceAnalysisPhase.FAILED, SpaceAnalysisPhase.INTERRUPTED, SpaceAnalysisPhase.INDEX_FAILED -> Color.rgb(232, 116, 92)
+            else -> Color.rgb(236, 178, 78)
+        }
+        val accentLight = when (s.phase) {
+            SpaceAnalysisPhase.READY -> Color.rgb(180, 238, 228)
+            SpaceAnalysisPhase.FAILED, SpaceAnalysisPhase.INTERRUPTED, SpaceAnalysisPhase.INDEX_FAILED -> Color.rgb(255, 186, 156)
+            else -> Color.rgb(255, 226, 150)
+        }
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+            color = accent
+            alpha = 210
+        }
+        canvas.drawRoundRect(RectF(10f, 10f, w - 10f, h - 10f), radius - 5f, radius - 5f, border)
+        val pad = 40f
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentLight
+            textSize = 32f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText("分析信息", pad, 66f, titlePaint)
+        val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 32f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText(ellipsize(s.statusText, statusPaint, w - pad * 2f), pad, 118f, statusPaint)
+        val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(200, 184, 166)
+            textSize = 23f
+        }
+        canvas.drawText(ellipsize(mediaName.ifBlank { "素材" }, namePaint, w - pad * 2f), pad, 158f, namePaint)
+        val divider = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(70, 255, 226, 150)
+            strokeWidth = 2f
+        }
+        canvas.drawLine(pad, 184f, w - pad, 184f, divider)
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(205, 188, 166)
+            textSize = 26f
+        }
+        val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 30f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
+        val rows = listOf(
+            "时长" to formatDuration(s.summary.durationMs),
+            "分辨率" to if (width > 0 && height > 0) width.toString() + "×" + height.toString() else "—",
+            "场景数" to (s.summary.sceneCount?.toString() ?: "—"),
+        )
+        var y = 236f
+        for ((label, value) in rows) {
+            canvas.drawText(label, pad, y, labelPaint)
+            canvas.drawText(value, w - pad, y, valuePaint)
+            y += 50f
+        }
+        canvas.drawLine(pad, y - 16f, w - pad, y - 16f, divider)
+        val sectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(205, 188, 166)
+            textSize = 25f
+        }
+        canvas.drawText("识别到的人声 / 画面", pad, y + 28f, sectionPaint)
+        val bodyText = when (s.phase) {
+            SpaceAnalysisPhase.READY -> s.summary.oneLine.ifBlank { "暂无摘要" }
+            SpaceAnalysisPhase.NOT_ANALYZED -> "尚未分析，点下方按钮开始分析。"
+            SpaceAnalysisPhase.QUEUED, SpaceAnalysisPhase.RUNNING, SpaceAnalysisPhase.INDEXING -> "正在处理该素材，完成后显示摘要。"
+            SpaceAnalysisPhase.FAILED, SpaceAnalysisPhase.INTERRUPTED -> {
+                val err = s.error.trim()
+                when {
+                    err == "PROCESS_INTERRUPTED" -> "任务已中断，可重新分析。"
+                    err.isNotEmpty() -> "分析失败：" + err
+                    else -> "分析失败，可重新分析。"
+                }
+            }
+            SpaceAnalysisPhase.INDEX_FAILED -> "分析已完成，但索引失败；可重新整理索引。"
+        }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(246, 238, 228)
+            textSize = 28f
+        }
+        drawWrappedText(canvas, bodyText, bodyPaint, pad, y + 54f, w - pad * 2f, 9, 38f)
+        if (s.phase == SpaceAnalysisPhase.QUEUED || s.phase == SpaceAnalysisPhase.RUNNING || s.phase == SpaceAnalysisPhase.INDEXING) {
+            val barLeft = pad
+            val barRight = w - pad
+            val barTop = 838f
+            val barBottom = 852f
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(58, 44, 34) }
+            canvas.drawRoundRect(RectF(barLeft, barTop, barRight, barBottom), 7f, 7f, bgPaint)
+            val fillRight = barLeft + (barRight - barLeft) * (s.progress.coerceIn(0, 100) / 100f)
+            if (fillRight > barLeft + 1f) {
+                val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+                canvas.drawRoundRect(RectF(barLeft, barTop, fillRight, barBottom), 7f, 7f, barPaint)
+            }
+        }
+        analysisCardTex = GlUtil.createTextureFromBitmap(bmp, mipmaps = true, anisotropy = true)
+        bmp.recycle()
+        analysisCardKey = key
+    }
+
+    private fun ensureStatusBoardTexture(snapshot: SpaceSnapshot): Int {
+        val visible = snapshot.visibleTasks
+        val hidden = snapshot.hiddenTaskCount
+        val projectCount = snapshot.processingProjectCount
+        val key = buildString {
+            append(projectCount).append('|').append(hidden)
+            for (t in visible) {
+                append('|').append(t.projectId).append(':').append(t.stage.name)
+                    .append(':').append(t.progress).append(':').append(t.projectName)
+            }
+        }
+        if (statusBoardTex != 0 && statusBoardKey == key) return statusBoardTex
+        if (statusBoardTex != 0) GlUtil.deleteTexture(statusBoardTex)
+        val W = 1200
+        val H = 657
+        val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.rgb(21, 14, 10))
+        val w = W.toFloat()
+        val h = H.toFloat()
+        val radius = 46f
+        val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                6f, 6f, w - 6f, h - 6f,
+                intArrayOf(Color.rgb(58, 42, 32), Color.rgb(38, 26, 19), Color.rgb(26, 17, 12)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(RectF(6f, 6f, w - 6f, h - 6f), radius, radius, panel)
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+            color = Color.rgb(236, 178, 78)
+            alpha = 200
+        }
+        canvas.drawRoundRect(RectF(12f, 12f, w - 12f, h - 12f), radius - 6f, radius - 6f, border)
+        val headerTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 226, 150)
+            textSize = 30f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText("任务状态", 44f, 62f, headerTitle)
+        if (visible.isEmpty()) {
+            val idlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 64f
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText("空闲", w * 0.5f, h * 0.52f, idlePaint)
+            val sub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(205, 188, 166)
+                textSize = 30f
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText("当前没有正在处理的项目", w * 0.5f, h * 0.65f, sub)
+        } else {
+            val headerRight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 32f
+                textAlign = Paint.Align.RIGHT
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText("正在处理 " + projectCount + " 个项目", w - 44f, 62f, headerRight)
+            if (hidden > 0) {
+                val more = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(205, 188, 166)
+                    textSize = 22f
+                    textAlign = Paint.Align.RIGHT
+                }
+                canvas.drawText("另有 " + hidden + " 项任务未显示", w - 44f, 96f, more)
+            }
+            val layout = RoomSpec.statusRowsLayout(visible.size)
+            if (layout != null) {
+                val boardTop = RoomSpec.STATUS_CENTER_V + RoomSpec.STATUS_HALF_H
+                val boardH = RoomSpec.STATUS_HALF_H * 2f
+                val rowNamePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = 29f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
+                val rowBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(90, 88, 64, 46) }
+                val barBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(58, 44, 34) }
+                for (i in visible.indices) {
+                    val item = visible[i]
+                    val centerV = layout.firstCenterV - layout.rowHeight * i
+                    val rowTopV = centerV + layout.rowHeight * 0.5f
+                    val yTop = (boardTop - rowTopV) / boardH * h
+                    val rowPx = layout.rowHeight / boardH * h
+                    val insetY = rowPx * 0.08f
+                    canvas.drawRoundRect(RectF(22f, yTop + insetY, w - 22f, yTop + rowPx - insetY), 14f, 14f, rowBg)
+                    val stageColor = when (item.stage) {
+                        SpaceTaskStage.ANALYSIS -> Color.rgb(255, 226, 150)
+                        SpaceTaskStage.EDITING -> Color.rgb(180, 238, 228)
+                        SpaceTaskStage.EXPORTING -> Color.rgb(255, 186, 156)
+                    }
+                    val baseline = yTop + rowPx * 0.40f
+                    canvas.drawText(ellipsize(item.projectName, rowNamePaint, w * 0.50f), 48f, baseline, rowNamePaint)
+                    val rightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = stageColor
+                        textSize = 27f
+                        textAlign = Paint.Align.RIGHT
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    }
+                    canvas.drawText(item.stage.label + " " + item.progress.coerceIn(0, 100) + "%", w - 48f, baseline, rightPaint)
+                    val barTop = yTop + rowPx * 0.60f
+                    val barBottom = barTop + 10f
+                    canvas.drawRoundRect(RectF(48f, barTop, w - 48f, barBottom), 5f, 5f, barBg)
+                    val fillRight = 48f + (w - 96f) * (item.progress.coerceIn(0, 100) / 100f)
+                    if (fillRight > 49f) {
+                        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = stageColor }
+                        canvas.drawRoundRect(RectF(48f, barTop, fillRight, barBottom), 5f, 5f, fillPaint)
+                    }
+                }
+            }
+        }
+        statusBoardTex = GlUtil.createTextureFromBitmap(bmp, mipmaps = true, anisotropy = true)
+        bmp.recycle()
+        statusBoardKey = key
+        return statusBoardTex
+    }
+
     private fun darken(color: Int, factor: Float): Int = Color.rgb(
         (Color.red(color) * factor).toInt().coerceIn(0, 255),
         (Color.green(color) * factor).toInt().coerceIn(0, 255),
@@ -641,14 +1039,21 @@ class OverlayLayer(private val res: GlResources) {
     }
 
     /**
-     * 舞台下方按钮牌：播放/暂停（图片时不可用、暗显）与返回素材墙。
+     * 舞台覆盖层：右侧分析信息牌与「开始分析」按钮、下方 5 个按钮牌（返回素材墙 / 播放暂停 /
+     * 开始自动剪辑 / 查看成片 / 打开项目编辑）。
      */
-    fun drawStageButtons(
+    fun drawStage(
         viewProj: FloatArray,
         panel: StagePanel,
         target: GazeTarget?,
         playIntent: Boolean,
         playAvailable: Boolean,
+        analysis: SpaceAnalysisState,
+        mediaName: String,
+        mediaWidth: Int,
+        mediaHeight: Int,
+        renderAvailable: Boolean,
+        renderShowing: Boolean,
         dt: Float,
         time: Float,
         appear: Float,
@@ -656,39 +1061,148 @@ class OverlayLayer(private val res: GlResources) {
     ) {
         val op = opacity.coerceIn(0f, 1f)
         if (op <= 0.002f) return
+        val renderEnabled = renderAvailable || renderShowing
         backHover = Fx.approach(backHover, if (target == GazeTarget.BackButton) 1f else 0f, 12f, dt)
         playHover = Fx.approach(playHover, if (target == GazeTarget.PlayPause && playAvailable) 1f else 0f, 12f, dt)
+        analysisStartHover = Fx.approach(
+            analysisStartHover, if (target == GazeTarget.StartAnalysis && analysis.canStart) 1f else 0f, 12f, dt
+        )
+        autoCutHover = Fx.approach(autoCutHover, if (target == GazeTarget.AutoCutButton) 1f else 0f, 12f, dt)
+        renderHover = Fx.approach(
+            renderHover, if (target == GazeTarget.ViewRenderButton && renderEnabled) 1f else 0f, 12f, dt
+        )
+        editHover = Fx.approach(editHover, if (target == GazeTarget.OpenEditButton) 1f else 0f, 12f, dt)
 
-        val backBase = panel.origin + panel.right * panel.backCenterU + panel.up * panel.backCenterV + panel.normal * 0.012f
-        val playBase = panel.origin + panel.right * panel.playCenterU + panel.up * panel.playCenterV + panel.normal * 0.012f
-        if (backHover > 0.01f) {
+        fun stagePoint(u: Float, v: Float, lift: Float): Vec3 =
+            panel.origin + panel.right * u + panel.up * v + panel.normal * lift
+
+        ensureAnalysisCardTexture(analysis, mediaName, mediaWidth, mediaHeight)
+        val cardCenter = stagePoint(FocusLayout.ANALYSIS_CARD_CENTER_U, FocusLayout.ANALYSIS_CARD_CENTER_V, 0.010f)
+        val analysisButtonCenter = stagePoint(
+            FocusLayout.ANALYSIS_BUTTON_CENTER_U, FocusLayout.ANALYSIS_BUTTON_CENTER_V, 0.012f
+        )
+        if (analysis.canStart) ensureAnalysisButtonTexture(analysis.startLabel)
+        if (analysisStartHover > 0.01f && analysis.canStart) {
             drawAura(
-                viewProj, backBase + panel.normal * 0.002f, panel.right, panel.up, panel.normal,
-                panel.backWidth * 0.5f * 1.55f, panel.backHeight * 0.5f * 1.75f,
-                1f, 0.72f, 0.34f, 0.42f * backHover * op, 1.8f
+                viewProj, analysisButtonCenter + panel.normal * 0.002f, panel.right, panel.up, panel.normal,
+                FocusLayout.ANALYSIS_BUTTON_WIDTH * 0.5f * 1.55f,
+                FocusLayout.ANALYSIS_BUTTON_HEIGHT * 0.5f * 1.75f,
+                1f, 0.72f, 0.34f, 0.42f * analysisStartHover * op, 1.8f
             )
         }
-        if (playHover > 0.01f) {
-            drawAura(
-                viewProj, playBase + panel.normal * 0.002f, panel.right, panel.up, panel.normal,
-                panel.playWidth * 0.5f * 1.55f, panel.playHeight * 0.5f * 1.75f,
-                1f, 0.72f, 0.34f, 0.42f * playHover * op, 1.8f
-            )
+
+        val bw = FocusLayout.STAGE_BUTTON_WIDTH
+        val bh = FocusLayout.STAGE_BUTTON_HEIGHT
+        val backBase = stagePoint(FocusLayout.BACK_BUTTON_CENTER_U, FocusLayout.STAGE_BUTTON_ROW_V, 0.012f)
+        val playBase = stagePoint(FocusLayout.PLAY_BUTTON_CENTER_U, FocusLayout.STAGE_BUTTON_ROW_V, 0.012f)
+        val autoBase = stagePoint(FocusLayout.AUTO_CUT_BUTTON_CENTER_U, FocusLayout.STAGE_BUTTON_ROW_V, 0.012f)
+        val renderBase = stagePoint(FocusLayout.VIEW_RENDER_BUTTON_CENTER_U, FocusLayout.STAGE_BUTTON_ROW_V, 0.012f)
+        val editBase = stagePoint(FocusLayout.OPEN_EDIT_BUTTON_CENTER_U, FocusLayout.STAGE_BUTTON_ROW_V, 0.012f)
+        val buttons = listOf(
+            Pair(backBase, backHover),
+            Pair(playBase, if (playAvailable) playHover else 0f),
+            Pair(autoBase, autoCutHover),
+            Pair(renderBase, if (renderEnabled) renderHover else 0f),
+            Pair(editBase, editHover),
+        )
+        for ((center, hover) in buttons) {
+            if (hover > 0.01f) {
+                drawAura(
+                    viewProj, center + panel.normal * 0.002f, panel.right, panel.up, panel.normal,
+                    bw * 0.5f * 1.55f, bh * 0.5f * 1.75f,
+                    1f, 0.72f, 0.34f, 0.42f * hover * op, 1.8f
+                )
+            }
         }
         beginOverlayBatch(viewProj, time)
         val appearClamped = appear.coerceIn(0f, 1f)
-        val bScale = (1f + 0.06f * backHover) * (0.86f + 0.14f * appearClamped)
+        val appearScale = 0.86f + 0.14f * appearClamped
+        drawOverlayQuad(
+            analysisCardTex, cardCenter, panel.right, panel.up, panel.normal,
+            FocusLayout.ANALYSIS_CARD_HALF_W, FocusLayout.ANALYSIS_CARD_HALF_H,
+            0f, op * appearClamped
+        )
+        if (analysis.canStart) {
+            val s = (1f + 0.06f * analysisStartHover) * appearScale
+            drawOverlayQuad(
+                analysisButtonTex, analysisButtonCenter + panel.normal * (0.014f * analysisStartHover),
+                panel.right, panel.up, panel.normal,
+                FocusLayout.ANALYSIS_BUTTON_WIDTH * 0.5f * s,
+                FocusLayout.ANALYSIS_BUTTON_HEIGHT * 0.5f * s,
+                analysisStartHover, op
+            )
+        }
+        val bScale = (1f + 0.06f * backHover) * appearScale
         drawOverlayQuad(
             backTex, backBase + panel.normal * (0.014f * backHover), panel.right, panel.up, panel.normal,
-            panel.backWidth * 0.5f * bScale, panel.backHeight * 0.5f * bScale,
-            backHover, op
+            bw * 0.5f * bScale, bh * 0.5f * bScale, backHover, op
         )
-        val pScale = (1f + 0.06f * playHover) * (0.86f + 0.14f * appearClamped)
-        val tex = if (playIntent && playAvailable) pauseTex else playTex
+        val pScale = (1f + 0.06f * playHover) * appearScale
+        val playTexNow = if (playIntent && playAvailable) pauseTex else playTex
         drawOverlayQuad(
-            tex, playBase + panel.normal * (0.014f * playHover), panel.right, panel.up, panel.normal,
-            panel.playWidth * 0.5f * pScale, panel.playHeight * 0.5f * pScale,
+            playTexNow, playBase + panel.normal * (0.014f * playHover), panel.right, panel.up, panel.normal,
+            bw * 0.5f * pScale, bh * 0.5f * pScale,
             if (playAvailable) playHover else 0f, if (playAvailable) op else op * 0.45f
+        )
+        val aScale = (1f + 0.06f * autoCutHover) * appearScale
+        drawOverlayQuad(
+            autoCutTex, autoBase + panel.normal * (0.014f * autoCutHover), panel.right, panel.up, panel.normal,
+            bw * 0.5f * aScale, bh * 0.5f * aScale, autoCutHover, op
+        )
+        val renderTexNow = when {
+            !renderEnabled -> viewRenderDisabledTex
+            renderShowing -> viewRenderActiveTex
+            else -> viewRenderTex
+        }
+        val rScale = (1f + 0.06f * renderHover) * appearScale
+        drawOverlayQuad(
+            renderTexNow, renderBase + panel.normal * (0.014f * renderHover), panel.right, panel.up, panel.normal,
+            bw * 0.5f * rScale, bh * 0.5f * rScale,
+            if (renderEnabled) renderHover else 0f, if (renderEnabled) op else op * 0.60f
+        )
+        val eScale = (1f + 0.06f * editHover) * appearScale
+        drawOverlayQuad(
+            editTex, editBase + panel.normal * (0.014f * editHover), panel.right, panel.up, panel.normal,
+            bw * 0.5f * eScale, bh * 0.5f * eScale, editHover, op
+        )
+        endOverlayBatch()
+    }
+
+    /** 侧墙状态板：空闲/正在处理 N 个项目与任务行（项目名/阶段/进度），行悬停柔光。 */
+    fun drawStatusBoard(
+        viewProj: FloatArray,
+        snapshot: SpaceSnapshot,
+        target: GazeTarget?,
+        dt: Float,
+        time: Float,
+    ) {
+        val visible = snapshot.visibleTasks
+        val targetProject = (target as? GazeTarget.StatusRow)?.projectId
+        for (i in 0 until 6) {
+            val pid = visible.getOrNull(i)?.projectId
+            val on = pid != null && pid == targetProject
+            statusRowHover[i] = Fx.approach(statusRowHover[i], if (on) 1f else 0f, 12f, dt)
+        }
+        val wall = RoomSpec.STATUS_WALL
+        val center = RoomSpec.statusBoardCenter()
+        for (i in visible.indices) {
+            val hover = statusRowHover[i]
+            if (hover > 0.01f) {
+                val rect = RoomSpec.statusRowRect(i, visible.size) ?: continue
+                val rowCenter = RoomSpec.statusRowCenter(rect)
+                drawAura(
+                    viewProj, rowCenter, RoomSpec.wallRights[wall], RoomSpec.wallUps[wall], RoomSpec.wallNormals[wall],
+                    rect.width * 0.5f * 1.04f, rect.height * 0.5f * 1.30f,
+                    1f, 0.72f, 0.34f, 0.38f * hover, 1.6f
+                )
+            }
+        }
+        val tex = ensureStatusBoardTexture(snapshot)
+        beginOverlayBatch(viewProj, time)
+        drawOverlayQuad(
+            tex, center, RoomSpec.wallRights[wall], RoomSpec.wallUps[wall], RoomSpec.wallNormals[wall],
+            RoomSpec.STATUS_HALF_W, RoomSpec.STATUS_HALF_H,
+            0f, 1f
         )
         endOverlayBatch()
     }
@@ -805,13 +1319,19 @@ class OverlayLayer(private val res: GlResources) {
     fun release() {
         val textures = intArrayOf(
             recenterTex, pagePrevTex, pageNextTex, pageLabelTex, playTex, pauseTex,
-            backTex, doorSignTex, calibHintTex, toastAutoTex, toastManualTex, emptyTex
+            backTex, doorSignTex, calibHintTex, toastAutoTex, toastManualTex, emptyTex,
+            autoCutTex, viewRenderTex, viewRenderDisabledTex, viewRenderActiveTex, editTex,
+            analysisButtonTex, analysisCardTex, statusBoardTex
         )
         for (t in textures) if (t != 0) GlUtil.deleteTexture(t)
         recenterTex = 0; pagePrevTex = 0; pageNextTex = 0; pageLabelTex = 0
         pageLabelPage = -1; pageLabelCount = -1; pageLabelTotal = -1
         playTex = 0; pauseTex = 0; backTex = 0; doorSignTex = 0
         calibHintTex = 0; toastAutoTex = 0; toastManualTex = 0; emptyTex = 0
+        autoCutTex = 0; viewRenderTex = 0; viewRenderDisabledTex = 0; viewRenderActiveTex = 0; editTex = 0
+        analysisButtonTex = 0; analysisButtonLabel = ""
+        analysisCardTex = 0; analysisCardKey = ""
+        statusBoardTex = 0; statusBoardKey = ""
     }
 
     companion object {
@@ -823,6 +1343,10 @@ class OverlayLayer(private val res: GlResources) {
         private const val ICON_PAUSE = 5
         private const val ICON_BACK = 6
         private const val ICON_DOOR = 7
+        private const val ICON_ANALYSIS = 8
+        private const val ICON_SCISSOR = 9
+        private const val ICON_FILM = 10
+        private const val ICON_EDIT = 11
         /** 中央准星指示器视觉半角（tan）；仅影响绘制大小，命中仍按屏幕中心射线。 */
         private const val CURSOR_TAN_HALF = 0.075f
     }

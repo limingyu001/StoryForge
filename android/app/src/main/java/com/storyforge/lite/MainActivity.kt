@@ -41,6 +41,7 @@ import androidx.lifecycle.lifecycleScope
 import com.storyforge.lite.audio.RecordingController
 import com.storyforge.lite.audio.RecordingService
 import com.storyforge.lite.render.WorkbenchPreviewController
+import com.storyforge.lite.space.SpaceActivity
 import com.storyforge.lite.server.LocalServerManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -64,6 +65,16 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     private var activeBootstrapUrl: String? = null
+    private var pendingProjectEditorId: String? = null
+
+    private val spaceLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val projectId = result.data?.getStringExtra(SpaceActivity.EXTRA_OPEN_PROJECT_EDIT)
+            if (!projectId.isNullOrBlank()) openProjectEditor(projectId)
+        }
+    }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -386,13 +397,13 @@ class MainActivity : ComponentActivity() {
                     .setItems(options) { _, which ->
                         val launched = runCatching {
                             when (which) {
-                                0 -> activity.startActivity(
-                                    com.storyforge.lite.space.SpaceActivity.intent(
+                                0 -> spaceLauncher.launch(
+                                    SpaceActivity.intent(
                                         activity, com.storyforge.lite.space.SpaceMode.HEADSET,
                                     ),
                                 )
-                                1 -> activity.startActivity(
-                                    com.storyforge.lite.space.SpaceActivity.intent(
+                                1 -> spaceLauncher.launch(
+                                    SpaceActivity.intent(
                                         activity, com.storyforge.lite.space.SpaceMode.HANDHELD,
                                     ),
                                 )
@@ -653,6 +664,30 @@ class MainActivity : ComponentActivity() {
         loadingView.visibility = View.GONE
         errorView.visibility = View.GONE
         webView?.visibility = View.VISIBLE
+        val pending = pendingProjectEditorId
+        val view = webView
+        if (pending != null && view != null) {
+            pendingProjectEditorId = null
+            view.post { navigateWebToProjectEditor(view, pending) }
+        }
+    }
+
+    /** 空间「打开项目编辑」返回后，用现有 hash 路由进入项目剪辑工作台。 */
+    private fun openProjectEditor(projectId: String) {
+        if (!PROJECT_ID_PATTERN.matches(projectId)) return
+        val current = webView
+        if (current != null && activeBootstrapUrl != null && errorView.visibility != View.VISIBLE) {
+            navigateWebToProjectEditor(current, projectId)
+        } else {
+            pendingProjectEditorId = projectId
+        }
+    }
+
+    private fun navigateWebToProjectEditor(view: WebView, projectId: String) {
+        if (!PROJECT_ID_PATTERN.matches(projectId)) return
+        val hash = "#/projects/" + Uri.encode(projectId) + "/editor"
+        val quoted = org.json.JSONObject.quote(hash)
+        view.evaluateJavascript("window.location.hash = " + quoted, null)
     }
 
     private fun buildLoadingView(): LinearLayout = LinearLayout(this).apply {
@@ -734,5 +769,6 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val PREFS_NAME = "sf_prefs"
         const val KEY_RECORDING_PERM_ASKED = "recording_perm_asked"
+        val PROJECT_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}$")
     }
 }

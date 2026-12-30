@@ -25,6 +25,9 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.storyforge.lite.StoryForgeApp
+import com.storyforge.lite.agent.AgentConflictException
+import com.storyforge.lite.analysis.AnalysisConflictException
+import java.util.concurrent.Executors
 import kotlin.math.abs
 
 /**
@@ -49,6 +52,28 @@ class SpaceActivity : Activity() {
     private var lastDisplayRotation = -1
     private var displayListenerRegistered = false
     private var sceneShown = false
+    private var loadedMedia: List<SpaceMedia> = emptyList()
+    private val stateExecutor = Executors.newSingleThreadExecutor()
+    private val stateReader = SpaceStateReader()
+    @Volatile
+    private var statePolling = false
+
+    private val pollStateRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!statePolling || isFinishing || isDestroyed) return
+            val container = (application as StoryForgeApp).container
+            val media = loadedMedia
+            stateExecutor.execute {
+                val snapshot = runCatching { stateReader.read(container, media) }.getOrNull()
+                mainHandler.post {
+                    if (!statePolling || isFinishing || isDestroyed) return@post
+                    if (snapshot != null) renderer?.updateStateSnapshot(snapshot)
+                    mainHandler.removeCallbacks(this)
+                    if (statePolling) mainHandler.postDelayed(this, STATE_POLL_MS)
+                }
+            }
+        }
+    }
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
@@ -111,6 +136,7 @@ class SpaceActivity : Activity() {
     private fun showScene(media: List<SpaceMedia>) {
         if (sceneShown) return
         sceneShown = true
+        loadedMedia = media
         val container = (application as StoryForgeApp).container
         val spaceRenderer = SpaceRenderer(
             context = this,
@@ -123,6 +149,18 @@ class SpaceActivity : Activity() {
             onExitRequested = {
                 mainHandler.post {
                     if (!isFinishing && !isDestroyed) finish()
+                }
+            },
+            onStartAnalysis = { item -> requestStartAnalysis(item) },
+            onStartAutoCut = { item -> requestStartAutoCut(item.projectId) },
+            onOpenProjectEdit = { projectId ->
+                mainHandler.post { openProjectEditor(projectId) }
+            },
+            onUserMessage = { message ->
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
         )
@@ -147,12 +185,97 @@ class SpaceActivity : Activity() {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
         enterImmersive()
+        startStatePolling()
         val hint = if (mode == SpaceMode.HEADSET) {
             "转动头部环视，注视素材 1.3 秒打开；注视身后的门离开"
         } else {
             "拖动或转动手机环视，点按选择目标；点按身后的门离开"
         }
         Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
+    }
+
+    private fun startStatePolling() {
+        if (!sceneShown) return
+        statePolling = true
+        mainHandler.removeCallbacks(pollStateRunnable)
+        mainHandler.post(pollStateRunnable)
+    }
+
+    private fun stopStatePolling() {
+        statePolling = false
+        mainHandler.removeCallbacks(pollStateRunnable)
+    }
+
+    private fun refreshStateSoon() {
+        if (!statePolling) return
+        mainHandler.removeCallbacks(pollStateRunnable)
+        mainHandler.postDelayed(pollStateRunnable, 60L)
+    }
+
+    private fun requestStartAnalysis(item: SpaceMedia) {
+        val container = (application as StoryForgeApp).container
+        stateExecutor.execute {
+            val outcome = runCatching {
+                val project = container.projects.getProject(item.projectId) ?: error("项目不存在")
+                val media = container.projects.findMedia(item.projectId, item.mediaId) ?: error("素材不存在")
+                val latest = container.analysisRepository.listRunsForMedia(item.mediaId).firstOrNull()
+                val phase = SpaceAnalysisRules.phaseOf(latest?.engineStatus, latest?.indexStatus, latest?.error)
+                if (phase == SpaceAnalysisPhase.INDEX_FAILED && latest != null) {
+                    container.analysisManager.reindex(latest.id)
+                } else {
+                    val force = latest != null && (latest.engineStatus == "failed" || latest.error == "PROCESS_INTERRUPTED")
+                    container.analysisManager.startAnalysis(project, media, force)
+                }
+            }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                val message = outcome.fold(
+                    { "已开始分析" },
+                    { error ->
+                        if (error is AnalysisConflictException) {
+                            error.message ?: "无法开始分析"
+                        } else {
+                            "无法开始分析：" + (error.message ?: error.javaClass.simpleName)
+                        }
+                    },
+                )
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                refreshStateSoon()
+            }
+        }
+    }
+
+    private fun requestStartAutoCut(projectId: String) {
+        val container = (application as StoryForgeApp).container
+        stateExecutor.execute {
+            val outcome = runCatching {
+                val project = container.projects.getProject(projectId) ?: error("项目不存在")
+                val clientId = "space_" + System.currentTimeMillis().toString(36) + "_" +
+                    (System.nanoTime() and 0xFFFFL).toString(16)
+                container.agentManager.startTurn(project, null, AUTO_CUT_PROMPT, clientId, null, null)
+            }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                val message = outcome.fold(
+                    { "已开始自动剪辑" },
+                    { error ->
+                        if (error is AgentConflictException) {
+                            "当前还有 AI 任务在运行，请稍后再试"
+                        } else {
+                            "无法开始自动剪辑：" + (error.message ?: error.javaClass.simpleName)
+                        }
+                    },
+                )
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                refreshStateSoon()
+            }
+        }
+    }
+
+    private fun openProjectEditor(projectId: String) {
+        if (projectId.isBlank() || isFinishing || isDestroyed) return
+        setResult(RESULT_OK, Intent().putExtra(EXTRA_OPEN_PROJECT_EDIT, projectId))
+        finish()
     }
 
     private fun installDragToLook(view: GLSurfaceView) {
@@ -203,6 +326,7 @@ class SpaceActivity : Activity() {
     override fun onResume() {
         super.onResume()
         enterImmersive()
+        if (sceneShown) startStatePolling()
         lastDisplayRotation = displayRotation()
         if (mode == SpaceMode.HEADSET) {
             headTracker.start(lastDisplayRotation)
@@ -225,6 +349,7 @@ class SpaceActivity : Activity() {
 
     override fun onPause() {
         cancelVolumeLongPress()
+        stopStatePolling()
         unregisterDisplayListener()
         glView?.onPause()
         headTracker.stop()
@@ -235,6 +360,8 @@ class SpaceActivity : Activity() {
 
     override fun onDestroy() {
         cancelVolumeLongPress()
+        stopStatePolling()
+        stateExecutor.shutdownNow()
         val currentView = glView
         val currentRenderer = renderer
         renderer = null
@@ -351,8 +478,11 @@ class SpaceActivity : Activity() {
 
     companion object {
         const val EXTRA_MODE = "space_mode"
+        const val EXTRA_OPEN_PROJECT_EDIT = "space_open_project_edit"
         private const val TAG = "SpaceActivity"
         private const val VOLUME_LONG_PRESS_MS = 500L
+        private const val STATE_POLL_MS = 1000L
+        private const val AUTO_CUT_PROMPT = "按分析结果剪一个 15 秒左右的成片，并加上字幕"
 
         fun intent(context: Context, mode: SpaceMode): Intent =
             Intent(context, SpaceActivity::class.java).putExtra(

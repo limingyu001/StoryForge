@@ -309,6 +309,20 @@ class AgentRepository(private val database: AppDatabase) {
         }
     }
 
+    /** 只读查询项目当前活跃的导演/剪辑任务（供空间状态板复用，不新建任务系统）。 */
+    @Synchronized
+    fun findActiveJobForProject(projectId: String): AgentTurnRecord? {
+        database.readableDatabase.rawQuery(
+            "SELECT id, project_id, session_id, status, stage, draft_id, input_hash, input_json, result_json, " +
+                "error_code, error_message, model, prompt_version, cancel_requested, started_at, finished_at, updated_at " +
+                "FROM director_jobs WHERE project_id = ? AND status IN ('queued', 'running') " +
+                "ORDER BY updated_at DESC LIMIT 1",
+            arrayOf(projectId),
+        ).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.toTurn() else null
+        }
+    }
+
     @Synchronized
     fun clearSessionDraftRef(projectId: String, draftId: String) {
         database.writableDatabase.execSQL(

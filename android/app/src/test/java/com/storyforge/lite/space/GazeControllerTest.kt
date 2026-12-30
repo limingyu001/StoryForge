@@ -213,4 +213,117 @@ class GazeControllerTest {
         assertFalse(gaze.closeStageFromBackKey())
         assertNull(updateAt(gaze, dir, 2f).firedAction)
     }
+
+    private fun openStage(gaze: GazeController, aspects: List<Float>, peers: List<List<Int>>): StagePanel {
+        val rects = wall(gaze, aspects, peers)
+        val dir = RoomSpec.wallPoint(0, rects[0].u, rects[0].v, RoomSpec.CARD_OFFSET).normalized()
+        openAt(gaze, dir)
+        return gaitPanel(gaze)
+    }
+
+    private fun gaitPanel(gaze: GazeController): StagePanel {
+        val p = gaze.stagePanel
+        assertNotNull(p)
+        return p!!
+    }
+
+    @Test fun stageAnalysisStartButtonAvailabilityAndSuppress() {
+        val aspects = listOf(1.5f, 1f)
+        val peers = listOf(listOf(1), listOf(0))
+        val gaze = GazeController(aspects, peers)
+        val panel = openStage(gaze, aspects, peers)
+        val center = panel.origin + panel.right * FocusLayout.ANALYSIS_BUTTON_CENTER_U +
+            panel.up * FocusLayout.ANALYSIS_BUTTON_CENTER_V
+        val dir = center.normalized()
+        gaze.setStageActions(false, false)
+        assertNull(updateAt(gaze, dir, 0.1f).target)
+        gaze.setStageActions(true, false)
+        assertEquals(GazeTarget.StartAnalysis, updateAt(gaze, dir, 0f).target)
+        val fired = updateAt(gaze, dir, GazeController.DEFAULT_DWELL_SECONDS)
+        assertEquals(SpaceAction.START_ANALYSIS, fired.firedAction)
+        // 持续注视不重复触发，移开视线后恢复
+        assertNull(updateAt(gaze, dir, 2f).target)
+        updateAt(gaze, Vec3(0f, 1f, 0f), 0.1f)
+        assertEquals(GazeTarget.StartAnalysis, updateAt(gaze, dir, 0f).target)
+    }
+
+    @Test fun stageNewButtonsFireAndDisabledRenderIsSkipped() {
+        val aspects = listOf(1.5f, 1f)
+        val peers = listOf(listOf(1), listOf(0))
+        val gaze = GazeController(aspects, peers)
+        val panel = openStage(gaze, aspects, peers)
+        fun dirAt(u: Float): Vec3 =
+            (panel.origin + panel.right * u + panel.up * FocusLayout.STAGE_BUTTON_ROW_V).normalized()
+
+        val autoDir = dirAt(FocusLayout.AUTO_CUT_BUTTON_CENTER_U)
+        assertEquals(GazeTarget.AutoCutButton, updateAt(gaze, autoDir, 0f).target)
+        assertEquals(SpaceAction.START_AUTO_CUT, updateAt(gaze, autoDir, GazeController.DEFAULT_DWELL_SECONDS).firedAction)
+        updateAt(gaze, Vec3(0f, 1f, 0f), 0.1f)
+
+        val editDir = dirAt(FocusLayout.OPEN_EDIT_BUTTON_CENTER_U)
+        assertEquals(GazeTarget.OpenEditButton, updateAt(gaze, editDir, 0f).target)
+        assertEquals(SpaceAction.OPEN_PROJECT_EDIT, updateAt(gaze, editDir, GazeController.DEFAULT_DWELL_SECONDS).firedAction)
+        updateAt(gaze, Vec3(0f, 1f, 0f), 0.1f)
+
+        val renderDir = dirAt(FocusLayout.VIEW_RENDER_BUTTON_CENTER_U)
+        gaze.setStageActions(false, false)
+        assertNull(updateAt(gaze, renderDir, 0f).target)
+        gaze.setStageActions(false, true)
+        assertEquals(GazeTarget.ViewRenderButton, updateAt(gaze, renderDir, 0f).target)
+        assertEquals(SpaceAction.VIEW_RENDER, updateAt(gaze, renderDir, GazeController.DEFAULT_DWELL_SECONDS).firedAction)
+        updateAt(gaze, Vec3(0f, 1f, 0f), 0.1f)
+
+        // 返回与播放按钮仍可命中
+        val backDir = (panel.origin + panel.right * panel.backCenterU + panel.up * panel.backCenterV).normalized()
+        assertEquals(GazeTarget.BackButton, updateAt(gaze, backDir, 0f).target)
+    }
+
+    @Test fun statusBoardRowsFireJumpOnWallAndStageWithoutBreakingDoorOrRecenter() {
+        val aspects = listOf(1.5f, 1f)
+        val peers = listOf(listOf(1), listOf(0))
+        val gaze = GazeController(aspects, peers)
+        wall(gaze, aspects, peers)
+        gaze.setStatusRows(listOf("p1", "p2"))
+        val row0Dir = RoomSpec.statusRowCenter(RoomSpec.statusRowRect(0, 2)!!).normalized()
+        assertEquals(GazeTarget.StatusRow("p1"), updateAt(gaze, row0Dir, 0f).target)
+        assertEquals(SpaceAction.JUMP_PROJECT, updateAt(gaze, row0Dir, GazeController.DEFAULT_DWELL_SECONDS).firedAction)
+        assertNull(updateAt(gaze, row0Dir, 2f).target)
+        // 移开后恢复，状态行不干扰门与回正牌
+        updateAt(gaze, Vec3(0f, 1f, 0f), 0.1f)
+        assertEquals(GazeTarget.StatusRow("p1"), updateAt(gaze, row0Dir, 0f).target)
+        val doorDir = RoomSpec.DOOR_CENTER.normalized()
+        assertEquals(GazeTarget.Door, updateAt(gaze, doorDir, 0f).target)
+        assertEquals(SpaceAction.EXIT_DOOR, updateAt(gaze, doorDir, GazeController.DEFAULT_DWELL_SECONDS).firedAction)
+        val recenterDir = RoomSpec.recenterPlaqueCenter(0).normalized()
+        assertEquals(GazeTarget.Recenter(0), updateAt(gaze, recenterDir, 0f).target)
+
+        // 舞台态同样命中状态板项目行，舞台保持打开
+        val gaze2 = GazeController(aspects, peers)
+        openStage(gaze2, aspects, peers)
+        gaze2.setStatusRows(listOf("p1", "p2"))
+        val row1Dir = RoomSpec.statusRowCenter(RoomSpec.statusRowRect(1, 2)!!).normalized()
+        assertEquals(GazeTarget.StatusRow("p2"), updateAt(gaze2, row1Dir, 0f).target)
+        assertEquals(SpaceAction.JUMP_PROJECT, updateAt(gaze2, row1Dir, GazeController.DEFAULT_DWELL_SECONDS).firedAction)
+        assertNotNull(gaze2.stagePanel)
+    }
+
+    @Test fun openHeroJumpsToProjectMediaAndUpdatesOrbit() {
+        val aspects = listOf(1.5f, 1f, 0.75f, 2f)
+        val peers = listOf(listOf(1, 2), listOf(0, 2), listOf(0, 1), listOf(0, 1, 2))
+        val gaze = GazeController(aspects, peers)
+        wall(gaze, aspects, peers)
+        assertTrue(gaze.openHero(2, Vec3.FORWARD, Vec3.RIGHT, Vec3.UP))
+        assertEquals(2, gaze.stagePanel!!.heroIndex)
+        assertEquals(setOf(0, 1), gaze.orbitTiles.map { it.photoIndex }.toSet())
+        assertTrue(gaze.openHero(3, Vec3.FORWARD, Vec3.RIGHT, Vec3.UP))
+        assertEquals(3, gaze.stagePanel!!.heroIndex)
+        assertEquals(setOf(0, 1, 2), gaze.orbitTiles.map { it.photoIndex }.toSet())
+        // reposition 会把舞台放到新的相机方向上
+        val forward = Vec3(1f, 0f, 0f)
+        val right = Vec3(0f, 0f, -1f)
+        assertTrue(gaze.openHero(1, forward, right, Vec3.UP, reposition = true))
+        assertEquals(1, gaze.stagePanel!!.heroIndex)
+        assertEquals(1.55f, gaze.stagePanel!!.origin.x, 1e-3f)
+        assertFalse(gaze.openHero(9, Vec3.FORWARD, Vec3.RIGHT, Vec3.UP))
+    }
 }

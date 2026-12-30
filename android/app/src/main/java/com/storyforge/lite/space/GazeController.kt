@@ -10,7 +10,12 @@ enum class SpaceAction {
     EXIT_DOOR,
     PAGE_PREV,
     PAGE_NEXT,
-    TOGGLE_PLAY
+    TOGGLE_PLAY,
+    START_ANALYSIS,
+    START_AUTO_CUT,
+    VIEW_RENDER,
+    OPEN_PROJECT_EDIT,
+    JUMP_PROJECT
 }
 
 sealed class GazeTarget {
@@ -22,6 +27,11 @@ sealed class GazeTarget {
     object Door : GazeTarget()
     object BackButton : GazeTarget()
     object PlayPause : GazeTarget()
+    object StartAnalysis : GazeTarget()
+    object AutoCutButton : GazeTarget()
+    object ViewRenderButton : GazeTarget()
+    object OpenEditButton : GazeTarget()
+    data class StatusRow(val projectId: String) : GazeTarget()
 }
 
 /**
@@ -97,6 +107,11 @@ class GazeController(
     private var rearmAfterStage = false
     private var blockedIndex = NO_INDEX
 
+    private var analysisStartAvailable = false
+    private var viewRenderAvailable = false
+    private var statusRowProjects: List<String> = emptyList()
+    private var suppressTarget: GazeTarget? = null
+
     fun setWall(rects: List<PhotoRect>, itemIndices: List<Int>, pageIndex: Int, pageCount: Int) {
         wallRects = rects.toList()
         wallIndices = itemIndices.toList()
@@ -113,7 +128,50 @@ class GazeController(
             dwellTarget = null
             dwellTime = 0f
             currentTarget = null
+            suppressTarget = null
         }
+    }
+
+    /** 更新舞台右侧分析牌与查看成片按钮是否可触发（不满足时按钮仍绘制但不可命中）。 */
+    fun setStageActions(startAnalysisAvailable: Boolean, viewRenderAvailable: Boolean) {
+        this.analysisStartAvailable = startAnalysisAvailable
+        this.viewRenderAvailable = viewRenderAvailable
+    }
+
+    /** 状态板可见任务行对应的项目 id（最多 6 行，顺序与状态板绘制一致）。 */
+    fun setStatusRows(projectIds: List<String>) {
+        val next = projectIds.take(SpaceTaskRules.MAX_ROWS)
+        if (next == statusRowProjects) return
+        statusRowProjects = next
+        val suppressed = suppressTarget
+        if (suppressed is GazeTarget.StatusRow && next.none { it == suppressed.projectId }) {
+            suppressTarget = null
+        }
+        if (currentTarget is GazeTarget.StatusRow || dwellTarget is GazeTarget.StatusRow) {
+            dwellTarget = null
+            dwellTime = 0f
+            currentTarget = null
+        }
+    }
+
+    /** 注视状态板项目行/跳转后：把指定素材设为中央英雄；[reposition] 为 true 时按传入相机基重新放置舞台。 */
+    fun openHero(index: Int, dir: Vec3, right: Vec3, up: Vec3, reposition: Boolean = false): Boolean {
+        if (index !in aspects.indices) return false
+        val panel = stagePanel
+        stagePanel = if (panel != null && !reposition) {
+            val hero = FocusLayout.heroSize(aspectAt(index))
+            panel.copy(heroIndex = index, photoWidth = hero[0], photoHeight = hero[1])
+        } else {
+            createStagePanel(index, dir, right, up)
+        }
+        orbitTiles = buildOrbitTiles(index)
+        rearmAfterStage = false
+        blockedIndex = NO_INDEX
+        dwellTarget = null
+        dwellTime = 0f
+        currentTarget = null
+        suppressTarget = null
+        return true
     }
 
     fun resetDwell() {
@@ -219,6 +277,59 @@ class GazeController(
                 bestTarget = GazeTarget.PlayPause
             }
 
+            if (analysisStartAvailable) {
+                val c = panel.origin + panel.right * FocusLayout.ANALYSIS_BUTTON_CENTER_U +
+                    panel.up * FocusLayout.ANALYSIS_BUTTON_CENTER_V
+                val t = rayRectDistance(
+                    dir.x, dir.y, dir.z,
+                    c, panel.normal, panel.right, panel.up,
+                    FocusLayout.ANALYSIS_BUTTON_WIDTH * 0.5f, FocusLayout.ANALYSIS_BUTTON_HEIGHT * 0.5f
+                )
+                if (t > 0f && t < bestT) {
+                    bestT = t
+                    bestTarget = GazeTarget.StartAnalysis
+                }
+            }
+            run {
+                val c = panel.origin + panel.right * FocusLayout.AUTO_CUT_BUTTON_CENTER_U +
+                    panel.up * FocusLayout.STAGE_BUTTON_ROW_V
+                val t = rayRectDistance(
+                    dir.x, dir.y, dir.z,
+                    c, panel.normal, panel.right, panel.up,
+                    FocusLayout.AUTO_CUT_BUTTON_WIDTH * 0.5f, FocusLayout.AUTO_CUT_BUTTON_HEIGHT * 0.5f
+                )
+                if (t > 0f && t < bestT) {
+                    bestT = t
+                    bestTarget = GazeTarget.AutoCutButton
+                }
+            }
+            if (viewRenderAvailable) {
+                val c = panel.origin + panel.right * FocusLayout.VIEW_RENDER_BUTTON_CENTER_U +
+                    panel.up * FocusLayout.STAGE_BUTTON_ROW_V
+                val t = rayRectDistance(
+                    dir.x, dir.y, dir.z,
+                    c, panel.normal, panel.right, panel.up,
+                    FocusLayout.VIEW_RENDER_BUTTON_WIDTH * 0.5f, FocusLayout.VIEW_RENDER_BUTTON_HEIGHT * 0.5f
+                )
+                if (t > 0f && t < bestT) {
+                    bestT = t
+                    bestTarget = GazeTarget.ViewRenderButton
+                }
+            }
+            run {
+                val c = panel.origin + panel.right * FocusLayout.OPEN_EDIT_BUTTON_CENTER_U +
+                    panel.up * FocusLayout.STAGE_BUTTON_ROW_V
+                val t = rayRectDistance(
+                    dir.x, dir.y, dir.z,
+                    c, panel.normal, panel.right, panel.up,
+                    FocusLayout.OPEN_EDIT_BUTTON_WIDTH * 0.5f, FocusLayout.OPEN_EDIT_BUTTON_HEIGHT * 0.5f
+                )
+                if (t > 0f && t < bestT) {
+                    bestT = t
+                    bestTarget = GazeTarget.OpenEditButton
+                }
+            }
+
             if (bestTarget != null) {
                 target = bestTarget
                 hitT = bestT
@@ -297,6 +408,42 @@ class GazeController(
             if (bestTarget != null) {
                 target = bestTarget
                 hitT = bestT
+            }
+        }
+
+        // 侧墙状态板项目行：墙面态与舞台态都参与命中，按最近距离优先。
+        if (statusRowProjects.isNotEmpty()) {
+            var bestStatusT = Float.MAX_VALUE
+            var bestStatusTarget: GazeTarget? = null
+            val count = statusRowProjects.size
+            for (i in 0 until count) {
+                val rect = RoomSpec.statusRowRect(i, count) ?: continue
+                val center = RoomSpec.statusRowCenter(rect)
+                val t = rayRectDistance(
+                    dir.x, dir.y, dir.z,
+                    center, RoomSpec.wallNormals[rect.wall], RoomSpec.wallRights[rect.wall], RoomSpec.wallUps[rect.wall],
+                    rect.width * 0.5f, rect.height * 0.5f
+                )
+                if (t > 0f && t < bestStatusT) {
+                    bestStatusT = t
+                    bestStatusTarget = GazeTarget.StatusRow(statusRowProjects[i])
+                }
+            }
+            if (bestStatusTarget != null && (target == null || bestStatusT < hitT)) {
+                target = bestStatusTarget
+                hitT = bestStatusT
+            }
+        }
+
+        // 新触发的按钮/状态行保持抑制，避免持续注视反复触发；移开视线后解除。
+        if (suppressTarget != null) {
+            if (!dwellEnabled) {
+                suppressTarget = null
+            } else if (target == suppressTarget) {
+                target = null
+                hitT = if (panel != null) STAGE_DISTANCE else NO_TARGET_DISTANCE_WALL
+            } else {
+                suppressTarget = null
             }
         }
 
@@ -394,6 +541,26 @@ class GazeController(
             SpaceAction.BACK_TO_WALL
         }
         GazeTarget.PlayPause -> SpaceAction.TOGGLE_PLAY
+        GazeTarget.StartAnalysis -> {
+            suppressTarget = target
+            SpaceAction.START_ANALYSIS
+        }
+        GazeTarget.AutoCutButton -> {
+            suppressTarget = target
+            SpaceAction.START_AUTO_CUT
+        }
+        GazeTarget.ViewRenderButton -> {
+            suppressTarget = target
+            SpaceAction.VIEW_RENDER
+        }
+        GazeTarget.OpenEditButton -> {
+            suppressTarget = target
+            SpaceAction.OPEN_PROJECT_EDIT
+        }
+        is GazeTarget.StatusRow -> {
+            suppressTarget = target
+            SpaceAction.JUMP_PROJECT
+        }
         GazeTarget.PagePrev -> SpaceAction.PAGE_PREV
         GazeTarget.PageNext -> SpaceAction.PAGE_NEXT
         is GazeTarget.Recenter -> SpaceAction.RECENTER

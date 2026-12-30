@@ -37,22 +37,45 @@ object FocusLayout {
     const val HERO_MAX_WIDTH = 1.42f
     const val HERO_MAX_HEIGHT = 1.26f
 
-    /** 后续期次分析牌预留区（P20 不渲染分析信息，但英雄/轨道/按钮必须保持避让）。 */
+    /** 右侧分析牌预留区：信息牌与「开始分析」按钮都必须落在区内，环绕轨道保持避让。 */
     const val ANALYSIS_ZONE_U = 0.96f
     const val ANALYSIS_ZONE_V = 0.0f
     const val ANALYSIS_ZONE_HALF_W = 0.18f
     const val ANALYSIS_ZONE_HALF_H = 0.30f
 
+    /** 分析简略信息牌（竖版）与下方「开始分析」按钮牌，均位于预留区内。 */
+    const val ANALYSIS_CARD_CENTER_U = ANALYSIS_ZONE_U
+    const val ANALYSIS_CARD_CENTER_V = 0.06f
+    const val ANALYSIS_CARD_HALF_W = 0.175f
+    const val ANALYSIS_CARD_HALF_H = 0.225f
+    const val ANALYSIS_BUTTON_CENTER_U = ANALYSIS_ZONE_U
+    const val ANALYSIS_BUTTON_CENTER_V = -0.245f
+    const val ANALYSIS_BUTTON_WIDTH = 0.32f
+    const val ANALYSIS_BUTTON_HEIGHT = 0.09f
+
     const val MORPH_HERO_DELAY = 0f
 
-    const val BACK_CENTER_V = -1.02f
-    const val BACK_BUTTON_WIDTH = 0.52f
-    const val BACK_BUTTON_HEIGHT = 0.14f
-    /** 舞台下方按钮牌：返回素材墙与播放/暂停左右并排。 */
-    const val BACK_BUTTON_CENTER_U = -0.28f
-    const val PLAY_BUTTON_CENTER_U = 0.28f
-    const val PLAY_BUTTON_WIDTH = 0.48f
-    const val PLAY_BUTTON_HEIGHT = 0.14f
+    /** 舞台下方按钮牌：一行五个（返回素材墙 / 播放暂停 / 开始自动剪辑 / 查看成片 / 打开项目编辑）。 */
+    const val STAGE_BUTTON_ROW_V = -1.02f
+    const val STAGE_BUTTON_WIDTH = 0.42f
+    const val STAGE_BUTTON_HEIGHT = 0.115f
+    const val BACK_BUTTON_CENTER_U = -0.88f
+    const val PLAY_BUTTON_CENTER_U = -0.44f
+    const val AUTO_CUT_BUTTON_CENTER_U = 0f
+    const val VIEW_RENDER_BUTTON_CENTER_U = 0.44f
+    const val OPEN_EDIT_BUTTON_CENTER_U = 0.88f
+
+    const val BACK_CENTER_V = STAGE_BUTTON_ROW_V
+    const val BACK_BUTTON_WIDTH = STAGE_BUTTON_WIDTH
+    const val BACK_BUTTON_HEIGHT = STAGE_BUTTON_HEIGHT
+    const val PLAY_BUTTON_WIDTH = STAGE_BUTTON_WIDTH
+    const val PLAY_BUTTON_HEIGHT = STAGE_BUTTON_HEIGHT
+    const val AUTO_CUT_BUTTON_WIDTH = STAGE_BUTTON_WIDTH
+    const val AUTO_CUT_BUTTON_HEIGHT = STAGE_BUTTON_HEIGHT
+    const val VIEW_RENDER_BUTTON_WIDTH = STAGE_BUTTON_WIDTH
+    const val VIEW_RENDER_BUTTON_HEIGHT = STAGE_BUTTON_HEIGHT
+    const val OPEN_EDIT_BUTTON_WIDTH = STAGE_BUTTON_WIDTH
+    const val OPEN_EDIT_BUTTON_HEIGHT = STAGE_BUTTON_HEIGHT
 
     /** 三条环绕轨道：半长轴 rx、半短轴 ry、向墙内偏移 depth、容量与单张缩略图长边上限。 */
     val RING_RX = floatArrayOf(0.88f, 0.97f, 1.04f)

@@ -7,6 +7,7 @@ import kotlin.math.max
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -295,5 +296,97 @@ class FocusLayoutTest {
         assertEquals(0f, FocusLayout.MORPH_HERO_DELAY, 0f)
         assertTrue(FocusLayout.orbitDelay(0, 0) != FocusLayout.orbitDelay(0, 1))
         assertTrue(FocusLayout.orbitDelay(0, -3) in 0.04f..0.18f)
+    }
+
+    @Test
+    fun stageButtons_fiveAcrossClearRingsHeroZoneAndFov() {
+        val centers = floatArrayOf(
+            FocusLayout.BACK_BUTTON_CENTER_U,
+            FocusLayout.PLAY_BUTTON_CENTER_U,
+            FocusLayout.AUTO_CUT_BUTTON_CENTER_U,
+            FocusLayout.VIEW_RENDER_BUTTON_CENTER_U,
+            FocusLayout.OPEN_EDIT_BUTTON_CENTER_U,
+        )
+        val names = listOf("back", "play", "autoCut", "viewRender", "openEdit")
+        for (i in centers.indices) {
+            assertTrue(names[i] + " center order", i == 0 || centers[i] > centers[i - 1])
+            val left = centers[i] - FocusLayout.STAGE_BUTTON_WIDTH / 2f
+            val right = centers[i] + FocusLayout.STAGE_BUTTON_WIDTH / 2f
+            if (i > 0) {
+                val prevRight = centers[i - 1] + FocusLayout.STAGE_BUTTON_WIDTH / 2f
+                assertTrue(names[i] + " overlaps previous button", left > prevRight + 0.005f)
+            }
+            val lateral = maxOf(abs(left), abs(right))
+            val lateralDeg = Math.toDegrees(atan((lateral / FocusLayout.STAGE_DISTANCE).toDouble()).toDouble()).toFloat()
+            assertTrue(names[i] + " lateral angle " + lateralDeg, lateralDeg < 38f)
+            val top = FocusLayout.STAGE_BUTTON_ROW_V + FocusLayout.STAGE_BUTTON_HEIGHT / 2f
+            val bottom = FocusLayout.STAGE_BUTTON_ROW_V - FocusLayout.STAGE_BUTTON_HEIGHT / 2f
+            val zoneBottom = FocusLayout.ANALYSIS_ZONE_V - FocusLayout.ANALYSIS_ZONE_HALF_H
+            assertTrue(names[i] + " overlaps analysis zone vertically", top < zoneBottom - 0.05f)
+            for (ring in 0..2) {
+                val ringBottom = -FocusLayout.RING_RY[ring] - FocusLayout.RING_MAX_TILE[ring] / 2f
+                assertTrue(names[i] + " overlaps ring " + ring, top < ringBottom - 0.02f)
+            }
+            val verticalDeg = Math.toDegrees(atan((abs(bottom) / FocusLayout.STAGE_DISTANCE).toDouble()).toDouble()).toFloat()
+            assertTrue(names[i] + " vertical angle " + verticalDeg, verticalDeg < 37.5f)
+        }
+    }
+
+    @Test
+    fun analysisCardAndStartButtonStayInsideReservedZoneAndClearOfHero() {
+        val zoneLeft = FocusLayout.ANALYSIS_ZONE_U - FocusLayout.ANALYSIS_ZONE_HALF_W
+        val zoneRight = FocusLayout.ANALYSIS_ZONE_U + FocusLayout.ANALYSIS_ZONE_HALF_W
+        val zoneTop = FocusLayout.ANALYSIS_ZONE_V + FocusLayout.ANALYSIS_ZONE_HALF_H
+        val zoneBottom = FocusLayout.ANALYSIS_ZONE_V - FocusLayout.ANALYSIS_ZONE_HALF_H
+        val heroRight = FocusLayout.HERO_MAX_WIDTH / 2f
+        val cardLeft = FocusLayout.ANALYSIS_CARD_CENTER_U - FocusLayout.ANALYSIS_CARD_HALF_W
+        val cardRight = FocusLayout.ANALYSIS_CARD_CENTER_U + FocusLayout.ANALYSIS_CARD_HALF_W
+        val cardTop = FocusLayout.ANALYSIS_CARD_CENTER_V + FocusLayout.ANALYSIS_CARD_HALF_H
+        val cardBottom = FocusLayout.ANALYSIS_CARD_CENTER_V - FocusLayout.ANALYSIS_CARD_HALF_H
+        assertTrue(cardLeft > heroRight + 0.04f)
+        assertTrue(cardLeft >= zoneLeft - eps && cardRight <= zoneRight + eps)
+        assertTrue(cardBottom >= zoneBottom - eps && cardTop <= zoneTop + eps)
+
+        val buttonLeft = FocusLayout.ANALYSIS_BUTTON_CENTER_U - FocusLayout.ANALYSIS_BUTTON_WIDTH / 2f
+        val buttonRight = FocusLayout.ANALYSIS_BUTTON_CENTER_U + FocusLayout.ANALYSIS_BUTTON_WIDTH / 2f
+        val buttonTop = FocusLayout.ANALYSIS_BUTTON_CENTER_V + FocusLayout.ANALYSIS_BUTTON_HEIGHT / 2f
+        val buttonBottom = FocusLayout.ANALYSIS_BUTTON_CENTER_V - FocusLayout.ANALYSIS_BUTTON_HEIGHT / 2f
+        assertTrue(buttonLeft >= zoneLeft - eps && buttonRight <= zoneRight + eps)
+        assertTrue(buttonBottom >= zoneBottom - eps && buttonTop <= zoneTop + eps)
+        assertTrue("card/button overlap", buttonTop < cardBottom - 0.01f)
+        val maxLateralDeg = Math.toDegrees(
+            atan((maxOf(abs(cardLeft), abs(cardRight), abs(buttonLeft), abs(buttonRight)) / FocusLayout.STAGE_DISTANCE).toDouble())
+        ).toFloat()
+        assertTrue(maxLateralDeg < 38f)
+    }
+
+    @Test
+    fun statusBoard_sitsBelowRecenterPlaque_andRowsFillHeaderRegion() {
+        val wall = RoomSpec.STATUS_WALL
+        assertEquals(1, wall)
+        val boardTop = RoomSpec.STATUS_CENTER_V + RoomSpec.STATUS_HALF_H
+        val boardBottom = RoomSpec.STATUS_CENTER_V - RoomSpec.STATUS_HALF_H
+        val plaqueBottom = RoomSpec.PLAQUE_CENTER_V - RoomSpec.PLAQUE_HALF_H
+        assertTrue("status board overlaps recenter plaque", boardTop < plaqueBottom - 0.2f)
+        assertTrue(boardBottom > RoomSpec.FLOOR_Y + 0.3f)
+        assertTrue(RoomSpec.STATUS_CENTER_U - RoomSpec.STATUS_HALF_W > -RoomSpec.WALL_HALF)
+        assertTrue(RoomSpec.STATUS_CENTER_U + RoomSpec.STATUS_HALF_W < RoomSpec.WALL_HALF)
+        for (count in 1..6) {
+            val layout = RoomSpec.statusRowsLayout(count)!!
+            assertTrue(layout.rowHeight > 0f)
+            var prevTop = boardTop
+            for (i in 0 until count) {
+                val r = RoomSpec.statusRowRect(i, count)!!
+                assertEquals(wall, r.wall)
+                val top = r.v + r.height / 2f
+                val bottom = r.v - r.height / 2f
+                assertTrue("row " + i + "/" + count + " above header", top <= prevTop + eps)
+                assertTrue("row " + i + "/" + count + " inside board", bottom >= boardBottom - eps)
+                assertEquals(layout.rowHeight, r.height, eps)
+                prevTop = bottom
+            }
+        }
+        assertNull(RoomSpec.statusRowRect(0, 0))
+        assertNull(RoomSpec.statusRowRect(2, 2))
     }
 }

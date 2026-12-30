@@ -40,6 +40,10 @@ class SpaceRenderer(
     private val mode: SpaceMode,
     private val handheldLook: HandheldLookTracker? = null,
     private val onExitRequested: () -> Unit,
+    private val onStartAnalysis: (SpaceMedia) -> Unit = {},
+    private val onStartAutoCut: (SpaceMedia) -> Unit = {},
+    private val onOpenProjectEdit: (String) -> Unit = {},
+    private val onUserMessage: (String) -> Unit = {},
 ) : GLSurfaceView.Renderer {
 
     private val appContext = context.applicationContext
@@ -72,6 +76,16 @@ class SpaceRenderer(
 
     @Volatile
     private var isStageFlag = false
+
+    @Volatile
+    private var stateSnapshot: SpaceSnapshot = SpaceSnapshot()
+
+    @Volatile
+    private var stateVersion: Long = 0L
+
+    private var lastStateVersion = -1L
+    private var showingRender = false
+    private var currentRenderPath: String? = null
 
     private val lookLock = Any()
     private var manualYaw = 0f
@@ -129,6 +143,8 @@ class SpaceRenderer(
     /** Activity 销毁时在 GL 线程释放纹理桥与各图层 GL 资源（播放器由 Activity 先释放）。 */
     fun release() {
         currentHeroIsVideo = false
+        showingRender = false
+        currentRenderPath = null
         videoBridge?.release()
         videoBridge = null
         cache?.releaseGl()
@@ -160,6 +176,12 @@ class SpaceRenderer(
     /** 手持模式点按：代替注视停留，直接触发准星当前目标。 */
     fun requestTap() {
         if (mode == SpaceMode.HANDHELD) pendingTap = true
+    }
+
+    /** 主线程定时轮询得到的现有任务/分析/成片快照；GL 线程按版本号消费。 */
+    fun updateStateSnapshot(snapshot: SpaceSnapshot) {
+        stateSnapshot = snapshot
+        stateVersion = stateVersion + 1L
     }
 
     /** 手持模式手指拖动视角（像素增量）。 */
@@ -440,6 +462,30 @@ class SpaceRenderer(
         layer.update(dt)
         gaze.setInputLocked(layer.phase == MediaLayer.Phase.CLOSE)
 
+        val snapshot = stateSnapshot
+        val snapshotVersion = stateVersion
+        if (snapshotVersion != lastStateVersion) {
+            lastStateVersion = snapshotVersion
+            gaze.setStatusRows(snapshot.visibleTasks.map { it.projectId })
+            if (showingRender) {
+                val path = currentRenderPath
+                if (path == null || !File(path).isFile) {
+                    val hi = gaze.stagePanel?.heroIndex ?: -1
+                    showingRender = false
+                    currentRenderPath = null
+                    if (hi in media.indices) startHeroMedia(hi) else stopHeroVideo()
+                }
+            }
+        }
+        val stageHero = gaze.stagePanel?.heroIndex?.let { media.getOrNull(it) }
+        if (stageHero != null) {
+            val heroAnalysis = snapshot.analysisFor(stageHero.key)
+            val hasRender = snapshot.renderFor(stageHero.projectId) != null || showingRender
+            gaze.setStageActions(heroAnalysis.canStart, hasRender)
+        } else {
+            gaze.setStageActions(false, false)
+        }
+
         // 3. 注视/点按状态机
         var gazeUpdate = gaze.update(camForward, camRight, camUp, dt, dwellEnabled = mode == SpaceMode.HEADSET)
         var firedAction = gazeUpdate.firedAction
@@ -450,7 +496,7 @@ class SpaceRenderer(
         }
         if (firedAction != null) {
             firedPulseStartNs = now
-            processAction(firedAction, gazeUpdate.target)
+            processAction(firedAction, gazeUpdate.target, camForward, camRight, camUp)
             gazeUpdate = gaze.update(camForward, camRight, camUp, 0f, dwellEnabled = mode == SpaceMode.HEADSET)
         }
         if (gazeUpdate.target != lastLoggedTarget) {
@@ -478,8 +524,11 @@ class SpaceRenderer(
             if (phase == MediaLayer.Phase.IDLE || phase == MediaLayer.Phase.CLOSE) {
                 layer.beginOpen(activePanel)
                 startHeroMedia(activePanel.heroIndex)
-            } else if (cur == null || cur.heroIndex != activePanel.heroIndex) {
-                layer.beginSwitch(activePanel)
+            } else if (cur == null || cur != activePanel) {
+                val sameProject = cur != null &&
+                    cur.heroIndex in media.indices && activePanel.heroIndex in media.indices &&
+                    media[cur.heroIndex].projectId == media[activePanel.heroIndex].projectId
+                if (sameProject) layer.beginSwitch(activePanel) else layer.beginOpen(activePanel)
                 startHeroMedia(activePanel.heroIndex)
             }
         } else {
@@ -492,7 +541,7 @@ class SpaceRenderer(
             }
         }
 
-        val videoFbo = if (currentHeroIsVideo && layer.isStageRendering) {
+        val videoFbo = if ((currentHeroIsVideo || showingRender) && layer.isStageRendering) {
             bridge?.updateFrame()
             bridge?.frameTextureId() ?: 0
         } else {
@@ -542,7 +591,7 @@ class SpaceRenderer(
         }
     }
 
-    private fun processAction(action: SpaceAction, target: GazeTarget?) {
+    private fun processAction(action: SpaceAction, target: GazeTarget?, camForward: Vec3, camRight: Vec3, camUp: Vec3) {
         Log.d(TAG, "action=" + action + " target=" + target + " mode=" + mode.name)
         when (action) {
             SpaceAction.OPEN_MEDIA, SpaceAction.SWITCH_HERO -> {
@@ -575,8 +624,28 @@ class SpaceRenderer(
             }
             SpaceAction.TOGGLE_PLAY -> {
                 val player = videoPlayer ?: return
-                if (!currentHeroIsVideo) return
+                if (!currentHeroIsVideo && !showingRender) return
                 if (player.wantsPlay) player.pause() else player.resume()
+            }
+            SpaceAction.START_ANALYSIS -> {
+                val hero = gaze.stagePanel?.heroIndex?.let { media.getOrNull(it) } ?: return
+                Log.d(TAG, "start analysis key=" + hero.key)
+                onStartAnalysis(hero)
+            }
+            SpaceAction.START_AUTO_CUT -> {
+                val hero = gaze.stagePanel?.heroIndex?.let { media.getOrNull(it) } ?: return
+                Log.d(TAG, "start auto cut project=" + hero.projectId)
+                onStartAutoCut(hero)
+            }
+            SpaceAction.VIEW_RENDER -> toggleRenderView()
+            SpaceAction.OPEN_PROJECT_EDIT -> {
+                val hero = gaze.stagePanel?.heroIndex?.let { media.getOrNull(it) } ?: return
+                Log.d(TAG, "open project edit project=" + hero.projectId)
+                onOpenProjectEdit(hero.projectId)
+            }
+            SpaceAction.JUMP_PROJECT -> {
+                val projectId = (target as? GazeTarget.StatusRow)?.projectId ?: return
+                jumpToProject(projectId, camForward, camRight, camUp)
             }
         }
     }
@@ -588,6 +657,8 @@ class SpaceRenderer(
     }
 
     private fun startHeroMedia(index: Int) {
+        showingRender = false
+        currentRenderPath = null
         val item = media.getOrNull(index)
         if (item != null && item.fileType == "video" && item.sourcePath.isNotBlank()) {
             currentHeroIsVideo = true
@@ -596,6 +667,7 @@ class SpaceRenderer(
             videoPlayer?.playMedia(item.sourcePath, handoff)
             Log.d(TAG, "hero video start key=" + item.key + " file=" + item.fileName)
         } else {
+            currentHeroIsVideo = false
             stopHeroVideo()
             Log.d(TAG, "hero image key=" + (item?.key ?: "none"))
         }
@@ -603,8 +675,61 @@ class SpaceRenderer(
 
     private fun stopHeroVideo() {
         currentHeroIsVideo = false
+        showingRender = false
+        currentRenderPath = null
         videoPlayer?.stop()
         videoBridge?.clearFrame()
+    }
+
+    private fun startRenderVideo(path: String) {
+        showingRender = true
+        currentRenderPath = path
+        currentHeroIsVideo = false
+        val handoff = videoBridge?.beginNewVideo()
+        videoPlayer?.playMedia(path, handoff)
+        Log.d(TAG, "render video start path=" + path)
+    }
+
+    /** 查看成片与素材播放互斥切换：再点一次返回当前素材（单素材项目也可返回）。 */
+    private fun toggleRenderView() {
+        val heroIndex = gaze.stagePanel?.heroIndex ?: return
+        val hero = media.getOrNull(heroIndex) ?: return
+        if (showingRender) {
+            Log.d(TAG, "render video stop; back to media key=" + hero.key)
+            startHeroMedia(heroIndex)
+            return
+        }
+        val render = stateSnapshot.renderFor(hero.projectId)
+        if (render == null) {
+            onUserMessage("该项目还没有已导出的成片")
+            return
+        }
+        val file = File(render.filePath)
+        if (!file.isFile) {
+            onUserMessage("成片文件不存在")
+            return
+        }
+        startRenderVideo(file.absolutePath)
+    }
+
+    private fun jumpToProject(projectId: String, camForward: Vec3, camRight: Vec3, camUp: Vec3) {
+        val index = media.indexOfFirst { it.projectId == projectId }
+        if (index < 0) {
+            onUserMessage("该项目没有可显示的图片或视频素材")
+            return
+        }
+        headTracker.cancelAutoCalibration()
+        toastActive = false
+        if (mode == SpaceMode.HANDHELD) {
+            resetLook()
+            handheldLook?.reset()
+        }
+        applyPage(index / SpaceCatalog.PAGE_SIZE)
+        val dir = if (mode == SpaceMode.HANDHELD) Vec3.FORWARD else camForward
+        val right = if (mode == SpaceMode.HANDHELD) Vec3.RIGHT else camRight
+        val up = if (mode == SpaceMode.HANDHELD) Vec3.UP else camUp
+        if (!gaze.openHero(index, dir, right, up, reposition = true)) return
+        Log.d(TAG, "jump project=" + projectId + " media=" + media[index].key + " page=" + (pageIndex + 1))
     }
 
     private fun applyLook(base: FloatArray, out: FloatArray) {
@@ -859,7 +984,18 @@ class SpaceRenderer(
                     opacity = otherOpacity, skipIndices = layer.activeItems
                 )
             }
-            layer.drawStage(viewProjMat, highlightIndex, sceneTime, eyeDt, videoFbo)
+            val renderAspect = if (showingRender) {
+                val hero = media.getOrNull(layer.activeHeroIndex)
+                val info = hero?.let { stateSnapshot.renderFor(it.projectId) }
+                if (info != null && info.width > 0 && info.height > 0) {
+                    info.width.toFloat() / info.height.toFloat()
+                } else {
+                    16f / 9f
+                }
+            } else {
+                16f / 9f
+            }
+            layer.drawStage(viewProjMat, highlightIndex, sceneTime, eyeDt, videoFbo, showingRender, renderAspect)
         } else {
             layer.drawWall(viewProjMat, camForward, highlightIndex, sceneTime, eyeDt, 1f)
         }
@@ -875,14 +1011,19 @@ class SpaceRenderer(
             val panel = layer.stagePanel
             if (panel != null) {
                 val hero = media.getOrNull(layer.activeHeroIndex)
-                val playAvailable = hero?.fileType == "video" && hero.sourcePath.isNotBlank()
+                val heroAnalysis = hero?.let { stateSnapshot.analysisFor(it.key) } ?: SpaceAnalysisState()
+                val playAvailable = showingRender || (hero?.fileType == "video" && hero.sourcePath.isNotBlank())
                 val playIntent = videoPlayer?.wantsPlay == true
-                overlay.drawStageButtons(
+                val renderInfo = hero?.let { stateSnapshot.renderFor(it.projectId) }
+                overlay.drawStage(
                     viewProjMat, panel, gazeUpdate.target, playIntent, playAvailable,
+                    heroAnalysis, hero?.fileName ?: "", hero?.width ?: 0, hero?.height ?: 0,
+                    renderInfo != null, showingRender,
                     eyeDt, sceneTime, backAppear, backAppear
                 )
             }
         }
+        overlay.drawStatusBoard(viewProjMat, stateSnapshot, gazeUpdate.target, eyeDt, sceneTime)
         if (mode == SpaceMode.HEADSET && headTracker.shouldShowCalibrationHint && !morphActive) {
             overlay.drawCalibrationHint(
                 viewProjMat, camForward, camRight, camUp, headTracker.calibrationHintProgress, sceneTime

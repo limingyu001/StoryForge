@@ -58,6 +58,43 @@ object RoomSpec {
 
     fun pageButtonCenter(u: Float): Vec3 = wallPoint(0, u, PAGE_CENTER_V, PLAQUE_OFFSET)
 
+    /** 侧墙任务状态板：挂在右墙（+X）中部偏下，避开该墙回正牌（v=0.70）。 */
+    const val STATUS_WALL = 1
+    const val STATUS_CENTER_U = 0f
+    const val STATUS_CENTER_V = -0.26f
+    const val STATUS_HALF_W = 0.95f
+    const val STATUS_HALF_H = 0.52f
+    const val STATUS_OFFSET = 0.05f
+    const val STATUS_HEADER_FRACTION = 0.20f
+
+    fun statusBoardCenter(): Vec3 = wallPoint(STATUS_WALL, STATUS_CENTER_U, STATUS_CENTER_V, STATUS_OFFSET)
+
+    /** 状态板行布局：固定最大行高 0.15m，行数少时在表头下方居中；绘制与命中共用。 */
+    data class StatusRowsLayout(val rowHeight: Float, val firstCenterV: Float)
+
+    fun statusRowsLayout(rowCount: Int): StatusRowsLayout? {
+        if (rowCount <= 0) return null
+        val count = rowCount.coerceAtMost(6)
+        val top = STATUS_CENTER_V + STATUS_HALF_H
+        val bottom = STATUS_CENTER_V - STATUS_HALF_H
+        val regionTop = top - (top - bottom) * STATUS_HEADER_FRACTION
+        val regionH = regionTop - bottom
+        val rowH = minOf(0.15f, regionH / count)
+        val blockH = rowH * count
+        val firstTop = regionTop - (regionH - blockH) * 0.5f
+        return StatusRowsLayout(rowH, firstTop - rowH * 0.5f)
+    }
+
+    /** 状态板第 [rowIndex]/[rowCount] 行的墙面命中矩形（与覆盖层绘制共用同一比例）。 */
+    fun statusRowRect(rowIndex: Int, rowCount: Int): PhotoRect? {
+        if (rowCount <= 0 || rowIndex < 0 || rowIndex >= rowCount) return null
+        val layout = statusRowsLayout(rowCount) ?: return null
+        val centerV = layout.firstCenterV - layout.rowHeight * rowIndex
+        return PhotoRect(STATUS_WALL, STATUS_CENTER_U, centerV, STATUS_HALF_W * 2f - 0.08f, layout.rowHeight)
+    }
+
+    fun statusRowCenter(rect: PhotoRect): Vec3 = wallPoint(rect.wall, rect.u, rect.v, STATUS_OFFSET)
+
     /** 身后 +Z 墙上的门（世界坐标矩形，中心约在眼高下方）。 */
     const val DOOR_CENTER_X = 0.35f
     const val DOOR_HALF_WIDTH = 0.46f

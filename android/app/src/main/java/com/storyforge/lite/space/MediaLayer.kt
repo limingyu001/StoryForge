@@ -412,6 +412,8 @@ class MediaLayer(
         time: Float,
         dt: Float,
         videoFboTex: Int,
+        viewingRender: Boolean = false,
+        renderAspect: Float = 16f / 9f,
     ) {
         cache.drainAndUpload(4)
         val p = panel ?: return
@@ -479,6 +481,7 @@ class MediaLayer(
         GLES30.glUniform1f(res.photoTimeLoc, time)
         GLES30.glUniform1f(res.photoOpacityLoc, 1f)
 
+        val renderFrame = viewingRender && videoFboTex != 0
         for (idx in ordered) {
             val start = startPoses[idx] ?: continue
             val end = endPoses[idx] ?: continue
@@ -489,6 +492,7 @@ class MediaLayer(
             val pose = interpolatePose(start, end, t, idx, time, phaseNow, arcAmp)
 
             val isHero = idx == hero
+            if (renderFrame && isHero) continue
             var texA: Int
             var texB: Int
             var texMix = 0f
@@ -531,6 +535,26 @@ class MediaLayer(
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texA)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texB)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            res.quad.draw()
+        }
+
+        // 查看成片：在中央大屏以成片宽高比显示导出视频帧（与素材视频互斥，共用同一 videoFboTex）。
+        if (renderFrame) {
+            val renderSize = FocusLayout.heroSize(renderAspect)
+            val center = p.origin + p.normal * 0.006f
+            Mat4.modelFromBasis(
+                center, p.right, p.up, p.normal,
+                renderSize[0] * 0.5f, renderSize[1] * 0.5f, model
+            )
+            GLES30.glUniformMatrix4fv(res.photoModelLoc, 1, false, model, 0)
+            GLES30.glUniform1f(res.photoHighlightLoc, 0f)
+            GLES30.glUniform1f(res.photoModeLoc, 1f)
+            GLES30.glUniform1f(res.photoTexMixLoc, 0f)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, videoFboTex)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, videoFboTex)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             res.quad.draw()
         }
