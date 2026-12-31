@@ -82,6 +82,9 @@ class SpaceRenderer(
     @Volatile
     private var pendingOpenMediaIndex = -1
 
+    @Volatile
+    private var pendingOpenProjectId: String? = null
+
     private var activeConfirmRequest: SpaceConfirmRequest? = null
     @Volatile
     private var confirmActiveFlag = false
@@ -227,6 +230,11 @@ class SpaceRenderer(
     /** 语音确认后切换素材：下一帧在 GL 线程按当前相机方位打开对应素材。 */
     fun requestOpenMedia(index: Int) {
         pendingOpenMediaIndex = index
+    }
+
+    /** 语音按名称打开/切换项目：下一帧在 GL 线程复用 jumpToProject 打开该项目首个素材。 */
+    fun requestOpenProject(projectId: String) {
+        pendingOpenProjectId = projectId
     }
 
     /** 手持模式点按：代替注视停留，直接触发准星当前目标。 */
@@ -579,6 +587,11 @@ class SpaceRenderer(
         if (openIndex >= 0) {
             pendingOpenMediaIndex = -1
             openMediaFromVoice(openIndex, camForward, camRight, camUp)
+        }
+        val openProjectId = pendingOpenProjectId
+        if (openProjectId != null) {
+            pendingOpenProjectId = null
+            jumpToProject(openProjectId, camForward, camRight, camUp)
         }
         var gazeUpdate = gaze.update(camForward, camRight, camUp, dt, dwellEnabled = mode == SpaceMode.HEADSET)
         var firedAction = gazeUpdate.firedAction

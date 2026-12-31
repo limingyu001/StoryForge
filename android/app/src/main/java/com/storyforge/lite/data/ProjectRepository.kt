@@ -112,6 +112,24 @@ class ProjectRepository(
         return ProjectView(ProjectRecord(id, name, "created", orientation, agentMode, now, now), emptyList())
     }
 
+    /** 仅更新现有 projects 表的名称与 updated_at（不改 schema）；项目不存在返回 null。 */
+    @Synchronized
+    fun renameProject(projectId: String, name: String): ProjectRecord? {
+        val existing = getProject(projectId) ?: return null
+        val now = TimeUtil.nowIso()
+        val updated = database.writableDatabase.update(
+            "projects",
+            ContentValues().apply {
+                put("name", name)
+                put("updated_at", now)
+            },
+            "id = ?",
+            arrayOf(projectId),
+        )
+        if (updated <= 0) return null
+        return existing.copy(name = name, updatedAt = now)
+    }
+
     @Synchronized
     fun deleteProject(projectId: String): Boolean {
         val db = database.writableDatabase

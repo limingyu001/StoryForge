@@ -15,8 +15,8 @@ android {
         applicationId = "com.storyforge.lite"
         minSdk = 29
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.22.0-p22"
+        versionCode = 24
+        versionName = "0.23.0-p23"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

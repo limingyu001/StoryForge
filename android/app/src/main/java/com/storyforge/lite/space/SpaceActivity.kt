@@ -62,6 +62,9 @@ class SpaceActivity : Activity() {
     private var voiceController: SpaceVoiceController? = null
     private var currentHeroMedia: SpaceMedia? = null
     private var micPermissionRequested = false
+    private var lastVoiceUi: SpaceVoiceUi = SpaceVoiceUi()
+    private var lastStateSnapshot: SpaceSnapshot? = null
+    private var reloadSeq = 0
 
     private val pollStateRunnable: Runnable = object : Runnable {
         override fun run() {
@@ -72,7 +75,10 @@ class SpaceActivity : Activity() {
                 val snapshot = runCatching { stateReader.read(container, media) }.getOrNull()
                 mainHandler.post {
                     if (!statePolling || isFinishing || isDestroyed) return@post
-                    if (snapshot != null) renderer?.updateStateSnapshot(snapshot)
+                    if (snapshot != null) {
+                        lastStateSnapshot = snapshot
+                        renderer?.updateStateSnapshot(snapshot)
+                    }
                     mainHandler.removeCallbacks(this)
                     if (statePolling) mainHandler.postDelayed(this, STATE_POLL_MS)
                 }
@@ -151,6 +157,87 @@ class SpaceActivity : Activity() {
         if (sceneShown) return
         sceneShown = true
         loadedMedia = media
+        ensureVoiceController()
+        mountSceneView(media)
+        startStatePolling()
+        voiceController?.activate(
+            micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+            canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO),
+        )
+        val hint = if (mode == SpaceMode.HEADSET) {
+            "转动头部环视，注视素材 1.3 秒打开；可对光球说话；注视身后的门离开"
+        } else {
+            "拖动或转动手机环视，点按选择目标；可对光球说话；点按身后的门离开"
+        }
+        Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
+    }
+
+    private fun ensureVoiceController() {
+        if (voiceController != null) return
+        val container = (application as StoryForgeApp).container
+        val voice = SpaceVoiceController(
+            context = this,
+            container = container,
+            mainHandler = mainHandler,
+            callbacks = object : SpaceVoiceController.Callbacks {
+                override fun onVoiceUi(ui: SpaceVoiceUi) {
+                    lastVoiceUi = ui
+                    renderer?.updateVoiceUi(ui)
+                }
+
+                override fun onShowConfirm(request: SpaceConfirmRequest) {
+                    renderer?.requestConfirmCard(request)
+                }
+
+                override fun onCancelConfirm() {
+                    renderer?.cancelConfirmCard()
+                }
+
+                override fun onToast(message: String) {
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(this@SpaceActivity, message, Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                override fun onOpenSettings() {
+                    if (isFinishing || isDestroyed) return
+                    Toast.makeText(this@SpaceActivity, "已打开设置", Toast.LENGTH_SHORT).show()
+                    setResult(RESULT_OK, Intent().putExtra(EXTRA_OPEN_SETTINGS, true))
+                    finish()
+                }
+
+                override fun onRequestMicPermission() {
+                    handleVoiceMicRequest()
+                }
+
+                override fun onDuckVideo(duck: Boolean) {
+                    videoPlayer.setDucked(duck)
+                }
+
+                override fun onOpenProjectEdit(projectId: String) {
+                    openProjectEditor(projectId)
+                }
+
+                override fun switchMedia(next: Boolean?, targetName: String?, projectId: String?): String =
+                    switchMediaFromVoice(next, targetName, projectId)
+
+                override fun openProject(projectId: String, projectName: String): String =
+                    openProjectFromVoice(projectId, projectName)
+
+                override fun onReloadSpace() {
+                    reloadSpaceData()
+                }
+
+                override fun onExitSpace() {
+                    finishSpaceFromVoice()
+                }
+            },
+        )
+        voiceController = voice
+        voice.setCurrentMedia(currentHeroMedia)
+    }
+
+    private fun mountSceneView(media: List<SpaceMedia>) {
         val container = (application as StoryForgeApp).container
         val spaceRenderer = SpaceRenderer(
             context = this,
@@ -191,53 +278,8 @@ class SpaceActivity : Activity() {
             },
         )
         renderer = spaceRenderer
-        val voice = SpaceVoiceController(
-            context = this,
-            container = container,
-            mainHandler = mainHandler,
-            callbacks = object : SpaceVoiceController.Callbacks {
-                override fun onVoiceUi(ui: SpaceVoiceUi) {
-                    spaceRenderer.updateVoiceUi(ui)
-                }
-
-                override fun onShowConfirm(request: SpaceConfirmRequest) {
-                    spaceRenderer.requestConfirmCard(request)
-                }
-
-                override fun onCancelConfirm() {
-                    spaceRenderer.cancelConfirmCard()
-                }
-
-                override fun onToast(message: String) {
-                    if (!isFinishing && !isDestroyed) {
-                        Toast.makeText(this@SpaceActivity, message, Toast.LENGTH_SHORT).show()
-                    }
-                }
-
-                override fun onOpenSettings() {
-                    if (isFinishing || isDestroyed) return
-                    setResult(RESULT_OK, Intent().putExtra(EXTRA_OPEN_SETTINGS, true))
-                    finish()
-                }
-
-                override fun onRequestMicPermission() {
-                    handleVoiceMicRequest()
-                }
-
-                override fun onDuckVideo(duck: Boolean) {
-                    videoPlayer.setDucked(duck)
-                }
-
-                override fun onOpenProjectEdit(projectId: String) {
-                    openProjectEditor(projectId)
-                }
-
-                override fun switchMedia(next: Boolean?, targetName: String?): String =
-                    switchMediaFromVoice(next, targetName)
-            },
-        )
-        voiceController = voice
-        voice.setCurrentMedia(currentHeroMedia)
+        spaceRenderer.updateVoiceUi(lastVoiceUi)
+        lastStateSnapshot?.let { spaceRenderer.updateStateSnapshot(it) }
         val view = GLSurfaceView(this).apply {
             setEGLContextClientVersion(3)
             setEGLConfigChooser(8, 8, 8, 0, 16, 0)
@@ -258,17 +300,61 @@ class SpaceActivity : Activity() {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
         enterImmersive()
-        startStatePolling()
-        voiceController?.activate(
-            micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
-            canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO),
-        )
-        val hint = if (mode == SpaceMode.HEADSET) {
-            "转动头部环视，注视素材 1.3 秒打开；可对光球说话；注视身后的门离开"
-        } else {
-            "拖动或转动手机环视，点按选择目标；可对光球说话；点按身后的门离开"
+    }
+
+    private fun tearDownSceneView() {
+        videoPlayer.stop()
+        val oldView = glView
+        val oldRenderer = renderer
+        renderer = null
+        glView = null
+        if (oldView != null && oldRenderer != null) {
+            runCatching { oldView.queueEvent { oldRenderer.release() } }
         }
-        Toast.makeText(this, hint, Toast.LENGTH_LONG).show()
+        if (oldView != null) root.removeView(oldView)
+    }
+
+    private fun reloadSpaceData() {
+        if (!sceneShown || isFinishing || isDestroyed) return
+        val seq = ++reloadSeq
+        val container = (application as StoryForgeApp).container
+        stateExecutor.execute {
+            val outcome = runCatching { SpaceDataSource.load(container) }
+            mainHandler.post {
+                if (seq != reloadSeq || isFinishing || isDestroyed || !sceneShown) return@post
+                val list = outcome.getOrElse { error ->
+                    Log.e(TAG, "space reload failed", error)
+                    return@post
+                }
+                loadedMedia = list
+                currentHeroMedia = null
+                voiceController?.setCurrentMedia(null)
+                lastStateSnapshot = null
+                tearDownSceneView()
+                mountSceneView(list)
+                refreshStateSoon()
+                Log.d(TAG, "space reload: media=" + list.size)
+            }
+        }
+    }
+
+    private fun openProjectFromVoice(projectId: String, projectName: String): String {
+        val spaceRenderer = renderer ?: return "空间尚未准备好，请稍后再试"
+        val media = loadedMedia.firstOrNull { it.projectId == projectId }
+        if (media == null) {
+            return "项目「" + projectName + "」还没有可显示的图片或视频素材"
+        }
+        spaceRenderer.requestOpenProject(projectId)
+        refreshStateSoon()
+        Log.d(TAG, "voice open project id=" + projectId + " name=" + projectName)
+        return "已打开项目「" + projectName + "」"
+    }
+
+    private fun finishSpaceFromVoice() {
+        if (isFinishing || isDestroyed) return
+        Log.d(TAG, "voice exit space")
+        Toast.makeText(this, "已退出空间", Toast.LENGTH_SHORT).show()
+        finish()
     }
 
     private fun handleVoiceMicRequest() {
@@ -294,34 +380,46 @@ class SpaceActivity : Activity() {
         }
     }
 
-    private fun switchMediaFromVoice(next: Boolean?, targetName: String?): String {
-        val list = loadedMedia
-        if (list.isEmpty()) return "当前空间没有可切换的素材"
+    private fun switchMediaFromVoice(next: Boolean?, targetName: String?, projectId: String?): String {
+        val all = loadedMedia
+        if (all.isEmpty()) return "当前空间没有可切换的素材"
+        val scope: List<Int> = if (projectId != null) {
+            all.indices.filter { all[it].projectId == projectId }
+        } else {
+            all.indices.toList()
+        }
+        if (scope.isEmpty()) return "该项目还没有可切换的素材"
         val heroIdx = renderer?.currentHeroIndex ?: -1
         val targetIndex: Int
         if (!targetName.isNullOrBlank()) {
             val needle = targetName.trim().lowercase()
-            val exact = list.indexOfFirst {
-                it.fileName.lowercase() == needle ||
-                    it.fileName.substringBeforeLast('.').lowercase() == needle
+            val exact = scope.firstOrNull { i ->
+                all[i].fileName.lowercase() == needle ||
+                    all[i].fileName.substringBeforeLast('.').lowercase() == needle
             }
-            val found = if (exact >= 0) {
-                exact
-            } else {
-                list.indexOfFirst {
-                    it.fileName.lowercase().contains(needle) || it.projectName.lowercase().contains(needle)
+            val found = exact ?: scope.firstOrNull { i ->
+                all[i].fileName.lowercase().contains(needle) ||
+                    all[i].projectName.lowercase().contains(needle)
+            }
+            if (found == null) {
+                return if (projectId != null) {
+                    "该项目中没有找到名称包含「" + targetName + "」的素材"
+                } else {
+                    "没有找到名称包含「" + targetName + "」的素材"
                 }
             }
-            if (found < 0) return "没有找到名称包含「$targetName」的素材"
             targetIndex = found
-        } else if (heroIdx !in list.indices) {
-            targetIndex = 0
         } else {
-            val step = if (next == true) 1 else -1
-            targetIndex = ((heroIdx + step) % list.size + list.size) % list.size
+            val pos = scope.indexOf(heroIdx)
+            if (pos < 0) {
+                targetIndex = if (projectId != null && next == false) scope.last() else scope.first()
+            } else {
+                val step = if (next == true) 1 else -1
+                targetIndex = scope[((pos + step) % scope.size + scope.size) % scope.size]
+            }
         }
         renderer?.requestOpenMedia(targetIndex)
-        val item = list[targetIndex]
+        val item = all[targetIndex]
         Log.d(TAG, "voice switch media index=" + targetIndex + " key=" + item.key)
         return "已切换到素材：" + item.fileName
     }
@@ -517,6 +615,7 @@ class SpaceActivity : Activity() {
         voiceController?.release()
         voiceController = null
         videoPlayer.onPlayingChanged = null
+        reloadSeq++
         stopStatePolling()
         stateExecutor.shutdownNow()
         val currentView = glView

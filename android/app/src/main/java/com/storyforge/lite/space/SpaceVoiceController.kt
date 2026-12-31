@@ -6,6 +6,8 @@ import android.util.Log
 import com.storyforge.lite.AppContainer
 import com.storyforge.lite.agent.AgentConflictException
 import com.storyforge.lite.analysis.ModelNotConfiguredException
+import com.storyforge.lite.data.MediaRecord
+import com.storyforge.lite.data.ProjectRecord
 import com.storyforge.lite.render.RenderConflictException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -37,12 +39,19 @@ class SpaceVoiceController(
         fun onRequestMicPermission()
         fun onDuckVideo(duck: Boolean)
         fun onOpenProjectEdit(projectId: String)
-        /** 切换素材（next=true 下一个 / false 上一个 / null 按名称），返回结果提示。 */
-        fun switchMedia(next: Boolean?, targetName: String?): String
+        /** 切换素材（next=true 下一个 / false 上一个 / null 按名称），可选限定项目，返回结果提示。 */
+        fun switchMedia(next: Boolean?, targetName: String?, projectId: String?): String
+        /** 打开/切换到指定项目的舞台（由 Activity 操作渲染层），返回结果提示。 */
+        fun openProject(projectId: String, projectName: String): String
+        /** 新建/删除/重命名成功后重新加载素材墙与刷新状态板。 */
+        fun onReloadSpace()
+        /** 退出空间。 */
+        fun onExitSpace()
     }
 
     private val executor = Executors.newSingleThreadExecutor()
     private val tts = SpaceTtsPlayer(context)
+    private val stateReader = SpaceStateReader()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private var engine: SpaceVoiceEngine? = null
@@ -81,6 +90,7 @@ class SpaceVoiceController(
     private var activeWork: SpaceVoiceIntent.Work? = null
     private var activeConfirmRequest: SpaceConfirmRequest? = null
     private var confirmSeq = 0L
+    private var pendingClarification: PendingCommand? = null
 
     private var promptedMicDenied = false
     private var promptedKeyMissing = false
@@ -152,6 +162,7 @@ class SpaceVoiceController(
             activeWork = null
             callbacks.onCancelConfirm()
         }
+        pendingClarification = null
         stopSpeakingInternal()
         processing = false
         chatBusy = false
@@ -174,6 +185,7 @@ class SpaceVoiceController(
             activeWork = null
             callbacks.onCancelConfirm()
         }
+        pendingClarification = null
         stopSpeakingInternal()
         tts.release()
         runCatching { engine?.stop() }
@@ -209,6 +221,7 @@ class SpaceVoiceController(
                 activeWork = null
                 callbacks.onCancelConfirm()
             }
+            pendingClarification = null
             stopSpeakingInternal()
             processing = false
             chatBusy = false
@@ -253,6 +266,7 @@ class SpaceVoiceController(
         amplitude = 0f
         applyAudioPolicy()
         val gen = sessionGeneration
+        val openedProjectId = currentMedia?.projectId
         Log.d(TAG, "utterance samples=" + samples.size + " durationMs=" + samples.size * 1000L / 16000L)
         executor.execute {
             val outcome = runCatching {
@@ -261,6 +275,13 @@ class SpaceVoiceController(
                 val params = container.settings.getParams("asr")
                 val language = (params["language"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifEmpty { "auto" }
                 container.cloudModels.transcribe(wav, language, "audio/wav").trim()
+            }
+            val projects = if (outcome.isSuccess) {
+                runCatching {
+                    container.projects.listProjects().map { SpaceProjectRef(it.project.id, it.project.name) }
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
             }
             mainHandler.post {
                 if (released || gen != sessionGeneration || paused || !visible) return@post
@@ -273,15 +294,38 @@ class SpaceVoiceController(
                         } else {
                             Log.d(TAG, "asr ok chars=" + text.length)
                             addLine("你", text, 5500)
-                            val intent = SpaceIntentRouter.classify(text)
-                            when (intent) {
-                                is SpaceVoiceIntent.Work -> {
-                                    processing = false
-                                    openConfirm(text, intent)
-                                }
-                                SpaceVoiceIntent.Chat -> {
-                                    processing = false
-                                    startChat(text, gen)
+                            val pending = pendingClarification
+                            if (pending != null) {
+                                handlePendingAnswer(text, pending, projects, gen)
+                            } else {
+                                val intent = SpaceIntentRouter.classify(
+                                    text,
+                                    SpaceRouterContext(projects = projects, openedProjectId = openedProjectId),
+                                )
+                                when (intent) {
+                                    is SpaceVoiceIntent.Work -> proceedWithWork(text, intent, gen)
+                                    is SpaceVoiceIntent.Clarify -> {
+                                        processing = false
+                                        pendingClarification = intent.pendingWork?.let { work ->
+                                            PendingCommand(
+                                                userText = text,
+                                                kind = work.kind,
+                                                targetName = work.targetName,
+                                                projectId = work.projectId,
+                                                projectName = work.projectName,
+                                                newName = work.newName,
+                                                needsProject = intent.needsProject,
+                                                needsNewName = intent.needsNewName,
+                                            )
+                                        }
+                                        Log.d(TAG, "clarify pending=" + (pendingClarification != null) + " q=" + intent.question)
+                                        askClarification(intent.question, gen)
+                                    }
+                                    SpaceVoiceIntent.Chat -> {
+                                        processing = false
+                                        pendingClarification = null
+                                        startChat(text, gen)
+                                    }
                                 }
                             }
                         }
@@ -299,6 +343,103 @@ class SpaceVoiceController(
                 )
             }
         }
+    }
+
+    private fun proceedWithWork(userText: String, work: SpaceVoiceIntent.Work, gen: Int) {
+        processing = false
+        pendingClarification = null
+        if (SpaceIntentRouter.isReadOnly(work.kind)) {
+            startReadOnlyQuery(work, gen)
+        } else {
+            openConfirm(userText, work)
+        }
+    }
+
+    private fun askClarification(question: String, gen: Int) {
+        addLine("AI", question, 9000)
+        refreshKeys()
+        if (ttsConfigured) {
+            speakAnswer(question, gen)
+        } else {
+            resumeListening()
+        }
+    }
+
+    private fun handlePendingAnswer(
+        text: String,
+        pending: PendingCommand,
+        projects: List<SpaceProjectRef>,
+        gen: Int,
+    ) {
+        if (SpaceIntentRouter.isPendingCancel(text)) {
+            pendingClarification = null
+            processing = false
+            addLine("提示", "已取消刚才的操作。", 4500)
+            resumeListening()
+            return
+        }
+        var current = pending
+        if (current.needsProject) {
+            when (val resolution = SpaceProjectResolver.resolveAnswer(text, projects)) {
+                is SpaceProjectResolution.Unique -> {
+                    current = current.copy(
+                        projectId = resolution.project.id,
+                        projectName = resolution.project.name,
+                        needsProject = false,
+                    )
+                }
+                is SpaceProjectResolution.Ambiguous -> {
+                    pendingClarification = current
+                    processing = false
+                    askClarification(
+                        SpaceProjectResolver.questionAmbiguous(resolution.query.ifBlank { text }, resolution.candidates),
+                        gen,
+                    )
+                    return
+                }
+                is SpaceProjectResolution.NotFound -> {
+                    pendingClarification = current
+                    processing = false
+                    askClarification(SpaceProjectResolver.questionNotFound(resolution.query, projects), gen)
+                    return
+                }
+                SpaceProjectResolution.NoProjects -> {
+                    pendingClarification = null
+                    processing = false
+                    askClarification(SpaceProjectResolver.questionNoProjects(), gen)
+                    return
+                }
+            }
+        }
+        if (current.needsNewName) {
+            val newName = SpaceIntentRouter.cleanProjectNameInput(text)
+            if (newName.isEmpty()) {
+                pendingClarification = current
+                processing = false
+                val question = if (current.kind == SpaceWorkKind.CREATE_PROJECT) {
+                    SpaceProjectResolver.questionCreateName()
+                } else {
+                    SpaceProjectResolver.questionRenameNewName(current.projectName)
+                }
+                askClarification(question, gen)
+                return
+            }
+            current = current.copy(newName = newName, needsNewName = false)
+        }
+        pendingClarification = null
+        val description = SpaceIntentRouter.describeWithProject(
+            current.kind, current.projectName, current.targetName, current.newName,
+        )
+        val work = SpaceVoiceIntent.Work(
+            kind = current.kind,
+            description = description,
+            targetName = current.targetName,
+            projectId = current.projectId,
+            projectName = current.projectName,
+            newName = current.newName,
+        )
+        Log.d(TAG, "pending resolved kind=" + work.kind + " project=" + current.projectName)
+        proceedWithWork(current.userText, work, gen)
     }
 
     private fun openConfirm(userText: String, work: SpaceVoiceIntent.Work) {
@@ -562,6 +703,7 @@ class SpaceVoiceController(
     // --- 确认后执行干活动作 ----------------------------------------------------
 
     private fun executeWork(work: SpaceVoiceIntent.Work) {
+        val gen = sessionGeneration
         orbMode = SpaceOrbMode.THINKING
         applyAudioPolicy()
         when (work.kind) {
@@ -571,64 +713,206 @@ class SpaceVoiceController(
                     SpaceWorkKind.SWITCH_PREV -> false
                     else -> null
                 }
-                val message = callbacks.switchMedia(next, work.targetName)
+                val message = callbacks.switchMedia(next, work.targetName, work.projectId)
                 Log.d(TAG, "voice switch media: " + message)
-                addLine("提示", message, 5500)
-                callbacks.onToast(message)
-                resumeListening()
+                replyWorkResult(message, gen)
             }
             SpaceWorkKind.OPEN_PROJECT_EDIT -> {
-                val project = currentProject()
+                val project = work.projectId?.let { id ->
+                    runCatching { container.projects.getProject(id) }.getOrNull()
+                } ?: currentProject()
                 if (project == null) {
-                    val message = "还没有可打开的项目"
-                    addLine("提示", message, 5000)
-                    callbacks.onToast(message)
-                    resumeListening()
+                    replyWorkResult("还没有可打开的项目", gen)
                     return
                 }
                 Log.d(TAG, "voice open project edit project=" + project.id)
                 callbacks.onOpenProjectEdit(project.id)
             }
+            SpaceWorkKind.OPEN_PROJECT -> {
+                val projectId = work.projectId
+                val projectName = work.projectName
+                if (projectId.isNullOrBlank() || projectName.isNullOrBlank()) {
+                    replyWorkResult("没有指定要打开的项目", gen)
+                    return
+                }
+                val message = callbacks.openProject(projectId, projectName)
+                Log.d(TAG, "voice open project result: " + message)
+                replyWorkResult(message, gen)
+            }
+            SpaceWorkKind.OPEN_SETTINGS -> {
+                Log.d(TAG, "voice open settings")
+                callbacks.onOpenSettings()
+            }
+            SpaceWorkKind.EXIT_SPACE -> {
+                Log.d(TAG, "voice exit space")
+                callbacks.onExitSpace()
+            }
+            SpaceWorkKind.LIST_PROJECTS, SpaceWorkKind.PROJECT_PROCESSING_COUNT -> {
+                startReadOnlyQuery(work, gen)
+            }
+            SpaceWorkKind.CREATE_PROJECT, SpaceWorkKind.DELETE_PROJECT, SpaceWorkKind.RENAME_PROJECT -> {
+                workBusy = true
+                applyAudioPolicy()
+                executor.execute {
+                    val outcome = runCatching { runGlobalAction(work) }
+                    mainHandler.post {
+                        if (released || gen != sessionGeneration || paused || !visible) return@post
+                        val result = outcome.getOrElse { error ->
+                            GlobalOutcome(workErrorMessage(work.kind, error))
+                        }
+                        Log.d(TAG, "voice global result kind=" + work.kind + " msg=" + result.message)
+                        if (result.reload) callbacks.onReloadSpace()
+                        replyWorkResult(result.message, gen)
+                    }
+                }
+            }
             else -> {
                 workBusy = true
                 applyAudioPolicy()
                 executor.execute {
-                    val message = runCatching { runWorkAction(work.kind) }
-                        .fold({ it }, { error ->
-                            when (error) {
-                                is AgentConflictException -> "当前还有 AI 任务在运行，请稍后再试"
-                                is RenderConflictException -> "已有导出任务在进行，请等待完成或取消"
-                                is ModelNotConfiguredException -> "未配置模型：请到 设置 → 模型服务 填写 API Key"
-                                else -> workFailurePrefix(work.kind) + (error.message ?: error.javaClass.simpleName).take(140)
-                            }
-                        })
+                    val message = runCatching { runWorkAction(work.kind, work) }
+                        .fold({ it }, { error -> workErrorMessage(work.kind, error) })
                     mainHandler.post {
-                        if (released || paused || !visible) return@post
+                        if (released || gen != sessionGeneration || paused || !visible) return@post
                         Log.d(TAG, "voice work result kind=" + work.kind + " msg=" + message)
-                        workBusy = false
-                        addLine("提示", message, 6000)
-                        callbacks.onToast(message)
-                        resumeListening()
+                        replyWorkResult(message, gen)
                     }
                 }
             }
         }
     }
 
+    private fun startReadOnlyQuery(work: SpaceVoiceIntent.Work, gen: Int) {
+        workBusy = true
+        orbMode = SpaceOrbMode.THINKING
+        applyAudioPolicy()
+        executor.execute {
+            val outcome = runCatching { runGlobalAction(work) }
+            mainHandler.post {
+                if (released || gen != sessionGeneration || paused || !visible) return@post
+                val message = outcome.fold(
+                    { it.message },
+                    { workErrorMessage(work.kind, it) },
+                )
+                Log.d(TAG, "voice query result kind=" + work.kind + " msg=" + message)
+                replyWorkResult(message, gen)
+            }
+        }
+    }
+
+    private fun replyWorkResult(message: String, gen: Int, toast: Boolean = true) {
+        if (released || gen != sessionGeneration || paused || !visible) return
+        workBusy = false
+        Log.d(TAG, "voice work result msg=" + message)
+        addLine("AI", message, 9000)
+        if (toast) callbacks.onToast(message)
+        refreshKeys()
+        if (ttsConfigured) {
+            speakAnswer(message, gen)
+        } else {
+            resumeListening()
+        }
+    }
+
+    private fun workErrorMessage(kind: SpaceWorkKind, error: Throwable): String = when (error) {
+        is AgentConflictException -> "当前还有 AI 任务在运行，请稍后再试"
+        is RenderConflictException -> "已有导出任务在进行，请等待完成或取消"
+        is ModelNotConfiguredException -> "未配置模型：请到 设置 → 模型服务 填写 API Key"
+        else -> workFailurePrefix(kind) + (error.message ?: error.javaClass.simpleName).take(140)
+    }
+
     private fun workFailurePrefix(kind: SpaceWorkKind): String = when (kind) {
         SpaceWorkKind.START_ANALYSIS -> "无法开始分析："
         SpaceWorkKind.START_AUTO_CUT -> "无法开始自动剪辑："
         SpaceWorkKind.EXPORT -> "无法开始导出："
+        SpaceWorkKind.CREATE_PROJECT -> "新建项目失败："
+        SpaceWorkKind.DELETE_PROJECT -> "删除项目失败："
+        SpaceWorkKind.RENAME_PROJECT -> "重命名项目失败："
+        SpaceWorkKind.LIST_PROJECTS -> "查看项目列表失败："
+        SpaceWorkKind.PROJECT_PROCESSING_COUNT -> "查看处理进度失败："
         else -> ""
     }
 
-    private fun runWorkAction(kind: SpaceWorkKind): String {
+    private fun validateProjectName(raw: String?): String {
+        val name = SpaceIntentRouter.cleanProjectNameInput(raw.orEmpty()).replace(Regex("\\s+"), " ").trim()
+        if (name.isBlank()) throw IllegalStateException("项目名称不能为空")
+        if (name.length > 120) throw IllegalStateException("项目名称不能超过 120 个字符")
+        return name
+    }
+
+    private fun runGlobalAction(work: SpaceVoiceIntent.Work): GlobalOutcome {
+        return when (work.kind) {
+            SpaceWorkKind.CREATE_PROJECT -> {
+                val name = validateProjectName(work.newName)
+                val view = container.projects.createProject(name, "landscape", null)
+                GlobalOutcome("已新建项目「" + view.project.name + "」", reload = true)
+            }
+            SpaceWorkKind.DELETE_PROJECT -> {
+                val projectId = work.projectId ?: throw IllegalStateException("未指定要删除的项目")
+                val project = container.projects.getProject(projectId)
+                    ?: throw IllegalStateException("项目不存在（可能已被删除）")
+                if (!container.projects.deleteProject(projectId)) {
+                    throw IllegalStateException("项目不存在（可能已被删除）")
+                }
+                GlobalOutcome("已删除项目「" + project.name + "」", reload = true)
+            }
+            SpaceWorkKind.RENAME_PROJECT -> {
+                val projectId = work.projectId ?: throw IllegalStateException("未指定要重命名的项目")
+                val project = container.projects.getProject(projectId)
+                    ?: throw IllegalStateException("项目不存在（可能已被删除）")
+                val newName = validateProjectName(work.newName)
+                if (project.name == newName) {
+                    GlobalOutcome("项目名称未变化：「" + newName + "」")
+                } else {
+                    val updated = container.projects.renameProject(projectId, newName)
+                        ?: throw IllegalStateException("项目不存在（可能已被删除）")
+                    GlobalOutcome("已将项目「" + project.name + "」重命名为「" + updated.name + "」", reload = true)
+                }
+            }
+            SpaceWorkKind.LIST_PROJECTS -> {
+                val views = container.projects.listProjects()
+                val snapshot = stateReader.read(container, emptyList())
+                val summaries = views.map { view ->
+                    val count = view.media.count { it.fileType == "image" || it.fileType == "video" }
+                    SpaceProjectSummary(
+                        id = view.project.id,
+                        name = view.project.name,
+                        mediaCount = count,
+                        statusText = SpaceProjectStatusText.statusTextFor(view.project.id, snapshot.tasks),
+                    )
+                }
+                GlobalOutcome(SpaceProjectStatusText.formatProjectList(summaries))
+            }
+            SpaceWorkKind.PROJECT_PROCESSING_COUNT -> {
+                val snapshot = stateReader.read(container, emptyList())
+                GlobalOutcome(SpaceProjectStatusText.formatProcessing(snapshot.tasks))
+            }
+            else -> GlobalOutcome("")
+        }
+    }
+
+    private fun runWorkAction(kind: SpaceWorkKind, work: SpaceVoiceIntent.Work): String {
         return when (kind) {
             SpaceWorkKind.START_ANALYSIS -> {
-                val item = currentMedia ?: throw IllegalStateException("请先打开一个素材")
-                val project = container.projects.getProject(item.projectId) ?: error("项目不存在")
-                val media = container.projects.findMedia(item.projectId, item.mediaId) ?: error("素材不存在")
-                val latest = container.analysisRepository.listRunsForMedia(item.mediaId).firstOrNull()
+                val current = currentMedia
+                val project: ProjectRecord
+                val media: MediaRecord
+                val targetProjectId = work.projectId
+                if (targetProjectId != null) {
+                    project = container.projects.getProject(targetProjectId) ?: error("项目不存在")
+                    media = if (current != null && current.projectId == targetProjectId) {
+                        container.projects.findMedia(targetProjectId, current.mediaId) ?: error("素材不存在")
+                    } else {
+                        container.projects.listMedia(targetProjectId)
+                            .firstOrNull { it.fileType == "image" || it.fileType == "video" }
+                            ?: throw IllegalStateException("项目「" + project.name + "」还没有可分析的素材")
+                    }
+                } else {
+                    val item = current ?: throw IllegalStateException("请先打开一个素材")
+                    project = container.projects.getProject(item.projectId) ?: error("项目不存在")
+                    media = container.projects.findMedia(item.projectId, item.mediaId) ?: error("素材不存在")
+                }
+                val latest = container.analysisRepository.listRunsForMedia(media.id).firstOrNull()
                 val phase = SpaceAnalysisRules.phaseOf(latest?.engineStatus, latest?.indexStatus, latest?.error)
                 if (phase == SpaceAnalysisPhase.INDEX_FAILED && latest != null) {
                     container.analysisManager.reindex(latest.id)
@@ -636,22 +920,35 @@ class SpaceVoiceController(
                     val force = latest != null && (latest.engineStatus == "failed" || latest.error == "PROCESS_INTERRUPTED")
                     container.analysisManager.startAnalysis(project, media, force)
                 }
-                "已开始分析"
+                val switched = targetProjectId != null && (current == null || current.projectId != targetProjectId)
+                if (switched) "已开始分析项目「" + project.name + "」的素材 " + media.fileName else "已开始分析"
             }
             SpaceWorkKind.START_AUTO_CUT -> {
-                val project = currentProject() ?: throw IllegalStateException("还没有项目")
+                val project = resolveProjectForWork(work)
                 val clientId = "space_voice_cut_" + System.currentTimeMillis().toString(36) + "_" +
                     (System.nanoTime() and 0xFFFFL).toString(16)
                 container.agentManager.startTurn(project, null, AUTO_CUT_PROMPT, clientId, null, null)
-                "已开始自动剪辑"
+                if (work.projectName != null) "已开始自动剪辑项目「" + project.name + "」" else "已开始自动剪辑"
             }
             SpaceWorkKind.EXPORT -> {
-                val project = currentProject() ?: throw IllegalStateException("还没有项目")
+                val project = resolveProjectForWork(work)
                 val job = container.renderManager.startRender(project, bgmEnabled = true, subtitlesEnabled = true)
-                "已开始导出（任务 " + job.id.takeLast(6) + "）"
+                if (work.projectName != null) {
+                    "已开始导出项目「" + project.name + "」（任务 " + job.id.takeLast(6) + "）"
+                } else {
+                    "已开始导出（任务 " + job.id.takeLast(6) + "）"
+                }
             }
             else -> ""
         }
+    }
+
+    private fun resolveProjectForWork(work: SpaceVoiceIntent.Work): ProjectRecord {
+        val projectId = work.projectId
+        if (projectId != null) {
+            return container.projects.getProject(projectId) ?: error("项目不存在")
+        }
+        return currentProject() ?: throw IllegalStateException("还没有项目")
     }
 
     private fun currentProject() = runCatching {
@@ -833,6 +1130,22 @@ class SpaceVoiceController(
             }
         }, durationMs.coerceIn(1500L, 20000L))
     }
+
+    private data class PendingCommand(
+        val userText: String,
+        val kind: SpaceWorkKind,
+        val targetName: String? = null,
+        val projectId: String? = null,
+        val projectName: String? = null,
+        val newName: String? = null,
+        val needsProject: Boolean = false,
+        val needsNewName: Boolean = false,
+    )
+
+    private data class GlobalOutcome(
+        val message: String,
+        val reload: Boolean = false,
+    )
 
     companion object {
         private const val TAG = "SpaceVoice"

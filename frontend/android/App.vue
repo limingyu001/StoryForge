@@ -61,7 +61,7 @@ onBeforeUnmount(() => window.removeEventListener('storyforge:resume', handleResu
         >
           进入空间
         </button>
-        <span class="android-bar-stage">P22</span>
+        <span class="android-bar-stage">P23</span>
       </div>
     </header>
 
