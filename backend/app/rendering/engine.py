@@ -488,7 +488,10 @@ class _GraphBuilder:
         name = f"a{self.fresh('x')}"
         lines: list[str] = []
         for index in range(1, len(vals)):
-            instant = (index - 0.5) / self.fps
+            # sendcmd applies a command on the first frame strictly after its
+            # timestamp; schedule at the previous frame's PTS so frame N gets
+            # vals[N] without a one-frame lag or a duplicated first frame.
+            instant = (index - 1) / self.fps
             lines.append(
                 f"{instant:.6f} colorchannelmixer@{name} aa {_c(vals[index])}"
             )
@@ -514,7 +517,7 @@ class _GraphBuilder:
         name = f"s{self.fresh('x')}"
         lines: list[str] = []
         for index in range(1, len(vals)):
-            instant = (index - 0.5) / self.fps
+            instant = (index - 1) / self.fps
             for option in options:
                 lines.append(
                     f"{instant:.6f} colorchannelmixer@{name} "
@@ -563,10 +566,16 @@ class _GraphBuilder:
                     )
         else:
             max_scale = max(max(scale_values or [1.0]), 0.01)
-            pad_w = max(width, int(math.ceil(width * max_scale)) + 2)
-            pad_h = max(height, int(math.ceil(height * max_scale)) + 2)
-            w_expr = f"max(2,round({width}*({scale_expr})))"
-            h_expr = f"max(2,round({height}*({scale_expr})))"
+            # Animate zoom on a supersampled canvas and downscale once per
+            # frame; integer scale dimensions at 1x make slow zooms visibly
+            # step every other frame (judder).
+            supersample = 3 if width * height <= 2_500_000 else 1
+            canvas_w = width * supersample
+            canvas_h = height * supersample
+            pad_w = max(canvas_w, int(math.ceil(canvas_w * max_scale)) + 2)
+            pad_h = max(canvas_h, int(math.ceil(canvas_h * max_scale)) + 2)
+            w_expr = f"max(2,round({canvas_w}*({scale_expr})))"
+            h_expr = f"max(2,round({canvas_h}*({scale_expr})))"
             parts.append(
                 f"scale=w={_q(w_expr)}:h={_q(h_expr)}"
                 ":eval=frame:flags=bicubic"
@@ -576,8 +585,12 @@ class _GraphBuilder:
                 ":color=0x00000000:eval=frame"
             )
             parts.append(
-                f"crop={width}:{height}:(iw-ow)/2:(ih-oh)/2"
+                f"crop={canvas_w}:{canvas_h}:(iw-ow)/2:(ih-oh)/2"
             )
+            if supersample != 1:
+                parts.append(
+                    f"scale={width}:{height}:flags=bicubic"
+                )
         rotation = rotation_values[0] if rotation_values else 0.0
         if rotation_animated or abs(rotation) > 0.01:
             # FFmpeg's rotate filter is clockwise-positive, matching CSS.
@@ -674,14 +687,29 @@ class _GraphBuilder:
         source_duration_ms = max(1.0, src1 - src0)
         read_duration_s = max(0.05, source_duration_ms / 1000.0 + 0.15)
         speed = clip.speed if clip.speed > 0 else 1.0
-        idx = self.add_input(
-            "-ss",
-            f"{src0 / 1000.0:.6f}",
-            "-t",
-            f"{read_duration_s:.6f}",
-            "-i",
-            str(path.resolve()),
-        )
+        if asset is not None and asset.type == "image":
+            # Still images decode as a single frame by default; loop them at
+            # the project fps for the clip segment so trim/tpad can fill the
+            # whole interval (including transition segments).
+            idx = self.add_input(
+                "-loop",
+                "1",
+                "-framerate",
+                str(self.fps),
+                "-t",
+                f"{read_duration_s:.6f}",
+                "-i",
+                str(path.resolve()),
+            )
+        else:
+            idx = self.add_input(
+                "-ss",
+                f"{src0 / 1000.0:.6f}",
+                "-t",
+                f"{read_duration_s:.6f}",
+                "-i",
+                str(path.resolve()),
+            )
         parts: list[str] = ["setpts=PTS-STARTPTS"]
         if clip.speed_curve is not None:
             mapping = self._speed_mapping_expr(
@@ -1990,16 +2018,22 @@ class _GraphBuilder:
     ) -> str:
         start_s = k0 / self.fps
         end_s = (k0 + frames) / self.fps
+        # Shift by an exact rounded tick count (fractional PTS shifts truncate
+        # down by one frame and skip frame 0), while padding the enable window
+        # by a quarter frame so formatted seconds never miss a boundary frame.
+        pad = 0.25 / self.fps
+        window_start = start_s - pad
+        window_end = end_s - pad
         shifted = self.fresh("shift")
         self.filters.append(
-            f"[{layer_label}]setpts=PTS+{start_s:.9f}/TB[{shifted}]"
+            f"[{layer_label}]setpts=PTS+round({start_s:.9f}/TB)[{shifted}]"
         )
         result = self.fresh("ov")
         fmt = ":format=auto" if rgba_canvas else ""
-        enable = f"gte(t,{start_s:.9f})*lt(t,{end_s:.9f})"
+        enable = f"gte(t,{window_start:.9f})*lt(t,{window_end:.9f})"
         self.filters.append(
             f"[{canvas_label}][{shifted}]overlay=x={x_arg}:y={y_arg}"
-            f":enable={_q(enable)}:eof_action=pass:repeatlast=0"
+            f":enable={_q(enable)}:eof_action=repeat:repeatlast=1"
             f"{fmt}[{result}]"
         )
         return result
@@ -2014,18 +2048,21 @@ class _GraphBuilder:
     ) -> str:
         start_s = k0 / self.fps
         end_s = (k0 + frames) / self.fps
+        pad = 0.25 / self.fps
+        window_start = start_s - pad
+        window_end = end_s - pad
         shifted = self.fresh("shift")
         self.filters.append(
-            f"[{layer_label}]setpts=PTS+{start_s:.9f}/TB[{shifted}]"
+            f"[{layer_label}]setpts=PTS+round({start_s:.9f}/TB)[{shifted}]"
         )
         top_base = self.transparent_source(
             self.total_frames, prefix="blendtop"
         )
         top = self.fresh("blendtop")
-        enable = f"gte(t,{start_s:.9f})*lt(t,{end_s:.9f})"
+        enable = f"gte(t,{window_start:.9f})*lt(t,{window_end:.9f})"
         self.filters.append(
             f"[{top_base}][{shifted}]overlay=x=0:y=0"
-            f":enable={_q(enable)}:eof_action=pass:repeatlast=0"
+            f":enable={_q(enable)}:eof_action=repeat:repeatlast=1"
             f":format=auto[{top}]"
         )
         return self._blend_geq_stream(canvas_label, top, mode)
@@ -2309,6 +2346,13 @@ def _resolve_binary(config: Any) -> str:
     return shutil.which(binary) or str(Path(binary).resolve())
 
 
+def _append_filter_script(command: list[str], plan: EnginePlan) -> None:
+    """Pass the filter graph via a file to avoid Windows' 32k command limit."""
+    script_path = (plan.cwd / "filter_complex.txt").resolve()
+    script_path.write_text(plan.filter_complex, encoding="utf-8")
+    command.extend(["-/filter_complex", str(script_path)])
+
+
 def execute_plan(
     plan: EnginePlan,
     *,
@@ -2348,7 +2392,7 @@ def execute_plan(
             cover_index = input_count
             command.extend(["-i", str(cover_path.resolve())])
             input_count += 1
-        command.extend(["-filter_complex", plan.filter_complex])
+        _append_filter_script(command, plan)
         command.extend(["-map", f"[{plan.video_label}]"])
         if audio_index is not None:
             command.extend(["-map", f"{audio_index}:a:0"])
@@ -2698,7 +2742,7 @@ def render_frame(
         ]
         for entry in plan.inputs:
             command.extend(entry)
-        command.extend(["-filter_complex", plan.filter_complex])
+        _append_filter_script(command, plan)
         command.extend(
             [
                 "-map",

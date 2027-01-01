@@ -572,6 +572,10 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     return free
   }
 
+  function isImageItem(item: EditingClipItem): boolean {
+    return options.assetsById()[item.source.asset_id]?.type === 'image'
+  }
+
   function applySlotSource(
     slot: VideoSlotState,
     index: number,
@@ -587,6 +591,18 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     if (!url) {
       slot.src = ''
       slot.ready = false
+      if (element) {
+        element.pause()
+        element.removeAttribute('src')
+      }
+      return
+    }
+    // Still images are rendered by an <img> in the preview slot. Loading a
+    // JPEG/PNG into a <video> element fails and never fires loadedmetadata.
+    if (isImageItem(item)) {
+      slot.src = url
+      slot.ready = true
+      slot.seekSeconds = null
       if (element) {
         element.pause()
         element.removeAttribute('src')
@@ -610,6 +626,7 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     const slot = videoSlots[index]
     const element = videoElements[index]
     if (!element || !slot.ready) return
+    if (slot.assetId && options.assetsById()[slot.assetId]?.type === 'image') return
     const desired = slot.seekSeconds ?? slot.desiredSeconds
     if (slot.seekSeconds !== null) {
       element.currentTime = clamp(
@@ -779,7 +796,12 @@ export function useTimelinePlayer(options: TimelinePlayerOptions) {
     const descriptors: AudioLayerDescriptor[] = []
     for (const track of tracks) {
       if (anySolo && !track.state.solo) continue
-      descriptors.push(...trackAudioLayers(track, timeMs))
+      descriptors.push(
+        ...trackAudioLayers(track, timeMs).filter(
+          (entry) =>
+            options.assetsById()[entry.item.source.asset_id]?.type !== 'image',
+        ),
+      )
     }
     const keep = new Set(descriptors.map((entry) => entry.item.id))
     for (const [itemId, slot] of audioSlots) {

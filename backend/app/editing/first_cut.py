@@ -169,18 +169,23 @@ def plan_first_cut_repair(
                 )
             asset = assets.get(clip.source.asset_id)
             known_duration = asset_duration_ms(asset) if asset is not None else None
-            if asset is None or asset.type != "video" or known_duration is None:
-                return _failure(
-                    "unknown_asset_duration",
-                    f"片段 {clip.id} 的素材时长未知，无法安全计算可延长范围。",
-                )
-            maximum = known_duration - clip.source.in_ms
             current = item_timeline_duration_ms(clip)
-            if maximum <= 0 or current > maximum:
-                return _failure(
-                    "invalid_source_range",
-                    f"片段 {clip.id} 的素材区间超出素材范围，需先修复素材出点。",
-                )
+            if asset is not None and asset.type == "image":
+                # Still images have no intrinsic duration; they can be shown
+                # for any length, so the beat's upper range is a safe cap.
+                maximum = max(current, high)
+            else:
+                if asset is None or asset.type != "video" or known_duration is None:
+                    return _failure(
+                        "unknown_asset_duration",
+                        f"片段 {clip.id} 的素材时长未知，无法安全计算可延长范围。",
+                    )
+                maximum = known_duration - clip.source.in_ms
+                if maximum <= 0 or current > maximum:
+                    return _failure(
+                        "invalid_source_range",
+                        f"片段 {clip.id} 的素材区间超出素材范围，需先修复素材出点。",
+                    )
             slot = _ClipSlot(
                 item=clip,
                 current_ms=current,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.editing.first_cut import plan_first_cut_repair
 from app.editing.schema import Beat, Storyboard
-from editing_helpers import NOW, make_document, make_item
+from editing_helpers import NOW, make_asset, make_document, make_item
 
 
 BEAT_1 = "bt_" + "1" * 12
@@ -158,3 +158,40 @@ def test_solver_returns_explicit_infeasibility_when_beats_cannot_cover() -> None
     assert plan["operations"] == []
     assert "换更长的素材" in plan["message"]
     assert "调整故事板" in plan["message"]
+
+
+def test_solver_can_extend_image_clips_without_intrinsic_duration() -> None:
+    image_asset = make_asset(
+        asset_id="ast_" + "9" * 12,
+        media_id="media_" + "9" * 12,
+        name="poster.jpg",
+        relative_path="source/poster.jpg",
+        duration_ms=None,
+    )
+    image_asset.type = "image"
+    first = _item(CLIP_1, start=0, out=2750, beat_id=BEAT_1)
+    second = _item(CLIP_2, start=2750, out=2750, beat_id=BEAT_1)
+    for item in (first, second):
+        item.source.asset_id = image_asset.id
+    document = make_document(items=[first, second], assets=[image_asset])
+    storyboard = _storyboard(
+        [
+            Beat(
+                id=BEAT_1,
+                order=1,
+                purpose="图片轮播",
+                duration_target_ms=6000,
+                duration_range_ms=[6000, 8000],
+            ),
+        ],
+        target_ms=6000,
+        duration_range=[5000, 8000],
+    )
+
+    plan = plan_first_cut_repair(document, document.sequences[0], storyboard)
+    assert plan["feasible"] is True, plan
+    assert plan["before"]["beat_durations_ms"][BEAT_1] == 5500
+    assert plan["after"]["beat_durations_ms"][BEAT_1] == 6000
+    payloads = [operation.payload for operation in plan["operations"]]
+    assert {"linked": False, "source_out_ms": 3250} in payloads
+    assert {"linked": False, "timeline_start_ms": 3250} in payloads

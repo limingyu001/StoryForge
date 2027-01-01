@@ -25,7 +25,7 @@ Electron/Chromium 的 `<video>` 在干净 Windows 10 上无法解码 HEVC、10-b
 
 | 项目 | 取值 | 理由 |
 | --- | --- | --- |
-| 视频 | H.264 8-bit `yuv420p` | Chromium 在干净 Windows 10 上可硬件/软件解码 |
+| 视频 | H.264 8-bit `yuv420p`（有限范围 tv） | Chromium 在干净 Windows 10 上可硬件/软件解码；全范围素材（`yuvj420p` / `color_range=pc`）会在缩放时转为标准有限范围，避免校验失败与色彩范围兼容问题 |
 | 音频 | AAC-LC 128 kbps、立体声、采样率 ≤ 48 kHz | 浏览器通用兼容，避免多声道/96 kHz 播放问题 |
 | 容器 | MP4，`+faststart` | 支持 HTTP Range 拖动 |
 | 分辨率上限 | 长边 ≤ 1280（16:9 即 720p 级），不放大，宽高取偶数 | 预览窗口/时间线通常不超过 1280 宽；4K 降到 720p 像素量约为 1/9，生成更快、占用更小；导出不受影响。可通过 `MEDIA_PROXY_MAX_LONG_EDGE` 调整（注意：参数变化会改变缓存版本并触发重新生成） |

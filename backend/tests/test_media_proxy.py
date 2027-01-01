@@ -394,6 +394,42 @@ def test_proxy_preserves_rotation_metadata(storage, service_factory, tools_bin, 
     assert int(video["width"]) == 320 and int(video["height"]) == 192
 
 
+
+
+def test_full_range_yuvj420p_source_generates_limited_range_proxy(
+    storage, service_factory, tools_bin, tmp_path
+) -> None:
+    ffmpeg, ffprobe = tools_bin
+    source = tmp_path / "full_range.mp4"
+    _run_ffmpeg(
+        ffmpeg,
+        [
+            "-f", "lavfi", "-i", "testsrc2=size=320x192:rate=30:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+            "-vf", "scale=in_range=tv:out_range=pc,format=yuvj420p",
+            "-color_range", "pc",
+            "-c:v", "libkvazaar", "-b:v", "300k", "-pix_fmt", "yuvj420p",
+            "-c:a", "aac", "-b:a", "96k", "-shortest",
+            str(source),
+        ],
+    )
+    source_probe = _ffprobe(ffprobe, source)
+    assert _video_stream(source_probe)["pix_fmt"] == "yuvj420p"
+
+    service, project_id = service_factory()
+    _destination, sha = _put_source(storage, project_id, source)
+    media_id = "media_" + uuid.uuid4().hex[:12]
+    status = _wait_status(service, project_id, media_id, "source/video.mp4", sha)
+    assert status["status"] == "ready", status
+    proxy_probe = _ffprobe(ffprobe, _proxy_files(storage, project_id)[0])
+    proxy_video = _video_stream(proxy_probe)
+    assert proxy_video["codec_name"] == "h264"
+    assert proxy_video["pix_fmt"] == "yuv420p"
+    # FFmpeg may omit color_range when it equals the limited-range default.
+    assert proxy_video.get("color_range") != "pc"
+    assert _audio_stream(proxy_probe) is not None
+
+
 def test_vfr_nonzero_start_is_normalized_without_tail_truncation(
     storage, service_factory, tools_bin, tmp_path
 ) -> None:

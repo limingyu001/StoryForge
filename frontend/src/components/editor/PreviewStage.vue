@@ -597,6 +597,10 @@ onBeforeUnmount(() => {
   }
 })
 
+function slotIsImage(slot: { assetId: string | null }): boolean {
+  return Boolean(slot.assetId && props.assetsById[slot.assetId]?.type === 'image')
+}
+
 function slotLayerStyle(slot: {
   zIndex: number
   blendMode: string
@@ -1589,23 +1593,41 @@ defineExpose({
             class="video-transform"
             :style="[slotDisplayTransformStyle(slot), slotFilterStyle(slot)]"
           >
-            <video
-              :ref="(el) => bindVideoElement(index, el)"
-              class="video-element"
-              muted
-              playsinline
-              preload="auto"
-              @loadedmetadata="handleVideoMetadata(index)"
-              @canplay="handleVideoCanPlay(index)"
-              @error="handleVideoError(index)"
-            ></video>
-            <LutVideoCanvas
-              v-if="planForItem(slot.itemId)?.hasLut"
-              :video="videoElements[index] ?? null"
-              :ops="planForItem(slot.itemId)?.colorOps ?? []"
-              :project-id="projectId"
-              :active="slot.visible"
-            />
+            <template v-if="slotIsImage(slot)">
+              <LutImageCanvas
+                v-if="planForItem(slot.itemId)?.hasLut"
+                :src="slot.src"
+                :ops="planForItem(slot.itemId)?.colorOps ?? []"
+                :project-id="projectId"
+                class="video-element"
+              />
+              <img
+                v-else
+                :src="slot.src"
+                class="video-element"
+                alt=""
+                draggable="false"
+              />
+            </template>
+            <template v-else>
+              <video
+                :ref="(el) => bindVideoElement(index, el)"
+                class="video-element"
+                muted
+                playsinline
+                preload="auto"
+                @loadedmetadata="handleVideoMetadata(index)"
+                @canplay="handleVideoCanPlay(index)"
+                @error="handleVideoError(index)"
+              ></video>
+              <LutVideoCanvas
+                v-if="planForItem(slot.itemId)?.hasLut"
+                :video="videoElements[index] ?? null"
+                :ops="planForItem(slot.itemId)?.colorOps ?? []"
+                :project-id="projectId"
+                :active="slot.visible"
+              />
+            </template>
           </div>
         </div>
 

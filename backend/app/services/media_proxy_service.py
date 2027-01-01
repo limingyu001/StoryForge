@@ -36,8 +36,9 @@ from app.core.exceptions import StorageError
 logger = logging.getLogger(__name__)
 
 PROXY_DIR_NAME = "proxies"
-PIPELINE_VERSION = 1
+PIPELINE_VERSION = 2
 ENCODER_ORDER = ("h264_mf", "libopenh264")
+_PROXY_PIX_FMTS = {"yuv420p", "yuvj420p"}
 
 # Direct-play whitelist: Chromium on a clean Windows install can decode these
 # without any additional codecs.
@@ -410,6 +411,7 @@ class MediaProxyService:
             "container": "mp4",
             "video_codec": "h264",
             "pix_fmt": "yuv420p",
+            "color_range": "tv",
             "audio_codec": "aac",
             "fps_mode": "cfr",
             "vfr_start_normalized": True,
@@ -1008,7 +1010,10 @@ class MediaProxyService:
         else:
             video_pts = "setpts=PTS-STARTPTS"
             audio_pts = "asetpts=PTS-STARTPTS"
-        vf = f"{video_pts},scale={out_w}:{out_h}:flags=lanczos,format=yuv420p"
+        vf = (
+            f"{video_pts},scale={out_w}:{out_h}:flags=lanczos"
+            ":in_range=auto:out_range=tv,format=yuv420p"
+        )
         fps_text = f"{decision.fps.numerator}/{decision.fps.denominator}"
         cap_duration = max(decision.total_duration, decision.duration) + 0.1
 
@@ -1160,7 +1165,7 @@ class MediaProxyService:
             raise ProxyEncodeError("代理文件缺少视频流")
         codec = str(video.get("codec_name") or "").lower()
         pix_fmt = str(video.get("pix_fmt") or "").lower()
-        if codec != "h264" or pix_fmt != "yuv420p":
+        if codec != "h264" or pix_fmt not in _PROXY_PIX_FMTS:
             raise ProxyEncodeError(f"代理编码不符合要求：{codec}/{pix_fmt}")
         audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
         if decision.has_audio and not audio_streams:
